@@ -133,7 +133,7 @@ struct BookshelfCoverBadgeSettingsPage {
     Column({ space: 16 }) {
       Column({ space: 12 }) {
         Stack() {
-          Image($r('app.media.theme_cover_ink_wash_01'))
+          Image($r('app.media.theme_cover_plain_default_01'))
             .width('100%').height('100%').objectFit(ImageFit.Cover)
           Text('山海之间')
             .fontSize(24).fontWeight(FontWeight.Bold)

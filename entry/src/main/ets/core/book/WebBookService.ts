@@ -6,7 +6,9 @@ import { SourceEngineHost, Book, BookChapter, BookSource, ContentRule, HttpClien
 import { util } from '@kit.ArkTS';
 import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { ReaderImageMarker } from './ReaderImageMarker';
+import { ReaderImageDimensions } from './ReaderImageDimensions';
 import { MixedVideoChapter } from './MixedVideoChapter';
+import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 import { ComicImagePipeline, ComicImageTiming } from './ComicImagePipeline';
 import { ReaderImageRequest, ReaderImageScheduler } from './ReaderImageScheduler';
 import { ReaderImageResults } from './ReaderImageResults';
@@ -15,6 +17,7 @@ import { BookSourceAudioWebRuntime } from './BookSourceAudioWebRuntime';
 import { AudioRuleSupport } from './AudioRuleSupport';
 import { AudioUrlResolver } from './AudioUrlResolver';
 import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
+import { MediaDrmRegistry } from './MediaDrmRegistry';
 import { VideoPlaybackSource, VideoPlaybackSupport, VideoPlaylistMode } from './VideoPlaybackSupport';
 
 class ContentPageData {
@@ -128,7 +131,15 @@ export class WebBookService {
     cancelled: () => boolean): Promise<VideoPlaybackSource> {
     const video = new VideoPlaybackSource();
     try {
-      if (NativeSourceService.isNative(source)) {
+      if (PluginContentSourceBridge.isPluginSource(source)) {
+        const pRes = await PluginContentSourceBridge.getContent(source, book, chapter);
+        if (cancelled()) return video;
+        video.url = VideoPlaybackSupport.httpUrl(pRes.text);
+        video.pageUrl = VideoPlaybackSupport.httpUrl(pRes.videoPage || '');
+        video.headers = pRes.mediaHeaders || {};
+        video.drm = pRes.drm || null;
+        if (video.url && video.drm) MediaDrmRegistry.remember(video.url, video.drm);
+      } else if (NativeSourceService.isNative(source)) {
         const result = await NativeSourceService.getVideoContent(source, this.http, book, chapter, cancelled,
           this.sourceInteraction);
         if (cancelled()) return video;
@@ -161,6 +172,14 @@ export class WebBookService {
   async getBookInfo(source: BookSource, book: Book,
     debugContext: BookSourceDebugContext | null = null): Promise<Book> {
     this.checkPreparation();
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      try {
+        return await PluginContentSourceBridge.getBookInfo(source, book);
+      } catch (e) {
+        SourceEngineHost.setError(source, (e as Error).message || '插件详情解析失败');
+        return book;
+      }
+    }
     if (NativeSourceService.isNative(source)) {
       // 原生书源不经过脚本引擎，也不套用兼容书源的各类兜底修补。
       try {
@@ -401,6 +420,18 @@ export class WebBookService {
     debugContext: BookSourceDebugContext | null = null): Promise<BookChapter[]> {
     this.checkPreparation();
     SourceEngineHost.setError(source, '');
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      try {
+        const pluginChapters = await PluginContentSourceBridge.getChapterList(source, book, maxChapters);
+        if (pluginChapters.length === 0) {
+          SourceEngineHost.setError(source, '插件目录未返回章节');
+        }
+        return pluginChapters;
+      } catch (e) {
+        SourceEngineHost.setError(source, (e as Error).message || '插件目录解析失败');
+        return [];
+      }
+    }
     if (NativeSourceService.isNative(source)) {
       try {
         const nativeChapters = await NativeSourceService.getChapterList(source, this.http, book,
@@ -768,6 +799,38 @@ export class WebBookService {
     debugContext: BookSourceDebugContext | null = null,
     imageRequest: ReaderImageRequest = ReaderImageRequest.DEFAULT,
     nextChapterUrl: string = '', sourceInteraction: (() => boolean) | null = null): Promise<string> {
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      SourceEngineHost.setError(source, '');
+      try {
+        const pResult = await PluginContentSourceBridge.getContent(source, book, chapter);
+        if (this.contentRequestCanceled(shouldCancel)) return '';
+        if (pResult.kind === 'audio' || pResult.kind === 'video') {
+          const mediaUrl = pResult.text.trim();
+          if (mediaUrl && pResult.drm) {
+            MediaDrmRegistry.remember(mediaUrl, pResult.drm);
+          }
+          return pResult.mediaHeaders && Object.keys(pResult.mediaHeaders).length > 0
+            ? AudioRuleSupport.joinRequestOptions(mediaUrl, pResult.mediaHeaders)
+            : mediaUrl;
+        }
+        if (pResult.kind === 'images' && pResult.images.length > 0) {
+          return await this.normalizeReaderContent(source, '',
+            chapter.url || book.bookUrl || source.bookSourceUrl, pResult.images,
+            (): boolean => this.contentRequestCanceled(shouldCancel), imageRequest);
+        }
+        if (!pResult.text.trim()) {
+          SourceEngineHost.setError(source, '插件未返回正文内容');
+          return '';
+        }
+        return await this.normalizeReaderContent(source, pResult.text,
+          chapter.url || book.bookUrl || source.bookSourceUrl, [],
+          (): boolean => this.contentRequestCanceled(shouldCancel), imageRequest);
+      } catch (e) {
+        if (this.contentRequestCanceled(shouldCancel)) return '';
+        SourceEngineHost.setError(source, (e as Error).message || '插件正文解析失败');
+        return '';
+      }
+    }
     if (NativeSourceService.isNative(source)) {
       return await this.getNativeContent(source, book, chapter, shouldCancel, debugContext, imageRequest,
         sourceInteraction ?? this.sourceInteraction);
@@ -2168,7 +2231,7 @@ export class WebBookService {
     return content.replace(pattern, (_all: string, encoded: string, width?: string, height?: string): string => {
       try {
         const raw = decodeURIComponent(encoded);
-        return ReaderImageMarker.create(resolved[raw] || raw, Number(width || 0), Number(height || 0));
+        return ReaderImageDimensions.marker(resolved[raw] || raw, Number(width || 0), Number(height || 0));
       } catch (_) {
         return _all;
       }

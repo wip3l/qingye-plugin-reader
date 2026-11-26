@@ -50,7 +50,6 @@ import { CloudFontMenu } from '../account/CloudFontMenu';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
 import { ReaderTypographyThemes, TypographyThemeOption } from '../utils/ReaderTypographyThemes';
-import { PlatformInfo } from '../platform/PlatformInfo';
 import { ThemedDialog } from '../utils/ThemedDialog';
 class ReaderCustomFontItem {
   familyName: string = '';
@@ -577,7 +576,7 @@ struct SettingsPage {
       }
       SettingNavRow({
         title: '朗读',
-        description: '音色、倍速、MiMo 朗读、在线朗读字数',
+        description: '音色、倍速、MiMo 朗读',
         value: `${PlaybackSpeed.label(this.ttsSpeed)}×`,
         icon: $r('sys.symbol.speaker_wave_3'),
         showDivider: false,
@@ -863,29 +862,26 @@ struct SettingsPage {
           this.setReaderQuickBookmarkEnabled(value);
         }
       })
-      // 安卓首版不带眼动翻页。
-      if (!PlatformInfo.ANDROID) {
+      SettingSwitchRow({
+        title: '眼动翻页（beta）',
+        description: '向上看即翻页；摄像头图像仅在本机处理',
+        isOn: this.readerEyeTurnEnabled,
+        showDivider: this.readerEyeTurnEnabled,
+        onChange: (value: boolean) => {
+          this.setReaderEyeTurnEnabled(value);
+        }
+      })
+      if (this.readerEyeTurnEnabled) {
         SettingSwitchRow({
-          title: '眼动翻页（beta）',
-          description: '向上看即翻页；摄像头图像仅在本机处理',
-          isOn: this.readerEyeTurnEnabled,
-          showDivider: this.readerEyeTurnEnabled,
+          title: '新版识别模型（beta）',
+          description: '暗光、戴眼镜也稳；看向屏幕上沿以外翻页，略耗电',
+          isOn: this.readerEyeTurnModelEnabled,
+          showDivider: true,
           onChange: (value: boolean) => {
-            this.setReaderEyeTurnEnabled(value);
+            this.setReaderEyeTurnModelEnabled(value);
           }
         })
-        if (this.readerEyeTurnEnabled) {
-          SettingSwitchRow({
-            title: '新版识别模型（beta）',
-            description: '暗光、戴眼镜也稳；看向屏幕上沿以外翻页，略耗电',
-            isOn: this.readerEyeTurnModelEnabled,
-            showDivider: true,
-            onChange: (value: boolean) => {
-              this.setReaderEyeTurnModelEnabled(value);
-            }
-          })
-          this.eyeTurnCalibrationStatusItem()
-        }
+        this.eyeTurnCalibrationStatusItem()
       }
     }
     .width('calc(100% - 24vp)')
@@ -1697,6 +1693,7 @@ struct SettingsPage {
       { value: '无动画' },
       { value: '平移' },
       { value: '推页' },
+      { value: '揭页' },
       { value: '淡入' },
       { value: '叠页' }
     ];
@@ -1712,6 +1709,7 @@ struct SettingsPage {
       ReaderSettingsStore.PAGE_TURN_ANIMATION_NONE,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH,
+      ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK
     ];
@@ -2269,6 +2267,7 @@ struct SettingsPage {
     if (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_NONE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||

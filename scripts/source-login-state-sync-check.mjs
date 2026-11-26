@@ -13,7 +13,8 @@ function method(name) {
 class BookSource { constructor() { this.loginHeader = ''; this.loginInfo = ''; this.variable = ''; } }
 BookSource.VALIDATION_UNCHECKED = 0;
 class Rule {}
-const names = ['loginHeaderForSync', 'sanitizeBookSourceHeader', 'mergeLocalSensitiveHeaders',
+const names = ['isPluginShadowSourceUrl', 'isSyncableOnlineUrl', 'isSyncableMarkBookUrl',
+  'loginHeaderForSync', 'sanitizeBookSourceHeader', 'mergeLocalSensitiveHeaders',
   'containsSensitiveHeader', 'isSensitiveHeaderName', 'bookSourceFromPayload'];
 const Sync = vm.runInNewContext(stripTypeScriptTypes(
   `class CloudSyncCoordinator { ${names.map(method).join('\n')} }; CloudSyncCoordinator`),
@@ -45,4 +46,19 @@ assert.equal(fresh.loginHeader, '');
 assert.equal(fresh.loginInfo, '');
 const json = await Sync.bookSourceFromPayload(db, { bookSourceUrl: 'other', loginHeader: '{"X-Client":"app"}' });
 assert.equal(json.loginHeader, '{"X-Client":"app"}');
-console.log('PASS: book-source login state stays on this device across cloud sync');
+
+// 内容源插件的影子书源（plugin://）不参与云同步，拉取时直接忽略。
+assert.equal(Sync.isPluginShadowSourceUrl('plugin://io.qingye.demo'), true);
+assert.equal(Sync.isPluginShadowSourceUrl('PLUGIN://io.qingye.demo'), true);
+assert.equal(Sync.isPluginShadowSourceUrl('https://example.com'), false);
+assert.equal(await Sync.bookSourceFromPayload(db, { bookSourceUrl: 'plugin://io.qingye.demo', bookSourceName: 'Demo' }), null);
+
+// 孤儿摘录与书籍标记兼容插件书地址，仍排除本机路径。
+assert.equal(Sync.isSyncableOnlineUrl('https://example.com/book/1'), true);
+assert.equal(Sync.isSyncableOnlineUrl('plugin://io.qingye.demo/book/1'), true);
+assert.equal(Sync.isSyncableOnlineUrl('local://abc'), false);
+assert.equal(Sync.isSyncableMarkBookUrl('plugin://io.qingye.demo/book/1', 'plugin://io.qingye.demo'), true);
+assert.equal(Sync.isSyncableMarkBookUrl('book_123', 'plugin://io.qingye.demo'), true);
+assert.equal(Sync.isSyncableMarkBookUrl('/data/storage/book.txt', 'plugin://io.qingye.demo'), false);
+assert.equal(Sync.isSyncableMarkBookUrl('local://abc', 'local'), false);
+console.log('PASS: book-source login state and plugin sync rules verified');

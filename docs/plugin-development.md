@@ -1,0 +1,854 @@
+# 万象轻页插件开发指南
+
+本文档定义万象轻页（`io.qingye.modular`）的 `.qyplugin` 插件包规范、四种运行时（`js`、`python`、`html`、`declarative`）、宿主能力接口（`qingye.*` / `window.qingye.*`）、扩展点契约（`contributes`）以及 CLI 开发调试流程。
+
+## 目录
+
+- [1. 架构概览与快速开始](#1-架构概览与快速开始)
+  - [1.1 四种运行时对比](#11-四种运行时对比)
+  - [1.2 五分钟上手](#12-五分钟上手)
+- [2. 插件包格式、配额与签名升级](#2-插件包格式配额与签名升级)
+  - [2.1 目录结构](#21-目录结构)
+  - [2.2 压缩包与运行配额限制](#22-压缩包与运行配额限制)
+  - [2.3 签名、信任与升级规则](#23-签名信任与升级规则)
+- [3. 清单规范（`manifest.json`）](#3-清单规范manifestjson)
+  - [3.1 完整示例与顶层字段](#31-完整示例与顶层字段)
+  - [3.2 声明式设置表单（`settings`）](#32-声明式设置表单settings)
+  - [3.3 设置页快捷动作（`actions`）](#33-设置页快捷动作actions)
+  - [3.4 权限模型与扩展点权限约束](#34-权限模型与扩展点权限约束)
+  - [3.5 网络请求与 SSRF 防护规则](#35-网络请求与-ssrf-防护规则)
+  - [3.6 在线内容扩展使用须知触发条件](#36-在线内容扩展使用须知触发条件)
+- [4. 四种运行时与执行模型](#4-四种运行时与执行模型)
+  - [4.1 JavaScript 运行时（`runtime: "js"`）](#41-javascript-运行时runtime-js)
+  - [4.2 Python 运行时（`runtime: "python"`）](#42-python-运行时runtime-python)
+  - [4.3 HTML 沙箱面板运行时（`runtime: "html"` 及混合面板）](#43-html-沙箱面板运行时runtime-html-及混合面板)
+  - [4.4 声明式资源运行时（`runtime: "declarative"`）](#44-声明式资源运行时runtime-declarative)
+  - [4.5 会话池、并发模型与二进制传参规范](#45-会话池并发模型与二进制传参规范)
+- [5. 宿主 API 参考（`qingye.*`）](#5-宿主-api-参考qingye)
+- [6. 扩展点契约详解（`contributes`）](#6-扩展点契约详解contributes)
+  - [6.1 `translation`（翻译引擎）](#61-translation翻译引擎)
+  - [6.2 `readerActions`（阅读器划词 / 菜单动作）](#62-readeractions阅读器划词--菜单动作)
+  - [6.3 `contentProcessor`（章节正文后处理器）](#63-contentprocessor章节正文后处理器)
+  - [6.4 `interaction`（段落互动气泡与面板）](#64-interaction段落互动气泡与面板)
+  - [6.5 `tts`（自定义朗读合成引擎）](#65-tts自定义朗读合成引擎)
+  - [6.6 `formatImporters`（本地电子书格式导入器）](#66-formatimporters本地电子书格式导入器)
+  - [6.7 `catalogConnectors`（远程书库目录连接器）](#67-catalogconnectors远程书库目录连接器)
+  - [6.8 `contentSource` / `contentSources`（在线内容源）](#68-contentsource--contentsources在线内容源)
+  - [6.9 `sourceManager`（书源管理与在线阅读模块）](#69-sourcemanager书源管理与在线阅读模块)
+  - [6.10 `tools`（独立工具面板）](#610-tools独立工具面板)
+  - [6.11 `ticketStyles`（票夹自定义票面样式）](#611-ticketstyles票夹自定义票面样式)
+- [7. CLI 工具、真机联调与参考示例](#7-cli-工具真机联调与参考示例)
+  - [7.1 `qyplugin` 命令行工具](#71-qyplugin-命令行工具)
+  - [7.2 应用内插件调试台与热重载](#72-应用内插件调试台与热重载)
+  - [7.3 安装方式与参考示例](#73-安装方式与参考示例)
+- [8. 常见问题与最佳实践](#8-常见问题与最佳实践)
+
+---
+
+## 1. 架构概览与快速开始
+
+万象轻页采用**最小权限沙箱 + 宿主能力代理**架构：插件脚本运行在独立 C++ 工作线程（QuickJS / PocketPy），界面面板运行在离线隔离的 ArkWeb 容器内，所有网络、存储、解析与阅读器操作都经过宿主的能力守卫（`PluginCapabilityGuard`）校验权限与白名单后执行。
+
+```mermaid
+flowchart LR
+  Host["万象轻页宿主 (ArkTS / ArkUI)"] --> Guard["能力守卫 PluginCapabilityGuard\n(权限 / 域名白名单 / SSRF / 路径沙箱)"]
+  Guard --> JS["QuickJS 线程\n(runtime: js)"]
+  Guard --> PY["PocketPy 线程\n(runtime: python)"]
+  Host --> Web["离线 ArkWeb 面板\n(https://plugin.qingye.local)"]
+  Web <-->|"WebMessagePort\nwindow.qingye.*"| Guard
+  Host --> Decl["原生声明式渲染\n(runtime: declarative)"]
+```
+
+### 1.1 四种运行时对比
+
+| `runtime` | 引擎 / 容器 | 是否需要 `main` | 允许声明的扩展点 | 典型场景 |
+| --- | --- | --- | --- | --- |
+| `js` | 独立 C++ 线程 QuickJS（ES2020） | 必填 | 全部扩展点（可附带 HTML 面板） | 词典、翻译、在线内容源、书源管理、TTS、工具面板 |
+| `python` | 独立 C++ 线程 PocketPy v1.4.6 | 必填 | 全部扩展点（可附带 HTML 面板） | 文本排版净化、二进制格式解析（如 `.fb2`）、内容源与算法处理 |
+| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles` | 番茄钟、离线读书随记、纯前端阅读工具 |
+| `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | 仅 `ticketStyles` | 零代码、零权限自定义票夹票面样式 |
+
+### 1.2 五分钟上手
+
+仓库内置零外部依赖的 Node.js CLI 工具 [qyplugin.mjs](../tools/plugin-sdk/cli/qyplugin.mjs)，四步即可完成开发与真机联调：
+
+```bash
+# 1. 初始化脚手架（--runtime 支持 js | python | html | declarative）
+node tools/plugin-sdk/cli/qyplugin.mjs init ./my-plugin --runtime js --id io.example.wordcount
+
+# 2. 校验 manifest.json、权限匹配、入口文件与体积配额
+node tools/plugin-sdk/cli/qyplugin.mjs validate ./my-plugin
+
+# 3. 打包为标准 .qyplugin 安装包（自动输出体积与 SHA-256）
+node tools/plugin-sdk/cli/qyplugin.mjs pack ./my-plugin ./dist/my-plugin.qyplugin
+
+# 4. 启动局域网开发服务，手机端「我的 › 插件管理 › 添加 › 从链接安装」或「插件调试台 › 热重载」拉取
+node tools/plugin-sdk/cli/qyplugin.mjs serve ./my-plugin --port 8765
+```
+
+> [!TIP]
+> 编写 JS / Python 插件时，可引入仓库自带的类型声明获得完整补全：
+> - TypeScript / JS（JSDoc / `tsconfig`）：[qingye.d.ts](../tools/plugin-sdk/types/qingye.d.ts)
+> - Python（Pyright / Pylance / mypy）：[qingye.pyi](../tools/plugin-sdk/stubs/qingye.pyi)
+
+---
+
+## 2. 插件包格式、配额与签名升级
+
+`.qyplugin` 本质是标准 ZIP 压缩归档（UTF-8 文件名，仅支持 `Store(0)` 与 `Deflate(8)`；不支持 ZIP64、加密压缩包或大小写折叠后重名的条目）。安装器要求根目录存在 `manifest.json`；若压缩包最外层多包了一层唯一父目录（例如 `my-plugin/manifest.json`），安装器会自动剥离该单层目录。
+
+### 2.1 目录结构
+
+```text
+my-plugin.qyplugin (ZIP)
+├── manifest.json             # 必填：插件清单、权限与扩展点声明
+├── META-INF/
+│   └── qyplugin.sig.json     # 可选：由 qyplugin pack --sign 自动生成的 Ed25519 签名清单
+├── src/
+│   ├── index.js              # runtime="js" 入口（支持相对路径 ES Module import）
+│   └── main.py               # runtime="python" 入口（支持包内相对/子模块 import）
+├── assets/                   # 静态资源：HTML 面板、CSS/JS、图标、图片、字体（面板仅允许访问 assets/ 及根 HTML）
+│   ├── icon.png
+│   └── panel.html
+└── styles/                   # 可选：ticketStyles 票面 JSON 模板目录
+
+# 运行时由宿主自动创建并维护（不要打进 ZIP）：
+# <installDir>/data/          # 插件私有可读写数据目录（升级保留，卸载清空）
+```
+
+### 2.2 压缩包与运行配额限制
+
+| 限制项 | 上限 | 说明 |
+| --- | --- | --- |
+| `.qyplugin` 压缩包体积 | `32 MiB` | `qyplugin pack` 与安装预检同步校验 |
+| 解压后总体积 | `64 MiB` | 防止 ZIP 炸弹 |
+| 包内最大文件数 | `256` | 不含目录条目；禁止符号链接、`..`、绝对路径、盘符 `:` 与空字节 |
+| 单脚本模块文件体积 | `8 MiB` | QuickJS / PocketPy 模块加载器强制限制 |
+| 单次调用 / 返回二进制载荷 | `32 MiB` | `Uint8Array` / `ArrayBuffer` / Python `bytes` |
+| 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算 |
+| 单个 HTML 面板静态资源 | `16 MiB` | `PluginSandboxWebView` 拦截读取上限 |
+| 脚本会话内存 / 栈上限 | `64 MiB` / `1 MiB` | 每次调用结束后自动执行 GC |
+
+### 2.3 签名、信任与升级规则
+
+签名是可选的（便于本地自用与调试），但**公开发布的插件强烈建议签名**。签名文件 `META-INF/qyplugin.sig.json` 由 `qyplugin pack --sign` 或 `qyplugin serve --sign` 自动生成，请勿手写：
+
+- **算法与覆盖范围**：采用 `Ed25519`。签名覆盖包内除 `META-INF/qyplugin.sig.json` 以外每一个文件的相对路径与 SHA-256。安装时按解压后的实际文件逐一核对——多一个、少一个或字节不符都会拒绝安装，且**不会**降级当作未签名处理。
+- **签名者身份**：SPKI DER 公钥的 SHA-256 指纹（安装预览展示前 24 位大写十六进制，每 4 位分组）。
+- **首次安装绑定（TOFU）**：已签名插件首次安装后，签名者指纹即与插件 `id` 绑定。后续升级**必须**使用同一把私钥签名；更换密钥或去掉签名都会被拒绝（因为升级会继承原插件的 `data/`、KV 与 HUKS 凭据）。如需更换密钥，必须先卸载旧版（会清空该插件的全部持久化数据）。**请妥善离线备份私钥，丢失私钥将无法向存量用户推送升级。**
+- **未签名升级策略**：
+  - 旧版未签名 → 新版已签名：允许升级，升级后开始绑定签名者指纹。
+  - 新旧均未签名：允许升级，但安装预览会明确提示无法确认作者来源。
+- **版本与降级**：按语义化版本比较（`major.minor[.patch][-prerelease]`，预发布版低于同号正式版）。**禁止降级**；同版本允许覆盖重装（用于开发调试与修复）。
+- **权限增量提示**：升级预览会单独高亮相对旧版本**新增**的 `permissions` 与 `domains`。
+- **升级数据继承**：升级会保留原插件的 `settings`（按新清单裁剪并补齐新增默认值）、`kv` 存储、`data/` 目录与 HUKS `secrets`；卸载会彻底清除上述全部数据及影子书源。
+- **官方命名空间**：`io.qingye.` 前缀为官方保留命名空间（应用配置官方签名指纹后，此类 `id` 仅接受官方签名）。社区插件请使用自己的反向域名（如 `com.yourname.myplugin`、`io.community.myplugin`）。
+
+---
+
+## 3. 清单规范（`manifest.json`）
+
+### 3.1 完整示例与顶层字段
+
+```json
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.example.dict",
+  "name": "示例随身词典",
+  "version": "1.0.0",
+  "author": "Developer",
+  "description": "划词释义、生词本与离线英汉翻译",
+  "icon": "assets/icon.png",
+  "runtime": "js",
+  "main": "src/index.js",
+  "minAppVersion": "1.0.0",
+  "permissions": ["storage", "reader.selection", "bookshelf.read", "annotations.write"],
+  "domains": [],
+  "settings": [
+    {
+      "key": "autoSave",
+      "type": "boolean",
+      "label": "自动保存查词记录",
+      "description": "命中词条后自动写入插件生词本",
+      "default": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "clear_cache",
+      "label": "清空查词缓存",
+      "handler": "clearCacheAction"
+    }
+  ],
+  "contributes": {
+    "readerActions": [
+      {
+        "id": "lookup",
+        "title": "词典释义",
+        "placement": "selection",
+        "bookTypes": ["text", "epub"],
+        "handler": "lookupWord",
+        "panel": "assets/panel.html"
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 必填 | 格式与长度约束 / 说明 |
+| --- | --- | --- | --- |
+| `format` | `"qyplugin"` | 是 | 固定为 `"qyplugin"` |
+| `formatVersion` | `1` | 是 | 固定为 `1` |
+| `id` | `string` | 是 | 匹配 `/^[a-z0-9][a-z0-9._-]{2,63}$/`（3–64 位，小写字母/数字开头，推荐反向域名） |
+| `name` | `string` | 是 | 插件显示名称（最多 40 字符） |
+| `version` | `string` | 是 | 匹配 `/^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/`（最多 32 字符，如 `1.0.0`、`1.2.0-beta.1`） |
+| `author` | `string` | 否 | 作者名（最多 40 字符） |
+| `description` | `string` | 否 | 插件简介（最多 200 字符） |
+| `icon` | `string` | 否 | 包内相对图标路径（最多 128 字符，安装时会校验文件存在） |
+| `runtime` | `"js" \| "python" \| "html" \| "declarative"` | 是 | 插件运行环境 |
+| `main` | `string` | `js`/`python` 必填 | 包内相对入口脚本路径（如 `src/index.js`、`src/main.py`） |
+| `minAppVersion` | `string` | 否 | 声明期望的最低宿主版本（最多 32 字符） |
+| `permissions` | `string[]` | 否 | 最小权限声明列表，未列入已知权限表会校验失败 |
+| `domains` | `string[]` | 声明 `network` 时必填 | 允许请求的域名/主机白名单，支持精确域名、`*.example.org`、`localhost`、`IP[:port]` 或 `"*"` |
+| `settings` | `object[]` | 否 | 声明式设置表单项，自动在「插件管理 › 插件设置」渲染 |
+| `actions` | `object[]` | 否 | 设置页底部动作按钮，点击后调用后台导出函数（仅 `js`/`python`） |
+| `contributes` | `object` | 是 | 扩展点声明对象，至少包含一个有效扩展点 |
+| `assets` | `object[]` | 否 | 可选额外素材完整性清单：`[{ path, sha256?, size? }]`，安装时校验存在性、字节数与 SHA-256 |
+
+### 3.2 声明式设置表单（`settings`）
+
+宿主会自动将 `settings` 渲染为原生设置页，并在读取 `qingye.config.get()` 时自动合并默认值并按 `min`/`max` 裁剪数值。
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `key` | `string` | 是 | 唯一配置键（最多 64 字符） |
+| `label` | `string` | 是 | 显示标题（最多 48 字符） |
+| `type` | `string` | 是 | `"text"` \| `"secret"` \| `"boolean"` \| `"number"` \| `"select"` \| `"textarea"` |
+| `description` | `string` | 否 | 辅助说明文字（最多 160 字符） |
+| `placeholder` | `string` | 否 | 输入框占位提示（最多 80 字符） |
+| `default` | `string \| number \| boolean` | 否 | 默认值（`secret` 类型不支持明文默认值） |
+| `min` / `max` / `step` | `number` | 否 | 仅 `number` 类型使用，`min`/`max` 在保存与加载时自动钳位 |
+| `options` | `{ label, value }[]` | `select` 必填 | 下拉/胶囊选项列表 |
+
+> [!IMPORTANT]
+> `type: "secret"` 的配置项**不会**出现在 `qingye.config.get()` 中，而是由宿主加密写入硬件级密钥库（HUKS）。插件代码必须声明 `"secrets"` 权限，并通过 `qingye.secrets.get(key)` 读取。
+
+### 3.3 设置页快捷动作（`actions`）
+
+仅 `runtime: "js"` 与 `runtime: "python"` 支持。在插件设置页底部显示为操作按钮，适合做「测试连接」「登录账号」「清空缓存」「打开管理页」等操作：
+
+```json
+"actions": [
+  { "id": "test_conn", "label": "测试接口连通性", "handler": "testConnection" }
+]
+```
+
+- 用户点击按钮时，宿主会**先自动保存当前设置表单与密钥**，再调用 `handler({ actionId })`。
+- 若插件声明了 `webview.verify` 权限，单次动作墙钟超时自动放宽至 `300s`（方便完成交互式登录/人机验证）。
+- 若 `handler` 返回非空字符串，宿主直接以 Toast 展示给用户；否则提示「已执行：<label>」。
+
+### 3.4 权限模型与扩展点权限约束
+
+#### 全部已知权限
+
+| 权限标识 | 对应能力与说明 |
+| --- | --- |
+| `storage` | `qingye.kv.*` 键值存储、以及 `qingye.fs.*` 对私有 `data/` 目录的读写与删除（注：读取包内 `assets/` 不需要此权限） |
+| `secrets` | `qingye.secrets.get` / `set`（HUKS 硬件级密钥库凭据读写） |
+| `network` | `qingye.http.*` 发起外部 HTTP(S) 请求（必须在 `domains` 中声明白名单，默认拦截本机与局域网） |
+| `network.lan` | 允许访问本机回环与局域网地址（配合 `network` 与 `domains` 使用，如自建 OPDS/本地 TTS） |
+| `reader.selection` | 接收阅读器选区文本 `selectedText` |
+| `reader.content` | 读取与改写章节正文、提供段落互动数据 |
+| `bookshelf.read` | 调用 `qingye.reader.getBookContext()`，并在扩展点入参中接收 `bookUrl`、`bookName`、`author`、`chapterTitle` |
+| `annotations.read` | 调用 `qingye.reader.getAnnotations()` 读取当前书籍的划线与笔记 |
+| `annotations.write` | 调用 `qingye.reader.addAnnotation()` 为当前书籍创建划线与笔记 |
+| `tts` | 注册自定义朗读音色并接收待合成正文 |
+| `book.import` | 通过 `formatImporters` 或 `catalogConnectors` 将书籍导入书架 |
+| `webview.verify` | 调用 `qingye.ui.verifyWeb()` 打开受控人机验证网页窗口 |
+| `source.manage` | 挂载 `sourceManager`、调用 `qingye.source.getSummary()` 与 `qingye.source.openRoute()` |
+
+#### 扩展点必需权限表
+
+声明以下扩展点时，**必须**在 `permissions` 中同时声明对应权限，否则 `qyplugin validate` 与安装校验均会拒绝：
+
+| 扩展点 | 必需权限 |
+| --- | --- |
+| `readerActions` 中存在 `placement: "selection"` 的项 | `reader.selection` |
+| `contentProcessor` | `reader.content` |
+| `interaction` | `reader.content` |
+| `tts` | `tts` |
+| `formatImporters` | `book.import` |
+| `catalogConnectors` | `book.import` |
+| `sourceManager` | `source.manage` |
+
+#### 阅读上下文按权限裁剪
+
+宿主向 `readerActions`、`contentProcessor` 传入阅读上下文时，会按声明的权限自动裁剪敏感字段，且**字段始终存在**（插件无需判断 `undefined`）：
+
+- 未声明 `bookshelf.read`：`bookUrl`、`bookName`、`author`、`chapterTitle` 均为空字符串 `""`。
+- 未声明 `reader.selection`：`selectedText` 为空字符串 `""`。
+
+### 3.5 网络请求与 SSRF 防护规则
+
+- **协议与 URL 规范**：仅允许 `http://` 与 `https://`；拒绝含空白字符、反斜杠 `\`、控制字符或内嵌凭据 `user:pass@host` 的 URL（凭据请通过 `Authorization` 等请求头发送）。
+- **域名白名单（`domains`）**：
+  - 精确域名（如 `api.example.com`）：忽略端口匹配该主机；若写成 `192.168.1.10:8080` 或 `localhost:8765` 则同时匹配端口。
+  - 通配子域（如 `*.example.org`）：仅匹配子域名（如 `a.example.org`），不匹配裸域 `example.org`。
+  - 全局通配（`"*"`）：匹配任意主机，会触发《在线内容扩展使用须知》并在安装预览高亮风险提示。
+- **重定向安全校验**：宿主默认禁止底层静默跳转，由引擎逐跳跟随（最多 `5` 跳，检测循环重定向），每一跳都重新校验 `domains` 与局域网规则；跨域跳转时自动剥离 `Authorization`、`Cookie`、`Proxy-Authorization`；`303` 以及 `POST` 遇到 `301`/`302` 时改为 `GET` 并丢弃请求体和 `Content-Type`。
+- **局域网与 DNS 重绑定防护**：未声明 `network.lan` 时，同时拦截：
+  - 私有/保留/回环 IPv4 与 IPv6（涵盖简写、十进制整数、八进制、十六进制与 IPv4 映射 IPv6，如 `127.1`、`2130706433`、`0x7f.0.0.1`、`[::ffff:127.0.0.1]`、`100.64.0.0/10`、`169.254.0.0/16` 等）；
+  - 本机与内网主机后缀：`localhost`、`.localhost`、`.local`、`.internal`、`.home.arpa`；
+  - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒）。
+- **Cookie 隔离**：每个插件的 HTTP 请求按 `plugin://<pluginId>` 分区存储 Cookie，与主应用及其他插件隔离。
+- **已知系统限制**：HarmonyOS API 22 以下系统网络栈无法停在 `3xx`，重定向会由系统自动跟随；宿主在收到响应后对可观测的 `finalUrl` 事后复核，不合规即丢弃响应。
+
+### 3.6 在线内容扩展使用须知触发条件
+
+满足以下任一条件的插件属于**在线内容扩展**，首次在「我的 › 插件管理」安装预览时会内嵌展示《在线内容扩展使用须知》，勾选同意并启用后即生效：
+
+- 声明 `contributes.sourceManager`、`contributes.contentSource` 或 `contributes.contentSources`
+- 声明 `source.manage` 或 `webview.verify` 权限
+- `domains` 中包含 `"*"`
+
+---
+
+## 4. 四种运行时与执行模型
+
+### 4.1 JavaScript 运行时（`runtime: "js"`）
+
+- **引擎**：独立 C++ 线程上的 QuickJS（ES2020）。
+- **多文件 ES Module**：支持相对路径 `import`（如 `import { parse } from './parser.js'` 或省略 `.js` 后缀 `import { parse } from './parser'`），解析路径严格限制在插件根目录内（经 `realpath` 校验防逃逸）。
+- **入口函数查找顺序**：调用 `handlerName` 时依次查找：
+  1. 命名导出：`export function handlerName(payload, rawBytes) { ... }`
+  2. 默认对象导出：`export default { handlerName(payload, rawBytes) { ... } }`
+  3. 全局函数：`globalThis.handlerName`
+- **内置对象**：
+  - `qingye`：宿主能力命名空间（冻结不可篡改），**全部方法为同步调用**（在独立 C++ 工作线程内阻塞等待宿主异步结果，脚本直接同步写法即可，无需 `await`）。
+  - `console.log / info / warn / error`：转发至插件调试台日志。
+  - `TextEncoder`、`TextDecoder`（仅支持 `utf-8`）、`URLSearchParams`。
+- **关于 `async` / `Promise`**：支持已立即解决的微任务（`Promise.resolve` / `async` 函数内部仅调用同步 `qingye.*`），但沙箱**没有 `setTimeout` / `setInterval` 定时器**；返回未解决的挂起 Promise 会报错 `"Promise remained pending without timers"`。
+
+### 4.2 Python 运行时（`runtime: "python"`）
+
+- **引擎**：独立 C++ 线程上的嵌入式 PocketPy v1.4.6（Python 3 核心语法子集）。
+- **安全沙箱**：编译期关闭操作系统访问（`PK_ENABLE_OS=0`），禁用任意文件读写与进程启动；支持包内多文件 `import`（如 `from src.fb2_parser import parse_fb2_xml`），以及内置模块 `json`、`re`、`math`、`random`、`time`、`base64`、`hashlib`。
+- **宿主调用**：通过 `import qingye` 调用宿主能力；同时提供 `snake_case` 与 `camelCase` 别名（如 `qingye.fs.read_text` 与 `qingye.fs.readText`）。`print()` 与 `stderr` 自动写入插件调试台日志。
+- **硬中断保护**：每 1024 条字节码检查一次取消标志、CPU 截止时间与堆内存估算；超时或超内存抛出 C++ 级 `PyHardAbort`，**不会被脚本内 `except Exception:` 捕获吞掉**。
+- **入口函数签名**：在 `main` 指向的模块顶层定义函数 `def handler_name(payload):`（若有二进制入参则为 `def handler_name(payload, raw_bytes):`）。
+
+### 4.3 HTML 沙箱面板运行时（`runtime: "html"` 及混合面板）
+
+无论是纯前端 `runtime: "html"` 插件，还是 `js`/`python` 插件通过 `panel` 字段打开的半模态/工具界面，都运行在同一个离线强隔离 ArkWeb 容器中：
+
+- **强隔离网络与虚拟源**：
+  - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`onlineImageAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
+  - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
+- **静态资源访问策略**：
+  - 允许读取 `assets/` 目录下的资源以及包根目录 `.html`/`.htm` 文件；**禁止**读取 `data/` 与 `manifest.json`。
+  - 支持的扩展名：`html`、`htm`、`css`、`js`、`mjs`、`json`、`svg`、`png`、`jpg`、`jpeg`、`webp`、`gif`、`woff2`、`woff`、`ttf`、`txt`（以及内联图片 `data:image/png|jpeg|webp|gif|svg+xml;` URL）。
+- **自动注入的 CSP 与主题变量**：
+  - 宿主会在主文档 `</head>` 前自动注入严格 CSP：
+    ```text
+    default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none';
+    ```
+  - 同时注入与应用浅/深色主题同步的 CSS 变量与 `color-scheme`：
+    - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）
+- **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**，与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
+
+| 方法 / 属性 | 说明 |
+| --- | --- |
+| `window.qingye.initData` | 打开面板时由宿主或前置 `handler` 传入的初始 JSON 数据（同 `window.__QINGYE_INIT__`） |
+| `window.qingye.callPlugin(handler, payload?)` | 调用同插件的 JS / Python 后台导出函数（`runtime: "html"` 不可用） |
+| `window.qingye.onMessage(listener)` | 监听后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
+| `window.qingye.env.info()` | 获取宿主平台、主题深浅色与插件版本信息 |
+| `window.qingye.config.get(key?)` / `set(key, value)` | 读写插件设置项 |
+| `window.qingye.kv.get(key)` / `set(key, value)` / `delete(key)` / `keys()` | 读写插件私有 KV（需 `storage`） |
+| `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` | 经宿主权限与域名白名单代发 HTTP(S) 请求（需 `network`） |
+| `window.qingye.reader.getBookContext()` / `getAnnotations(chapterIndex?)` / `addAnnotation(spec)` | 阅读上下文与划线笔记（需对应 `bookshelf.read` / `annotations.*`） |
+| `window.qingye.source.getSummary()` / `openRoute(target)` | 书源统计与受控页面跳转（需 `source.manage`） |
+| `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
+| `window.qingye.close()` | 关闭当前面板 |
+| `window.qingye.invoke(method, payload?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `fs.readText`、`parser.css` 等） |
+
+### 4.4 声明式资源运行时（`runtime: "declarative"`）
+
+用于零代码、零权限资源类插件，目前支持 `contributes.ticketStyles`（票夹自定义票面样式）：无需编写脚本，只需提供 `manifest.json`、模板 JSON 及可选图片/字体素材，由宿主原生 ArkUI 渲染。完整模板语法、节点清单、颜色令牌与插值变量请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
+
+### 4.5 会话池、并发模型与二进制传参规范
+
+- **CPU 时间与墙钟时间分离**：
+  - 每次调用受 **CPU 预算**（默认 `3,000 ms`，随扩展点不同为 `2,500–12,000 ms`，入口加载至少 `5,000 ms`）与 **墙钟总超时**（默认 `45,000 ms`）双重保护。
+  - **关键机制**：调用 `qingye.http.*`、`qingye.ui.verifyWeb()` 等宿主 I/O 的等待耗时**不计入 CPU 预算**（仅计入墙钟超时和 `hostTimeoutMs`，默认 `60s`，含 `webview.verify` 权限时为 `300s`）。因此网络慢不会误触发 CPU 超时。
+- **会话复用与并发溢出**：
+  - 主会话在空闲 `90` 秒后自动回收，系统内存紧张、插件停用或升级时立即释放。
+  - 若同一插件在主会话忙碌期间收到并发调用（如多线程并发抓图/搜索），会话池会自动拉起独立的**临时溢出会话**并在该次调用结束后立即销毁。
+  - **开发建议**：**不要依赖模块级全局变量跨调用保存重要状态**；需要持久化或跨并发共享的状态请使用 `qingye.kv` 或 `data/`。
+- **二进制入参与返回约定**（零 Base64 传输，上限 `32 MiB`）：
+  - **入参**：当扩展点传入二进制数据时（如 `formatImporters`、`decodeImage`），处理函数会收到第二个参数：`function handler(meta, rawBytes)`（JS 为 `Uint8Array`，Python 为 `bytes`）。
+  - **返回纯二进制**：JS 直接返回 `Uint8Array` / `ArrayBuffer`；Python 直接返回 `bytes`。
+  - **同时返回元数据与二进制**：返回对象/字典并将二进制放入 `__bytes` 键（例如 TTS 返回 `{ outputFormat: 'mp3', __bytes: audioBytes }`，远程书库下载返回 `{ format: 'epub', __bytes: fileBytes }`）。
+
+---
+
+## 5. 宿主 API 参考（`qingye.*`）
+
+以下为 JS 与 Python 运行时中 `qingye` 对象的实际接口与返回结构（Python 同时提供 `snake_case` 别名）。完整类型定义见 [qingye.d.ts](../tools/plugin-sdk/types/qingye.d.ts) 与 [qingye.pyi](../tools/plugin-sdk/stubs/qingye.pyi)。
+
+### 环境、配置、密钥与存储
+
+| API | 必需权限 | 参数与返回值 |
+| --- | --- | --- |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`） |
+| `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
+| `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
+| `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
+| `qingye.secrets.set(key, value)` | `secrets` | 写入加密密钥字符串，返回 `true` |
+| `qingye.kv.get(key, fallback?)` | `storage` | 读取 JSON 值，未命中或为 `null` 时返回 `fallback`（默认 `null` / `None`） |
+| `qingye.kv.set(key, value)` | `storage` | 保存任意可 JSON 序列化值（单插件总量上限 `8 MiB`），返回 `true` |
+| `qingye.kv.delete(key)` | `storage` | 删除指定键，返回 `true` |
+| `qingye.kv.keys()` | `storage` | 返回全部键名数组 `string[]` |
+
+### 沙箱文件系统（`qingye.fs`）
+
+| API | 必需权限 | 路径限制与说明 |
+| --- | --- | --- |
+| `qingye.fs.readText(path)` | 读 `assets/` 无需权限；读 `data/` 需 `storage` | 以 UTF-8 读取文本，仅限 `assets/...` 或 `data/...` |
+| `qingye.fs.readBytes(path)` | 同上 | 返回二进制 `Uint8Array` / `bytes` |
+| `qingye.fs.list(path?)` | 同上（默认 `"assets"`） | 列出目录内文件名数组 `string[]`，目录不存在返回 `[]` |
+| `qingye.fs.writeText(path, text)` | `storage` | 仅限写入 `data/...`（自动创建父目录），返回 `true` |
+| `qingye.fs.writeBytes(path, bytes)` | `storage` | 仅限写入 `data/...`，返回 `true` |
+| `qingye.fs.remove(path)` | `storage` | 仅限删除 `data/...` 下文件或目录，返回 `true` |
+
+### 网络请求（`qingye.http`）
+
+全部方法均需 `network` 权限与 `domains` 白名单（访问内网另需 `network.lan`）。
+
+- `qingye.http.request(options, bodyBytes?)`
+- `qingye.http.get(url, options?)`
+- `qingye.http.post(url, body?, options?)`（`body` 可为 `string`、普通对象（自动序列化 JSON 并补 `Content-Type: application/json; charset=utf-8`）或二进制 `Uint8Array` / `bytes`）
+
+**请求参数 `options`**：
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `url` | `string` | 必填 | `http://` 或 `https://` 地址 |
+| `method` | `"GET" \| "POST" \| "PUT" \| "DELETE" \| "HEAD"` | `"GET"` | HTTP 请求方法 |
+| `headers` | `Record<string, string>` | — | 自定义请求头 |
+| `body` | `string \| object` | — | 文本或 JSON 请求体（若传了二进制 `bodyBytes` 则以二进制优先） |
+| `responseType` | `"text" \| "bytes"` | `"text"` | `"bytes"` 时响应携带 `bytes: Uint8Array \| bytes`，`text` 为空串 |
+| `timeoutMs` | `number` | `20000` | 单次请求超时（毫秒，宿主自动钳位至 `1000–60000`） |
+
+**返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, bytes?: Uint8Array | bytes }`。网络连接失败（`status === 0`）会直接抛出异常。
+
+### 解析与加解密（`qingye.parser` / `qingye.crypto`）
+
+均无需额外权限：
+
+| API | 说明 |
+| --- | --- |
+| `qingye.parser.css(html, rule)` / `cssAll(html, rule)` | 复用书源引擎 `AnalyzeRule`（单次超时 `2s`），返回首个匹配字符串或字符串数组 |
+| `qingye.parser.xpath(html, expr)` | XPath 解析（自动补全 `//` 前缀），返回 `string[]` |
+| `qingye.parser.jsonpath(jsonOrObj, expr)` | JSONPath 求值（传入对象会自动 `JSON.stringify`），返回匹配结果 |
+| `qingye.parser.regex(text, pattern, replacement?)` | 传入 `replacement` 时执行带 `1.5s` 预算保护的正则替换并返回 `string`；省略时执行全局匹配（优先返回第 1 捕获组，上限 10,000 条）并返回 `string[]` |
+| `qingye.crypto.hash(algorithm, data)` | 支持 `MD5` / `SHA1` / `SHA256` / `SHA512`，`data` 可为字符串或二进制，返回小写十六进制摘要 |
+| `qingye.crypto.hmac(algorithm, key, data)` | 支持 `SHA1` / `SHA256` / `SHA512`；`key` 可为字符串或 `{ utf8 \| hex \| base64 }`，返回小写十六进制 |
+| `qingye.crypto.aesEncrypt(options, plainBytes)` / `aesDecrypt(options, cipherBytes)` | `options`: `{ mode: 'CBC' \| 'ECB' \| 'CTR', padding?: 'PKCS7' \| 'NoPadding', keyHex \| keyBase64 \| keyUtf8, ivHex \| ivBase64 \| ivUtf8 }`（密钥须 16/24/32 字节，ECB 无需 IV），返回二进制 |
+| `qingye.crypto.base64Encode(data)` / `base64Decode(b64Text)` | Base64 编解码（编码支持字符串或二进制；解码返回二进制） |
+
+### 阅读器、书源、UI 与日志
+
+| API | 必需权限 | 说明 |
+| --- | --- | --- |
+| `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null` |
+| `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt }[]` |
+| `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt? }`，返回 `boolean` |
+| `qingye.source.getSummary()` | `source.manage` | 返回 `{ totalSources, enabledSources, nativeSources, compatSources, pluginSources, groupCount, onlineBooks }` |
+| `qingye.source.openRoute(target)` | `source.manage` | 受控打开宿主页面，`target` 仅限 `"BookSource"` \| `"SearchExploreSettings"` \| `"LegadoBackupImport"` \| `"WebParseNotice"` |
+| `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
+| `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }` |
+| `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
+| `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
+| `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
+| `qingye.log.info / warn / error(...args)` | 无 | 写入插件调试台日志（单插件保留最近 200 条、单条上限 2000 字，自动脱敏 `bearer`/`token=`/`password=`/`apikey=`/`secret=`） |
+| `qingye.rawCall(method, meta?, bytes?)` | 视方法而定 | 底层宿主调用接口（Python 为 `qingye.raw_call`） |
+
+---
+
+## 6. 扩展点契约详解（`contributes`）
+
+一个插件可以在 `contributes` 中同时声明多个扩展点。以下列出全部 **11** 类扩展点的精确清单格式、入参、返回值与超时预算。
+
+### 6.1 `translation`（翻译引擎）
+
+接入宿主翻译通道与阅读页选区「插件翻译」。
+
+```json
+"translation": {
+  "id": "my_translator",
+  "name": "示例在线翻译",
+  "handler": "translateText",
+  "languagePairs": [
+    { "from": "en", "to": "zh", "label": "英 → 汉" },
+    { "from": "*", "to": "zh", "label": "自动 → 汉" }
+  ]
+}
+```
+
+- **语言匹配规则**：`from`/`to` 支持 `"*"` 或 `"auto"` 通配；非中文语种按主语种码匹配（如 `en-US` 匹配 `en`），中文带区域码（如 `zh-TW`、`zh-CN`）则精确匹配。
+- **入参**（CPU `5s` / 墙钟 `45s`）：
+  ```json
+  { "text": "Hello", "lines": ["Hello"], "sourceLanguage": "en", "targetLanguage": "zh", "sourceLang": "en", "targetLang": "zh" }
+  ```
+- **返回值**（任选一种格式）：直接返回译文 `string`，或 `{ "text": "..." }` / `{ "translatedText": "..." }` / `{ "lines": ["..."] }`。
+
+### 6.2 `readerActions`（阅读器划词 / 菜单动作）
+
+在阅读页长按选字菜单（`placement: "selection"`）或「更多操作」菜单（`placement: "menu"`）中新增按钮。
+
+```json
+"readerActions": [
+  {
+    "id": "lookup_word",
+    "title": "词典释义",
+    "placement": "selection",
+    "bookTypes": ["text", "epub"],
+    "handler": "lookupSelection",
+    "panel": "assets/card.html"
+  }
+]
+```
+
+- **权限要求**：`placement: "selection"` 必须声明 `reader.selection`；若需读取书名/作者/章节名，需声明 `bookshelf.read`。
+- **字段说明**：`bookTypes` 可选 `["text", "epub", "comic", "pdf"]`（省略表示全部类型）；`handler` 与 `panel` 至少提供其一（`runtime: "html"` 必须提供 `panel`）。
+- **入参**（CPU `4s` / 墙钟 `30s`）：
+  ```json
+  { "actionId": "lookup_word", "bookUrl": "...", "bookName": "...", "author": "...", "chapterIndex": 3, "chapterTitle": "第四章", "selectedText": "ephemeral", "bookType": "epub" }
+  ```
+- **执行行为**：
+  - 仅 `handler`：执行函数，若返回非空字符串则自动以 Toast 展示。
+  - 仅 `panel`（或 `runtime: "html"`）：直接打开半模态 HTML 面板，并将上述上下文注入 `window.qingye.initData`。
+  - `handler` + `panel`：先执行 `handler`，若返回对象则作为 `window.qingye.initData` 打开面板；若返回基本类型则合并进上下文并写入 `result` 字段。
+
+### 6.3 `contentProcessor`（章节正文后处理器）
+
+在阅读排版前对章节文本进行清洗、排版或格式规整（**单对象**，多个插件按 `order` 升序串联执行，默认 `100`）。
+
+```json
+"contentProcessor": {
+  "id": "pangu_spacing",
+  "title": "中西文间距优化",
+  "order": 120,
+  "handler": "polishTypography"
+}
+```
+
+- **必需权限**：`reader.content`（如需书名/作者/书籍地址另需 `bookshelf.read`）。
+- **入参**（CPU `2.5s` / 墙钟 `10s`）：
+  ```json
+  { "text": "本章正文...", "content": "本章正文...", "bookUrl": "...", "bookName": "...", "author": "...", "chapterIndex": 0 }
+  ```
+- **返回值**：直接返回处理后的 `string`，或 `{ "content": "..." }` / `{ "text": "..." }`。
+- **重要提示**：
+  - 宿主会在调用前将章节内的插图与互动标记（`[[LEGADO_EPUB_IMAGE:...]]`、`[[LEGADO_READER_ACTION...]]`）临时替换为私有区占位符 `\uE000QYM_<数字>_\uE001`，调用后再还原。请**不要**用正则清除 `\uE000`–`\uE001` 区间字符。
+  - 若处理器抛错或超时，宿主会自动回退保留原文，不中断阅读；修改插件设置后宿主会自动刷新正文缓存签名。
+
+### 6.4 `interaction`（段落互动气泡与面板）
+
+为阅读器章节段落提供可点击的互动角标（如社区段评、批注数）与专属详情面板。
+
+```json
+"interaction": {
+  "id": "community_notes",
+  "title": "段评互动",
+  "fetchHandler": "fetchChapterInteractions",
+  "panelHandler": "loadInteractionPanel",
+  "panel": "assets/comments.html"
+}
+```
+
+- **必需权限**：`reader.content`。
+- **`fetchHandler` 入参**（CPU `3s` / 墙钟 `20s`）：`{ sourceUrl, sourceName, bookId, chapterId }`。
+- **`fetchHandler` 返回**：
+  ```json
+  {
+    "actions": [
+      { "order": 0, "paragraphId": "p_1", "count": 12, "target": "plugin-interaction://<pluginId>/p_1" }
+    ]
+  }
+  ```
+- **点击气泡流程**：当 `target` 以 `plugin-interaction://<pluginId>/<query>` 开头时，宿主截取 `<query>` 交给可选的 `panelHandler({ target: query })`（若未声明则直接传 `{ target: query }`），并用返回数据作为 `window.qingye.initData` 打开 `panel`。
+
+### 6.5 `tts`（自定义朗读合成引擎）
+
+向「朗读设置 › 音色管理」注册自定义语音合成音色。
+
+```json
+"tts": {
+  "id": "my_tts",
+  "name": "示例神经网络朗读",
+  "outputFormat": "mp3",
+  "sampleRate": 24000,
+  "concurrentRate": "2/1000",
+  "handler": "synthesize",
+  "voices": [
+    { "id": "female_1", "name": "清亮女声", "lang": "zh-CN" },
+    { "id": "male_pcm", "name": "低沉男声", "lang": "zh-CN", "outputFormat": "pcm16le", "sampleRate": 16000 }
+  ]
+}
+```
+
+- **必需权限**：`tts`（联网合成另需 `network` + `domains`）。
+- **字段说明**：`outputFormat` 支持 `"pcm16le"` \| `"mp3"` \| `"wav"`；每个音色可单独覆写 `outputFormat`、`sampleRate`（`8000–96000`，默认 `24000`）与 `concurrentRate`。
+- **入参**（CPU `6s` / 墙钟 `45s`）：`{ voiceId, text, speed }`。
+- **返回值**：直接返回音频二进制（JS `Uint8Array` / Python `bytes`），或返回含元数据与 `__bytes` 的对象：
+  ```js
+  return { outputFormat: 'pcm16le', sampleRate: 24000, __bytes: pcmUint8Array };
+  ```
+  > 注：单次返回的音频可覆盖声明的 `outputFormat`（或 `mimeType`）与 `sampleRate`；倍速由宿主播放器无变调实时处理（`speedMode = 'client'`）。
+
+### 6.6 `formatImporters`（本地电子书格式导入器）
+
+扩展「我的 › 书籍导入 › 本地导入」支持的电子书文件格式（单文件大小上限 `32 MiB`）。
+
+```json
+"formatImporters": [
+  {
+    "id": "fb2_importer",
+    "name": "FictionBook (.fb2) 导入器",
+    "extensions": ["fb2"],
+    "bookType": "epub",
+    "handler": "import_fb2"
+  }
+]
+```
+
+- **必需权限**：`book.import`。
+- **`bookType`**：`"text"` \| `"epub"` \| `"comic"`（带插图或 HTML 结构的电子书建议填 `"epub"`）。
+- **入参**（CPU `12s` / 墙钟 `60s`）：`handler(meta, rawBytes)`，其中 `meta` 为 `{ extension, fileName, byteLength }`，`rawBytes` 为原始文件字节。
+- **返回值**：
+  ```json
+  {
+    "title": "书名",
+    "author": "作者",
+    "intro": "简介",
+    "coverAsset": "cover.jpg",
+    "isComic": false,
+    "assetsBase64": {
+      "cover.jpg": "<base64>",
+      "fig1.png": "<base64>"
+    },
+    "chapters": [
+      { "title": "第一章", "html": "<p>正文与插图</p><img src=\"fig1.png\"/>" },
+      { "title": "第二章（纯文本）", "text": "第一段\n第二段" },
+      { "title": "漫画章节", "images": ["fig1.png"] }
+    ]
+  }
+  ```
+
+### 6.7 `catalogConnectors`（远程书库目录连接器）
+
+在「书籍导入」页挂载远程书库浏览卡片，支持逐级浏览文件夹、可选站内搜索与一键下载导入书架。
+
+```json
+"catalogConnectors": [
+  {
+    "id": "my_library",
+    "name": "私有书库",
+    "description": "连接自建书库 API 浏览并导入电子书",
+    "browseHandler": "browseCatalog",
+    "searchHandler": "searchCatalog",
+    "downloadHandler": "downloadBook"
+  }
+]
+```
+
+- **必需权限**：`book.import`（联网访问另需 `network` + `domains`，内网服务另需 `network.lan`）。
+- **`browseHandler`** 入参：`{ connectorId, path }`（根目录传 `""` 或 `"/"`）
+  返回：
+  ```json
+  {
+    "title": "书库根目录",
+    "items": [
+      { "id": "f1", "title": "科幻", "kind": "folder", "path": "/scifi" },
+      { "id": "b1", "title": "三体", "author": "刘慈欣", "subtitle": "EPUB · 2.1 MB", "kind": "book", "path": "/scifi/threebody.epub", "format": "epub", "sizeBytes": 2202009 }
+    ]
+  }
+  ```
+- **`searchHandler`**（可选）入参：`{ connectorId, keyword, path }`，返回 `CatalogItem[]` 或 `{ items: CatalogItem[] }`。
+- **`downloadHandler`** 入参（CPU `8s` / 墙钟 `120s`）：`{ connectorId, id, path, title, format }`，返回 `{ format: "epub", __bytes: fileBytes }`（或直接返回二进制，此时扩展名回退取 `item.format || "epub"`）。
+
+### 6.8 `contentSource` / `contentSources`（在线内容源）
+
+以多文件 JS / Python 代码编写模块化内容源，启用后自动在宿主中生成影子书源，接入发现、全网搜索、换源与书架检查更新：
+
+- **单形态**使用 `contentSource`（影子书源 URL：`plugin://<pluginId>`，若指定 `id` 则为 `plugin://<pluginId>/<id>`）。
+- **单插件多形态**使用 `contentSources` 数组（每项 `id` 省略时默认取 `mediaType`，生成独立影子书源 `plugin://<pluginId>/<id>`，不可重复）。
+
+```json
+"contentSources": [
+  {
+    "id": "novel",
+    "name": "示例站 · 小说",
+    "group": "社区插件",
+    "mediaType": "text",
+    "hasExplore": true,
+    "handlers": {
+      "search": "searchBooks",
+      "exploreMenus": "getExploreMenus",
+      "explore": "listExplore",
+      "detail": "getBookDetail",
+      "toc": "getToc",
+      "content": "getChapterContent"
+    }
+  },
+  {
+    "id": "comic",
+    "name": "示例站 · 漫画",
+    "group": "社区插件",
+    "mediaType": "comic",
+    "hasExplore": false,
+    "handlers": {
+      "search": "searchBooks",
+      "detail": "getBookDetail",
+      "toc": "getToc",
+      "content": "getChapterContent",
+      "decodeImage": "decodeComicImage"
+    }
+  }
+]
+```
+
+> 宿主调用**每一个**内容源 handler 时，都会自动在入参中注入 `{ sourceId, mediaType }`，便于多形态插件共用同一套处理函数。
+
+| Handler | 必填 | 入参（已含 `sourceId`, `mediaType`） | 返回值约定 | 超时（CPU / 墙钟） |
+| --- | --- | --- | --- | --- |
+| `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ books: [...] }`；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
+| `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题 | `3s` / `25s` |
+| `explore` | `hasExplore: true` 时必填 | `{ url, page }` | 书籍数组（字段同 `search`） | `5s` / `45s` |
+| `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType? }` | `4s` / `30s` |
+| `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `[{ title, url, isVip?, variable? }]` | `8s` / `60s` |
+| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]` 或 `{ images: string[] }`<br>• 有声：`string` 或 `{ audioUrl (或 url), headers? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex } }` | `6s` / `45s` |
+| `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
+
+### 6.9 `sourceManager`（书源管理与在线阅读模块）
+
+按需挂载宿主的书源管理（原生书源 + Legado 兼容书源）、发现页签、全站搜索与安卓阅读备份恢复，并可挂接导入文本预处理钩子。
+
+```json
+"sourceManager": {
+  "id": "booksource",
+  "title": "书源管理与在线阅读",
+  "enableExplore": true,
+  "enableLegacyBackupImport": true,
+  "preprocessImportHandler": "preprocessSourceImport",
+  "panel": "assets/dashboard.html"
+}
+```
+
+- **必需权限**：`source.manage`。
+- **`preprocessImportHandler`**（可选，仅 `js`/`python`；CPU `3s` / 墙钟 `8s`）：用户粘贴或导入书源文本前调用，入参 `{ text: rawText }`，返回清洗后的 `string` 或 `{ text: normalizedText }`；抛错或超时时自动回退原始文本。
+
+### 6.10 `tools`（独立工具面板）
+
+在「我的 › 插件管理」卡片上提供一键打开的独立 HTML 工具面板入口。
+
+```json
+"tools": [
+  {
+    "id": "pomodoro",
+    "title": "阅读番茄钟",
+    "description": "离线专注计时与读书随记",
+    "panel": "assets/index.html",
+    "handler": "getInitialState"
+  }
+]
+```
+
+- 若声明了 `handler`（仅 `js`/`python` 生效，`runtime: "html"` 会忽略），打开面板前先调用 `handler({})` 并把返回值注入 `window.qingye.initData`。
+
+### 6.11 `ticketStyles`（票夹自定义票面样式）
+
+为「票夹」新增声明式自定义票面，零权限运行，自动复用封面 AI 超分、动态取色（`@accent`）、3D 翻面与高清透明底存图。详细字段与模板节点语法请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
+
+---
+
+## 7. CLI 工具、真机联调与参考示例
+
+### 7.1 `qyplugin` 命令行工具
+
+仓库自带零外部依赖的 [qyplugin.mjs](../tools/plugin-sdk/cli/qyplugin.mjs)（需 Node.js 18+）：
+
+```bash
+# 1. 初始化脚手架（runtime: js | python | html | declarative）
+node tools/plugin-sdk/cli/qyplugin.mjs init ./my-plugin --runtime python --id io.example.myplugin
+
+# 2. 校验清单、权限、入口、票样 JSON、文件数与解压体积
+node tools/plugin-sdk/cli/qyplugin.mjs validate ./my-plugin
+
+# 3. 打包生成 .qyplugin 并输出体积与 SHA-256（自动忽略 .DS_Store / node_modules / __pycache__ / *.qyplugin）
+node tools/plugin-sdk/cli/qyplugin.mjs pack ./my-plugin ./dist/my-plugin.qyplugin
+
+# 4. 启动局域网开发服务（每次请求实时重新校验并打包，支持 --sign）
+node tools/plugin-sdk/cli/qyplugin.mjs serve ./my-plugin --port 8765
+
+# 5. 生成 Ed25519 签名密钥对（私钥文件名已加入 .gitignore，请妥善备份、切勿提交）
+node tools/plugin-sdk/cli/qyplugin.mjs keygen ~/.qyplugin-keys
+
+# 6. 签名打包 / 签名热重载联调
+node tools/plugin-sdk/cli/qyplugin.mjs pack ./my-plugin ./dist/my-plugin.qyplugin --sign ~/.qyplugin-keys/qyplugin-signing-key.pem
+node tools/plugin-sdk/cli/qyplugin.mjs serve ./my-plugin --port 8765 --sign ~/.qyplugin-keys/qyplugin-signing-key.pem
+
+# 7. 查看私钥或公钥对应的 64 位 SHA-256 签名者指纹
+node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-signing-key.pub.pem
+```
+
+### 7.2 应用内插件调试台与热重载
+
+在手机端「我的 › 插件管理」右上角菜单进入 **插件调试台**（`PluginDebug`）：
+
+1. **一键热重载**：填入电脑 `qyplugin serve` 输出的局域网地址（如 `http://192.168.1.5:8765/plugin.qyplugin`），点击「热重载」即可跳过文件选择器直接覆盖安装并刷新运行会话。
+2. **函数单步调用**：选中任意已安装插件，输入导出函数名与 JSON 入参，直接触发调用并查看返回结果（含二进制字节长度）。
+3. **实时诊断指标**：
+   - **运行指标**：会话常驻状态、累计调用次数、CPU 耗时、宿主 I/O 等待耗时、堆内存占用。
+   - **控制台日志**：实时查看 `qingye.log.*`、JS `console.*` 与 Python `print()` 输出（自动脱敏常见凭据字段）。
+   - **网络请求轨迹**：列出最近 80 次宿主代发的 HTTP 请求方法、脱敏 URL（查询参数显示为 `?[REDACTED_QUERY]`）、状态码与耗时。
+
+> [!WARNING]
+> **联调签名一致性**：如果手机上已安装过带签名的插件包，再用未签名的 `qyplugin serve` 热重载会被信任策略拒绝；开发期请统一使用无签名，或统一给 `serve` 传入同一把 `--sign` 私钥。
+
+### 7.3 安装方式与参考示例
+
+打包好的 `.qyplugin` 文件支持三种安装途径，都会进入同一份安装与权限审核预览：
+
+1. 在应用内「我的 › 插件管理」选择本地 `.qyplugin` 文件，或通过局域网 / HTTPS 链接安装；
+2. 在系统文件管理、聊天应用中直接点开 `.qyplugin`，打开方式选择「万象轻页」；
+3. 在其他应用中将 `.qyplugin` 分享给「万象轻页」。
+
+仓库提供 **6** 个完整可打包运行的官方参考示例：
+
+| 示例目录 | `runtime` | 演示能力与扩展点 |
+| --- | --- | --- |
+| [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |
+| [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`kv` 与 `annotations.write` |
+| [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
+| [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |
+| [classic-ticket-styles](../tools/plugin-sdk/examples/classic-ticket-styles) | `declarative` | 官方经典票夹样式包（`io.qingye.ticket.classic`）：藏书卡、借书卡、车票三套纸质票面 |
+| [sample-ticket-boarding](../tools/plugin-sdk/examples/sample-ticket-boarding) | `declarative` | 零代码零权限社区票样示例：登机牌与拍立得两套票面，演示自定义设置联动与 SVG 图标着色 |
+
+---
+
+## 8. 常见问题与最佳实践
+
+| 问题现象 / 报错 | 原因与解决方法 |
+| --- | --- |
+| 安装提示「扩展点需要声明对应权限」 | 对照 [3.4 节扩展点必需权限表](#扩展点必需权限表) 补齐权限（如 `placement: "selection"` 需 `reader.selection`，`contentProcessor` 需 `reader.content`）；打包前先跑 `qyplugin validate` 可提前拦截。 |
+| `readerActions` 收到的 `bookName` / `selectedText` 为空串 | 宿主按权限裁剪上下文：读取书名/作者/章节名需声明 `bookshelf.read`，读取选中文字需声明 `reader.selection`。 |
+| 报错「禁止访问局域网或本机回环地址」或域名解析被拦 | 目标是私网 IP、`localhost` / `.local`，或域名解析到了内网地址；确认确需访问局域网后，在 `permissions` 增加 `"network.lan"` 并将主机写入 `domains`。 |
+| JS 报错 `Promise remained pending without timers` | QuickJS 沙箱无定时器事件循环。`qingye.*` 本身是同步 API，无需包装异步等待；若使用了 `async`，请确保函数内所有 Promise 都能在微任务队列内立即完成。 |
+| HTML 面板里 `localStorage` 报错或数据刷新后丢失 | 沙箱 WebView 已关闭 `domStorageAccess`，请改用 `await window.qingye.kv.get/set(...)`（记得声明 `"storage"` 权限）。 |
+| HTML 面板引入的 CSS/JS/图片报 403 | 静态资源必须放在 `assets/` 目录内（且扩展名在允许列表内、单文件 ≤ 16 MiB），不要引用外部 CDN、不要尝试通过相对路径访问 `data/` 或 `src/`。 |
+| 并发搜索/抓图时模块全局变量丢失或互相看不到 | 并发调用会触发独立的临时溢出会话并在调用后销毁；跨调用持久化请始终使用 `qingye.kv` 或 `qingye.fs`（`data/`）。 |
+| 升级时提示「签名者不同」或「不能降级」 | 已签名插件升级必须用同一私钥且版本号不低于当前已安装版本；开发阶段请保持签名方式一致，或在手机上先卸载旧版。 |
+| `contentProcessor` 运行后章节里的插图或段评气泡消失 | 宿主用 `\uE000QYM_<idx>_\uE001` 保护内部标记，请勿使用过于宽泛的正则（如清除所有非打印/私有区字符）误删 `\uE000`–`\uE001`。 |

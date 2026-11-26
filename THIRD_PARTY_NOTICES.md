@@ -18,6 +18,15 @@
 - 许可证：MIT
 - 版权所有：Copyright (c) 2017-2021 Fabrice Bellard；Copyright (c) 2017-2021 Charlie Gordon
 
+## PocketPy
+
+- 组件：PocketPy Lightweight Python 3 Interpreter（v1.4.6 单头文件集成于 `pluginengine/src/main/cpp/third_party/pocketpy/`）
+- 上游项目：https://github.com/pocketpy/pocketpy
+- 许可证：MIT
+- 版权所有：Copyright (c) 2023 blueloveTH
+
+用于万象轻页插件引擎（`@legado/pluginengine`）的沙箱化 Python 插件运行时（关闭原生操作系统模块，仅暴露受控 `qingye` 宿主接口）。原始 MIT 许可见 [pluginengine/src/main/cpp/third_party/pocketpy/LICENSE](pluginengine/src/main/cpp/third_party/pocketpy/LICENSE)，发行包内许可合集见 [THIRD_PARTY_LICENSES.txt](entry/src/main/resources/rawfile/licenses/THIRD_PARTY_LICENSES.txt)。
+
 ## OpenHarmony / Huawei N-API 封装代码
 
 - 组件：带有 Huawei Device Co., Ltd. 版权头的 N-API 封装源文件

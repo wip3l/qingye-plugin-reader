@@ -1,5 +1,4 @@
 import { HttpTTS } from '@legado/sourceengine';
-import { TtsVoiceInfo } from '../../account/AccountCommerceModels';
 import { TtsVoiceOption } from '../../utils/TtsVoiceModels';
 import { TtsVoiceCatalog } from '../../utils/TtsVoiceCatalog';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
@@ -310,16 +309,15 @@ export struct ReaderTtsQuickSettingsPanel {
 }
 
 /**
- * 朗读音色选择面板：云端、自定义、系统三组音色。画在阅读页上的浮层，配色用阅读主题；
+ * 朗读音色选择面板：离线、自定义、系统三组音色。画在阅读页上的浮层，配色用阅读主题；
  * 在页面里的位置和进出场动画由页面加在组件上。
  */
 @Component
 export struct ReaderTtsVoicePickerPanel {
   @Prop localVoices: LocalTtsModel[] = [];
-  @Prop cloudVoices: TtsVoiceInfo[] = [];
   @Prop customVoices: HttpTTS[] = [];
   @Prop systemVoices: TtsVoiceOption[] = [];
-  /** 当前音色的键，取值见 TtsVoiceCatalog 的三个 *VoiceKey。 */
+  /** 当前音色的键，取值见 LocalTtsModels / TtsVoiceCatalog 的 *VoiceKey。 */
   @Prop selectedKey: string = '';
   @Prop dark: boolean = false;
   @Prop textColor: string = '#202124';
@@ -334,8 +332,6 @@ export struct ReaderTtsVoicePickerPanel {
   onClose: () => void = (): void => {
   };
   onSelectLocalVoice: (voice: LocalTtsModel) => void = (_voice: LocalTtsModel): void => {
-  };
-  onSelectCloudVoice: (voice: TtsVoiceInfo) => void = (_voice: TtsVoiceInfo): void => {
   };
   onSelectCustomVoice: (voice: HttpTTS) => void = (_voice: HttpTTS): void => {
   };
@@ -393,14 +389,6 @@ export struct ReaderTtsVoicePickerPanel {
               this.option(LocalTtsModels.voiceTitle(voice),
                 LocalTtsModels.voiceKey(voice) === this.selectedKey, () => this.onSelectLocalVoice(voice))
             }, (voice: LocalTtsModel) => LocalTtsModels.voiceKey(voice))
-          }
-
-          if (this.cloudVoices.length > 0) {
-            this.sectionTitle('云端音色')
-            ForEach(this.cloudVoices, (voice: TtsVoiceInfo) => {
-              this.option(TtsVoiceCatalog.cloudVoiceTitle(voice),
-                TtsVoiceCatalog.cloudVoiceKey(voice) === this.selectedKey, () => this.onSelectCloudVoice(voice))
-            }, (voice: TtsVoiceInfo) => TtsVoiceCatalog.cloudVoiceKey(voice))
           }
 
           if (this.customVoices.length > 0) {

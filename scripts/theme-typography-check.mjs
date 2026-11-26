@@ -424,7 +424,7 @@ const tests = {
     const stale = typography(h);
     stale.fontSize = 30;
     stale.pageTurnMode = 0;
-    h.disk.set('readerThemeProfileV1_classic-blue', JSON.stringify(stale));
+    h.disk.set('readerThemeProfileV1_plain-default', JSON.stringify(stale));
     const mine = typography(h);
     mine.fontSize = 24;
     mine.pageTurnMode = 2;
@@ -445,13 +445,13 @@ const tests = {
     assert.equal(restored.fontSize, 24, 'the default theme typography is not carried over');
     assert.equal(restored.pageTurnMode, 2, 'the default theme reading settings are not carried over');
     assert.equal(JSON.parse(h.disk.get('readerThemeProfileV1_warm-paper')).fontSize, 24);
-    assert.equal(JSON.parse(h.disk.get('readerThemeProfileV1_classic-blue')).fontSize, 30);
+    assert.equal(JSON.parse(h.disk.get('readerThemeProfileV1_plain-default')).fontSize, 30);
 
     // 默认主题没有档案时走旧版顶层键，也不能替默认主题建档案。
-    h.disk.delete('readerThemeProfileV1_classic-blue');
+    h.disk.delete('readerThemeProfileV1_plain-default');
     coldStart();
     await h.settings.load({});
-    assert.equal(h.disk.has('readerThemeProfileV1_classic-blue'), false, 'the early read writes nothing');
+    assert.equal(h.disk.has('readerThemeProfileV1_plain-default'), false, 'the early read writes nothing');
     h.values.set('appThemeId', 'warm-paper');
     assert.equal((await h.settings.load({})).fontSize, 24);
   },

@@ -13,7 +13,7 @@ import { AppSpacing } from '../../theme/AppSpacing';
 export struct TicketIssueOverlay {
   @StorageProp('appDarkMode') darkMode: boolean = false;
   @Prop ticket: ReadingTicket = new ReadingTicket();
-  @Prop ticketStyle: string = 'card';
+  @Prop ticketStyle: string = 'paper';
   onOpen: () => void = (): void => {
   };
   onClose: () => void = (): void => {

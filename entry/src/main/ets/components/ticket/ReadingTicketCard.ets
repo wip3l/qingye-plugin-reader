@@ -1,21 +1,19 @@
 import { PathShape } from '@kit.ArkUI';
 import { ReaderComicSuperResolution, ReaderComicSuperResolutionAccess } from '@legado/aiengine';
+import { isPluginTicketStyleId } from '@legado/pluginengine';
 import { BookCover } from '../book/BookCover';
 import { BookMarkStatus } from '../../model/book/BookMark';
-import { ReadingTicket, ReadingTicketRules, TicketAccentRules, TicketDay, TicketMedia, TicketShapeRules,
+import { ReadingTicket, ReadingTicketRules, TicketAccentRules, TicketShapeRules,
   TicketShapeSpec } from '../../core/ticket/ReadingTicket';
 import { ReadingTicketBack } from '../../core/ticket/ReadingTicketLoader';
+import { PluginTicketStyleBridge, ResolvedPluginTicketStyle } from '../../core/plugin/PluginTicketStyleBridge';
 import { TicketAlbumStore } from '../../utils/TicketAlbumStore';
+import { PluginTicketTemplateView } from './PluginTicketRenderer';
 
 /** 票面固定用纸张色，不跟主题和深浅色走；数值都按 300vp 宽设计，再按 cardWidth 等比缩放。 */
 const DESIGN_WIDTH: number = 300;
 /** 票面上的英文和数字用打包的衬线字体（rawfile/fonts，见第三方许可清单），中文仍走系统字体。 */
 const TICKET_SERIF: string = 'QingyeTicketSerif';
-const CARD_PAPER: string = '#F6EEDD';
-const CARD_INK: string = '#1F2A3A';
-const CARD_LABEL: string = '#3C4656';
-const CARD_RULE: string = '#B9B0A0';
-const CARD_FOOT: string = '#5F6774';
 const PAPER: string = '#F7F1E3';
 const PAPER_INK: string = '#2B2620';
 const NIGHT: string = '#121212';
@@ -29,36 +27,22 @@ const STAMP_READING: string = '#2E5F9A';
 const STAMP_DROPPED: string = '#7D7D7D';
 const COVER_PLACEHOLDER: string = '#8C7B65';
 const HEAT_COLORS: string[] = ['#ECE5D6', '#E3C99A', '#D4A865', '#BB8236', '#8F5A1C'];
-const BORROW_PAPER: string = '#EAD7A6';
-const BORROW_RULE: string = '#8B6A35';
-const BORROW_LINE: string = '#C4A56F';
-const BORROW_CELL: string = '#B08D55';
-const BORROW_LABEL: string = '#6D5229';
-const BORROW_TEXT: string = '#2C2112';
-const BORROW_BROWN: string = '#4A3518';
-const BORROW_DATE: string = '#5A2D82';
-const TRAIN_INK: string = '#13283A';
-const TRAIN_SUB: string = '#46606F';
-/** 借书卡每行日期戳的歪斜角度，按行轮换，看起来像手盖的。 */
-const STAMP_TILTS: number[] = [-2.5, 1.5, -1, 2.5, -2, 1, -1.5];
-const QR_SIZE: number = 9;
 /** 影票撕口以下那一段的固定高度（设计单位），撕口缺口按“总高 − 这段”定位。 */
 const PAPER_BOTTOM: number = 270;
 /** 暗场票：海报高度和下半段高度都固定。 */
 const NIGHT_POSTER: number = 392;
 const NIGHT_BOTTOM: number = 248;
-/** 车票：底部票价那一行（含下边距）的高度，缺口压在它上方的虚线上。 */
-const TRAIN_BOTTOM: number = 62;
 
 let ticketFontRegistered: boolean = false;
 
 /** 各样式大约的高宽比，用来在有限的高度里给票定宽（出票动画）。 */
 export function ticketAspect(style: string): number {
-  if (style === TicketAlbumStore.STYLE_PAPER) return 2.75;
+  if (isPluginTicketStyleId(style)) {
+    const custom = PluginTicketStyleBridge.aspectOf(style);
+    if (custom !== null) return custom;
+  }
   if (style === TicketAlbumStore.STYLE_NIGHT) return 2.14;
-  if (style === TicketAlbumStore.STYLE_TRAIN) return 0.75;
-  if (style === TicketAlbumStore.STYLE_BORROW) return 1.5;
-  return 1.6;
+  return 2.75;
 }
 
 function stampColor(status: number): string {
@@ -73,32 +57,25 @@ function withAlpha(color: string, alpha: string): string {
 }
 
 /**
- * 各样式的裁切形状（vp）：影票、暗场两侧撕口缺口加底边齿孔；藏书卡、借书卡底边齿孔；车票两侧缺口。
+ * 各样式的裁切形状（vp）：内置影票、暗场两侧撕口缺口加底边齿孔；社区票样插件按模板 shape 裁切。
  * 背面用同一个形状，翻过来轮廓不变。height 为 0（还没量到）时返回 null。
  */
 export function ticketShapeSpec(style: string, width: number, height: number): TicketShapeSpec | null {
   if (!(width > 0) || !(height > 0)) return null;
+  if (isPluginTicketStyleId(style)) {
+    const pluginSpec = PluginTicketStyleBridge.shapeSpecOf(style, width, height);
+    if (pluginSpec) return pluginSpec;
+  }
   const k = width / DESIGN_WIDTH;
   const spec = new TicketShapeSpec();
   spec.width = width;
   spec.height = height;
-  if (style === TicketAlbumStore.STYLE_PAPER || style === TicketAlbumStore.STYLE_NIGHT) {
-    spec.corner = 3 * k;
-    spec.notchY = style === TicketAlbumStore.STYLE_PAPER ? height - PAPER_BOTTOM * k : (NIGHT_POSTER + 15) * k;
-    spec.notchR = 11 * k;
-    spec.scallopR = 8 * k;
-    spec.scallopStep = 22 * k;
-    spec.bottomScallops = true;
-  } else if (style === TicketAlbumStore.STYLE_TRAIN) {
-    spec.corner = 10 * k;
-    spec.notchY = height - TRAIN_BOTTOM * k;
-    spec.notchR = 9 * k;
-  } else {
-    spec.corner = 0;
-    spec.scallopR = 6 * k;
-    spec.scallopStep = 18 * k;
-    spec.bottomScallops = true;
-  }
+  spec.corner = 3 * k;
+  spec.notchY = style === TicketAlbumStore.STYLE_NIGHT ? (NIGHT_POSTER + 15) * k : height - PAPER_BOTTOM * k;
+  spec.notchR = 11 * k;
+  spec.scallopR = 8 * k;
+  spec.scallopStep = 22 * k;
+  spec.bottomScallops = true;
   return spec;
 }
 
@@ -167,10 +144,12 @@ export struct ReadingTicketCard {
 
   /** 封面在票上的显示宽度（vp），用来定解码尺寸和超分输出宽度。 */
   private coverDisplayWidth(): number {
-    if (this.ticketStyle === TicketAlbumStore.STYLE_PAPER) return this.u(268);
+    if (isPluginTicketStyleId(this.ticketStyle)) {
+      const customW = PluginTicketStyleBridge.coverWidthOf(this.ticketStyle);
+      if (customW !== null) return this.u(customW);
+    }
     if (this.ticketStyle === TicketAlbumStore.STYLE_NIGHT) return this.cardWidth;
-    if (this.ticketStyle === TicketAlbumStore.STYLE_TRAIN) return this.u(40);
-    return this.u(84);
+    return this.u(268);
   }
 
   private coverDecodeWidth(): number {
@@ -224,6 +203,18 @@ export struct ReadingTicketCard {
       this.getUIContext().vp2px(1));
   }
 
+  private resolvedPluginStyle(): ResolvedPluginTicketStyle | null {
+    return isPluginTicketStyleId(this.ticketStyle)
+      ? PluginTicketStyleBridge.getResolvedStyle(this.ticketStyle)
+      : null;
+  }
+
+  private ticketRenderSig(): string {
+    return `${this.ticketStyle}|${this.ticket.workKey}|${this.ticket.status}|${this.ticket.number}|` +
+      `${this.ticket.rating}|${this.ticket.totalMs}|${this.ticket.coverUrl}|${this.ticket.accent}|` +
+      `${this.ticket.review.length}|${this.ticket.quote.length}`;
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.measuredHeight > 0) {
@@ -237,14 +228,25 @@ export struct ReadingTicketCard {
           .hitTestBehavior(HitTestMode.None)
       }
       Column() {
-        if (this.ticketStyle === TicketAlbumStore.STYLE_NIGHT) {
+        if (this.resolvedPluginStyle() !== null) {
+          PluginTicketTemplateView({
+            ticket: this.ticket,
+            back: null,
+            style: this.resolvedPluginStyle() as ResolvedPluginTicketStyle,
+            doc: (this.resolvedPluginStyle() as ResolvedPluginTicketStyle).frontDoc,
+            cardWidth: this.cardWidth,
+            fixedHeight: 0,
+            renderSig: this.ticketRenderSig(),
+            notchColor: typeof this.notchColor === 'string' ? this.notchColor : '#F5F5F5',
+            srCover: this.srCover,
+            originalCover: this.originalCover,
+            coverDecodeWidth: this.coverDecodeWidth(),
+            onReadyCover: (url: ResourceStr): void => {
+              this.onCoverReady(url);
+            }
+          })
+        } else if (this.ticketStyle === TicketAlbumStore.STYLE_NIGHT) {
           this.nightTicket()
-        } else if (this.ticketStyle === TicketAlbumStore.STYLE_CARD) {
-          this.libraryCard()
-        } else if (this.ticketStyle === TicketAlbumStore.STYLE_BORROW) {
-          this.borrowCard()
-        } else if (this.ticketStyle === TicketAlbumStore.STYLE_TRAIN) {
-          this.trainTicket()
         } else {
           this.paperTicket()
         }
@@ -278,156 +280,6 @@ export struct ReadingTicketCard {
     })
       .width(width)
       .height(height)
-  }
-
-  // ---------- 藏书卡 ----------
-
-  @Builder
-  libraryCard() {
-    Column() {
-      Column() {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Column() {
-            Text('开源轻页')
-              .fontSize(this.u(12))
-              .fontWeight(FontWeight.Bold)
-              .letterSpacing(this.u(4))
-              .fontColor(CARD_INK)
-            Text('藏书卡')
-              .fontSize(this.u(34))
-              .fontWeight(FontWeight.Bolder)
-              .letterSpacing(this.u(2))
-              .fontColor(CARD_INK)
-              .margin({ top: this.u(2), bottom: this.u(18) })
-            Row({ space: this.u(14) }) {
-              Column() {
-                this.cover('100%', '100%', this.u(3))
-              }
-              .width(this.u(84))
-              .height(this.u(116))
-              .shadow({ radius: this.u(6), color: '#2E000000', offsetY: this.u(2) })
-              Column({ space: this.u(8) }) {
-                this.cardField('书名', this.ticket.bookName, 3, this.accent())
-                this.cardField('作者', this.ticket.author || '佚名', 2, CARD_INK)
-                this.cardField('编号', ReadingTicketRules.numberText(this.ticket) || '—', 1, CARD_INK)
-              }
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-            Column() {
-              this.cardRow(TicketMedia.durationLabel(this.ticket.bookType),
-                ReadingTicketRules.durationValue(this.ticket.totalMs).join(' ').trim())
-              this.cardRow('阅读天数', this.ticket.activeDays > 0 ? `${this.ticket.activeDays}` : '—')
-              this.cardRow('评分', ReadingTicketRules.ratingText(this.ticket.rating))
-            }
-            .width('100%')
-            .margin({ top: this.u(18) })
-            Text(ReadingTicketRules.rangeText(this.ticket) ? `— ${ReadingTicketRules.rangeText(this.ticket)} —` : '')
-              .fontSize(this.u(11))
-              .letterSpacing(this.u(0.6))
-              .fontColor(CARD_FOOT)
-              .margin({ top: this.u(52) })
-          }
-          .width('100%')
-          .padding({ top: this.u(22), left: this.u(20), right: this.u(20), bottom: this.u(16) })
-
-          Column() {
-            this.ovalStamp(this.u(84), this.u(46), this.u(18))
-          }
-          .margin({ bottom: this.u(38) })
-          .hitTestBehavior(HitTestMode.None)
-        }
-        .width('100%')
-        .border({ width: Math.max(0.5, this.u(1)), color: CARD_INK })
-      }
-      .width('100%')
-      .padding(this.u(4))
-      .border({ width: this.u(3), color: CARD_INK })
-    }
-    .width(this.cardWidth)
-    .padding(this.u(9))
-    .backgroundColor(CARD_PAPER)
-    .backgroundImage($r('app.media.ticket_grain'), ImageRepeat.XY)
-    .backgroundImageSize({ width: 96, height: 96 })
-  }
-
-  @Builder
-  cardField(label: string, value: string, lines: number, color: string) {
-    Row({ space: this.u(8) }) {
-      Text(label)
-        .fontSize(this.u(12.5))
-        .fontColor(CARD_LABEL)
-      Text(value)
-        .fontSize(this.u(12.5))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(color)
-        .textAlign(TextAlign.End)
-        .lineHeight(this.u(17))
-        .maxLines(lines)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .fontFeature('"tnum" 1')
-        .layoutWeight(1)
-    }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
-  }
-
-  @Builder
-  cardRow(label: string, value: string) {
-    Row() {
-      Text(label)
-        .fontSize(this.u(13.5))
-        .fontColor(CARD_INK)
-      Blank()
-      Text(value)
-        .fontSize(this.u(13.5))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(CARD_INK)
-        .fontFeature('"tnum" 1')
-    }
-    .width('100%')
-    .padding({ top: this.u(9), bottom: this.u(9) })
-    .border({ width: { bottom: this.u(1.5) }, color: CARD_RULE })
-  }
-
-  /** 读过是双圈椭圆红章，在读是蓝色虚线方章，弃读是灰色单圈。 */
-  @Builder
-  ovalStamp(width: number, height: number, size: number) {
-    Stack() {
-      if (this.ticket.status === BookMarkStatus.READING) {
-        Column()
-          .width(width)
-          .height(height)
-          .borderRadius(this.u(10))
-          .border({ width: this.u(2), color: STAMP_READING, style: BorderStyle.Dashed })
-      } else {
-        Ellipse()
-          .width(width)
-          .height(height)
-          .fillOpacity(0)
-          .stroke(stampColor(this.ticket.status))
-          .strokeWidth(this.u(this.ticket.status === BookMarkStatus.READ ? 2.5 : 2))
-        if (this.ticket.status === BookMarkStatus.READ) {
-          Ellipse()
-            .width(width - this.u(8))
-            .height(height - this.u(8))
-            .fillOpacity(0)
-            .stroke(STAMP_READ)
-            .strokeWidth(Math.max(0.5, this.u(1)))
-        }
-      }
-      Text(ReadingTicketRules.stampText(this.ticket.status))
-        .fontSize(size)
-        .fontWeight(FontWeight.Bolder)
-        .letterSpacing(this.u(2))
-        .fontColor(stampColor(this.ticket.status))
-    }
-    .width(width)
-    .height(height)
-    .rotate({ angle: -10 })
-    .opacity(0.88)
-    .hitTestBehavior(HitTestMode.None)
   }
 
   // ---------- 影票 ----------
@@ -733,357 +585,6 @@ export struct ReadingTicketCard {
     .opacity(0.88)
     .hitTestBehavior(HitTestMode.None)
   }
-
-  // ---------- 借书卡 ----------
-
-  /** 固定七行：有记录的日子旧的在前；读过的书读完那天红字“读完”（那天没记录就补一行），其余留空行。 */
-  private borrowRows(): TicketDay[] {
-    const rows = this.ticket.log.slice();
-    const finishKey = this.ticket.status === BookMarkStatus.READ ? this.ticket.endDayKey : '';
-    if (finishKey && !rows.some((day: TicketDay): boolean => day.dayKey === finishKey)) {
-      if (rows.length >= ReadingTicketRules.LOG_DAYS) rows.shift();
-      const finish = new TicketDay();
-      finish.dayKey = finishKey;
-      rows.push(finish);
-    }
-    while (rows.length < 7) rows.push(new TicketDay());
-    return rows.slice(0, 7);
-  }
-
-  private isFinishRow(day: TicketDay): boolean {
-    return !!day.dayKey && this.ticket.status === BookMarkStatus.READ && day.dayKey === this.ticket.endDayKey;
-  }
-
-  private hairline(): number {
-    return Math.max(0.5, this.u(1));
-  }
-
-  @Builder
-  borrowCard() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      Column() {
-        Circle()
-          .width(this.u(16))
-          .height(this.u(16))
-          .fill(this.notchColor)
-        Text('借书卡')
-          .fontSize(this.u(20))
-          .fontWeight(FontWeight.Bolder)
-          .letterSpacing(this.u(14))
-          .fontColor(BORROW_BROWN)
-          .margin({ top: this.u(4), bottom: this.u(10), left: this.u(14) })
-        Column() {
-          this.borrowMeta('书名', this.ticket.bookName, false, this.accent())
-          this.borrowMeta('著者', this.ticket.author || '佚名', false, BORROW_TEXT)
-          this.borrowMeta('卡号', ReadingTicketRules.numberText(this.ticket) || '—', true, BORROW_TEXT)
-        }
-        .width('100%')
-        .border({ width: this.u(1.5), color: BORROW_RULE })
-
-        Column() {
-          Row() {
-            this.borrowHead('日期')
-            this.borrowHead('时长')
-            this.borrowHead('累计')
-          }
-          .width('100%')
-          .border({ width: { bottom: this.u(1.5) }, color: BORROW_RULE })
-          ForEach(this.borrowRows(), (day: TicketDay, index: number) => {
-            this.borrowLine(day, index)
-          }, (day: TicketDay, index: number) => `${index}:${day.dayKey}:${day.durationMs}`)
-        }
-        .width('100%')
-        .margin({ top: this.u(10) })
-        .border({ width: this.u(1.5), color: BORROW_RULE })
-
-        Row() {
-          Text(this.ticket.activeDays > 0 ?
-            `共 ${this.ticket.activeDays} 日 · ${ReadingTicketRules.durationValue(this.ticket.totalMs).join(' ').trim()}` :
-            '没有阅读记录')
-            .fontSize(this.u(11.5))
-            .fontColor(BORROW_BROWN)
-            .fontFeature('"tnum" 1')
-          Blank()
-          Text(ReadingTicketRules.ratingText(this.ticket.rating))
-            .fontSize(this.u(11.5))
-            .fontColor(BORROW_BROWN)
-        }
-        .width('100%')
-        .margin({ top: this.u(9) })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .padding({ left: this.u(16), right: this.u(16), top: this.u(12), bottom: this.u(18) })
-
-      Column() {
-        this.circleStamp(this.u(62), this.u(14))
-      }
-      .margin({ right: this.u(22), bottom: this.u(40) })
-      .hitTestBehavior(HitTestMode.None)
-    }
-    .width(this.cardWidth)
-    .backgroundColor(BORROW_PAPER)
-    .backgroundImage($r('app.media.ticket_grain'), ImageRepeat.XY)
-    .backgroundImageSize({ width: 96, height: 96 })
-  }
-
-  @Builder
-  borrowLine(day: TicketDay, index: number) {
-    Row() {
-      Text(day.dayKey ? ReadingTicketRules.shortDate(day.dayKey) : '')
-        .fontSize(this.u(11.5))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.isFinishRow(day) ? STAMP_READ : BORROW_DATE)
-        .fontFeature('"tnum" 1')
-        .rotate({ angle: STAMP_TILTS[index % STAMP_TILTS.length] })
-        .textAlign(TextAlign.Center)
-        .layoutWeight(1)
-      Text(day.durationMs > 0 ? ReadingTicketRules.durationValue(day.durationMs).join(' ').trim() : '')
-        .fontSize(this.u(11.5))
-        .fontColor(BORROW_TEXT)
-        .fontFeature('"tnum" 1')
-        .textAlign(TextAlign.Center)
-        .layoutWeight(1)
-        .height('100%')
-        .border({ width: { left: this.hairline(), right: this.hairline() }, color: BORROW_LINE })
-      Text(this.isFinishRow(day) ? '读完' :
-        (day.cumulativeMs > 0 ? ReadingTicketRules.durationValue(day.cumulativeMs).join(' ').trim() : ''))
-        .fontSize(this.u(11))
-        .fontWeight(this.isFinishRow(day) ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor(this.isFinishRow(day) ? STAMP_READ : BORROW_BROWN)
-        .fontFeature('"tnum" 1')
-        .textAlign(TextAlign.Center)
-        .layoutWeight(1)
-    }
-    .width('100%')
-    .height(this.u(25))
-    .border({ width: { top: index === 0 ? 0 : this.hairline() }, color: BORROW_LINE })
-  }
-
-  @Builder
-  borrowMeta(label: string, value: string, last: boolean, color: string) {
-    Row() {
-      Text(label)
-        .fontSize(this.u(12))
-        .letterSpacing(this.u(2.5))
-        .fontColor(BORROW_LABEL)
-        .padding({ left: this.u(8), right: this.u(8) })
-        .height('100%')
-        .border({ width: { right: this.hairline() }, color: BORROW_CELL })
-      Text(value)
-        .fontSize(this.u(13))
-        .fontWeight(FontWeight.Bold)
-        .fontColor(color)
-        .fontFeature('"tnum" 1')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .padding({ left: this.u(8), right: this.u(8) })
-        .layoutWeight(1)
-    }
-    .width('100%')
-    .height(this.u(28))
-    .border({ width: { bottom: last ? 0 : this.hairline() }, color: BORROW_CELL })
-  }
-
-  @Builder
-  borrowHead(label: string) {
-    Text(label)
-      .fontSize(this.u(11))
-      .letterSpacing(this.u(2))
-      .fontColor(BORROW_LABEL)
-      .textAlign(TextAlign.Center)
-      .padding({ top: this.u(4), bottom: this.u(4) })
-      .layoutWeight(1)
-  }
-
-  // ---------- 车票 ----------
-
-  /** 车票：开读站到读完站，车次 = 第几本读完，票价位写时长，右下角装饰二维码。 */
-  @Builder
-  trainTicket() {
-    // 不能用 100% 高的子组件铺底纹：Stack 没有定高，放进列表会被撑到可视区那么高。斜纹画在内容层自己的背景上。
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      Column() {
-        Row() {
-          Text(ReadingTicketRules.trainNumberText(this.ticket))
-            .fontSize(this.u(12))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.accent())
-            .fontFeature('"tnum" 1')
-          Blank()
-          Text(`${TicketMedia.typeLabel(this.ticket.bookType)}专列`)
-            .fontSize(this.u(11))
-            .fontColor(TRAIN_SUB)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: this.u(170) })
-        }
-        .width('100%')
-
-        Row() {
-          this.trainStation('开读', '出发')
-          Column({ space: this.u(2) }) {
-            Text(this.ticket.number > 0 ? `第${this.ticket.number}次` :
-              (this.ticket.status === BookMarkStatus.READING ? '进行中' : '未到站'))
-              .fontSize(this.u(12))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(TRAIN_INK)
-              .fontFeature('"tnum" 1')
-            Stack({ alignContent: Alignment.End }) {
-              Column()
-                .width(this.u(60))
-                .height(Math.max(0.5, this.u(1.5)))
-                .backgroundColor(TRAIN_INK)
-              Column()
-                .width(this.u(7))
-                .height(this.u(7))
-                .border({ width: { top: Math.max(0.5, this.u(1.5)), right: Math.max(0.5, this.u(1.5)) },
-                  color: TRAIN_INK })
-                .rotate({ angle: 45 })
-                .margin({ right: this.u(1) })
-            }
-            .width(this.u(62))
-            .height(this.u(10))
-          }
-          .padding({ left: this.u(6), right: this.u(6) })
-          this.trainStation(ReadingTicketRules.arrivalText(this.ticket.status, this.ticket.bookType)[0],
-            ReadingTicketRules.arrivalText(this.ticket.status, this.ticket.bookType)[1])
-        }
-        .width('100%')
-        .margin({ top: this.u(8) })
-
-        Row() {
-          this.trainDate(this.ticket.startDayKey)
-          this.trainDate(this.ticket.endDayKey)
-        }
-        .width('100%')
-        .margin({ top: this.u(2) })
-
-        Row({ space: this.u(10) }) {
-          Column() {
-            this.cover('100%', '100%', this.u(2))
-          }
-          .width(this.u(40))
-          .height(this.u(54))
-          Column({ space: this.u(2) }) {
-            Text(this.ticket.bookName)
-              .fontSize(this.u(15))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.accent())
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(`${this.ticket.author || '佚名'} · ${this.ticket.activeDays > 0 ? this.ticket.activeDays : '—'} 天 · ` +
-              ReadingTicketRules.ratingText(this.ticket.rating))
-              .fontSize(this.u(11))
-              .fontColor('#3B5566')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-        }
-        .width('100%')
-        .margin({ top: this.u(12) })
-
-        Row() {
-          Column({ space: this.u(1) }) {
-            Row({ space: this.u(2) }) {
-              Text(ReadingTicketRules.durationValue(this.ticket.totalMs)[0])
-                .fontSize(this.u(18))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(TRAIN_INK)
-                .fontFeature('"tnum" 1')
-              Text(ReadingTicketRules.durationValue(this.ticket.totalMs)[1])
-                .fontSize(this.u(11))
-                .fontColor(TRAIN_INK)
-            }
-            .alignItems(VerticalAlign.Bottom)
-            Text('仅供纪念 · 开源轻页')
-              .fontSize(this.u(9.5))
-              .fontColor(TRAIN_SUB)
-          }
-          .alignItems(HorizontalAlign.Start)
-          Blank()
-          this.qrCode()
-        }
-        .width('100%')
-        .height(this.u(TRAIN_BOTTOM - 12))
-        .alignItems(VerticalAlign.Bottom)
-        .margin({ top: this.u(10) })
-        .padding({ top: this.u(8) })
-        .border({ width: { top: this.hairline() }, color: '#5913283A', style: BorderStyle.Dashed })
-      }
-      .width('100%')
-      .padding({ left: this.u(16), right: this.u(16), top: this.u(12), bottom: this.u(12) })
-      .linearGradient({
-        angle: 45,
-        repeating: true,
-        colors: [['#2EFFFFFF', 0], ['#2EFFFFFF', 0.008], ['#00FFFFFF', 0.008], ['#00FFFFFF', 0.026]]
-      })
-
-      Column() {
-        this.circleStamp(this.u(56), this.u(13))
-      }
-      .margin({ right: this.u(74), bottom: this.u(14) })
-      .hitTestBehavior(HitTestMode.None)
-    }
-    .width(this.cardWidth)
-    .borderRadius(this.u(10))
-    .clip(true)
-    .linearGradient({ angle: 135, colors: [['#CFE6EA', 0], ['#B9D8E6', 0.55], ['#C9DFF0', 1]] })
-  }
-
-  @Builder
-  trainStation(name: string, caption: string) {
-    Column() {
-      Text(name)
-        .fontSize(this.u(22))
-        .fontWeight(FontWeight.Bolder)
-        .letterSpacing(this.u(3))
-        .fontColor(TRAIN_INK)
-      Text(caption)
-        .fontSize(this.u(10))
-        .letterSpacing(this.u(2))
-        .fontColor(TRAIN_SUB)
-    }
-    .layoutWeight(1)
-  }
-
-  @Builder
-  trainDate(dayKey: string) {
-    Text(ReadingTicketRules.monthDayText(dayKey) || '—')
-      .fontSize(this.u(13))
-      .fontWeight(FontWeight.Medium)
-      .fontColor(TRAIN_INK)
-      .fontFeature('"tnum" 1')
-      .textAlign(TextAlign.Center)
-      .layoutWeight(1)
-  }
-
-  private qrRows(): boolean[][] {
-    const cells = ReadingTicketRules.qrCells(this.ticket.workKey || this.ticket.bookName, QR_SIZE);
-    const rows: boolean[][] = [];
-    for (let i = 0; i < cells.length; i += QR_SIZE) rows.push(cells.slice(i, i + QR_SIZE));
-    return rows;
-  }
-
-  @Builder
-  qrCode() {
-    Column() {
-      ForEach(this.qrRows(), (cells: boolean[], row: number) => {
-        Row() {
-          ForEach(cells, (dark: boolean, col: number) => {
-            Column()
-              .width(this.u(4))
-              .height(this.u(4))
-              .backgroundColor(dark ? TRAIN_INK : Color.Transparent)
-          }, (dark: boolean, col: number) => `${row}:${col}:${dark}`)
-        }
-      }, (cells: boolean[], row: number) => `${row}:${cells.join(',')}`)
-    }
-    .padding(this.u(3))
-    .backgroundColor(Color.White)
-  }
 }
 
 /** 背面各块的尺寸：先扣掉日历、页脚和留白，剩下的高度再分给短评和摘录。 */
@@ -1112,8 +613,22 @@ export struct ReadingTicketBackFace {
   /** 跟正面同一个外形；影票、暗场的背面是一张空白票，撕口处一排圆点，标题用英文。 */
   @Prop ticketStyle: string = TicketAlbumStore.STYLE_PAPER;
 
+  private resolvedPluginStyle(): ResolvedPluginTicketStyle | null {
+    return isPluginTicketStyleId(this.ticketStyle)
+      ? PluginTicketStyleBridge.getResolvedStyle(this.ticketStyle)
+      : null;
+  }
+
   private dieCut(): boolean {
+    const custom = this.resolvedPluginStyle();
+    if (custom) return custom.frontDoc.backEnglish;
     return this.ticketStyle === TicketAlbumStore.STYLE_PAPER || this.ticketStyle === TicketAlbumStore.STYLE_NIGHT;
+  }
+
+  private backPaperColor(): string {
+    const custom = this.resolvedPluginStyle();
+    if (custom && custom.frontDoc.backPaperColor) return custom.frontDoc.backPaperColor;
+    return this.dieCut() ? '#FBFAF6' : BACK_PAPER;
   }
 
   private spec(): TicketShapeSpec | null {
@@ -1216,23 +731,40 @@ export struct ReadingTicketBackFace {
         .blur(this.u(9))
         .offset({ y: this.u(6) })
         .hitTestBehavior(HitTestMode.None)
-      this.face()
-      if (this.dieCut() && this.notchY() > 0) {
-        Row() {
-          ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], (index: number) => {
-            Circle()
-              .width(this.u(5))
-              .height(this.u(5))
-              .fill(PAPER_INK)
-              .fillOpacity(0.5)
-          }, (index: number) => `${index}`)
+      if (this.resolvedPluginStyle() !== null && (this.resolvedPluginStyle() as ResolvedPluginTicketStyle).backDoc !== null) {
+        Column() {
+          PluginTicketTemplateView({
+            ticket: this.ticket,
+            back: this.back,
+            style: this.resolvedPluginStyle() as ResolvedPluginTicketStyle,
+            doc: (this.resolvedPluginStyle() as ResolvedPluginTicketStyle).backDoc!,
+            cardWidth: this.cardWidth,
+            fixedHeight: this.layout().height,
+            renderSig: `${this.ticketStyle}|${this.ticket.workKey}|${this.back.annotationCount}|${this.back.quote.length}`
+          })
         }
         .width(this.cardWidth)
-        .height(this.u(5))
-        .justifyContent(FlexAlign.SpaceBetween)
-        .padding({ left: this.u(24), right: this.u(24) })
-        .position({ x: 0, y: this.notchY() - this.u(2.5) })
-        .hitTestBehavior(HitTestMode.None)
+        .height(this.layout().height)
+        .clipShape(this.ticketOutline())
+      } else {
+        this.face()
+        if (this.dieCut() && this.notchY() > 0) {
+          Row() {
+            ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], (index: number) => {
+              Circle()
+                .width(this.u(5))
+                .height(this.u(5))
+                .fill(PAPER_INK)
+                .fillOpacity(0.5)
+            }, (index: number) => `${index}`)
+          }
+          .width(this.cardWidth)
+          .height(this.u(5))
+          .justifyContent(FlexAlign.SpaceBetween)
+          .padding({ left: this.u(24), right: this.u(24) })
+          .position({ x: 0, y: this.notchY() - this.u(2.5) })
+          .hitTestBehavior(HitTestMode.None)
+        }
       }
     }
   }
@@ -1305,7 +837,7 @@ export struct ReadingTicketBackFace {
     .height(this.layout().height)
     .padding({ left: this.u(20), right: this.u(20), top: this.layout().padTop, bottom: this.layout().padBottom })
     .alignItems(HorizontalAlign.Start)
-    .backgroundColor(this.dieCut() ? '#FBFAF6' : BACK_PAPER)
+    .backgroundColor(this.backPaperColor())
     .clipShape(this.ticketOutline())
   }
 

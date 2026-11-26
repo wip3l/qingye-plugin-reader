@@ -1,5 +1,4 @@
 import { HttpTTS } from '@legado/sourceengine';
-import { TtsVoiceInfo } from '../account/AccountCommerceModels';
 import { TtsVoiceOption } from './TtsVoiceModels';
 import { TtsVoiceAvailability } from './TtsVoiceAvailability';
 
@@ -16,10 +15,6 @@ export class TtsVoiceCatalog {
   static systemEnabled(voice: TtsVoiceOption, disabledKeys: string): boolean {
     return TtsVoiceAvailability.isEnabled(disabledKeys,
       TtsVoiceAvailability.systemKey(voice.id, voice.online, voice.language, voice.style));
-  }
-
-  static cloudEnabled(voice: TtsVoiceInfo, disabledKeys: string): boolean {
-    return TtsVoiceAvailability.isEnabled(disabledKeys, TtsVoiceAvailability.cloudKey(voice.id));
   }
 
   static defaultVoice(): TtsVoiceOption {
@@ -146,15 +141,5 @@ export class TtsVoiceCatalog {
   static customVoiceTitle(voice: HttpTTS): string {
     const state = voice.enabled === false ? ' · 已禁用' : '';
     return `${voice.name || '未命名音色'} · 自定义${state}`;
-  }
-
-  static cloudVoiceKey(voice: TtsVoiceInfo): string {
-    return `cloud_${voice.id}`;
-  }
-
-  static cloudVoiceTitle(voice: TtsVoiceInfo): string {
-    const tier = voice.tier === 'PREMIUM' ? '精品' : '标准';
-    const description = (voice.description || '').trim();
-    return description ? `${voice.name} · ${description} · 云端${tier}` : `${voice.name} · 云端${tier}`;
   }
 }

@@ -37,14 +37,14 @@
       "target": [
         "portable"
       ],
-      "icon": "../../AppScope/resources/base/media/ic_app_theme_custom.png"
+      "icon": "../../entry/src/main/resources/base/media/icon.png"
     },
     "portable": {
       "artifactName": "QingyeThemeEditor-${version}.exe"
     },
     "extraResources": [
       {
-        "from": "../../AppScope/resources/base/media/ic_app_theme_custom.png",
+        "from": "../../entry/src/main/resources/base/media/icon.png",
         "to": "icon.png"
       }
     ]

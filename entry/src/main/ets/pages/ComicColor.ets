@@ -186,8 +186,10 @@ struct ComicColorPage {
         }
         Button(this.modelTotalBytes > 0 ? '取消模型下载' : '取消着色').onClick(() => { this.cancel(); })
       } else if (this.source && ComicColorizer.supported() && !this.memberAllowed) {
-        Button(this.trialOpen ? '登录后免费试用' : '开通会员')
-          .onClick(() => { router.pushUrl({ url: 'pages/AccountCenter' }); })
+        if (this.trialOpen) {
+          Button('登录后免费试用')
+            .onClick(() => { router.pushUrl({ url: 'pages/AccountCenter' }); })
+        }
       } else if (!this.result) {
         Button('开始本地着色')
           .enabled(!!this.source && this.memberAllowed && ComicColorizer.supported())

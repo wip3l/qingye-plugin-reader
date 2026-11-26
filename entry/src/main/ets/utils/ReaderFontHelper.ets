@@ -35,8 +35,23 @@ class ReaderFontNameRecord {
   displayName: string = '';
 }
 
+/** 一个字体在 ArkUI 里的注册情况。ArkUI 注册没有卸载接口，重复注册会再读一遍整个字体文件。 */
+class ReaderArkUiFontRecord {
+  filePath: string = '';
+  /** 文件大小与修改时间：同一路径换了文件才重新注册。 */
+  stamp: string = '';
+  contexts: UIContext[] = [];
+  arkUiSource: string = '';
+  legacySource: string = '';
+}
+
 export class ReaderFontHelper {
   private static registeredGraphicsFonts: ReaderGraphicsFontRecord[] = [];
+  /**
+   * 进程内 ArkUI 字体注册记账（按族名）。字体设置页、主题排版页会在列表每一行、每次重绘时调 registerFont，
+   * 不记账时每个入口、每次打开都把所有字体重新读进内存，导入字体多的用户几分钟就涨到 4 GB 被系统结束。
+   */
+  private static arkUiFonts: Map<string, ReaderArkUiFontRecord> = new Map<string, ReaderArkUiFontRecord>();
   private static fontNameCache: ReaderFontNameRecord[] = [];
   static normalizeFontFamily(filePath: string): string {
     return ReaderFontHelper.stableFontFamily(filePath);
@@ -55,6 +70,10 @@ export class ReaderFontHelper {
     return ReaderFontHelper.stableFontFamily(filePath);
   }
 
+  /**
+   * 注册给界面（ArkUI）并加载给阅读页排版引擎（graphics.text）。两边注册了都卸不掉，整个字体常驻内存，
+   * 只给真正要用的字体调；列表里显示字体名字用 ReaderFontPreviewImages 画好的图片。
+   */
   static registerFont(uiContext: UIContext | null, item: ReaderFontItem): ReaderFontRegisterResult {
     const result = new ReaderFontRegisterResult();
     if (!item || !item.filePath || !ReaderFontHelper.fontFileExists(item.filePath)) {
@@ -65,9 +84,26 @@ export class ReaderFontHelper {
     result.familyName = ReaderFontHelper.runtimeFontFamily(preparedPath);
     const errors: string[] = [];
 
+    const stamp = ReaderFontHelper.fileStamp(preparedPath);
+    let record = ReaderFontHelper.arkUiFonts.get(result.familyName);
+    if (!record || record.filePath !== preparedPath || record.stamp !== stamp) {
+      record = new ReaderArkUiFontRecord();
+      record.filePath = preparedPath;
+      record.stamp = stamp;
+      ReaderFontHelper.arkUiFonts.set(result.familyName, record);
+    }
+    if (uiContext && record.contexts.indexOf(uiContext) >= 0) {
+      result.arkUiRegistered = true;
+      result.arkUiSource = record.arkUiSource;
+    }
+    if (record.legacySource) {
+      result.legacyRegistered = true;
+      result.legacySource = record.legacySource;
+    }
+
     const sources = ReaderFontHelper.fontSources(preparedPath);
     for (const familySrc of sources) {
-      if (uiContext) {
+      if (uiContext && !result.arkUiRegistered) {
         try {
           uiContext.getFont().registerFont({
             familyName: result.familyName,
@@ -75,6 +111,8 @@ export class ReaderFontHelper {
           });
           result.arkUiRegistered = true;
           result.arkUiSource = familySrc;
+          record.contexts.push(uiContext);
+          record.arkUiSource = familySrc;
           console.info(`当前 UIContext 注册阅读字体成功: ${result.familyName}, ${familySrc}`);
           break;
         } catch (e) {
@@ -85,6 +123,9 @@ export class ReaderFontHelper {
     }
 
     for (const familySrc of sources) {
+      if (result.legacyRegistered) {
+        break;
+      }
       try {
         font.registerFont({
           familyName: result.familyName,
@@ -92,6 +133,7 @@ export class ReaderFontHelper {
         });
         result.legacyRegistered = true;
         result.legacySource = familySrc;
+        record.legacySource = familySrc;
         console.info(`全局注册阅读字体成功: ${result.familyName}, ${familySrc}`);
         break;
       } catch (e) {
@@ -265,6 +307,15 @@ export class ReaderFontHelper {
       }
     }
     result.push(value);
+  }
+
+  private static fileStamp(path: string): string {
+    try {
+      const stat = fs.statSync(path);
+      return `${stat.size}:${stat.mtime}`;
+    } catch (e) {
+      return '';
+    }
   }
 
   static fontFileExists(path: string): boolean {

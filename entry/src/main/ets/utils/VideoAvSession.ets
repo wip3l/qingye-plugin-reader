@@ -1,7 +1,10 @@
 import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import fs from '@ohos.file.fs';
+import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
 import { VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
+import { MediaCencCache } from './MediaCencCache';
 import { VideoPlaylistProxy, VideoPlaylistSession } from './VideoPlaylistProxy';
 
 /** 与 Video 组件同名的回调，播放页对两种播放器只维护一套进度与跳转逻辑。 */
@@ -35,18 +38,21 @@ export class VideoAvSession {
   private stateWaiters: Array<(state: string) => void> = [];
   private speed: number = 1;
   private playlist: VideoPlaylistMode | null;
+  private drm: MediaDrmSpec | null;
   private proxySession: VideoPlaylistSession | null = null;
+  private localFile: fs.File | null = null;
   private live: boolean = false;
   private mediaSource: media.MediaSource | null = null;
 
   /** playlist 不为空时播放列表经本机代理取回处理（书源写了 content.playlist），见 VideoPlaylistProxy。 */
   constructor(url: string, headers: Record<string, string>, speed: number, listener: VideoAvSessionListener,
-    playlist: VideoPlaylistMode | null = null) {
+    playlist: VideoPlaylistMode | null = null, drm: MediaDrmSpec | null = null) {
     this.url = url;
     this.headers = headers;
     this.speed = speed;
     this.listener = listener;
     this.playlist = playlist;
+    this.drm = drm;
   }
 
   /** 本机代理最近一次取播放列表失败的原因；没走代理或没失败时为空。 */
@@ -84,7 +90,16 @@ export class VideoAvSession {
         if (this.isCurrent(player)) this.listener.onError(error && error.code ? error.code : 0);
       });
       let url = this.url;
-      if (this.playlist) {
+      if (this.drm && !url.startsWith('/')) {
+        url = await MediaCencCache.prepareFile(
+          url,
+          this.headers,
+          this.drm,
+          'video',
+          (): boolean => !this.isCurrent(player)
+        );
+        if (!this.isCurrent(player)) return;
+      } else if (this.playlist) {
         // 播放列表走本机代理，分片仍由播放器直接下载；开不了代理时照常播放原地址。
         const proxySession = await VideoPlaylistProxy.shared().open(this.url, this.headers, this.playlist);
         if (!this.isCurrent(player)) {
@@ -95,10 +110,16 @@ export class VideoAvSession {
         if (proxySession) url = proxySession.entryUrl;
         console.info(`[VideoAvSession] playlist proxy=${proxySession !== null} lowLatency=${this.playlist.lowLatency}`);
       }
-      // 请求头交给播放器的每一次请求：发往本机代理的会被忽略，发往源站的分片、密钥照样带上。
-      const source = media.createMediaSourceWithUrl(url, this.headers);
-      this.mediaSource = source;
-      await player.setMediaSource(source);
+      if (url.startsWith('/')) {
+        const file = fs.openSync(url, fs.OpenMode.READ_ONLY);
+        this.localFile = file;
+        player.fdSrc = { fd: file.fd, offset: 0, length: fs.statSync(url).size };
+      } else {
+        // 请求头交给播放器的每一次请求：发往本机代理的会被忽略，发往源站的分片、密钥照样带上。
+        const source = media.createMediaSourceWithUrl(url, this.headers);
+        this.mediaSource = source;
+        await player.setMediaSource(source);
+      }
       // setMediaSource 返回不代表已进入 initialized，提前 prepare 会被拒绝。
       await this.waitForState(player, 'initialized');
       if (!this.isCurrent(player)) return;
@@ -162,6 +183,11 @@ export class VideoAvSession {
     for (const resolve of surfaceWaiters) resolve();
     this.stateWaiters = [];
     if (player) player.release().catch((): void => {});
+    const localFile = this.localFile;
+    this.localFile = null;
+    if (localFile) {
+      try { fs.closeSync(localFile); } catch (_) {}
+    }
     const proxySession = this.proxySession;
     this.proxySession = null;
     if (proxySession) VideoPlaylistProxy.shared().close(proxySession);

@@ -1,4 +1,4 @@
-// 点通知、媒体控件时拉起应用用的 WantAgent。安卓构建会用 android/overlay 里的同名文件替换本文件。
+// 点通知、媒体控件时拉起应用用的 WantAgent。
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 
 /** 拉起 EntryAbility；parameters 原样放进 Want。 */

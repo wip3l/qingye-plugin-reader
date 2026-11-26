@@ -1,5 +1,6 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
+import { isPluginTicketStyleId } from '@legado/pluginengine';
 
 /**
  * 票夹的本机选项：票面样式、两列/单列、标成读过时的出票动画。
@@ -10,13 +11,13 @@ export class TicketAlbumStore {
   static readonly STYLE_PAPER: string = 'paper';
   /** 暗场：满版封面接黑色票根。 */
   static readonly STYLE_NIGHT: string = 'night';
-  static readonly STYLE_CARD: string = 'card';
-  static readonly STYLE_BORROW: string = 'borrow';
-  static readonly STYLE_TRAIN: string = 'train';
   /** 早期的“电影票”，已由影票取代；存着这个值的按影票处理。 */
   private static readonly LEGACY_MOVIE: string = 'movie';
-  static readonly STYLES: string[] = ['paper', 'night', 'card', 'borrow', 'train'];
-  static readonly STYLE_NAMES: string[] = ['影票', '暗场', '藏书卡', '借书卡', '车票'];
+  /** 早期内置的藏书卡、借书卡、车票已迁出为官方票样插件 io.qingye.ticket.classic。 */
+  static readonly CLASSIC_PLUGIN_ID: string = 'io.qingye.ticket.classic';
+  private static readonly LEGACY_CLASSIC_STYLES: string[] = ['card', 'borrow', 'train'];
+  static readonly STYLES: string[] = ['paper', 'night'];
+  static readonly STYLE_NAMES: string[] = ['影票', '暗场'];
   private static readonly STORE_NAME: string = 'ticket_album';
   private static readonly KEY_STYLE: string = 'style';
   private static readonly KEY_SINGLE: string = 'single';
@@ -31,14 +32,29 @@ export class TicketAlbumStore {
   private static style: string = 'paper';
   private static single: boolean = false;
   private static issue: boolean = true;
+  private static styleNameResolver: ((style: string) => string) | null = null;
+
+  static setStyleNameResolver(resolver: ((style: string) => string) | null): void {
+    TicketAlbumStore.styleNameResolver = resolver;
+  }
 
   static normalizeStyle(style: string): string {
     if (style === TicketAlbumStore.LEGACY_MOVIE) return TicketAlbumStore.STYLE_PAPER;
-    return TicketAlbumStore.STYLES.includes(style) ? style : TicketAlbumStore.STYLE_PAPER;
+    if (TicketAlbumStore.STYLES.includes(style)) return style;
+    if (TicketAlbumStore.LEGACY_CLASSIC_STYLES.includes(style)) {
+      return `plugin:${TicketAlbumStore.CLASSIC_PLUGIN_ID}:${style}`;
+    }
+    if (isPluginTicketStyleId(style)) return style.trim();
+    return TicketAlbumStore.STYLE_PAPER;
   }
 
   static styleName(style: string): string {
-    return TicketAlbumStore.STYLE_NAMES[Math.max(0, TicketAlbumStore.STYLES.indexOf(style))];
+    const idx = TicketAlbumStore.STYLES.indexOf(style);
+    if (idx >= 0) return TicketAlbumStore.STYLE_NAMES[idx];
+    if (TicketAlbumStore.styleNameResolver) {
+      return TicketAlbumStore.styleNameResolver(style);
+    }
+    return TicketAlbumStore.STYLE_NAMES[0];
   }
 
   static async load(context: Context): Promise<void> {

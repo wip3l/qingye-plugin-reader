@@ -131,10 +131,10 @@ struct StartupPage {
       await this.importAndOpenLocalBook();
       return;
     }
-    if (this.hasPendingBookSourceImport() && !WebParseSettingsStore.enabled()) {
-      // 规则文件只在网页解析开启后接收；没开启时丢掉这次请求，照常进首页。
+    if (this.hasPendingBookSourceImport() && !WebParseSettingsStore.sourceManagerEnabled()) {
+      // 规则文件只在书源管理扩展插件启用后接收；没启用时丢掉这次请求，照常进首页。
       AppStorage.setOrCreate('pendingBookSourceImportUri', '');
-      HdsFeedback.showToast('请先在“我的 › 在线阅读”里开启网页解析');
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用书源管理插件');
     }
     if (this.hasPendingBookSourceImport()) {
       // Keep a real home route under the external-import page so Back returns to the app.
@@ -146,6 +146,11 @@ struct StartupPage {
       // 主题页打开时读取待导入的主题包。
       await HomeRoute.replaceWithHome(this.getUIContext().getRouter());
       await router.pushUrl({ url: 'pages/ThemeSettings' });
+      return;
+    }
+    if (AppStorage.get<string>('pendingPluginImportUri')) {
+      await HomeRoute.replaceWithHome(this.getUIContext().getRouter());
+      await router.pushUrl({ url: 'pages/PluginManager' });
       return;
     }
     if (!RecentReadShortcut.isPending()) {

@@ -1,0 +1,68 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.booksource",
+  "name": "在线阅读与书源管理",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载全功能书源管理（原生书源与 Legado 兼容书源）、发现页签、全网聚合搜索、书源导入清洗及安卓阅读备份恢复。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "storage",
+    "network",
+    "webview.verify",
+    "book.import",
+    "source.manage"
+  ],
+  "domains": [
+    "*"
+  ],
+  "settings": [
+    {
+      "key": "stripCodeFences",
+      "type": "boolean",
+      "label": "导入时自动剥离代码块与 BOM",
+      "description": "粘贴或导入包含 Markdown 代码块（```json）或 UTF-8 BOM 的书源文本时自动还原为纯 JSON",
+      "default": true
+    },
+    {
+      "key": "trimUrlFields",
+      "type": "boolean",
+      "label": "自动清理书源地址首尾空白",
+      "description": "导入书源时自动去除 bookSourceUrl / baseUrl 首尾多余空格与换行",
+      "default": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "open_book_source",
+      "label": "打开书源管理",
+      "handler": "openBookSourceAction"
+    },
+    {
+      "id": "open_search_settings",
+      "label": "搜索与发现设置",
+      "handler": "openSearchSettingsAction"
+    }
+  ],
+  "contributes": {
+    "sourceManager": {
+      "id": "booksource",
+      "title": "书源管理与在线阅读",
+      "enableExplore": true,
+      "enableLegacyBackupImport": true,
+      "preprocessImportHandler": "preprocessSourceImport",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "online_hub",
+        "title": "在线阅读工作台",
+        "description": "查看书源与在线藏书概览，快速进入书源管理、搜索设置与安卓阅读备份恢复",
+        "panel": "assets/dashboard.html",
+        "handler": "getHubOverview"
+      }
+    ]
+  }
+}

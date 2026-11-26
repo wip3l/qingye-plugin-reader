@@ -8,6 +8,7 @@ import {
   SHELF_OPENING_BACKDROP_KEY, SHELF_OPENING_COVER_KEY, SHELF_OPENING_PAGE_SNAPSHOT_KEY, ShelfOpeningCover
 } from '../reader/ReaderShelfCoverOpening';
 import { ReaderOpenSnapshot, ReaderOpenSnapshotStore } from '../../core/reader/ReaderOpenSnapshotStore';
+import { ReaderEyeCare } from '../../utils/ReaderEyeCare';
 import { SharedElementBounds } from '../../utils/SharedElementBounds';
 import { DeleteParticles, DeleteParticleLayer, DeleteParticleBurst } from '../common/DeleteParticles';
 import { BookshelfCoverBadges } from '../BookshelfCoverBadges';
@@ -93,7 +94,6 @@ import { TicketAlbumStore } from '../../utils/TicketAlbumStore';
 import { BookIdentity } from '../../utils/BookIdentity';
 import { copyFile, selectDocuments } from '../../platform/Files';
 import { compareText } from '../../platform/TextCompare';
-import { PlatformInfo } from '../../platform/PlatformInfo';
 import { DialogStyle } from '../../theme/DialogStyle';
 import { ThemedDialog } from '../../utils/ThemedDialog';
 
@@ -159,7 +159,9 @@ class TileGroupFlyer {
   cover: ResourceStr = '';
   /** 主题封面在书架上是拉伸铺满的，飞行时一样。 */
   fill: boolean = false;
-  color: string = '';
+  color: ResourceColor = '';
+  /** 主题边框，书架上的封面套着，飞行时也套，落地不再冒出一圈框。 */
+  frame: ResourceStr = '';
   initial: string = '';
   width: number = 0;
   height: number = 0;
@@ -171,6 +173,24 @@ class TileGroupFlyer {
   toY: number = 0;
   toScaleX: number = 1;
   toScaleY: number = 1;
+  /**
+   * 陪伴布局飞整本立体书（书口、底板、书脊高光、角标都跟着走）：两头各有书架上那本书的排版参数，
+   * 按起点和终点的样子各画一本，同一条路径上前后叠着交替淡入淡出。为空时飞上面那张平面封面。
+   */
+  book: Book | undefined = undefined;
+  hardFrom: TileGroupBookPose | undefined = undefined;
+  hardTo: TileGroupBookPose | undefined = undefined;
+}
+
+/** 书架上一本立体书的排版：舞台左上角（相对书架根节点，vp）、封面宽高、侧转角度与厚度、以书底中点为轴的斜靠角度。 */
+class TileGroupBookPose {
+  stageX: number = 0;
+  stageY: number = 0;
+  coverWidth: number = 0;
+  coverHeight: number = 0;
+  angle: number = 24;
+  depth: number = 0.2;
+  lean: number = 0;
 }
 
 /** 下一帧开始渲染时回调。 */
@@ -419,6 +439,11 @@ export struct BookshelfPage {
   /** 关书挪位时单独飞的封面。 */
   @State tileGroupFlyers: TileGroupFlyer[] = [];
   @State tileGroupFlyProgress: number = 0;
+  /** 飞整本立体书时目的地那本整本藏起来（书口、底板都藏），只藏封面图会先露出一本空壳。 */
+  @State tileGroupHiddenBooks: string[] = [];
+  /** 整本书飞行时叠在上面、按终点样子画的那本的不透明度，与下面按起点样子画的那本的不透明度。 */
+  @State tileGroupFlyFront: number = 0;
+  @State tileGroupFlyBack: number = 1;
   /**
    * 分组页那一层显示的分组（0 为没有这一层）。平铺布局的分组页盖在书架上，书架底层不拆、停在进入前的分组上：
    * 打开不用销毁书架，返回不用重建、滚回。返回动画结束后才卸下这一层。
@@ -450,6 +475,13 @@ export struct BookshelfPage {
    * 只限这一本：整屏都同步解码会在滚动时堵主线程。
    */
   private shelfLastOpenedBookUrl: string = '';
+  /**
+   * 多图封面轮播现在停在第几张（键 `${bookUrl}#theme` / `${bookUrl}#gallery`）。重建的轮播从这张接着放；
+   * 不轮播的“继续阅读”卡片、开书翻开的封面、关书落地与挪位飞行的封面都取这张，书从格子挪进卡片时不换图。
+   */
+  private shelfCarouselShown: Map<string, number> = new Map<string, number>();
+  /** 点开的这本书从翻开到关书挪位结束都不自动轮播：翻开、合上、落地、飞到新位置看到的是同一张。 */
+  @State shelfCarouselHeldBook: string = '';
   private tileGroupPendingBack: boolean = false;
   /** 已开始但还没切过去的目标分组（-1 表示没有）；兜底收尾时直接切过去，不让点击落空。 */
   private tileGroupPendingTarget: number = -1;
@@ -786,6 +818,8 @@ export struct BookshelfPage {
     this.shelfComponentActive = true;
     ShelfCoverLocator.register(this.shelfCoverLocate, this.shelfBackdropSnapshot);
     ReaderOpenSnapshotStore.prepare(getContext(this)).catch((): void => {});
+    // 开书时要据此判断关书截图里有没有护眼滤层，先读好。
+    ReaderEyeCare.load(getContext(this));
     this.shelfAppliedSearchKeyword = BookshelfPage.normalizeShelfSearchText(this.shelfSearchKeyword);
     this.reloadDisplaySettings();
     this.seedShelfViewportWidth();
@@ -1036,7 +1070,10 @@ export struct BookshelfPage {
   async loadBooks(forceDataSourceReload: boolean = false): Promise<void> {
     const loadSerial = ++this.shelfLoadSerial;
     // 没经过关书动画回到书架（打开失败、阅读页被换成别的页再返回）时，按住的阅读时间在这里放掉。
-    if (!this.shelfReturnMotionActive && Number(router.getLength()) <= 1) BookshelfSortHelper.releaseReadTimes();
+    if (!this.shelfReturnMotionActive && Number(router.getLength()) <= 1) {
+      BookshelfSortHelper.releaseReadTimes();
+      this.shelfCarouselHeldBook = '';
+    }
     // Returning from the reader refreshes shelf metadata. Do not cover an already-rendered shelf
     // with the initial loading placeholder; that one-frame replacement is perceived as a flash.
     // 只有第一次读书架用占位；之后书架是空的也照常显示“暂无书籍”，重读时不来回切换。
@@ -2833,6 +2870,11 @@ export struct BookshelfPage {
   tileGroupFlyerLayer() {
     Stack({ alignContent: Alignment.TopStart }) {
       ForEach(this.tileGroupFlyers, (flyer: TileGroupFlyer) => {
+        if (flyer.book && flyer.hardFrom && flyer.hardTo) {
+          // 下面一本按起点的样子画，上面一本按终点的样子画，走同一条路径；上面那本先淡入盖住，下面那本再淡出。
+          this.tileGroupHardcoverFlyer(flyer.book, flyer.hardFrom, flyer.hardTo, flyer.hardFrom, false)
+          this.tileGroupHardcoverFlyer(flyer.book, flyer.hardFrom, flyer.hardTo, flyer.hardTo, true)
+        } else {
         Stack() {
           if (flyer.cover && flyer.fill && this.themeImageCrop(ThemeImageSlots.COVER, flyer.cover)) {
             ThemeCroppedImage({ src: flyer.cover,
@@ -2855,6 +2897,14 @@ export struct BookshelfPage {
           if (!flyer.fill && this.shelfCoverDimOpacity() > 0) {
             this.shelfCoverDimLayer()
           }
+          if (flyer.frame) {
+            Image(flyer.frame)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Fill)
+              .syncLoad(true)
+              .draggable(false)
+          }
         }
         .width(flyer.width)
         .height(flyer.height)
@@ -2865,12 +2915,39 @@ export struct BookshelfPage {
         .scale({ x: this.tileGroupFlyValue(flyer.fromScaleX, flyer.toScaleX),
           y: this.tileGroupFlyValue(flyer.fromScaleY, flyer.toScaleY), centerX: 0, centerY: 0 })
         .translate({ x: this.tileGroupFlyValue(flyer.fromX, flyer.toX), y: this.tileGroupFlyValue(flyer.fromY, flyer.toY) })
+        }
       }, (flyer: TileGroupFlyer): string => flyer.key)
     }
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.None)
     .accessibilityLevel('no-hide-descendants')
+  }
+
+  /**
+   * 按 pose 的排版画一本完整的立体书，从 from 的舞台飞到 to 的舞台：最里层按书底中点斜靠（与格子里一致），
+   * 中间一层以左上角缩放到两头的封面大小，最外层平移。旋转、缩放、平移都由 tileGroupFlyProgress 插值。
+   */
+  @Builder
+  tileGroupHardcoverFlyer(book: Book, from: TileGroupBookPose, to: TileGroupBookPose, pose: TileGroupBookPose,
+    front: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.shelfHardcoverBook(book, '', pose.coverWidth, pose.coverHeight, false, false, pose.angle, pose.depth,
+            true)
+        }
+        .rotate({ angle: this.tileGroupFlyValue(from.lean, to.lean), centerX: '50%', centerY: '100%' })
+      }
+      .scale({
+        x: this.tileGroupFlyValue(from.coverWidth / pose.coverWidth, to.coverWidth / pose.coverWidth),
+        y: this.tileGroupFlyValue(from.coverHeight / pose.coverHeight, to.coverHeight / pose.coverHeight),
+        centerX: 0, centerY: 0
+      })
+    }
+    .position({ x: 0, y: 0 })
+    .translate({ x: this.tileGroupFlyValue(from.stageX, to.stageX), y: this.tileGroupFlyValue(from.stageY, to.stageY) })
+    .opacity(front ? this.tileGroupFlyFront : this.tileGroupFlyBack)
   }
 
   /** 换源：系统对话框，API 26+ 是沉浸光感表面。 */
@@ -4982,8 +5059,11 @@ export struct BookshelfPage {
     const flyer = new TileGroupFlyer();
     const base = from.width >= to.width ? from : to;
     flyer.key = book.bookUrl;
-    flyer.cover = this.getShelfCoverList(book).length > 0 ? this.imageCover(this.getShelfCover(book, true)) : '';
-    flyer.color = this.getBookColor(book.name);
+    const cover = this.galleryCoverShown(book);
+    flyer.cover = cover ? this.imageCover(cover) : '';
+    // 有图时垫和书架封面一样的底色（透明底的封面图露出来的是它），没图时才是首字色块。
+    flyer.color = flyer.cover ? this.shelfCoverBackdropColor() : this.getBookColor(book.name);
+    flyer.frame = this.activeThemeShelfFrame();
     flyer.initial = book.name ? book.name.substring(0, 1) : '书';
     flyer.width = base.width;
     flyer.height = base.height;
@@ -6993,18 +7073,20 @@ export struct BookshelfPage {
    * 立着的精装书，绕竖轴侧转：封面近大远小，右侧书口是一个往里收的面，两头露出硬壳的厚度，中间是带明暗的书页。
    * 封面和书口各是一个矩形，套上 ShelfBookPerspective 算好的矩阵变成投影后的四边形；矩阵以左上角为原点，
    * 所以先用 scale 把变换中心挪到左上角。封面仍走 coverView，开书动画按原作用域定位。
+   * flying 是关书挪位时飞行层里画的那本：不挂 id 与共享转场、不跟着藏起来，封面同步解码。
    */
   @Builder
   shelfHardcoverBook(book: Book, idScope: string, coverWidth: number, coverHeight: number,
-    animateCovers: boolean = false, selected: boolean = false, angle: number = 24, depthRatio: number = 0.2) {
+    animateCovers: boolean = false, selected: boolean = false, angle: number = 24, depthRatio: number = 0.2,
+    flying: boolean = false) {
     Stack({ alignContent: Alignment.TopStart }) {
       this.shelfHardcoverSide(coverWidth, coverHeight, angle, depthRatio)
 
       // 封面：大而淡的落地投影挂在这一层。
       Stack({ alignContent: Alignment.TopStart }) {
         // 圆角交给外面的封面面板裁，封面图自己不再裁 8vp，否则四角会露出下面的深色底板。
-        this.coverView(book, '100%', '100%', ImageFit.Cover, animateCovers, true, idScope, 0,
-          this.shelfHardcoverSpineWidth(coverWidth) + this.shelfHardcoverHingeWidth(coverWidth))
+        this.coverView(book, '100%', '100%', ImageFit.Cover, animateCovers, !flying, idScope, 0,
+          this.shelfHardcoverSpineWidth(coverWidth) + this.shelfHardcoverHingeWidth(coverWidth), flying)
         this.shelfHardcoverCoverLight(coverWidth)
       }
       .width(coverWidth)
@@ -7019,9 +7101,10 @@ export struct BookshelfPage {
       .transform(this.shelfBookShape(coverWidth, coverHeight, angle, depthRatio).coverMatrix)
     }
     // 整本书的舞台自己没有变换，继续阅读卡片里的书按它量位置再算封面四角（见 shelfOpeningCoverQuad）。
-    .id(`${this.shelfCoverElementId(book, idScope)}_stage`)
+    .id(flying ? '' : `${this.shelfCoverElementId(book, idScope)}_stage`)
     .width(this.shelfBookShape(coverWidth, coverHeight, angle, depthRatio).stageWidth)
     .height(coverHeight + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
+    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) ? 0 : 1)
   }
 
   /**
@@ -7729,6 +7812,7 @@ export struct BookshelfPage {
     }
     this.cloudBookOpenRequest++;
     this.shelfLastOpenedBookUrl = book.bookUrl;
+    this.shelfCarouselHeldBook = book.bookUrl;
     if (this.bookOpenAnimationEnabled()) {
       AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY,
         Date.now() + SHELF_COVER_OPEN_START_CAP + SHELF_COVER_OPEN_DURATION + SHELF_BOOK_MOTION_SETTLE);
@@ -7823,12 +7907,9 @@ export struct BookshelfPage {
     });
   }
 
-  /**
-   * 书籍打开动画开着且本平台做得出来。安卓上量不到封面位置（componentUtils 缺失），整页截图还会卡住渲染
-   * 好几秒（ArkUI-X 截图等渲染线程超时），所以一律直接打开。
-   */
+  /** 书籍打开动画是否开着。 */
   bookOpenAnimationEnabled(): boolean {
-    return this.bookshelfBookOpenAnimation && !PlatformInfo.ANDROID;
+    return this.bookshelfBookOpenAnimation;
   }
 
   /** 手指按下时先截一张首页；正在截或刚截过的沿用。 */
@@ -7914,7 +7995,7 @@ export struct BookshelfPage {
     return cover.boundsWidth > 0 && cover.boundsHeight > 0 ? cover : null;
   }
 
-  /** 阅读页翻开的封面与书架上看到的一致：开着主题边框时带书框，多图取第一张，没有封面时用首字色块。 */
+  /** 阅读页翻开的封面与书架上看到的一致：开着主题边框时带书框，多图取轮播正停着的那张，没有封面时用首字色块。 */
   shelfOpeningCover(book: Book, touchX: number = -1, touchY: number = -1): ShelfOpeningCover {
     const opening: ShelfOpeningCover = {
       bookUrl: book.bookUrl, cover: '', frame: '', color: this.getBookColor(book.name),
@@ -7924,14 +8005,13 @@ export struct BookshelfPage {
     };
     this.measureShelfOpeningBounds(book, opening, touchX, touchY);
     if (this.shouldUseThemeBookCoverFor(book)) {
-      const covers = this.activeThemeBookCovers(book);
-      opening.cover = covers.length > 0 ? covers[0] : '';
+      opening.cover = this.themeCoverShown(book);
       // 不显示边框时书架上的主题封面没有底色，翻开的封面也不垫，不然起步那一帧闪出一块灰。
       opening.color = opening.frameless ? '#00000000' : this.inputColor();
       opening.themeCover = true;
     } else {
-      const covers = this.getShelfCoverList(book);
-      opening.cover = covers.length > 0 ? this.imageCover(covers[0]) : '';
+      const cover = this.galleryCoverShown(book);
+      opening.cover = cover ? this.imageCover(cover) : '';
     }
     opening.frame = this.activeThemeShelfFrame();
     return opening;
@@ -8180,6 +8260,7 @@ export struct BookshelfPage {
           AppStorage.setOrCreate<number>('shelfReturnRefreshNonce', Date.now());
           BookshelfSortHelper.releaseReadTimes();
           this.shelfReturnMotionActive = false;
+          this.shelfCarouselHeldBook = '';
           if (this.shelfImmersivePendingCollapse) {
             // 首页盖图在刷新通知后约 120ms 揭开，揭开后再收。
             setTimeout((): void => {
@@ -8212,6 +8293,7 @@ export struct BookshelfPage {
     const held = BookshelfSortHelper.heldReadTime(bookUrl);
     const book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
     const from = held !== undefined && book ? this.measureShelfReorderCover(book, false) : undefined;
+    const fromPose = from && book ? this.measureShelfReorderBook(book, false) : undefined;
     let fresh: Book | undefined = undefined;
     if (from && book) {
       const db = AppDatabase.getInstance();
@@ -8247,9 +8329,22 @@ export struct BookshelfPage {
     }
     const current = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl) || book;
     const travels = !!to && (Math.abs(to.x - from.x) > 1 || Math.abs(to.y - from.y) > 1);
+    let hardcover = false;
     if (to && travels) {
       this.tileGroupFlyProgress = 0;
-      this.tileGroupFlyers = [this.makeShelfReorderFlyer(current, from, to)];
+      const flyer = this.makeShelfReorderFlyer(current, from, to);
+      // 陪伴布局飞整本立体书：两头都量得到才飞，目的地整本藏起来，不再先露出一本没有封面的空壳。
+      const hardTo = fromPose ? this.measureShelfReorderBook(current, true) : undefined;
+      if (fromPose && hardTo) {
+        flyer.book = current;
+        flyer.hardFrom = fromPose;
+        flyer.hardTo = hardTo;
+        hardcover = true;
+        this.tileGroupFlyFront = 0;
+        this.tileGroupFlyBack = 1;
+        this.tileGroupHiddenBooks = [bookUrl];
+      }
+      this.tileGroupFlyers = [flyer];
     } else {
       // 位置没变（多半本来就排在最前）就没有飞行封面顶替它：趁截图还盖着先把封面放出来，
       // 否则截图淡出时露出的是一本没有封面的空书，淡完才补上。
@@ -8272,6 +8367,17 @@ export struct BookshelfPage {
           onFinish: (): void => resolve() }, (): void => {
           this.tileGroupFlyProgress = 1;
         });
+        if (hardcover) {
+          // 起点与终点的书侧转角度、厚度不同：飞到前半程按终点样子画的那本淡入盖住，随后下面那本淡出。
+          this.getUIContext().animateTo({ duration: Math.round(BookshelfPage.SHELF_REORDER_DURATION * 0.4),
+            delay: Math.round(BookshelfPage.SHELF_REORDER_DURATION * 0.08), curve: Curve.EaseInOut }, (): void => {
+            this.tileGroupFlyFront = 1;
+          });
+          this.getUIContext().animateTo({ duration: Math.round(BookshelfPage.SHELF_REORDER_DURATION * 0.3),
+            delay: Math.round(BookshelfPage.SHELF_REORDER_DURATION * 0.45), curve: Curve.EaseIn }, (): void => {
+            this.tileGroupFlyBack = 0;
+          });
+        }
       });
     } else {
       await new Promise<void>((resolve: () => void): void => {
@@ -8283,14 +8389,18 @@ export struct BookshelfPage {
     }
     // 封面先在新位置露出来，下一帧再撤飞行封面，中间不空一帧。
     this.tileGroupHiddenCovers = [];
+    this.tileGroupHiddenBooks = [];
     await this.waitShelfFrames(1);
     this.clearShelfReorderLayers();
   }
 
   clearShelfReorderLayers(): void {
     this.tileGroupHiddenCovers = [];
+    this.tileGroupHiddenBooks = [];
     this.tileGroupFlyers = [];
     this.tileGroupFlyProgress = 0;
+    this.tileGroupFlyFront = 0;
+    this.tileGroupFlyBack = 1;
     const shot = this.shelfReorderCurtain;
     this.shelfReorderCurtain = undefined;
     setTimeout((): void => this.releaseTileGroupShot(shot), 200);
@@ -8313,13 +8423,50 @@ export struct BookshelfPage {
     return undefined;
   }
 
+  /**
+   * 陪伴布局里这本书在当前分类页上看得见的那本立体书的排版与舞台位置（相对书架根节点，vp），取法与
+   * measureShelfReorderCover 相同。锚点与 shelfOpeningCoverQuad 一样量自己没有变换的节点：继续阅读卡片是整本书的舞台，
+   * 网格是书所在的格子，再按 shelfTileBook 里的摆法算出舞台左上角和斜靠角度。其他布局返回 undefined。
+   */
+  measureShelfReorderBook(book: Book, preferLatest: boolean): TileGroupBookPose | undefined {
+    if (!this.isCompanionLayout()) return undefined;
+    const pageKey = this.shelfPageKey();
+    const order: boolean[] = preferLatest ? [true, false] : [false, true];
+    for (const latest of order) {
+      const coverId = this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, latest));
+      const anchor = this.measureTileGroupRect(`${coverId}${latest ? '_stage' : '_slot'}`);
+      if (!anchor) continue;
+      const pose = new TileGroupBookPose();
+      pose.coverWidth = latest ? this.shelfCompanionCoverWidth() : this.shelfTileBookCoverWidth(book);
+      pose.coverHeight = latest ? this.shelfCompanionCoverHeight() : this.shelfTileBookCoverHeight(book);
+      pose.angle = latest ? 36 : this.shelfTileBookTurn(book);
+      pose.depth = latest ? 0.24 : this.shelfTileBookDepth(book);
+      if (pose.coverWidth <= 0 || pose.coverHeight <= 0) continue;
+      const shape = this.shelfBookShape(pose.coverWidth, pose.coverHeight, pose.angle, pose.depth);
+      pose.stageX = anchor.x;
+      pose.stageY = anchor.y;
+      if (!latest) {
+        pose.stageX += Math.round((this.shelfTileColumnWidth() - shape.stageWidth) / 2);
+        pose.stageY += this.shelfTileHardcoverHeight() - pose.coverHeight;
+        pose.lean = this.shelfTileBookLean(book);
+      }
+      const stageHeight = pose.coverHeight + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD;
+      if (pose.stageX >= -1 && pose.stageY >= -1 && pose.stageX + shape.stageWidth <= this.contextViewportWidth + 1 &&
+        pose.stageY + stageHeight <= this.contextViewportHeight + 1) {
+        return pose;
+      }
+    }
+    return undefined;
+  }
+
   makeShelfReorderFlyer(book: Book, from: SharedElementBounds, to: SharedElementBounds): TileGroupFlyer {
     const flyer = this.makeTileGroupFlyer(book, from, to);
     if (this.shouldUseThemeBookCoverFor(book)) {
-      const covers = this.activeThemeBookCovers(book);
-      if (covers.length > 0) {
-        flyer.cover = covers[0];
+      const cover = this.themeCoverShown(book);
+      if (cover) {
+        flyer.cover = cover;
         flyer.fill = true;
+        flyer.color = this.shelfCoverBackdropColor();
       }
     }
     return flyer;
@@ -8557,10 +8704,10 @@ export struct BookshelfPage {
     Stack() {
       if (this.shouldUseThemeBookCoverFor(book)) {
         if ((this.activeThemeBookCovers(book).length === 1 || !animateCovers) &&
-          this.themeImageCrop(ThemeImageSlots.COVER, this.activeThemeBookCovers(book)[0])) {
-          // 主题包动图封面取景时只记了显示区域，按区域画。
-          ThemeCroppedImage({ src: this.activeThemeBookCovers(book)[0],
-            crop: this.themeImageCrop(ThemeImageSlots.COVER, this.activeThemeBookCovers(book)[0]) as ThemeImageCrop,
+          this.themeImageCrop(ThemeImageSlots.COVER, this.themeCoverShown(book))) {
+          // 主题包动图封面取景时只记了显示区域，按区域画。不轮播的地方取轮播正停着的那张，书挪进卡片不换图。
+          ThemeCroppedImage({ src: this.themeCoverShown(book),
+            crop: this.themeImageCrop(ThemeImageSlots.COVER, this.themeCoverShown(book)) as ThemeImageCrop,
             syncLoad: syncDecode || !this.tileGroupAwaitCovers,
             onLoaded: () => this.tileGroupPendingCovers.delete(book.bookUrl),
             onFailed: () => this.tileGroupPendingCovers.delete(book.bookUrl) })
@@ -8570,7 +8717,7 @@ export struct BookshelfPage {
               if (this.tileGroupAwaitCovers && !syncDecode) this.tileGroupPendingCovers.add(book.bookUrl);
             })
         } else if (this.activeThemeBookCovers(book).length === 1 || !animateCovers) {
-          Image(this.activeThemeBookCovers(book)[0])
+          Image(this.themeCoverShown(book))
             .width(width)
             .height(height)
             .objectFit(animateCovers ? ImageFit.Fill : imageFit)
@@ -8621,7 +8768,10 @@ export struct BookshelfPage {
           }
           .width(width)
           .height(height)
-          .autoPlay(true)
+          // 重建时接着上次停的那张放；点开的书在开书到挪位结束前不轮播。
+          .index(this.shelfCarouselIndex(book, 'theme', this.activeThemeBookCovers(book).length))
+          .onChange((index: number) => this.noteShelfCarouselIndex(book, 'theme', index))
+          .autoPlay(this.shelfCarouselHeldBook !== book.bookUrl)
           .interval(this.themeBookCoverInterval(book))
           .indicator(false)
           .loop(true)
@@ -8663,7 +8813,9 @@ export struct BookshelfPage {
         }
         .width(width)
         .height(height)
-        .autoPlay(true)
+        .index(this.shelfCarouselIndex(book, 'gallery', this.getShelfCoverList(book).length))
+        .onChange((index: number) => this.noteShelfCarouselIndex(book, 'gallery', index))
+        .autoPlay(this.shelfCarouselHeldBook !== book.bookUrl)
         .interval(3500)
         .indicator(false)
         .loop(true)
@@ -8753,6 +8905,34 @@ export struct BookshelfPage {
    */
   private themeAssetsLive(): boolean {
     return this.themeRevision >= 0;
+  }
+
+  /** 这本书的轮播现在停在第几张；没记过或张数变了从第一张开始。 */
+  shelfCarouselIndex(book: Book, kind: string, count: number): number {
+    const index = this.shelfCarouselShown.get(`${book.bookUrl}#${kind}`);
+    return index !== undefined && index >= 0 && index < count ? index : 0;
+  }
+
+  noteShelfCarouselIndex(book: Book, kind: string, index: number): void {
+    this.shelfCarouselShown.set(`${book.bookUrl}#${kind}`, index);
+  }
+
+  /** 主题封面里书架上正显示的那张（轮播停着的那张）。 */
+  themeCoverShown(book: Book): ResourceStr {
+    const covers = this.activeThemeBookCovers(book);
+    return covers.length > 0 ? covers[this.shelfCarouselIndex(book, 'theme', covers.length)] : '';
+  }
+
+  /** 书自带或图集封面里书架上正显示的那张（未转本地的原始地址，调用方再过 imageCover）。 */
+  galleryCoverShown(book: Book): string {
+    const covers = this.getShelfCoverList(book);
+    return covers.length > 0 ? covers[this.shelfCarouselIndex(book, 'gallery', covers.length)] : '';
+  }
+
+  /** 书架封面图下面垫的底色：同 coverView 的 backdrop，平铺类布局关掉“显示书籍边框”时不垫。 */
+  shelfCoverBackdropColor(): string {
+    return this.bookshelfLayoutMode !== 'companion' && !this.bookshelfTileCoverFrame ? '#00000000' :
+      this.inputColor();
   }
 
   activeThemeBookCovers(book: Book): ResourceStr[] {
@@ -8890,7 +9070,9 @@ export struct BookshelfPage {
 
   getShelfCover(book: Book, animateCovers: boolean = true): string {
     const covers = this.getShelfCoverList(book);
-    return covers.length > 0 ? (animateCovers ? BookDisplayHelper.pickCover(covers) : covers[0]) : '';
+    // 不轮播的地方（继续阅读卡片等）取轮播正停着的那张，书从格子挪过去不换图。
+    return covers.length > 0 ? (animateCovers ? BookDisplayHelper.pickCover(covers) :
+      covers[this.shelfCarouselIndex(book, 'gallery', covers.length)]) : '';
   }
 
   getShelfCoverList(book: Book): string[] {

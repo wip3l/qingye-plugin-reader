@@ -1,50 +1,9 @@
 {
   "app": {
-    "signingConfigs": [
-      {
-        "name": "default",
-        "type": "HarmonyOS",
-        "material": {
-          "certpath": "C:\\Users\\apart\\.ohos\\config\\default_legado-harmony_PApShW1orkn7C3OskTgaa_gvU1tdKIoK6G30oro8DA0=.cer",
-          "keyAlias": "debugKey",
-          "keyPassword": "0000001B8C7E696E27B822BCBD6D4DBCF30ED26115DC05A5201594707CD5E9A66100976CB6E9F37D3388EF",
-          "profile": "C:\\Users\\apart\\.ohos\\config\\default_legado-harmony_PApShW1orkn7C3OskTgaa_gvU1tdKIoK6G30oro8DA0=.p7b",
-          "signAlg": "SHA256withECDSA",
-          "storeFile": "C:\\Users\\apart\\.ohos\\config\\default_legado-harmony_PApShW1orkn7C3OskTgaa_gvU1tdKIoK6G30oro8DA0=.p12",
-          "storePassword": "0000001B4A3735B199EF0FB3A8DA4AF29C765C45C4AEF4CDF36AF6B5764761BAC09D4139584B4B3D7BEA66"
-        }
-      },
-      {
-        "name": "release",
-        "type": "HarmonyOS",
-        "material": {
-          "certpath": "C:/harmony-key/publicRelease-leaf-first.cer",
-          "keyAlias": "legadoharmonyreleasekey",
-          "keyPassword": "00000030C7FFDBEA6EFE765047910C211FC08F702A22A3B6BF6D1460CBBF86201FA9411D5B1A63AEE01A40A5110C46706E2DB10EBA413220BC8A4E36516A62E1",
-          "profile": "C:/harmony-key/public2Release.p7b",
-          "signAlg": "SHA256withECDSA",
-          "storeFile": "C:/harmony-key/legado-harmony-release.p12",
-          "storePassword": "00000030620A87A2B791F53604C86A4B00A3A7B12974F49D6502CF27B3B088186D9DAC36F666983363BFA080AFDC36182CCD84F448F01B8CC264A10D0176FF20"
-        }
-      },
-      {
-        "name": "accountDebug",
-        "type": "HarmonyOS",
-        "material": {
-          "certpath": "C:/harmony-key/release-debug-leaf-first.cer",
-          "keyAlias": "legadoharmonyreleasekey",
-          "keyPassword": "00000030C7FFDBEA6EFE765047910C211FC08F702A22A3B6BF6D1460CBBF86201FA9411D5B1A63AEE01A40A5110C46706E2DB10EBA413220BC8A4E36516A62E1",
-          "profile": "C:/harmony-key/release-debugDebug.p7b",
-          "signAlg": "SHA256withECDSA",
-          "storeFile": "C:/harmony-key/legado-harmony-release.p12",
-          "storePassword": "00000030620A87A2B791F53604C86A4B00A3A7B12974F49D6502CF27B3B088186D9DAC36F666983363BFA080AFDC36182CCD84F448F01B8CC264A10D0176FF20"
-        }
-      }
-    ],
+    "signingConfigs": [],
     "products": [
       {
         "name": "default",
-        "signingConfig": "accountDebug",
         "compatibleSdkVersion": "6.0.0(20)",
         "runtimeOS": "HarmonyOS",
         "buildOption": {
@@ -57,7 +16,6 @@
       },
       {
         "name": "release",
-        "signingConfig": "release",
         "compatibleSdkVersion": "6.0.0(20)",
         "runtimeOS": "HarmonyOS",
         "buildOption": {
@@ -79,7 +37,7 @@
     ],
     "capabilities": [
       {
-        "bundleName": "io.legado.read",
+        "bundleName": "io.qingye.modular",
         "config": []
       }
     ]
@@ -91,7 +49,23 @@
       "targets": [
         {
           "name": "default",
-          "applyToProducts": ["default", "release"]
+          "applyToProducts": [
+            "default",
+            "release"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pluginengine",
+      "srcPath": "./pluginengine",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default",
+            "release"
+          ]
         }
       ]
     },

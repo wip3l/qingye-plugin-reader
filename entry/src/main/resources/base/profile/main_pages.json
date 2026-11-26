@@ -27,6 +27,12 @@
     "pages/MimoVoices",
     "pages/MimoBookRoles",
     "pages/MimoBooks",
+    "pages/CastReading",
+    "pages/CastSchemeEdit",
+    "pages/CastBookRoles",
+    "pages/CastVoiceTags",
+    "pages/CastAnalysisModel",
+    "pages/CastAnalysisEndpointEdit",
     "pages/CustomTtsVoiceManager",
     "pages/BookshelfSettings",
     "pages/ShelfBackdropSettings",
@@ -81,6 +87,10 @@
     "pages/OpenSourceLicenses",
     "pages/CrashReports",
     "pages/CrashReportDetail",
-    "pages/VerifyWeb"
+    "pages/VerifyWeb",
+    "pages/PluginManager",
+    "pages/PluginSettings",
+    "pages/PluginDebug",
+    "pages/PluginCatalogBrowse"
   ]
 }

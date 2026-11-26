@@ -1,0 +1,52 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.ticket.classic",
+  "name": "经典票夹样式包（藏书卡·借书卡·车票）",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "将经典「藏书卡」「借书卡」「车票」三套纸质票面按需挂载至票夹，零权限运行，支持自定义落款印字。",
+  "runtime": "declarative",
+  "permissions": [],
+  "settings": [
+    {
+      "key": "cardBrand",
+      "type": "text",
+      "label": "藏书卡顶部印字",
+      "description": "显示在藏书卡标题上方的书房或应用名",
+      "default": "开源轻页"
+    },
+    {
+      "key": "trainFootnote",
+      "type": "text",
+      "label": "车票左下角注记",
+      "description": "显示在车票底栏时长下方的小字",
+      "default": "仅供纪念 · 开源轻页"
+    }
+  ],
+  "contributes": {
+    "ticketStyles": [
+      {
+        "id": "card",
+        "name": "藏书卡",
+        "aspectRatio": 1.6,
+        "coverWidth": 84,
+        "template": "styles/card.json"
+      },
+      {
+        "id": "borrow",
+        "name": "借书卡",
+        "aspectRatio": 1.5,
+        "coverWidth": 84,
+        "template": "styles/borrow.json"
+      },
+      {
+        "id": "train",
+        "name": "车票",
+        "aspectRatio": 0.75,
+        "coverWidth": 40,
+        "template": "styles/train.json"
+      }
+    ]
+  }
+}

@@ -18,6 +18,10 @@ import { ReaderCommentBubblePainter } from './ReaderCommentBubble';
 import { ReaderMixedPageLayout } from './ReaderMixedPageLayout';
 import { ReaderFontWeight } from './ReaderFontWeight';
 import { ReaderFontStroke } from './ReaderFontStroke';
+import { ReaderPunctuationSqueeze } from './ReaderPunctuationSqueeze';
+import { ReaderPunctuationMetrics } from './ReaderPunctuationMetrics';
+import { ReaderFrontPage } from './ReaderFrontPage';
+import { ReaderChapterEnd } from './ReaderChapterEnd';
 import { EpubNoteLink } from '../book/EpubNoteLink';
 import { ReaderV2CommentCardLayout } from './ReaderV2CommentCard';
 import { ReaderV2ChapterHeadLayout, ReaderV2ChapterHeadMetrics } from './ReaderV2ChapterHead';
@@ -148,6 +152,8 @@ export class ReaderV2PaginationSession {
   dropPart: number = 0;
   /** 页底对齐：当前这一遍给正文每处行间加的距离，只在重排那一页时不为 0。 */
   lineStretchPx: number = 0;
+  /** 书封扉页已排出（翻页模式是单独一页，滚动阅读是第一页顶上的一屏）。 */
+  frontDone: boolean = false;
   private blockStyles: ReaderV2SpanStyleRange[] = [];
   private blockStylesIndex: number = -1;
 
@@ -315,6 +321,16 @@ export class ReaderV2Paginator {
     while (session.blockIndex < session.document.blocks.length && appended < limit) {
       const columnIndex = session.pageIndex % session.snapshot.columnRects.length;
       const column = session.snapshot.columnRects[columnIndex];
+      const front = session.document.frontPage;
+      if (front !== null && !session.continuous && !session.frontDone && session.pageIndex === 0) {
+        session.frontDone = true;
+        const frontPage = ReaderFrontPage.page(front, session.snapshot, column, session.pageIndex, columnIndex);
+        frontPage.identity = `${session.document.identity}_${session.snapshot.identity}_front_${front.identity()}`;
+        result.pages.push(frontPage);
+        session.pageIndex++;
+        appended++;
+        continue;
+      }
       if (!session.continuous && session.snapshot.titleSinglePage &&
         session.document.blocks[session.blockIndex].title && session.lineIndex === 0) {
         const titlePage = ReaderV2Paginator.buildTitlePage(session, column);
@@ -347,6 +363,22 @@ export class ReaderV2Paginator {
         ReaderV2ChapterHeadLayout.place(page, session.snapshot, session.chapterHead, column);
       }
       ReaderV2Paginator.placeDropCap(page, session, column);
+      if (session.continuous && front !== null && !session.frontDone && session.pageIndex === 0) {
+        // 滚动阅读：正文从下移一屏处排起（见 continuousFrontInset），这里把扉页画进空出来的那一屏。
+        session.frontDone = true;
+        const area = new ReaderV2Rect(column.left, column.top, column.right, column.top + column.height());
+        for (const decoration of ReaderFrontPage.decorations(front, session.snapshot, area)) {
+          page.decorations.push(decoration);
+        }
+        page.contentBottomPx = Math.max(page.contentBottomPx, area.bottom);
+      }
+      const chapterEnd = session.document.chapterEnd;
+      if (chapterEnd !== null && session.blockIndex >= session.document.blocks.length) {
+        // 一章的最后一页：卡片只用正文下方的留白，放不下就不放，滚动阅读接在正文后面。
+        const used = ReaderChapterEnd.place(page, chapterEnd, session.snapshot, column.left, column.right,
+          page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
+        if (used > 0 && session.continuous) page.contentBottomPx += used;
+      }
       page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
       page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
       page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
@@ -428,6 +460,12 @@ export class ReaderV2Paginator {
     return draft;
   }
 
+  /** 滚动阅读的第一章：正文下移一屏，给书封扉页让位。 */
+  private static continuousFrontInset(session: ReaderV2PaginationSession, column: ReaderV2Rect): number {
+    return session.continuous && session.document.frontPage !== null && !session.frontDone && session.pageIndex === 0 ?
+      column.height() : 0;
+  }
+
   /** 按当前光标排出一页的片段，不做页底对齐；session.lineStretchPx 是这一遍给正文行间加的距离。 */
   private static layoutPage(session: ReaderV2PaginationSession, column: ReaderV2Rect,
     columnIndex: number): ReaderV2PageDraft {
@@ -438,7 +476,7 @@ export class ReaderV2Paginator {
       page.columnIndex = columnIndex;
       page.contentRect = new ReaderV2Rect(column.left, column.top, column.right, column.bottom);
       const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
-      let y = column.top;
+      let y = column.top + ReaderV2Paginator.continuousFrontInset(session, column);
       let hasContent = false;
       let topInkGuardApplied = false;
       let mustEndPage = false;
@@ -494,15 +532,35 @@ export class ReaderV2Paginator {
             cardEdgeGap = ReaderV2CommentCardLayout.edgeGap(session.snapshot, action.chapter);
           }
           const anchor = pendingCard ? ReaderV2Paginator.bubbleCenterX(page, action.id) - column.left : -1;
-          let card = ReaderV2CommentCardLayout.build(action, session.snapshot, session.width,
+          // 一章末尾的本章说包进章末卡片：往里收卡片的左右内边距、往下让出上内边距，卡片底板从 y + gap 起。
+          const chapterEnd = session.document.chapterEnd;
+          const wrapChapter = action.chapter && chapterEnd !== null &&
+            session.blockIndex === session.document.blocks.length - 1;
+          const wrapInset = wrapChapter ? ReaderChapterEnd.wrapInsetX(session.snapshot) : 0;
+          const cardWidth = session.width - wrapInset * 2;
+          let card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth,
             anchor >= 0 ? anchor : -1);
-          const top = y + gap;
+          const top = y + gap + (wrapChapter ? ReaderChapterEnd.wrapPadTop(session.snapshot) : 0);
           if (action.chapter) {
             // 本章说放不下时先少列几条热评，最后只留标题行；还放不下才整块挪到下一页。
-            let hotCount = Math.min(action.hots.length, ReaderV2CommentCardLayout.CHAPTER_MAX_HOTS);
-            while (hotCount > 0 && top + card.height > columnBottom + 0.01) {
+            // 包进章末卡片时先试着给卡片的“读完 + 下一章”留出位置，留不出就照原样只排本章说。
+            const maxHots = Math.min(action.hots.length, ReaderV2CommentCardLayout.CHAPTER_MAX_HOTS);
+            let hotCount = maxHots;
+            const reserve = wrapChapter && chapterEnd !== null && !session.continuous ?
+              ReaderChapterEnd.minTailHeight(chapterEnd, session.snapshot, session.width) : 0;
+            let reserved = reserve > 0;
+            while (hotCount > 0 && top + card.height > columnBottom - reserve + 0.01) {
               hotCount--;
-              card = ReaderV2CommentCardLayout.build(action, session.snapshot, session.width, -1, hotCount);
+              card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+            }
+            if (reserved && top + card.height > columnBottom - reserve + 0.01) {
+              reserved = false;
+              hotCount = maxHots;
+              card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+              while (hotCount > 0 && top + card.height > columnBottom + 0.01) {
+                hotCount--;
+                card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+              }
             }
           }
           if (hasContent && top + card.height > columnBottom + 0.01) {
@@ -515,10 +573,12 @@ export class ReaderV2Paginator {
           cardFragment.card = card;
           // Keep a trailing card attached to its paragraph when the page bottom is aligned.
           cardFragment.fixedGapBefore = hasContent;
-          cardFragment.paragraphX = column.left;
+          cardFragment.paragraphX = column.left + wrapInset;
           cardFragment.paragraphY = top;
           cardFragment.paragraphHeight = card.height;
-          cardFragment.clipRect = new ReaderV2Rect(column.left, top, column.right, top + card.height);
+          cardFragment.clipRect = new ReaderV2Rect(column.left + wrapInset, top, column.right - wrapInset,
+            top + card.height);
+          if (wrapChapter) page.chapterEndWrapTop = y + gap;
           cardFragment.displayStart = pendingCard ? imageBlock.displayEnd : imageBlock.displayStart;
           cardFragment.displayEnd = imageBlock.displayEnd;
           fragmentActionStarts.push(page.actions.length);
@@ -526,8 +586,8 @@ export class ReaderV2Paginator {
           const hit = new ReaderV2ActionHitArea();
           hit.actionId = action.id;
           hit.marker = action.marker;
-          hit.rect = new ReaderV2Rect(column.left + card.box.left, top + card.box.top - card.tailSize,
-            column.left + card.box.right, top + card.box.bottom);
+          hit.rect = new ReaderV2Rect(column.left + wrapInset + card.box.left, top + card.box.top - card.tailSize,
+            column.left + wrapInset + card.box.right, top + card.box.bottom);
           page.actions.push(hit);
           if (!hasContent) page.displayStart = cardFragment.displayStart;
           page.displayEnd = Math.max(page.displayEnd, cardFragment.displayEnd);
@@ -1408,6 +1468,11 @@ export class ReaderV2Paginator {
         }
       }
     }
+    // 相邻全角标点的前一个单独成段，挤压用的负字距只加在它身上。
+    for (const owner of ReaderPunctuationSqueeze.pairOwners(block.text, sliceStart, sliceEnd)) {
+      boundaries.push(owner);
+      boundaries.push(owner + 1);
+    }
     boundaries.sort((left: number, right: number): number => left - right);
     const unique: number[] = [];
     for (const value of boundaries) {
@@ -1426,6 +1491,9 @@ export class ReaderV2Paginator {
       const action = document.actions[actionIndex];
       if (absoluteOffset >= action.displayStart && absoluteOffset < action.displayEnd && action.note) {
         return ReaderV2Paginator.noteTextStyle(base, action.label, snapshot);
+      }
+      if (absoluteOffset >= action.displayStart && absoluteOffset < action.displayEnd && action.link) {
+        return ReaderV2Paginator.linkTextStyle(base, snapshot);
       }
       if (absoluteOffset >= action.displayStart && absoluteOffset < action.displayEnd) {
         const bodyCenter = ReaderV2Paginator.commentTextCenter(base, '国', snapshot);
@@ -1491,11 +1559,28 @@ export class ReaderV2Paginator {
       // ReadBook, while this paragraph remains the single source of truth for glyph metrics and baselines.
       // Repainting the text in an ArkUI Text containing ImageSpans gives that copy a different line box and
       // makes decorated and ordinary text on the same line visibly drift vertically.
-      return ReaderV2Paginator.resolveWeight(base,
-        ReaderV2Paginator.requestedWeightAt(document, block, absoluteOffset, snapshot, regexStyles));
+      return ReaderV2Paginator.squeezePunctuation(block, absoluteOffset, decorationReservation,
+        ReaderV2Paginator.resolveWeight(base,
+          ReaderV2Paginator.requestedWeightAt(document, block, absoluteOffset, snapshot, regexStyles)));
     }
-    return ReaderV2Paginator.resolveWeight(base,
-        ReaderV2Paginator.requestedWeightAt(document, block, absoluteOffset, snapshot, regexStyles));
+    return ReaderV2Paginator.squeezePunctuation(block, absoluteOffset, decorationReservation,
+      ReaderV2Paginator.resolveWeight(base,
+        ReaderV2Paginator.requestedWeightAt(document, block, absoluteOffset, snapshot, regexStyles)));
+  }
+
+  /**
+   * 标点挤压：这个字和下一个字是相邻的全角标点时，用负字距收掉两者之间的一部分空白（见 ReaderPunctuationSqueeze）。
+   * 字符已由 styleBoundaries 单独切出。它后面紧跟着装饰框的预留空白时不收，免得吃掉装饰的位置。
+   */
+  private static squeezePunctuation(block: ReaderV2Block, absoluteOffset: number, decorationReservation: number,
+    style: graphicsText.TextStyle): graphicsText.TextStyle {
+    if (decorationReservation > 0) return style;
+    const local = absoluteOffset - block.displayStart;
+    if (!ReaderPunctuationSqueeze.ownsPair(block.text, local)) return style;
+    const em = ReaderPunctuationSqueeze.squeezeEm(ReaderPunctuationMetrics.spaceOf(style, block.text[local]),
+      ReaderPunctuationMetrics.spaceOf(style, block.text[local + 1]));
+    if (em > 0) style.letterSpacing = (style.letterSpacing ?? 0) - em * (style.fontSize ?? 0);
+    return style;
   }
 
   /**
@@ -1521,6 +1606,19 @@ export class ReaderV2Paginator {
         leftBottomRadius: radius
       };
     }
+    return base;
+  }
+
+  /** 书内链接：字形与正文完全一样（不影响排版），只换强调色并加一条半透明的点状下划线。 */
+  private static linkTextStyle(base: graphicsText.TextStyle,
+    snapshot: ReaderV2LayoutSnapshot): graphicsText.TextStyle {
+    base.color = ReaderV2Paginator.graphicsColor(snapshot.noteColor);
+    base.decoration = {
+      textDecoration: graphicsText.TextDecorationType.UNDERLINE,
+      color: ReaderV2Paginator.graphicsColor(((snapshot.noteColor & 0x00FFFFFF) | 0x99000000) >>> 0),
+      decorationStyle: graphicsText.TextDecorationStyle.DOTTED,
+      decorationThicknessScale: 1
+    };
     return base;
   }
 
@@ -1925,7 +2023,7 @@ export class ReaderV2Paginator {
         hit.rect = new ReaderV2Rect(left, top, right, bottom);
         page.actions.push(hit);
       }
-      if (!action.note) ReaderV2Paginator.appendCommentBubble(fragment, action, snapshot);
+      if (!action.note && !action.link) ReaderV2Paginator.appendCommentBubble(fragment, action, snapshot);
     }
   }
 

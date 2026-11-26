@@ -9,7 +9,6 @@ import { CollapsingHeader } from '../../utils/CollapsingHeader';
 import { HeaderBackdrop } from '../common/HeaderBackdrop';
 import { HomeThemeBackdrop } from './HomeThemeBackdrop';
 import { CommunityGroup } from '../../utils/CommunityGroup';
-import { MembershipIcons } from '../../account/MembershipIcons';
 import { AppThemeModeStore } from '../../utils/AppThemeModeStore';
 import { AppColorModeApplier } from '../../utils/AppColorModeApplier';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
@@ -35,7 +34,7 @@ export struct SettingsPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('readStatsRecording') readStatsRecording: boolean = true;
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
-  @StorageProp('webParseNoticePending') webParseNoticePending: boolean = false;
+  @StorageProp('sourceManagerEnabled') sourceManagerEnabled: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
   @StorageLink('accountDisplayName') accountDisplayName: string = '';
@@ -96,8 +95,11 @@ export struct SettingsPage {
           .backgroundColor(this.glassCardColor())
 
           Column() {
-            this.menuItem($r('sys.symbol.download'), '书籍导入', false, () => {
+            this.menuItem($r('sys.symbol.download'), '书籍导入', true, () => {
               router.pushUrl({ url: 'pages/BookImport' });
+            })
+            this.menuItem($r('sys.symbol.square_grid_2x2'), '插件管理', false, () => {
+              router.pushUrl({ url: 'pages/PluginManager' });
             })
           }
           .width('100%')
@@ -105,24 +107,23 @@ export struct SettingsPage {
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
-          // 在线阅读（网页解析开关）：关闭时只有这一行；开启后书源管理、搜索与发现直接摆在这里。
-          Column() {
-            this.menuItem($r('sys.symbol.worldclock'), '在线阅读', this.webParseEnabled, () => {
-              router.pushUrl({ url: 'pages/WebParseSettings' });
-            }, this.webParseEnabled ? (this.webParseNoticePending ? '待确认须知' : '已开启') : '未开启')
-            if (this.webParseEnabled) {
-              this.menuItem($r('sys.symbol.list_bullet'), '书源管理', true, () => {
-                router.pushUrl({ url: 'pages/BookSource' });
-              })
+          // 在线阅读与书源管理完全由外部插件动态挂载：未安装启用相关插件时不显示任何内置开关或入口。
+          if (this.webParseEnabled) {
+            Column() {
+              if (this.sourceManagerEnabled) {
+                this.menuItem($r('sys.symbol.list_bullet'), '书源管理', true, () => {
+                  router.pushUrl({ url: 'pages/BookSource' });
+                })
+              }
               this.menuItem($r('sys.symbol.magnifyingglass'), '搜索与发现', false, () => {
                 router.pushUrl({ url: 'pages/SearchExploreSettings' });
               })
             }
+            .width('100%')
+            .borderRadius(ThemeRuntime.largeRadius())
+            .clip(true)
+            .backgroundColor(this.glassCardColor())
           }
-          .width('100%')
-          .borderRadius(ThemeRuntime.largeRadius())
-          .clip(true)
-          .backgroundColor(this.glassCardColor())
 
           Column() {
             this.menuItem($r('sys.symbol.book'), '阅读与收听', true, () => {
@@ -400,18 +401,10 @@ export struct SettingsPage {
             Text(this.accountLoggedIn ? this.accountDisplayName : '登录账号')
               .fontSize(AppFontSize.SUBTITLE)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.nameColor())
+              .fontColor(this.primaryTextColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1)
-            if (this.membershipSku && this.memberIdentityVisible) {
-              Image(MembershipIcons.forSku(this.membershipSku))
-                .width(26)
-                .height(26)
-                .objectFit(ImageFit.Contain)
-                .flexShrink(0)
-                .accessibilityText(MembershipIcons.label(this.membershipSku))
-            }
           }
           .alignItems(VerticalAlign.Center)
 
@@ -428,29 +421,6 @@ export struct SettingsPage {
           .fontColor([this.subTextColor()])
       }
       .width('100%')
-
-      Divider()
-        .strokeWidth(0.5)
-        .color(this.dividerColor())
-        .margin({ top: AppSpacing.LG, bottom: AppSpacing.LG })
-
-      Row({ space: AppSpacing.MD }) {
-        Text(this.membershipSlogan())
-          .fontSize(AppFontSize.BODY)
-          .fontColor(this.subTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        Text(this.membershipSku ? '会员中心' : '开通会员')
-          .fontSize(AppFontSize.BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-          .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.MD })
-          .borderRadius(18)
-          .linearGradient({ angle: 135, colors: MembershipIcons.cardGradient(this.membershipSku, this.appDarkMode) })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding(AppSpacing.XL)
@@ -462,14 +432,12 @@ export struct SettingsPage {
   }
 
   nameColor(): string {
-    return this.accountLoggedIn && this.membershipSku ?
-      MembershipIcons.nameColor(this.membershipSku, this.appDarkMode) : this.primaryTextColor();
+    return this.primaryTextColor();
   }
 
   accountSubtitle(): string {
-    if (!this.accountLoggedIn) return '首次登录免费送 300 点';
-    return this.membershipSku ? `${MembershipIcons.label(this.membershipSku)} · ${this.accountPoints} 点` :
-      `${this.accountPoints} 点`;
+    if (!this.accountLoggedIn) return '登录账号，跨设备同步阅读数据';
+    return '已登录';
   }
 
   membershipSlogan(): string {

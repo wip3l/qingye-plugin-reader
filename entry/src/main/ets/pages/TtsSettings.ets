@@ -1,24 +1,17 @@
-import { router, promptAction } from '@kit.ArkUI';
+import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import picker from '@ohos.file.picker';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
-import { AccountCommerceApi } from '../account/AccountCommerceApi';
-import { AccountSessionStore } from '../account/AccountSessionStore';
-import {
-  TtsCatalogResponse,
-  TtsPackageInfo,
-  TtsVoiceInfo,
-  TtsWalletSnapshot
-} from '../account/AccountCommerceModels';
 import { HttpTTS, HttpClient } from '@legado/sourceengine';
 import { syncSystemBars } from '../utils/SystemBars';
 import { SystemTtsReader } from '../utils/SystemTtsReader';
-import { TtsVoiceOption } from '../utils/TtsVoiceModels';
+import { TtsCustomVoices, TtsVoiceOption } from '../utils/TtsVoiceModels';
 import { TtsVoiceCatalog } from '../utils/TtsVoiceCatalog';
 import { AdaptiveIconButton } from '../components/AdaptiveIconButton';
 import { TtsSettings, TtsSettingsStore } from '../utils/TtsSettingsStore';
 import { MimoStore } from '../utils/mimo/MimoStore';
+import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
 import { MimoVoiceChoice } from '../core/mimo/MimoVoicePolicy';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { PlaybackSpeed } from '../utils/PlaybackSpeed';
@@ -34,7 +27,6 @@ import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { LocalTtsModel, LocalTtsModels } from '../utils/localtts/LocalTtsModels';
 import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { selectDocuments } from '../platform/Files';
-import { ThemedDialog } from '../utils/ThemedDialog';
 
 interface TtsSettingsVoiceSelectOption extends SelectOption {
   key: string;
@@ -57,13 +49,9 @@ struct TtsSettingsPage {
   @StorageLink('ttsInstalledVoiceKeys') ttsInstalledVoiceKeys: string = '';
   @StorageLink('ttsCustomVoiceId') @Watch('onCustomVoiceSelectionChanged') ttsCustomVoiceId: string = '';
   @StorageLink('ttsCustomVoices') @Watch('onCustomVoicesStorageChanged') ttsCustomVoices: string = '';
-  @StorageLink('ttsCloudVoiceId') ttsCloudVoiceId: string = '';
   @StorageLink('ttsLocalVoiceId') @Watch('onCustomVoiceSelectionChanged') ttsLocalVoiceId: string = '';
   @StorageProp('localTtsInstalledIds') @Watch('onCustomVoiceSelectionChanged') localTtsInstalledIds: string = '';
   @StorageLink('ttsDisabledVoiceKeys') @Watch('onVoiceAvailabilityChanged') ttsDisabledVoiceKeys: string = '';
-  @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
-  @StorageLink('accountPaidPoints') paidPoints: number = 0;
-  @StorageLink('accountPromoPoints') promoPoints: number = 0;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
@@ -75,19 +63,11 @@ struct TtsSettingsPage {
   @State voices: TtsVoiceOption[] = [TtsVoiceCatalog.defaultVoice()];
   @StorageProp('mimoEnabled') mimoEnabled: boolean = false;
   @StorageProp('mimoMulti') mimoMulti: boolean = false;
+  @StorageProp('castVoiceEnabled') @Watch('refreshMimoChoices') castVoiceEnabled: boolean = false;
+  @StorageProp('castVoiceRevision') castVoiceRevision: number = 0;
   @StorageProp('mimoVoice') mimoVoice: string = '白桦';
   @StorageProp('mimoVoicesRevision') @Watch('refreshMimoChoices') mimoVoicesRevision: number = 0;
   @State mimoChoices: MimoVoiceChoice[] = [];
-  @State cloudVoices: TtsVoiceInfo[] = [];
-  @State ttsCatalog: TtsCatalogResponse = new TtsCatalogResponse();
-  @State ttsStandardChars: number = 0;
-  @State ttsPremiumChars: number = 0;
-  @State ttsStandardNextExpiry: number | null = null;
-  @State ttsPremiumNextExpiry: number | null = null;
-  @State ttsWalletLoaded: boolean = false;
-  @State ttsWalletError: string = '';
-  @State ttsCommerceLoading: boolean = false;
-  @State redeemingTtsSku: string = '';
   @State selectedVoiceKey: string = '';
   private previewText: string = '这是一段朗读试听文字。点击试听后，会按照当前音色和倍速播放。';
   private previewReader: SystemTtsReader = new SystemTtsReader();
@@ -96,7 +76,6 @@ struct TtsSettingsPage {
   @State downloadingVoiceKey: string = '';
   @State downloadProgressText: string = '';
   @State customVoices: HttpTTS[] = [];
-  @State showTtsPackages: boolean = false;
   @State customVoiceImportUrl: string = '';
   @State isImportingCustomVoices: boolean = false;
   private speedSaveTimerId: number = -1;
@@ -105,14 +84,12 @@ struct TtsSettingsPage {
   aboutToAppear(): void {
     this.syncBars();
     this.loadSettingsAndVoices();
-    this.loadTtsCommerce();
   }
 
   onPageShow(): void {
     this.syncBars();
     this.refreshMimoChoices();
     this.loadSettingsAndVoices();
-    this.loadTtsCommerce();
   }
 
   aboutToDisappear(): void {
@@ -141,7 +118,7 @@ struct TtsSettingsPage {
         SettingRow({ title: '朗读音色' }) {
           this.voiceDropdownSelector()
         }
-        SettingNavRow({ title: '音色管理', description: '离线音色 / 系统音色 / 云端音色 / 自定义音色', showDivider: false,
+        SettingNavRow({ title: '音色管理', description: '离线音色 / 系统音色 / 自定义音色', showDivider: false,
           onTap: (): void => {
             this.stopPreview();
             this.getUIContext().getRouter().pushUrl({ url: 'pages/CustomTtsVoiceManager' });
@@ -149,7 +126,11 @@ struct TtsSettingsPage {
       }.width('100%').backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
 
       Column() {
-        SettingNavRow({ title: 'MiMo 朗读', description: this.mimoEnabled ?
+        SettingNavRow({ title: '多角色朗读', description: this.castVoiceEnabled ?
+          `已启用 · ${CastVoiceStore.title().replace('多角色 · ', '')}` : '识别人物与旁白，用离线音色和自定义音色分别朗读',
+          onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/CastReading' }); } })
+        SettingNavRow({ title: 'MiMo 朗读', description: this.castVoiceEnabled && this.mimoEnabled ?
+          '多角色朗读开着，MiMo 朗读暂不生效' : this.mimoEnabled ?
           (this.mimoMulti ? '已启用 · 自动多角色 · 自带 API Key' : '已启用 · 单音色 · 自带 API Key') :
           '使用自己的 API Key，自动识别人物与旁白', showDivider: false,
           onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/MimoSettings' }); } })
@@ -195,7 +176,7 @@ struct TtsSettingsPage {
       }.width('100%').backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
 
       if (this.mimoEnabled) {
-        Text('MiMo 的倍速用于指导合成语速，实际节奏会随内容变化。用量计入你的小米账号，不消耗在线朗读字数包。')
+        Text('MiMo 的倍速用于指导合成语速，实际节奏会随内容变化。用量计入你的小米账号。')
           .fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor()).width('100%')
       }
 
@@ -210,9 +191,6 @@ struct TtsSettingsPage {
           .onClick(() => { this.togglePreview(); })
       }.width('100%').padding(AppSpacing.XL).backgroundColor(this.cardColor())
         .borderRadius(ThemeRuntime.cardRadius())
-
-      this.ttsCommerceSection()
-      this.ttsPackagesSection()
     }.width('100%').constraintSize({ maxWidth: 760 }).padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG })
   }
 
@@ -270,8 +248,6 @@ struct TtsSettingsPage {
   onVoiceAvailabilityChanged(): void {
     this.voices = this.voices.filter((voice: TtsVoiceOption): boolean =>
       TtsVoiceCatalog.systemEnabled(voice, this.ttsDisabledVoiceKeys));
-    this.cloudVoices = this.cloudVoices.filter((voice: TtsVoiceInfo): boolean =>
-      TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys));
     this.selectedVoiceKey = this.currentVoiceKey();
   }
 
@@ -284,14 +260,11 @@ struct TtsSettingsPage {
   }
 
   selectedVoiceTitle(): string {
+    if (this.castVoiceEnabled) return CastVoiceStore.title();
     if (this.mimoEnabled) return MimoStore.selectedVoiceTitle();
     const localVoice = this.currentLocalVoice();
     if (localVoice) {
       return LocalTtsModels.voiceTitle(localVoice);
-    }
-    const cloudVoice = this.findCurrentCloudVoice();
-    if (cloudVoice) {
-      return TtsVoiceCatalog.cloudVoiceTitle(cloudVoice);
     }
     const customVoice = this.findCurrentCustomVoice();
     if (customVoice && customVoice.enabled !== false) {
@@ -306,6 +279,11 @@ struct TtsSettingsPage {
 
   voiceSelectOptions(): TtsSettingsVoiceSelectOption[] {
     const options: TtsSettingsVoiceSelectOption[] = [];
+    // 多角色朗读开着时它是当前“音色”，排在最前；选下面任何一个常规音色就关掉它。
+    if (this.castVoiceEnabled) {
+      options.push({ value: CastVoiceStore.title(), key: 'cast',
+        selectVoice: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/CastReading' }); } });
+    }
     this.mimoChoices.forEach((choice: MimoVoiceChoice): void => {
       options.push({ value: choice.label, key: choice.key, selectVoice: (): void => this.selectMimoVoice(choice) });
     });
@@ -316,11 +294,6 @@ struct TtsSettingsPage {
     LocalTtsModels.selectableModels().forEach((model: LocalTtsModel): void => {
       options.push({ value: LocalTtsModels.voiceTitle(model), key: LocalTtsModels.voiceKey(model),
         selectVoice: (): void => { this.applyLocalVoice(model); } });
-    });
-    this.cloudVoices.forEach((voice: TtsVoiceInfo): void => {
-      options.push({ value: TtsVoiceCatalog.cloudVoiceTitle(voice),
-        key: TtsVoiceCatalog.cloudVoiceKey(voice),
-        selectVoice: (): void => { this.applyCloudVoice(voice); } });
     });
     this.enabledCustomVoices().forEach((voice: HttpTTS): void => {
       options.push({ value: TtsVoiceCatalog.customVoiceTitle(voice),
@@ -346,7 +319,7 @@ struct TtsSettingsPage {
     this.stopPreview();
     ReaderTtsFloatingSession.stop();
     try {
-      if (MimoStore.selectVoice(choice, activeBook)) this.refreshMimoChoices();
+      if (MimoStore.selectVoice(choice, activeBook)) { CastVoiceStore.setEnabled(false); this.refreshMimoChoices(); }
       else router.pushUrl({ url: 'pages/MimoSettings' });
     } catch (error) { HdsFeedback.showToast((error as Error).message); }
   }
@@ -403,96 +376,6 @@ struct TtsSettingsPage {
     this.loadVoices();
   }
 
-  async loadTtsCommerce(): Promise<void> {
-    if (this.ttsCommerceLoading) {
-      return;
-    }
-    this.ttsCommerceLoading = true;
-    this.ttsWalletError = '';
-    try {
-      const catalog = await AccountCommerceApi.fetchTtsCatalog();
-      this.ttsCatalog = catalog;
-      if (!AccountSessionStore.isLoggedIn()) {
-        this.ttsWalletLoaded = false;
-        return;
-      }
-      this.applyTtsWallet(await AccountCommerceApi.fetchTtsWallet(AccountSessionStore.token()));
-    } catch (e) {
-      console.warn('加载在线朗读字数包失败:', e);
-      this.ttsWalletError = this.commerceErrorMessage(e as Object, '额度同步失败');
-    } finally {
-      this.ttsCommerceLoading = false;
-    }
-  }
-
-  async redeemTtsPackage(item: TtsPackageInfo): Promise<void> {
-    if (this.redeemingTtsSku) {
-      return;
-    }
-    if (!AccountSessionStore.isLoggedIn()) {
-      HdsFeedback.showToast('请先在“我的-账号与点数”登录');
-      return;
-    }
-    if (this.paidPoints < item.points) {
-      HdsFeedback.showToast('充值点不足，请先充值点数');
-      return;
-    }
-    const tierName = item.tier === 'PREMIUM' ? '精品音色' : '标准音色';
-    const result = await ThemedDialog.showDialog(this.getUIContext(), {
-      title: '兑换在线朗读字数',
-      message: `使用 ${item.points} 充值点兑换 ${tierName} ${this.formatTtsChars(item.chars)}，有效期 ${item.validDays} 天。赠送点不能兑换。`,
-      buttons: [
-        { text: '取消', color: this.subTextColor() },
-        { text: '确认兑换', color: this.accentColor() }
-      ]
-    });
-    if (result.index !== 1) {
-      return;
-    }
-    this.redeemingTtsSku = item.sku;
-    try {
-      const response = await AccountCommerceApi.redeemTtsPackage(
-        item.sku,
-        util.generateRandomUUID(),
-        AccountSessionStore.token()
-      );
-      await AccountSessionStore.updateSnapshot(this.context, response.account);
-      this.applyTtsWallet(response.ttsWallet);
-      try {
-        this.applyTtsWallet(await AccountCommerceApi.fetchTtsWallet(AccountSessionStore.token()));
-      } catch (refreshError) {
-        console.warn('兑换后刷新在线朗读字数失败:', refreshError);
-      }
-      HdsFeedback.showToast(`已到账 ${this.formatTtsChars(item.chars)}`);
-    } catch (e) {
-      HdsFeedback.showToast(this.commerceErrorMessage(e as Object, '兑换失败'));
-    } finally {
-      this.redeemingTtsSku = '';
-    }
-  }
-
-  applyTtsWallet(wallet: TtsWalletSnapshot): void {
-    this.ttsStandardChars = wallet.standardChars;
-    this.ttsPremiumChars = wallet.premiumChars;
-    this.ttsStandardNextExpiry = wallet.standardNextExpiry;
-    this.ttsPremiumNextExpiry = wallet.premiumNextExpiry;
-    this.ttsWalletLoaded = true;
-    this.ttsWalletError = '';
-  }
-
-  formatTtsChars(chars: number): string {
-    if (chars >= 10000) {
-      const wan = chars / 10000;
-      return `${Number.isInteger(wan) ? wan.toFixed(0) : wan.toFixed(1)} 万字`;
-    }
-    return `${chars} 字`;
-  }
-
-  commerceErrorMessage(error: Object, fallback: string): string {
-    const message = this.shortErrorMessage(error);
-    return message && message !== '未知错误' ? message : fallback;
-  }
-
   applySettings(settings: TtsSettings): void {
     this.ttsPerson = settings.person;
     this.ttsOnline = settings.online;
@@ -502,7 +385,6 @@ struct TtsSettingsPage {
     this.ttsInstalledVoiceKeys = settings.installedVoiceKeys;
     this.ttsCustomVoiceId = settings.customVoiceId;
     this.ttsCustomVoices = settings.customVoices;
-    this.ttsCloudVoiceId = settings.cloudVoiceId;
     this.ttsDisabledVoiceKeys = settings.disabledVoiceKeys;
     this.customVoices = SystemTtsReader.parseCustomVoices(settings.customVoices);
   }
@@ -517,7 +399,6 @@ struct TtsSettingsPage {
     settings.installedVoiceKeys = this.ttsInstalledVoiceKeys;
     settings.customVoiceId = this.ttsCustomVoiceId;
     settings.customVoices = this.ttsCustomVoices;
-    settings.cloudVoiceId = this.ttsCloudVoiceId;
     settings.disabledVoiceKeys = this.ttsDisabledVoiceKeys;
     return settings;
   }
@@ -536,35 +417,9 @@ struct TtsSettingsPage {
     }
     this.isLoadingVoices = true;
     try {
-      const results = await Promise.all([
-        SystemTtsReader.listAvailableVoices(),
-        AccountCommerceApi.fetchTtsCatalog().catch(() => null)
-      ]);
-      const voices = results[0] as TtsVoiceOption[];
-      const catalog = results[1];
-      this.cloudVoices = catalog ? catalog.voices.filter((voice: TtsVoiceInfo): boolean =>
-        TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys)) : [];
-      if (catalog && this.ttsCloudVoiceId && !this.findCurrentCloudVoice()) {
-        const previousVoiceId = this.ttsCloudVoiceId;
-        const fallbackVoice = this.cloudVoices.find((voice: TtsVoiceInfo) => voice.id === 'xiaoyan') ||
-          this.cloudVoices[0];
-        this.ttsCloudVoiceId = fallbackVoice ? fallbackVoice.id : '';
-        console.warn(`[TTS] unsupported cloud voice migrated: ${previousVoiceId} -> ${this.ttsCloudVoiceId}`);
-        this.saveSettings();
-      }
-      if (!catalog && this.ttsCloudVoiceId) {
-        const fallbackCloudVoice = new TtsVoiceInfo();
-        fallbackCloudVoice.id = this.ttsCloudVoiceId;
-        fallbackCloudVoice.name = '云端音色';
-        this.cloudVoices = [fallbackCloudVoice];
-      }
+      const voices = await SystemTtsReader.listAvailableVoices();
       this.voices = this.applyInstalledOverrides(TtsVoiceCatalog.mergeWithDefault(voices))
         .filter((voice: TtsVoiceOption): boolean => TtsVoiceCatalog.systemEnabled(voice, this.ttsDisabledVoiceKeys));
-      const currentCloudVoice = this.findCurrentCloudVoice();
-      if (currentCloudVoice) {
-        this.selectedVoiceKey = `cloud_${currentCloudVoice.id}`;
-        return;
-      }
       const currentCustomVoice = this.findCurrentCustomVoice();
       if (currentCustomVoice) {
         this.selectedVoiceKey = TtsVoiceCatalog.customVoiceKey(currentCustomVoice);
@@ -616,7 +471,7 @@ struct TtsSettingsPage {
 
   applyVoice(voice: TtsVoiceOption, stopPreview: boolean): void {
     if (!TtsVoiceCatalog.systemEnabled(voice, this.ttsDisabledVoiceKeys)) return;
-    if (stopPreview && this.mimoEnabled) MimoStore.setEnabled(false);
+    if (stopPreview && this.mimoEnabled) MimoStore.setEnabled(false); if (stopPreview) CastVoiceStore.setEnabled(false);
     if (stopPreview && this.isPreviewing) {
       this.previewReader.stop();
       this.isPreviewing = false;
@@ -626,7 +481,6 @@ struct TtsSettingsPage {
     this.ttsStyle = voice.style;
     this.ttsLanguage = voice.language;
     this.ttsCustomVoiceId = '';
-    this.ttsCloudVoiceId = '';
     LocalTtsSelection.clear(this.context);
     this.selectedVoiceKey = TtsVoiceCatalog.voiceKey(voice);
     this.saveSettings();
@@ -639,18 +493,16 @@ struct TtsSettingsPage {
 
   applyLocalVoice(model: LocalTtsModel): void {
     if (!LocalTtsModels.memberAllowed()) {
-      HdsFeedback.showToast(LocalTtsModels.MEMBER_REQUIRED);
-      router.pushUrl({ url: 'pages/MemberBenefits' });
+      HdsFeedback.showToast('当前账号暂不支持离线音色');
       return;
     }
-    if (this.mimoEnabled) MimoStore.setEnabled(false);
+    if (this.mimoEnabled) MimoStore.setEnabled(false); CastVoiceStore.setEnabled(false);
     if (this.isPreviewing) {
       this.previewReader.stop();
       this.isPreviewing = false;
     }
     LocalTtsSelection.select(this.context, model.id);
     this.ttsCustomVoiceId = '';
-    this.ttsCloudVoiceId = '';
     this.selectedVoiceKey = LocalTtsModels.voiceKey(model);
     this.saveSettings();
     HdsFeedback.showToast(`已启用 ${model.name}`);
@@ -661,42 +513,16 @@ struct TtsSettingsPage {
       HdsFeedback.showToast('该自定义音色已禁用');
       return;
     }
-    if (this.mimoEnabled) MimoStore.setEnabled(false);
+    if (this.mimoEnabled) MimoStore.setEnabled(false); CastVoiceStore.setEnabled(false);
     if (this.isPreviewing) {
       this.previewReader.stop();
       this.isPreviewing = false;
     }
     this.ttsCustomVoiceId = String(voice.id);
-    this.ttsCloudVoiceId = '';
     LocalTtsSelection.clear(this.context);
     this.selectedVoiceKey = TtsVoiceCatalog.customVoiceKey(voice);
     this.saveSettings();
     HdsFeedback.showToast(`已启用 ${voice.name}`);
-  }
-
-  applyCloudVoice(voice: TtsVoiceInfo): void {
-    if (!TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys)) return;
-    if (!AccountSessionStore.isLoggedIn()) {
-      HdsFeedback.showToast('请先登录账号后使用云端音色');
-      return;
-    }
-    if (this.mimoEnabled) MimoStore.setEnabled(false);
-    if (this.isPreviewing) {
-      this.previewReader.stop();
-      this.isPreviewing = false;
-    }
-    this.ttsCloudVoiceId = voice.id;
-    this.ttsCustomVoiceId = '';
-    LocalTtsSelection.clear(this.context);
-    this.selectedVoiceKey = `cloud_${voice.id}`;
-    this.saveSettings();
-    HdsFeedback.showToast(`已启用 ${voice.name}`);
-  }
-
-  findCurrentCloudVoice(): TtsVoiceInfo | undefined {
-    const id = (this.ttsCloudVoiceId || '').trim();
-    if (!id) return undefined;
-    return this.cloudVoices.find((voice: TtsVoiceInfo) => voice.id === id);
   }
 
   async downloadAndSelectVoice(voice: TtsVoiceOption): Promise<void> {
@@ -777,13 +603,11 @@ struct TtsSettingsPage {
   }
 
   currentVoiceKey(): string {
+    if (CastVoiceStore.enabled()) return 'cast';
     if (MimoStore.load().enabled) return MimoStore.selectedVoiceKey();
     const localVoice = this.currentLocalVoice();
     if (localVoice) {
       return LocalTtsModels.voiceKey(localVoice);
-    }
-    if (this.ttsCloudVoiceId) {
-      return `cloud_${this.ttsCloudVoiceId}`;
     }
     const customVoice = this.findCurrentCustomVoice();
     if (customVoice) {
@@ -799,7 +623,7 @@ struct TtsSettingsPage {
   }
 
   isCurrentVoice(voice: TtsVoiceOption): boolean {
-    if (this.ttsCustomVoiceId || this.ttsCloudVoiceId || this.currentLocalVoice()) {
+    if (this.ttsCustomVoiceId || this.currentLocalVoice()) {
       return false;
     }
     return voice.id === this.ttsPerson && voice.online === this.ttsOnline &&
@@ -874,43 +698,21 @@ struct TtsSettingsPage {
   }
 
   importCustomVoicesFromJson(content: string): void {
-    const incoming = SystemTtsReader.parseCustomVoices(content);
+    const incoming = TtsCustomVoices.parseImport(content);
     if (incoming.length === 0) {
       HdsFeedback.showToast('未识别到有效自定义音色');
       return;
     }
-    const merged: HttpTTS[] = this.customVoices.slice();
-    let changed = 0;
-    for (const voice of incoming) {
-      this.ensureUniqueCustomVoiceId(voice, merged);
-      const index = merged.findIndex((item: HttpTTS) => String(item.id) === String(voice.id) ||
-        ((item.name || '') === (voice.name || '') && (item.url || '') === (voice.url || '')));
-      if (index >= 0) {
-        merged[index] = voice;
-      } else {
-        merged.push(voice);
-      }
-      changed++;
-    }
-    this.customVoices = merged;
-    this.ttsCustomVoices = SystemTtsReader.serializeCustomVoices(merged);
-    if (!this.ttsCustomVoiceId && incoming.length > 0) {
-      this.ttsCustomVoiceId = String(incoming[0].id);
-      this.selectedVoiceKey = TtsVoiceCatalog.customVoiceKey(incoming[0]);
+    const result = TtsCustomVoices.mergeImported(this.customVoices, incoming);
+    this.customVoices = result.voices;
+    this.ttsCustomVoices = SystemTtsReader.serializeCustomVoices(result.voices);
+    const first = result.voices.find((voice: HttpTTS): boolean => voice.id === result.importedIds[0]);
+    if (!this.ttsCustomVoiceId && first) {
+      this.ttsCustomVoiceId = String(first.id);
+      this.selectedVoiceKey = TtsVoiceCatalog.customVoiceKey(first);
     }
     this.saveSettings();
-    HdsFeedback.showToast(`已导入 ${changed} 个自定义音色`);
-  }
-
-  ensureUniqueCustomVoiceId(voice: HttpTTS, existing: HttpTTS[]): void {
-    if (!existing.some((item: HttpTTS) => item.id === voice.id && (item.url || '') !== (voice.url || ''))) {
-      return;
-    }
-    let id = Date.now();
-    while (existing.some((item: HttpTTS) => item.id === id)) {
-      id++;
-    }
-    voice.id = id;
+    HdsFeedback.showToast(TtsCustomVoices.importSummary(result));
   }
 
   async readTextFile(filePath: string): Promise<string> {
@@ -977,150 +779,6 @@ struct TtsSettingsPage {
     return String(error);
   }
 
-  @Builder
-  ttsCommerceSection() {
-    Column({ space: AppSpacing.LG }) {
-      Row() {
-        Text('在线朗读额度')
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor())
-          .layoutWeight(1)
-        if (this.ttsCommerceLoading) {
-          LoadingProgress()
-            .width(18)
-            .height(18)
-            .color(this.accentColor())
-        } else {
-          Text('刷新')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(this.accentColor())
-            .padding({ left: AppSpacing.MD, right: AppSpacing.XXS, top: AppSpacing.SM, bottom: AppSpacing.SM })
-            .onClick(() => {
-              this.loadTtsCommerce();
-            })
-        }
-      }
-      .width('100%')
-
-      if (this.accountLoggedIn) {
-        Row({ space: AppSpacing.MD }) {
-          this.ttsBalanceCard('标准音色', false)
-          this.ttsBalanceCard('精品音色', true)
-        }
-        .width('100%')
-
-        if (this.ttsWalletError) {
-          Text(`${this.ttsWalletError}，请点击刷新`)
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(ThemeRuntime.dangerColor(this.appDarkMode))
-            .width('100%')
-        }
-
-        Text(`可用于兑换：${this.paidPoints} 充值点 · 赠送点 ${this.promoPoints} 仅可兑换主题`)
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.subTextColor())
-          .width('100%')
-      } else {
-        Text('请先在“我的-会员与账号”登录，再返回这里兑换在线朗读字数。')
-          .fontSize(AppFontSize.CAPTION)
-          .lineHeight(18)
-          .fontColor(this.subTextColor())
-          .width('100%')
-      }
-
-
-    }
-    .width('100%')
-    .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.cardRadius())
-    .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
-  }
-
-  @Builder
-  ttsPackagesSection() {
-    Column({ space: AppSpacing.LG }) {
-      Row() {
-        Column({ space: AppSpacing.XS }) {
-          Text('兑换字数包').fontSize(AppFontSize.BODY_LARGE).fontWeight(FontWeight.Medium).fontColor(this.primaryTextColor())
-          Text('查看套餐、点数与有效期').fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        SymbolGlyph(this.showTtsPackages ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-          .fontSize(18).fontColor([this.subTextColor()])
-      }.width('100%').constraintSize({ minHeight: 44 })
-        .accessibilityText(this.showTtsPackages ? '收起兑换字数包' : '展开兑换字数包')
-        .onClick(() => { this.showTtsPackages = !this.showTtsPackages; })
-      if (this.showTtsPackages) {
-        if (this.ttsCatalog.packages.length === 0) {
-          Text(this.ttsCommerceLoading ? '正在加载套餐' : '暂无可用套餐，请刷新后重试')
-            .fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor()).width('100%')
-        }
-        ForEach(this.ttsCatalog.packages, (item: TtsPackageInfo) => {
-          Row({ space: AppSpacing.MD }) {
-            Column({ space: AppSpacing.XS }) {
-              Text(`${item.tier === 'PREMIUM' ? '精品' : '标准'} · ${this.formatTtsChars(item.chars)}`)
-                .fontSize(AppFontSize.BODY_LARGE)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.primaryTextColor())
-              Text(`${item.validDays} 天有效`)
-                .fontSize(AppFontSize.CAPTION)
-                .fontColor(this.subTextColor())
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Button(this.redeemingTtsSku === item.sku ? '兑换中' : `${item.points} 点`)
-              .height(34)
-              .fontSize(AppFontSize.BODY)
-              .enabled(!this.redeemingTtsSku && this.accountLoggedIn && this.paidPoints >= item.points)
-              .fontColor(ThemeRuntime.onAccentColor())
-              .backgroundColor(this.accentColor())
-              .onClick(() => {
-                this.redeemTtsPackage(item);
-              })
-          }
-          .width('100%')
-          .padding({ left: AppSpacing.LG, right: AppSpacing.MD, top: AppSpacing.MD, bottom: AppSpacing.MD })
-          .borderRadius(ThemeRuntime.mediumRadius())
-          .backgroundColor(this.inputColor())
-        }, (item: TtsPackageInfo) => item.sku)
-
-        Text('标准音色每次按 100 字向上取整，精品音色每次按 50 字向上取整；相同音色、文字和倍速会优先使用本地缓存。')
-          .fontSize(AppFontSize.CAPTION)
-          .lineHeight(17)
-          .fontColor(this.subTextColor())
-          .width('100%')
-      }
-    }.width('100%').padding(AppSpacing.XL).backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
-  }
-
-  @Builder
-  ttsBalanceCard(title: string, premium: boolean) {
-    Column({ space: AppSpacing.XS }) {
-      Text(title)
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-      Text(this.ttsWalletLoaded
-        ? this.formatTtsChars(premium ? this.ttsPremiumChars : this.ttsStandardChars)
-        : '--')
-        .fontSize(AppFontSize.HEADLINE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.accentColor())
-      Text(this.ttsWalletLoaded
-        ? ((premium ? this.ttsPremiumNextExpiry : this.ttsStandardNextExpiry)
-          ? `${new Date((premium ? this.ttsPremiumNextExpiry : this.ttsStandardNextExpiry) as number)
-            .toLocaleDateString()} 到期`
-          : '暂无额度')
-        : (this.ttsWalletError ? '同步失败' : '正在同步'))
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-    }
-    .alignItems(HorizontalAlign.Start)
-    .layoutWeight(1)
-    .padding({ top: AppSpacing.MD, bottom: AppSpacing.MD })
-    .borderRadius(ThemeRuntime.mediumRadius())
-  }
-
   async togglePreview(): Promise<void> {
     if (this.isPreviewing) {
       this.previewReader.stop();
@@ -1133,9 +791,6 @@ struct TtsSettingsPage {
       await this.previewReader.start(this.getPreviewText(), {
         mimo: this.mimoEnabled,
         mimoBook: 'preview',
-        cloudVoiceId: this.findCurrentCloudVoice()?.id || '',
-        cloudVoiceName: this.findCurrentCloudVoice()?.name || '',
-        cloudVoiceTier: this.findCurrentCloudVoice()?.tier || 'STANDARD',
         person: this.ttsPerson,
         online: this.ttsOnline,
         style: this.ttsStyle,

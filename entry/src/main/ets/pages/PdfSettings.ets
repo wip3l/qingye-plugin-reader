@@ -4,6 +4,7 @@ import { ReaderPdfSettings } from '../core/book/pdf/ReaderPdfSettings';
 import { ReaderPdfSettingsStore } from '../core/book/pdf/ReaderPdfSettingsStore';
 import { ReaderComicSuperResolution, ReaderComicSuperResolutionAccess } from '@legado/aiengine';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -83,8 +84,10 @@ struct PdfSettingsPage {
         } })
     } else if (this.access === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED) {
       SettingNavRow({ title: 'AI超分', minimumMembership: AiAccessPolicy.trialOpen() ? '' : 'MONTHLY',
-        description: AiAccessPolicy.blockedMessage(), value: AiAccessPolicy.actionText(), showDivider: false,
-        onTap: (): void => { this.openAccount(); } })
+        description: AiAccessPolicy.trialOpen() ? AiAccessPolicy.blockedMessage() : '当前账号暂不支持此功能',
+        value: AiAccessPolicy.trialOpen() && !AccountSessionStore.isLoggedIn() ? '登录后免费试用' : '',
+        showDivider: false,
+        onTap: AiAccessPolicy.trialOpen() && !AccountSessionStore.isLoggedIn() ? (): void => { this.openAccount(); } : undefined })
     } else {
       SettingSwitchRow({ title: 'AI超分', description: '需要 API 26 及以上且支持图片超分的设备',
         isOn: false, switchEnabled: false, showDivider: false })

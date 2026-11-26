@@ -7,6 +7,9 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { CloudAutoSync } from '../account/CloudAutoSync';
+import { BoundPluginContribution, PluginCatalogConnectorContribution } from '@legado/pluginengine';
+import { PluginCatalogBridge } from '../core/plugin/PluginCatalogBridge';
+import { PluginFormatImporterBridge } from '../core/plugin/PluginFormatImporterBridge';
 
 @Entry
 @Component
@@ -15,6 +18,7 @@ struct BookImportPage {
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 1;
   @State isScanning: boolean = false;
   @State statusText: string = '';
 
@@ -68,11 +72,28 @@ struct BookImportPage {
         '浏览远程 TXT / EPUB / MOBI / PDF 书库', true, () => {
           router.pushUrl({ url: 'pages/WebDav' });
         })
+      ForEach(PluginCatalogBridge.listConnectors(), (conn: BoundPluginContribution<PluginCatalogConnectorContribution>) => {
+        this.menuRow($r('sys.symbol.square_grid_2x2'), conn.contribution.name,
+          conn.contribution.description || `由插件「${conn.plugin.manifest.name}」提供的远程书库`, true, () => {
+            router.pushUrl({
+              url: 'pages/PluginCatalogBrowse',
+              params: {
+                pluginId: conn.plugin.manifest.id,
+                connectorId: conn.contribution.id,
+                title: conn.contribution.name
+              }
+            });
+          })
+      }, (conn: BoundPluginContribution<PluginCatalogConnectorContribution>) => `${conn.plugin.manifest.id}:${conn.contribution.id}`)
       this.menuRow($r('sys.symbol.book'), '本地导入',
-        '选择并导入 TXT / EPUB / MOBI / PDF 文件或 ZIP 压缩包', false, () => {
+        '选择并导入本地电子书文件或 ZIP 压缩包', false, () => {
           this.addBooks();
         })
-      Text('支持 TXT / EPUB / MOBI / PDF 格式，也可以选装着这些文件的 ZIP 压缩包（不支持加密包）。MOBI 需未加密且不是 KF8（AZW3），PDF 暂不支持打开密码')
+      Text('支持 TXT / EPUB / MOBI / PDF' +
+        (PluginFormatImporterBridge.supportedExtensions().length > 0
+          ? ` / ${PluginFormatImporterBridge.supportedExtensions().map((e: string) => e.toUpperCase()).join(' / ')}`
+          : '') +
+        ' 格式，也可以选装着这些文件的 ZIP 压缩包（不支持加密包）。MOBI 需未加密且不是 KF8（AZW3），PDF 暂不支持打开密码')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .width('100%')

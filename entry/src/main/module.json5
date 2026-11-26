@@ -145,13 +145,30 @@
               },
               {
                 "scheme": "file",
-                "type": "io.legado.read.qytheme",
+                "type": "io.qingye.modular.qytheme",
                 "linkFeature": "FileOpen"
               },
               {
                 "scheme": "file",
-                "type": "io.legado.read.qybook",
+                "type": "io.qingye.modular.qybook",
                 "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.qyplugin",
+                "linkFeature": "FileOpen"
+              }
+            ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "io.qingye.modular.qyplugin",
+                "maxFileSupported": 1
               }
             ]
           }

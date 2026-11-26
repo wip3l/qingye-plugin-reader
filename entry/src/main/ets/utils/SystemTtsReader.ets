@@ -1,6 +1,4 @@
 import { textToSpeech } from '../platform/SpeechKit';
-import { connection } from '@kit.NetworkKit';
-import { CloudTtsAudio, CloudTtsClient, CloudTtsTiming } from '../account/CloudTtsClient';
 import { HttpTTS } from '@legado/sourceengine';
 import { HttpTtsAudio, HttpTtsReader } from './HttpTtsReader';
 import { TtsAudioSession } from './TtsAudioSession';
@@ -26,6 +24,8 @@ export interface TtsReadOptions {
   mimoBookName?: string;
   mimoChapter?: string;
   mimoSourceOffset?: number;
+  /** 多角色朗读用离线音色与自定义音色发声（人物识别仍走 mimo 这条路径，需同时传 mimo: true）。 */
+  castVoices?: boolean;
   onFinished?: () => void;
   /**
    * Fired instead of synthesis when the requested text has no audible content
@@ -42,13 +42,23 @@ export interface TtsReadOptions {
   style?: string;
   language?: string;
   speed?: number;
-  cloudVoiceId?: string;
-  cloudVoiceName?: string;
-  cloudVoiceTier?: string;
   /** 指定离线音色，不用当前选中的（音色管理里试听还没添加的说话人用）。 */
   localVoice?: LocalTtsModel;
   focusBreakOffsets?: number[];
   keepAudioOutputOnFinish?: boolean;
+  /**
+   * 连续朗读：本章最后一段已经送去合成（每次朗读最多一次）。调用方这时把下一章的朗读文本交给 prepareNext，
+   * 让下一章开头几段赶在本章放完之前合成好。系统音色不触发。
+   */
+  onTailQueued?: () => void;
+}
+
+/**
+ * 跨章提前合成的结果，键是“路线|音色|倍速|送去合成的文字”。下一章开读时按同样的键取用；取不到（文本、音色或
+ * 倍速对不上）就照常合成，所以猜错只是白合成几段，不会读错。
+ */
+class TtsAheadAudio {
+  audio: Map<string, Promise<HttpTtsAudio>> = new Map<string, Promise<HttpTtsAudio>>();
 }
 
 export interface TtsVoiceDownloadCallbacks {
@@ -68,29 +78,43 @@ interface CustomTtsAudioJob {
   promise: Promise<CustomTtsAudioResult>;
 }
 
-interface CloudTtsAudioResult {
-  audio?: CloudTtsAudio;
-  error?: Error;
-}
-
-interface CloudTtsAudioJob {
-  index: number;
-  chunk: TtsChunk;
-  text: string;
-  sourceToSpeechOffsets: number[];
-  promise: Promise<CloudTtsAudioResult>;
-}
-
-interface NormalizedSpeechText {
-  text: string;
-  sourceToSpeechOffsets: number[];
-}
-
 interface SystemPcmSegment {
   index: number;
   chunk: TtsChunk;
   pcm: ArrayBuffer;
   sampleRate: number;
+  /** 段内的句子与翻页提示点：一段可能是整个自然段，高亮和翻页按这里逐句推进。 */
+  focus: SystemFocusCue[];
+}
+
+interface SystemFocusCue {
+  chunk: TtsChunk;
+  frameOffset: number;
+}
+
+/** 一个整句的原文范围；paragraphEnd 表示它后面就是换段（或文本结尾）。 */
+interface SpeechSentence {
+  start: number;
+  end: number;
+  paragraphEnd: boolean;
+}
+
+/** 一段 PCM 里足够长的静音（句间停顿），帧号。 */
+interface PcmQuietRun {
+  start: number;
+  end: number;
+}
+
+/**
+ * 按“先整句、再合并”切朗读段时各段的长度。ramp 是开头几段各自的合并上限与整句上限，之后用
+ * pack/max。整句超过上限才在句中按标点均匀切开。crossParagraph 为 false 时换段一定断开。
+ */
+interface SpeechPackLimits {
+  rampPack: number[];
+  rampMax: number[];
+  pack: number;
+  max: number;
+  crossParagraph: boolean;
 }
 
 export class SystemTtsReader {
@@ -108,19 +132,6 @@ export class SystemTtsReader {
   // The opening request is sent alone for this long (or until it settles) before the prefetch requests
   // follow, so it does not share bandwidth with them or trip per-IP rate limits with a burst.
   private static readonly CUSTOM_TTS_FIRST_REQUEST_HEAD_START_MS: number = 600;
-  private static readonly CLOUD_TTS_WIFI_PREFETCH_WINDOW: number = 2;
-  private static readonly CLOUD_TTS_MOBILE_PREFETCH_WINDOW: number = 1;
-  // Fallback highlight granularity only. Cloud highlight normally follows the server
-  // prosody timings (see buildCloudPlaybackCues); this window is used when a response
-  // carries no usable timing list. 10 characters produced visibly sub-sentence steps.
-  private static readonly CLOUD_TTS_FOCUS_CHUNK_LENGTH: number = 32;
-  private static readonly CLOUD_TTS_STANDARD_FIRST_CHUNK_LENGTH: number = 100;
-  private static readonly CLOUD_TTS_PREMIUM_FIRST_CHUNK_LENGTH: number = 50;
-  // The first chunk may look past its preferred length for a strong sentence end.
-  // Without this the search window collapsed to the preferred length and every start
-  // of playback fell back to a comma, which the synthesizer reads as a sentence end.
-  private static readonly CLOUD_TTS_FIRST_CHUNK_MAX_EXTEND: number = 60;
-  private static readonly CLOUD_TTS_PREMIUM_FIRST_CHUNK_MAX_EXTEND: number = 50;
   // How far a page boundary may move to land on a sentence boundary instead of
   // cutting mid-sentence (about half a Chinese sentence).
   private static readonly SYSTEM_PAGE_BREAK_SNAP_RADIUS: number = 20;
@@ -128,6 +139,16 @@ export class SystemTtsReader {
   private static readonly SPEECH_UNIT_CHARS: string = '％%‰°℃秒分时天年月日倍人个只件条米克吨元万亿';
   private static readonly SPEECH_LEADING_CHARS: string = '「『（(【[《〈<“”‘’"\'';
   private static readonly SPEECH_TRAILING_CHARS: string = '」』）)】]》〉>。！？；;!?…，,、：:';
+  // 系统音色按自然段合成：引擎自己处理段内句与句之间的语调和停顿，比逐句送更自然。开头两段短一些，
+  // 起播仍然只等两小段合成好；之后每段最多约 240 字（规范化后数字会变长，离引擎单次上限留出余量）。
+  private static readonly SYSTEM_TTS_RAMP_PACK: number[] = [30, 60, 160];
+  private static readonly SYSTEM_TTS_RAMP_MAX: number[] = [90, 90, 160];
+  private static readonly SYSTEM_TTS_PACK_LENGTH: number = 240;
+  // 整句超长时在句中切开，切出的每一块至少这么长，免得剩下几个字单独成句。
+  private static readonly SPEECH_MIN_PIECE_LENGTH: number = 10;
+  // 段内找句间停顿：10ms 一格，连续静音至少 120ms 才算一处停顿。
+  private static readonly SYSTEM_QUIET_WINDOW_MS: number = 10;
+  private static readonly SYSTEM_QUIET_MIN_MS: number = 120;
   private static readonly SYSTEM_TTS_START_BUFFER_SEGMENTS: number = 2;
   private static readonly SYSTEM_TTS_MAX_BUFFERED_SEGMENTS: number = 3;
   private static readonly DIRECT_PLAY_COMPLETION_GRACE_MS: number = 5000;
@@ -135,7 +156,6 @@ export class SystemTtsReader {
   private engine: textToSpeech.TextToSpeechEngine | null = null;
   private pcmPlayer: TtsPcmAudioPlayer = new TtsPcmAudioPlayer();
   private httpReader: HttpTtsReader = new HttpTtsReader();
-  private cloudReader: CloudTtsClient = new CloudTtsClient();
   private mimoReader: MimoReadingSession = new MimoReadingSession();
   private chunks: TtsChunk[] = [];
   // Normalized source text the current chunks were derived from. Used to tell a real
@@ -185,9 +205,6 @@ export class SystemTtsReader {
   private optionSpeed: number | null = null;
   // 正在用自定义音色朗读时的那个音色，供中途改倍速（applyLiveSpeed）判断能否就地生效。
   private activeCustomVoice: HttpTTS | null = null;
-  private optionCloudVoiceId: string = '';
-  private optionCloudVoiceName: string = '';
-  private optionCloudVoiceTier: string = 'STANDARD';
   private optionFocusBreakOffsets: number[] = [];
   private systemCurrentPcmBuffers: ArrayBuffer[] = [];
   private systemCurrentPcmSequences: number[] = [];
@@ -206,6 +223,19 @@ export class SystemTtsReader {
    * 下一章的语音直接排在这段尾巴后面；不再接着读时要先 drainQueuedTail 再停，免得切掉结尾。
    */
   private queuedTailPending: boolean = false;
+  /** 排着的结尾在 httpReader 的输出里（自定义、离线音色），不在 pcmPlayer 里（系统音色）。 */
+  private queuedTailOnHttp: boolean = false;
+  /** 为下一章提前合成的开头几段（prepareNext 写入），下一章 start 时整份接过去。 */
+  private aheadAudio: TtsAheadAudio = new TtsAheadAudio();
+  /** 这一章开读时接过来的提前合成结果；按键取用，剩下没用上的在本章结束时放掉。 */
+  private adoptedAhead: TtsAheadAudio = new TtsAheadAudio();
+  private onTailQueued?: () => void;
+  private tailQueuedGeneration: number = -1;
+  /** 本章最后送出的那段合成完成：下一章的提前合成排在它后面，不和本章抢接口并发与带宽。 */
+  private tailGate: Promise<void> = Promise.resolve();
+  /** 自定义音色提前合成下一章开头约这么多字（大约 15 秒），且不超过音色允许的并发数。 */
+  private static readonly AHEAD_CUSTOM_CHARS: number = 60;
+  private static readonly AHEAD_LOCAL_CHUNKS: number = 2;
 
   static async listAvailableVoices(): Promise<TtsVoiceOption[]> {
     try {
@@ -332,7 +362,7 @@ export class SystemTtsReader {
   }
 
   audioDebugState(): string {
-    return (LocalTtsSelection.current() || this.getCurrentCustomVoice() || this.optionCloudVoiceId) ?
+    return (LocalTtsSelection.current() || this.getCurrentCustomVoice()) ?
       this.httpReader.debugState() : this.pcmPlayer.debugState();
   }
 
@@ -426,6 +456,12 @@ export class SystemTtsReader {
       this.releaseSystemAudioSession();
     }
     const generation = ++this.readGeneration;
+    // 上一章排着的结尾后面紧接着就是这次的语音，不再需要单独放完。
+    this.queuedTailPending = false;
+    this.discardAhead(this.adoptedAhead);
+    this.adoptedAhead = this.aheadAudio;
+    this.aheadAudio = new TtsAheadAudio();
+    this.onTailQueued = options?.onTailQueued;
     this.paused = false;
     this.onFinished = options?.onFinished;
     this.onSpeechless = options?.onSpeechless;
@@ -441,24 +477,20 @@ export class SystemTtsReader {
     this.optionSpeed = options?.speed ?? null;
     this.activeCustomVoice = null;
     this.httpReader.clearLiveSpeed();
-    this.optionCloudVoiceId = options?.cloudVoiceId || '';
-    this.optionCloudVoiceName = options?.cloudVoiceName || '';
-    this.optionCloudVoiceTier = (options?.cloudVoiceTier || '').toUpperCase() === 'PREMIUM' ?
-      'PREMIUM' : 'STANDARD';
     this.optionFocusBreakOffsets = this.normalizeFocusBreakOffsets(options?.focusBreakOffsets, cleanText.length);
     this.keepAudioOutputOnFinish = options?.keepAudioOutputOnFinish === true;
     const customVoice = this.getCurrentCustomVoice();
-    // 选了离线音色时它优先于自定义音色；云端音色由调用方显式传入，选离线音色时调用方不会传。
-    const localVoice = this.optionCloudVoiceId || options?.mimo ? undefined :
+    // 选了离线音色时它优先于自定义音色。
+    const localVoice = options?.mimo ? undefined :
       (options?.localVoice || LocalTtsSelection.current());
-    const splitChunks = this.optionCloudVoiceId ? this.splitCloudText(cleanText) :
-      ((localVoice || customVoice) ? this.splitCustomText(cleanText, SystemTtsReader.CUSTOM_TTS_CHUNK_LENGTH) :
-        this.splitSystemText(cleanText, this.optionFocusBreakOffsets));
+    const splitChunks = (localVoice || customVoice) ?
+      this.splitCustomText(cleanText, SystemTtsReader.CUSTOM_TTS_CHUNK_LENGTH) :
+      this.splitSystemText(cleanText);
     // A run of trailing punctuation (for example "......" or "……") can be split into a
     // punctuation-only chunk. Some Harmony TTS engines return no PCM/onStart for such a
     // chunk, which makes the reader believe the chapter tail was not spoken and retry/stop.
     // Coalesce those chunks with the preceding readable chunk while keeping the original
-    // source offsets intact. This applies to all synthesis routes (system/custom/cloud).
+    // source offsets intact. This applies to all synthesis routes (system/custom/local).
     this.chunks = this.coalescePunctuationOnlyChunks(splitChunks, cleanText);
     this.sourceText = cleanText;
     if (this.chunks.length === 0) {
@@ -487,6 +519,12 @@ export class SystemTtsReader {
         book: options.mimoBook || 'preview', bookName: options.mimoBookName || '',
         chapter: options.mimoChapter || 'preview',
         sourceOffset: options.mimoSourceOffset || 0, speed: options.speed || 1,
+        cast: options.castVoices === true, voiceSpeed: this.getTtsSpeed(),
+        speakText: (value: string): string => this.normalizeChunkForSpeech(value),
+        onTailQueued: (): void => {
+          const callback = this.onTailQueued;
+          if (callback && generation === this.readGeneration && this.active) callback();
+        },
         onFocus: (unit: MimoUnit, index: number): void => {
           if (generation !== this.readGeneration || !this.active) return;
           const chunk: TtsChunk = { text: unit.text, start: unit.start, end: unit.end };
@@ -506,17 +544,6 @@ export class SystemTtsReader {
         this.active = false;
         if (this.onError) this.onError(error.message);
       });
-      return;
-    }
-    if (this.optionCloudVoiceId) {
-      if (this.engine) {
-        try {
-          this.engine.shutdown();
-        } catch (_) {
-        }
-        this.engine = null;
-      }
-      this.speakCloudNext(generation, this.optionCloudVoiceId);
       return;
     }
     if (localVoice) {
@@ -542,7 +569,7 @@ export class SystemTtsReader {
       this.speakCustomNext(generation, customVoice);
       return;
     }
-    // A cloud chapter may have left its renderer open for the handoff; the system voice never uses it.
+    // A custom/local chapter may have left its renderer open for the handoff; the system voice never uses it.
     this.httpReader.stop();
     this.resetSystemPcmPipeline();
     let engine: textToSpeech.TextToSpeechEngine;
@@ -732,9 +759,6 @@ export class SystemTtsReader {
     this.optionLanguage = null;
     this.optionSpeed = null;
     this.activeCustomVoice = null;
-    this.optionCloudVoiceId = '';
-    this.optionCloudVoiceName = '';
-    this.optionCloudVoiceTier = 'STANDARD';
     this.optionFocusBreakOffsets = [];
     this.keepAudioOutputOnFinish = false;
     this.currentRequestId = '';
@@ -750,11 +774,14 @@ export class SystemTtsReader {
     this.currentAudioWritePromise = Promise.resolve();
     this.currentFocusRetryCount = 0;
     this.ttsPcmPlayType = 0;
+    this.onTailQueued = undefined;
+    this.queuedTailPending = false;
+    this.discardAhead(this.aheadAudio);
+    this.discardAhead(this.adoptedAhead);
     this.resetSystemPcmPipeline();
     this.clearSpeakWatchdog();
     this.httpReader.stop();
     LocalTtsEngine.cancelAll();
-    this.cloudReader.stop();
     this.mimoReader.stop();
     this.pcmPlayer.stop();
     this.releaseSystemAudioSession();
@@ -915,6 +942,10 @@ export class SystemTtsReader {
   private finish(notify: boolean): void {
     const keepPcmOutput = notify && this.keepsPcmOutputOnFinish();
     this.readGeneration++;
+    // 本章开读时接过来、没用上的提前合成结果放掉；为下一章准备的只在不再接着读时放掉。
+    this.discardAhead(this.adoptedAhead);
+    if (!keepPcmOutput) this.discardAhead(this.aheadAudio);
+    this.onTailQueued = undefined;
     this.active = false;
     this.paused = false;
     this.chunks = [];
@@ -949,9 +980,6 @@ export class SystemTtsReader {
     }
     this.releaseSystemAudioSession();
     this.audioStarted = false;
-    this.optionCloudVoiceId = '';
-    this.optionCloudVoiceName = '';
-    this.optionCloudVoiceTier = 'STANDARD';
     this.optionFocusBreakOffsets = [];
     this.keepAudioOutputOnFinish = false;
     if (notify && this.onFinished) this.onFinished();
@@ -969,12 +997,14 @@ export class SystemTtsReader {
    * 下一章要等用户解锁才开始。现在下一章的语音紧接着写在尾巴后面，流里一直有数据。
    * 返回 true 表示已经报了完成，调用方不必再 drain。
    */
-  private finishWhenQueued(generation: number): boolean {
+  private finishWhenQueued(generation: number, httpOutput: boolean = false): boolean {
     if (this.readGeneration !== generation || !this.active || !this.keepsPcmOutputOnFinish()) return false;
-    console.info(`[TTS] chapter audio fully queued, handing off before playback drains: ${this.audioDebugState()}`);
+    console.info(`[TTS] chapter audio fully queued, handing off before playback drains: http=${httpOutput},` +
+      `${this.audioDebugState()}`);
     this.queuedTailPending = true;
+    this.queuedTailOnHttp = httpOutput;
     // 普通蓝牙等非 offload 通道只预收零点几秒：下一章合成出来之前垫静音，不让流断数据转入待机。
-    this.pcmPlayer.startGapFill();
+    if (httpOutput) this.httpReader.startGapFill(); else this.pcmPlayer.startGapFill();
     this.finish(true);
     return true;
   }
@@ -991,7 +1021,7 @@ export class SystemTtsReader {
     let timer = -1;
     try {
       await Promise.race([
-        this.pcmPlayer.drain(),
+        this.queuedTailOnHttp ? this.httpReader.drain() : this.pcmPlayer.drain(),
         new Promise<void>((resolve: () => void): void => {
           timer = setTimeout(resolve, 20000);
         })
@@ -1015,6 +1045,7 @@ export class SystemTtsReader {
       this.drainQueuedTail().then((): void => {
         if (this.active || this.readGeneration !== generation) return;
         console.info('[TTS] releasing idle pcm output after chapter handoff grace period');
+        this.discardAhead(this.aheadAudio);
         this.pcmPlayer.stop();
         this.httpReader.stop();
       });
@@ -1038,316 +1069,6 @@ export class SystemTtsReader {
     }
   }
 
-  private speakCloudNext(generation: number, voiceId: string): void {
-    this.playCloudQueue(generation, voiceId).catch((error: Error) => {
-      if (this.readGeneration !== generation || !this.active) {
-        return;
-      }
-      this.currentRequestId = '';
-      this.active = false;
-      const label = this.optionCloudVoiceName || '在线音色';
-      const message = `${label}朗读失败：${this.formatError(error)}`;
-      console.error('[TTS] cloud voice failed:', message);
-      if (this.onError) this.onError(message);
-    });
-  }
-
-  private async playCloudQueue(generation: number, voiceId: string): Promise<void> {
-    const jobs: CloudTtsAudioJob[] = [];
-    // Let the first audible segment obtain the user's synthesis slot before speculative prefetch.
-    this.fillCloudAudioJobs(generation, voiceId, jobs, 1);
-    while (this.readGeneration === generation && this.active) {
-      if (jobs.length === 0) {
-        await this.httpReader.drain();
-        if (this.readGeneration === generation && this.active) {
-          // Cloud audio plays through httpReader's renderer, not this.pcmPlayer. Stopping it here
-          // rebuilt the renderer at every chapter boundary, which stuttered the next chapter's
-          // first sentence. finish() schedules its release when the output is being kept.
-          if (!this.keepsPcmOutputOnFinish()) {
-            this.httpReader.stop();
-          }
-          this.finish(true);
-        }
-        return;
-      }
-      const job = jobs.shift() as CloudTtsAudioJob;
-      this.currentRequestId = this.createRequestId();
-      this.currentSpeakStartedAt = Date.now();
-      this.currentSpeakMinDuration = this.estimateSpeakDuration(job.text);
-      this.currentFocusChunk = job.chunk;
-      this.currentFocusChunkIndex = job.index;
-      this.currentFocusDuration = this.currentSpeakMinDuration;
-      this.currentFocusQueued = false;
-      this.currentFocusAudioReceived = false;
-      this.currentFocusAudioWritten = false;
-      const result = await job.promise;
-      if (this.readGeneration !== generation || !this.active) return;
-      if (result.error || !result.audio) {
-        throw result.error || new Error('在线音色合成失败');
-      }
-      this.fillCloudAudioJobs(generation, voiceId, jobs);
-      this.currentFocusAudioReceived = true;
-      const cues = this.buildCloudPlaybackCues(generation, job, result.audio);
-      await this.httpReader.writeTimedPcm(result.audio, cues);
-      if (this.readGeneration !== generation || !this.active) return;
-      this.currentFocusAudioWritten = true;
-      this.currentRequestId = '';
-      this.currentSpeakStartedAt = 0;
-      this.currentSpeakMinDuration = 0;
-      this.currentFocusChunk = null;
-      this.currentFocusChunkIndex = -1;
-      this.currentFocusDuration = 0;
-      this.currentFocusQueued = false;
-      this.currentFocusAudioReceived = false;
-      this.currentFocusAudioWritten = false;
-    }
-  }
-
-  private fillCloudAudioJobs(generation: number, voiceId: string, jobs: CloudTtsAudioJob[], limit: number = 0): void {
-    const prefetchWindow = limit > 0 ? limit : this.cloudTtsPrefetchWindow();
-    while (this.readGeneration === generation && this.active &&
-      jobs.length < prefetchWindow && this.chunkIndex < this.chunks.length) {
-      const index = this.chunkIndex;
-      const chunk = this.chunks[this.chunkIndex++];
-      const normalized = this.normalizeChunkForSpeechWithMap(chunk.text);
-      const speakText = normalized.text;
-      if (!speakText) continue;
-      const promise = this.cloudReader.synthesize(voiceId, speakText, this.getTtsSpeed())
-        .then((audio: CloudTtsAudio): CloudTtsAudioResult => {
-          if (this.readGeneration !== generation || !this.active) {
-            return { error: new Error('在线音色合成已停止') };
-          }
-          return { audio };
-        })
-        .catch((error: Error): CloudTtsAudioResult => ({ error }));
-      jobs.push({ index, chunk, text: speakText,
-        sourceToSpeechOffsets: normalized.sourceToSpeechOffsets, promise });
-    }
-  }
-
-  private cloudTtsPrefetchWindow(): number {
-    try {
-      const handle = connection.getDefaultNetSync();
-      const capabilities = connection.getNetCapabilitiesSync(handle);
-      if ((capabilities.bearerTypes || []).includes(connection.NetBearType.BEARER_WIFI)) {
-        return SystemTtsReader.CLOUD_TTS_WIFI_PREFETCH_WINDOW;
-      }
-    } catch (_) {
-    }
-    return SystemTtsReader.CLOUD_TTS_MOBILE_PREFETCH_WINDOW;
-  }
-
-  /**
-   * Build playback cues (reader highlight steps) for one cloud audio response.
-   *
-   * The synthesizer already returns a prosody timeline (`timings`) that was produced by the
-   * server's own splitter (28 characters preferred, 42 maximum, 10 minimum) and then aligned
-   * to quiet points in the PCM. Use it directly: it yields roughly one highlight per sentence
-   * and its timestamps cannot drift from the audio. The previous implementation ignored it and
-   * re-split the text into 10-character windows, which is why a highlight covered only a
-   * fraction of a sentence.
-   */
-  private buildCloudPlaybackCues(generation: number, job: CloudTtsAudioJob,
-    audio: CloudTtsAudio): PcmPlaybackCue[] {
-    const durationMs = audio.sampleRate > 0 ?
-      audio.pcm.byteLength * 1000 / (audio.sampleRate * 2) : 0;
-    const cues = this.buildProsodyCloudCues(generation, job, audio);
-    if (cues.length > 0) {
-      console.info(`[TTS] cloud timeline queued: mode=${audio.timingMode},` +
-        `timings=${audio.timings.length},focus=${cues.length},bytes=${audio.pcm.byteLength}`);
-      return cues;
-    }
-    return this.buildLegacyCloudFocusCues(generation, job, durationMs, audio);
-  }
-
-  private buildProsodyCloudCues(generation: number, job: CloudTtsAudioJob,
-    audio: CloudTtsAudio): PcmPlaybackCue[] {
-    const timings = audio.timings;
-    if (!timings || timings.length < 2) {
-      // A single range means silence alignment collapsed (very short audio, or no quiet
-      // boundary found). Fall back to the punctuation-aware window splitter.
-      return [];
-    }
-    const cues: PcmPlaybackCue[] = [];
-    const durationMs = audio.sampleRate > 0 ?
-      audio.pcm.byteLength * 1000 / (audio.sampleRate * 2) : 0;
-    let lastFrame = -1;
-    for (let index = 0; index < timings.length; index++) {
-      const timing = timings[index];
-      const speechStart = Math.max(0, Math.min(job.text.length, Math.round(timing.startOffset)));
-      const speechEnd = Math.max(speechStart, Math.min(job.text.length, Math.round(timing.endOffset)));
-      if (speechEnd <= speechStart) {
-        continue;
-      }
-      const focusChunk = this.cloudFocusChunkForSpeechRange(job, speechStart, speechEnd);
-      if (!focusChunk) {
-        continue;
-      }
-      const startTime = cues.length === 0 ? 0 :
-        Math.max(0, Math.min(durationMs, timing.startTime));
-      const frameOffset = Math.max(0, Math.round(startTime * audio.sampleRate / 1000));
-      if (frameOffset <= lastFrame) {
-        continue;
-      }
-      const capturedChunk = focusChunk;
-      cues.push({
-        frameOffset,
-        callback: () => {
-          if (this.readGeneration !== generation || !this.active) {
-            return;
-          }
-          if (this.onChunkStart) {
-            this.onChunkStart(capturedChunk, job.index);
-          }
-          this.notifyAudioStarted();
-        }
-      });
-      lastFrame = frameOffset;
-    }
-    return cues;
-  }
-
-  /**
-   * Map a range of the synthesized (speech) text back onto the reader's source range, so the
-   * highlight covers exactly the characters the timeline segment was spoken from.
-   */
-  private cloudFocusChunkForSpeechRange(job: CloudTtsAudioJob, speechStart: number,
-    speechEnd: number): TtsChunk | null {
-    const speechLength = job.chunk.text.length;
-    const map = job.sourceToSpeechOffsets;
-    let sourceStart = 0;
-    let sourceEnd = speechLength;
-    if (map.length === speechLength + 1) {
-      sourceStart = 0;
-      while (sourceStart + 1 <= speechLength && map[sourceStart + 1] <= speechStart) {
-        sourceStart++;
-      }
-      sourceEnd = sourceStart;
-      while (sourceEnd + 1 <= speechLength && map[sourceEnd + 1] <= speechEnd) {
-        sourceEnd++;
-      }
-    } else {
-      // Offset map unavailable (normalization changed length without a map). Approximate
-      // proportionally; the highlight is still confined to this chunk.
-      const safeSpeechLength = Math.max(1, job.text.length);
-      sourceStart = Math.floor(speechStart * speechLength / safeSpeechLength);
-      sourceEnd = Math.ceil(speechEnd * speechLength / safeSpeechLength);
-    }
-    sourceStart = Math.max(0, Math.min(speechLength, sourceStart));
-    sourceEnd = Math.max(sourceStart, Math.min(speechLength, sourceEnd));
-    // Normalize both sides identically: a quote omitted by one timing range belongs
-    // to that range, not to the next spoken sentence. Audio timestamps stay unchanged.
-    sourceStart = this.extendTtsBreak(job.chunk.text, sourceStart, speechLength);
-    sourceEnd = this.extendTtsBreak(job.chunk.text, sourceEnd, speechLength);
-    if (sourceEnd <= sourceStart) {
-      return null;
-    }
-    const text = job.chunk.text.substring(sourceStart, sourceEnd);
-    if (!text.trim()) {
-      return null;
-    }
-    return {
-      text,
-      start: job.chunk.start + sourceStart,
-      end: job.chunk.start + sourceEnd
-    };
-  }
-
-  private buildLegacyCloudFocusCues(generation: number, job: CloudTtsAudioJob,
-    durationMs: number, audio: CloudTtsAudio): PcmPlaybackCue[] {
-    const focusChunks = this.splitCloudFocusChunks(job.chunk);
-    const cues: PcmPlaybackCue[] = [];
-    let lastFrame = -1;
-    for (let focusIndex = 0; focusIndex < focusChunks.length; focusIndex++) {
-      const focusChunk = focusChunks[focusIndex];
-      const sourceOffset = Math.max(0, focusChunk.start - job.chunk.start);
-      const speechOffset = this.cloudSpeechOffset(job.chunk.text, job.text, sourceOffset,
-        job.sourceToSpeechOffsets);
-      const startTime = focusIndex === 0 ? 0 :
-        this.cloudTimingAtOffset(audio.timings, speechOffset, durationMs, job.text.length);
-      const frameOffset = Math.max(0, Math.round(startTime * audio.sampleRate / 1000));
-      if (frameOffset === lastFrame) {
-        continue;
-      }
-      const capturedChunk = focusChunk;
-      cues.push({
-        frameOffset,
-        callback: () => {
-          if (this.readGeneration !== generation || !this.active) {
-            return;
-          }
-          if (this.onChunkStart) {
-            this.onChunkStart(capturedChunk, job.index);
-          }
-          this.notifyAudioStarted();
-        }
-      });
-      lastFrame = frameOffset;
-    }
-    if (cues.length === 0) {
-      cues.push({
-        frameOffset: 0,
-        callback: () => {
-          if (this.readGeneration !== generation || !this.active) {
-            return;
-          }
-          if (this.onChunkStart) {
-            this.onChunkStart(job.chunk, job.index);
-          }
-          this.notifyAudioStarted();
-        }
-      });
-    }
-    console.info(`[TTS] cloud timeline queued: mode=${audio.timingMode},` +
-      `timings=${audio.timings.length},focus=${cues.length},bytes=${audio.pcm.byteLength}`);
-    return cues;
-  }
-
-  private cloudSpeechOffset(sourceText: string, speechText: string, sourceOffset: number,
-    sourceToSpeechOffsets: number[] = []): number {
-    if (sourceToSpeechOffsets.length === sourceText.length + 1) {
-      const safeOffset = Math.max(0, Math.min(sourceText.length, Math.round(sourceOffset)));
-      return Math.max(0, Math.min(speechText.length, sourceToSpeechOffsets[safeOffset] || 0));
-    }
-    if (!sourceText || sourceText === speechText) {
-      return Math.max(0, Math.min(speechText.length, sourceOffset));
-    }
-    const safeOffset = Math.max(0, Math.min(sourceText.length, sourceOffset));
-    const prefix = this.normalizeChunkForSpeech(sourceText.substring(0, safeOffset));
-    if (prefix && speechText.startsWith(prefix)) {
-      return Math.min(speechText.length, prefix.length);
-    }
-    return Math.round(safeOffset * speechText.length / Math.max(1, sourceText.length));
-  }
-
-  private cloudTimingAtOffset(timings: CloudTtsTiming[], offset: number,
-    durationMs: number, textLength: number): number {
-    if (!timings || timings.length === 0) {
-      return durationMs * Math.max(0, Math.min(textLength, offset)) / Math.max(1, textLength);
-    }
-    for (let index = 0; index < timings.length; index++) {
-      const timing = timings[index];
-      if (offset < timing.startOffset) {
-        return timing.startTime;
-      }
-      if (offset >= timing.startOffset && offset < timing.endOffset) {
-        if (timing.endOffset <= timing.startOffset || timing.endTime <= timing.startTime) {
-          return timing.startTime;
-        }
-        const progress = (offset - timing.startOffset) / (timing.endOffset - timing.startOffset);
-        return timing.startTime + (timing.endTime - timing.startTime) * progress;
-      }
-    }
-    const lastTiming = timings[timings.length - 1];
-    if (textLength > lastTiming.endOffset && durationMs > lastTiming.endTime) {
-      const progress = (offset - lastTiming.endOffset) /
-        Math.max(1, textLength - lastTiming.endOffset);
-      return Math.max(0, Math.min(durationMs,
-        lastTiming.endTime + (durationMs - lastTiming.endTime) * progress));
-    }
-    return Math.max(0, Math.min(durationMs, lastTiming.endTime));
-  }
-
   private speakCustomNext(generation: number, voice: HttpTTS): void {
     this.playCustomQueue(generation, voice).catch((error: Error) => {
       this.handleCustomVoiceError(generation, voice, error);
@@ -1360,6 +1081,7 @@ export class SystemTtsReader {
     this.prefetchCustomAudioAfterHeadStart(generation, voice, jobs);
     while (this.readGeneration === generation && this.active) {
       if (jobs.length === 0) {
+        if (this.finishWhenQueued(generation, true)) return;
         await this.httpReader.drain();
         if (this.readGeneration === generation && this.active) {
           this.finish(true);
@@ -1457,6 +1179,8 @@ export class SystemTtsReader {
       }
       jobs.push(this.createCustomAudioJob(generation, voice, chunk, index, speakText));
     }
+    this.noteTailQueued(generation, jobs.length > 0 ?
+      jobs[jobs.length - 1].promise.then((): void => {}) : Promise.resolve());
   }
 
   private customTtsPrefetchWindow(voice: HttpTTS): number {
@@ -1480,7 +1204,9 @@ export class SystemTtsReader {
 
   private createCustomAudioJob(generation: number, voice: HttpTTS, chunk: TtsChunk, index: number,
     speakText: string): CustomTtsAudioJob {
-    const promise = this.httpReader.synthesize(voice, speakText, this.getTtsSpeed())
+    const speed = this.getTtsSpeed();
+    const promise = this.aheadOr('custom', this.customAheadVoiceKey(voice), speed, speakText,
+      (): Promise<HttpTtsAudio> => this.httpReader.synthesize(voice, speakText, speed))
       .then((audio: HttpTtsAudio): CustomTtsAudioResult => {
         if (this.readGeneration !== generation || !this.active) {
           return { error: new Error('自定义音色合成已停止') };
@@ -1520,6 +1246,7 @@ export class SystemTtsReader {
     this.fillLocalAudioJobs(generation, voice, jobs);
     while (this.readGeneration === generation && this.active) {
       if (jobs.length === 0) {
+        if (this.finishWhenQueued(generation, true)) return;
         await this.httpReader.drain();
         if (this.readGeneration === generation && this.active) {
           this.finish(true);
@@ -1578,11 +1305,110 @@ export class SystemTtsReader {
       if (!speakText) {
         continue;
       }
-      const promise = LocalTtsEngine.synthesize(voice, speakText, this.getTtsSpeed())
+      const speed = this.getTtsSpeed();
+      const promise = this.aheadOr('local', voice.id, speed, speakText,
+        (): Promise<HttpTtsAudio> => LocalTtsEngine.synthesize(voice, speakText, speed))
         .then((audio: HttpTtsAudio): CustomTtsAudioResult => ({ audio }))
         .catch((error: Error): CustomTtsAudioResult => ({ error }));
       jobs.push({ index, chunk, text: speakText, promise });
     }
+    this.noteTailQueued(generation, jobs.length > 0 ?
+      jobs[jobs.length - 1].promise.then((): void => {}) : Promise.resolve());
+  }
+
+  /**
+   * 连续朗读本章最后一段送去合成后（onTailQueued），调用方把下一章的朗读文本交过来：按开读时同样的切段、音色和
+   * 倍速，先合成下一章开头几段，排在本章最后一段合成完之后。下一章开读时按“音色+倍速+文字”取用，对不上就照常合成。
+   * 系统音色不做：它本来就写完即交接，系统引擎同一时间也只能合成一样东西，提前合成会挤占本章。
+   */
+  prepareNext(text: string, options: TtsReadOptions): void {
+    const generation = this.readGeneration;
+    if (!this.active) return;
+    const cleanText = this.normalizeText(text);
+    if (!cleanText.trim()) return;
+    const speed = options.speed === undefined ? this.getTtsSpeed() : Math.max(0.5, Math.min(3, options.speed));
+    if (options.mimo) {
+      this.mimoReader.prepare(cleanText, {
+        book: options.mimoBook || 'preview', bookName: options.mimoBookName || '',
+        chapter: options.mimoChapter || 'preview',
+        sourceOffset: options.mimoSourceOffset || 0, speed: options.speed || 1,
+        cast: options.castVoices === true, voiceSpeed: speed,
+        speakText: (value: string): string => this.normalizeChunkForSpeech(value),
+        onFocus: (): void => {}, onAudio: (): void => {}
+      });
+      return;
+    }
+    const localVoice = options.localVoice || LocalTtsSelection.current();
+    const customVoice = localVoice ? null : this.getCurrentCustomVoice();
+    if (!localVoice && !customVoice) return;
+    const ahead = this.aheadAudio;
+    this.tailGate.then((): void => {
+      if (this.readGeneration !== generation || !this.active || this.aheadAudio !== ahead) return;
+      const keys: string[] = [];
+      const chunks = this.coalescePunctuationOnlyChunks(
+        this.splitCustomText(cleanText, SystemTtsReader.CUSTOM_TTS_CHUNK_LENGTH), cleanText);
+      const limit = localVoice ? SystemTtsReader.AHEAD_LOCAL_CHUNKS :
+        this.customTtsPrefetchWindow(customVoice as HttpTTS);
+      let chars = 0;
+      for (const chunk of chunks) {
+        if (keys.length >= limit || (customVoice && chars >= SystemTtsReader.AHEAD_CUSTOM_CHARS)) break;
+        const speakText = this.normalizeChunkForSpeech(chunk.text);
+        if (!speakText) continue;
+        const key = localVoice ? this.aheadKey('local', localVoice.id, speed, speakText) :
+          this.aheadKey('custom', this.customAheadVoiceKey(customVoice as HttpTTS), speed, speakText);
+        if (!ahead.audio.has(key)) {
+          const task = localVoice ? LocalTtsEngine.synthesize(localVoice, speakText, speed) :
+            this.httpReader.synthesize(customVoice as HttpTTS, speakText, speed);
+          task.catch((): void => { if (ahead.audio.get(key) === task) ahead.audio.delete(key); });
+          ahead.audio.set(key, task);
+        }
+        keys.push(key);
+        chars += speakText.length;
+      }
+      console.info(`[TTS] next chapter audio prepared ahead: segments=${keys.length}`);
+    });
+  }
+
+  private aheadKey(route: string, voice: string, speed: number, speakText: string): string {
+    return route + '|' + voice + '|' + speed.toFixed(3) + '|' + speakText;
+  }
+
+  private customAheadVoiceKey(voice: HttpTTS): string {
+    return String(voice.id) + '|' + (voice.url || '');
+  }
+
+  /** 有提前合成好的就用它（失败了再现合成一次），没有就现合成。 */
+  private aheadOr(route: string, voice: string, speed: number, speakText: string,
+    synthesize: () => Promise<HttpTtsAudio>): Promise<HttpTtsAudio> {
+    const key = this.aheadKey(route, voice, speed, speakText);
+    const task = this.adoptedAhead.audio.get(key);
+    if (!task) return synthesize();
+    this.adoptedAhead.audio.delete(key);
+    console.info(`[TTS] using audio prepared ahead: route=${route},chars=${speakText.length}`);
+    return task.catch((): Promise<HttpTtsAudio> => synthesize());
+  }
+
+  /** 放掉没用上的提前合成结果（自定义音色占着的缓存文件要释放）。 */
+  private discardAhead(store: TtsAheadAudio): void {
+    store.audio.forEach((task: Promise<HttpTtsAudio>): void => {
+      task.then((audio: HttpTtsAudio): void => this.httpReader.discardAudio(audio)).catch((): void => {});
+    });
+    store.audio.clear();
+  }
+
+  /** 本章的段全部送去合成后通知一次调用方（onTailQueued），并记下最后那段何时合成完。 */
+  private noteTailQueued(generation: number, settled: Promise<void>): void {
+    if (this.chunkIndex < this.chunks.length || this.tailQueuedGeneration === generation ||
+      this.readGeneration !== generation || !this.active) {
+      return;
+    }
+    this.tailQueuedGeneration = generation;
+    this.tailGate = settled;
+    const callback = this.onTailQueued;
+    if (!callback) return;
+    setTimeout((): void => {
+      if (this.readGeneration === generation && this.active) callback();
+    }, 0);
   }
 
   private handleCustomVoiceError(generation: number, voice: HttpTTS, error: Error): void {
@@ -1618,10 +1444,34 @@ export class SystemTtsReader {
     this.currentAudioWritePromise = Promise.resolve();
     this.currentFocusRetryCount = 0;
     this.chunkIndex = Math.max(0, Math.min(this.currentFocusChunkIndex, this.chunks.length));
+    this.resplitRemainingForDirectPlay(this.chunkIndex);
     this.currentFocusChunkIndex = -1;
     this.clearSpeakWatchdog();
     this.speakNext(generation);
     return true;
+  }
+
+  /**
+   * 引擎直接出声时拿不到 PCM，段内没法放提示点：把还没读的部分改回逐句切分（并在翻页处切开），
+   * 免得一整段只在开头高亮一次、翻页要等下一段、暂停后从段首重读。
+   */
+  private resplitRemainingForDirectPlay(fromIndex: number): void {
+    if (fromIndex < 0 || fromIndex >= this.chunks.length || !this.sourceText) {
+      return;
+    }
+    const from = this.chunks[fromIndex].start;
+    const tail = this.sourceText.substring(from);
+    const breaks: number[] = [];
+    for (const offset of this.optionFocusBreakOffsets) {
+      if (offset > from) breaks.push(offset - from);
+    }
+    const parts = this.coalescePunctuationOnlyChunks(this.splitSystemSentenceText(tail, breaks), tail)
+      .map((chunk: TtsChunk): TtsChunk => {
+        return { text: chunk.text, start: chunk.start + from, end: chunk.end + from };
+      });
+    if (parts.length > 0) {
+      this.chunks = this.chunks.slice(0, fromIndex).concat(parts);
+    }
   }
 
   private notifyAudioStarted(): void {
@@ -1664,7 +1514,8 @@ export class SystemTtsReader {
       index: this.currentFocusChunkIndex,
       chunk: this.currentFocusChunk,
       pcm: playbackPcm,
-      sampleRate: this.currentAudioSampleRate
+      sampleRate: this.currentAudioSampleRate,
+      focus: this.buildSystemFocusCues(this.currentFocusChunk, playbackPcm, this.currentAudioSampleRate)
     });
     this.systemBufferedSegmentCount++;
     console.info(`[TTS] system pcm segment ready: index=${this.currentFocusChunkIndex},` +
@@ -1688,15 +1539,21 @@ export class SystemTtsReader {
     }
     while (this.systemReadySegments.length > 0) {
       const segment = this.systemReadySegments.shift() as SystemPcmSegment;
-      const writePromise = this.pcmPlayer.writeSegment(segment.pcm, segment.sampleRate, () => {
-        if (this.readGeneration !== generation || !this.active || this.ttsPcmPlayType !== 0) {
-          return;
-        }
-        if (this.onChunkStart) {
-          this.onChunkStart(segment.chunk, segment.index);
-        }
-        this.notifyAudioStarted();
+      const cues: PcmPlaybackCue[] = segment.focus.map((focus: SystemFocusCue): PcmPlaybackCue => {
+        return {
+          frameOffset: focus.frameOffset,
+          callback: () => {
+            if (this.readGeneration !== generation || !this.active || this.ttsPcmPlayType !== 0) {
+              return;
+            }
+            if (this.onChunkStart) {
+              this.onChunkStart(focus.chunk, segment.index);
+            }
+            this.notifyAudioStarted();
+          }
+        };
       });
+      const writePromise = this.pcmPlayer.writeTimedSegment(segment.pcm, segment.sampleRate, cues);
       writePromise.then(() => {
         if (this.readGeneration !== generation || !this.active || this.ttsPcmPlayType !== 0) {
           return;
@@ -1897,6 +1754,263 @@ export class SystemTtsReader {
       return pcm;
     }
     return pcm.slice(startFrame * 2, endFrame * 2);
+  }
+
+  /**
+   * 一段系统音色 PCM 里每句（以及跨页句子落在下一页的部分）从第几帧开始放。系统引擎不给逐字时间：
+   * 先按字数（标点折算成停顿）估出每句的起点，再吸附到附近的句间停顿上；翻页点在所在句子里按字数插值。
+   * 第一个提示点固定在第 0 帧，段内只有一句且不跨页时就和以前一样只有这一个。
+   */
+  private buildSystemFocusCues(chunk: TtsChunk, pcm: ArrayBuffer, sampleRate: number): SystemFocusCue[] {
+    const whole: SystemFocusCue[] = [{ chunk: chunk, frameOffset: 0 }];
+    const source = this.sourceText;
+    const totalFrames = Math.floor(pcm.byteLength / 2);
+    if (!source || totalFrames <= 0 || chunk.end > source.length ||
+      source.substring(chunk.start, chunk.end) !== chunk.text) {
+      return whole;
+    }
+    const sentences = this.splitSpeechSentences(source, chunk.start, chunk.end);
+    const anchors: number[] = [];
+    for (let index = 1; index < sentences.length; index++) {
+      anchors.push(sentences[index].start);
+    }
+    const pageStarts: number[] = [];
+    for (const rawOffset of this.optionFocusBreakOffsets) {
+      if (rawOffset <= chunk.start || rawOffset >= chunk.end) {
+        continue;
+      }
+      // 页首若是上一句的收尾引号/标点，归上一页那句；页首若是缩进空白，以正文第一个字为准。
+      let offset = this.extendTtsBreak(source, rawOffset, chunk.end);
+      while (offset < chunk.end && this.isTrimChar(source.charAt(offset))) {
+        offset++;
+      }
+      if (offset > chunk.start && offset < chunk.end && !anchors.includes(offset) && !pageStarts.includes(offset)) {
+        pageStarts.push(offset);
+      }
+    }
+    if (anchors.length === 0 && pageStarts.length === 0) {
+      return whole;
+    }
+    const weights: number[] = [0];
+    for (let index = chunk.start; index < chunk.end; index++) {
+      weights.push(weights[weights.length - 1] + this.speechWeightAt(source, index));
+    }
+    const totalWeight = weights[weights.length - 1];
+    if (totalWeight <= 0) {
+      return whole;
+    }
+    const estimates: number[] = anchors.map((offset: number): number =>
+      totalFrames * weights[offset - chunk.start] / totalWeight);
+    const anchorFrames = this.alignAnchorsToQuietRuns(this.findPcmQuietRuns(pcm, sampleRate), estimates,
+      sampleRate, totalFrames);
+    const boundaries = anchors.concat(pageStarts).sort((left: number, right: number) => left - right);
+    const result: SystemFocusCue[] = [];
+    let unitStart = chunk.start;
+    let unitFrame = 0;
+    for (let index = 0; index <= boundaries.length; index++) {
+      const unitEnd = index < boundaries.length ? boundaries[index] : chunk.end;
+      this.appendSystemFocusCue(result, source, unitStart, unitEnd, unitFrame);
+      if (index === boundaries.length) {
+        break;
+      }
+      unitStart = unitEnd;
+      unitFrame = this.frameAtSpeechOffset(unitEnd, chunk, anchors, anchorFrames, weights, totalFrames);
+    }
+    return result.length > 0 ? result : whole;
+  }
+
+  private appendSystemFocusCue(result: SystemFocusCue[], source: string, start: number, end: number,
+    frame: number): void {
+    const chunks: TtsChunk[] = [];
+    this.appendAbsoluteTextChunk(chunks, source, start, end);
+    if (chunks.length === 0) {
+      return;
+    }
+    const previous = result.length > 0 ? result[result.length - 1].frameOffset : -1;
+    result.push({ chunk: chunks[0], frameOffset: Math.max(Math.round(frame), previous + 1) });
+  }
+
+  /** 句子起点直接用吸附好的帧；翻页点在前后两个句子起点之间按字数插值。 */
+  private frameAtSpeechOffset(offset: number, chunk: TtsChunk, anchors: number[], anchorFrames: number[],
+    weights: number[], totalFrames: number): number {
+    let previousOffset = chunk.start;
+    let previousFrame = 0;
+    let nextOffset = chunk.end;
+    let nextFrame = totalFrames;
+    for (let index = 0; index < anchors.length; index++) {
+      if (anchors[index] === offset) {
+        return anchorFrames[index];
+      }
+      if (anchors[index] < offset) {
+        previousOffset = anchors[index];
+        previousFrame = anchorFrames[index];
+      } else {
+        nextOffset = anchors[index];
+        nextFrame = anchorFrames[index];
+        break;
+      }
+    }
+    const span = weights[nextOffset - chunk.start] - weights[previousOffset - chunk.start];
+    if (span <= 0 || nextFrame <= previousFrame) {
+      return previousFrame;
+    }
+    const ratio = (weights[offset - chunk.start] - weights[previousOffset - chunk.start]) / span;
+    return previousFrame + (nextFrame - previousFrame) * Math.max(0, Math.min(1, ratio));
+  }
+
+  /** 估算朗读时长用的字权重：一个汉字记 1，句末标点折成一次较长停顿，引号括号不占时间。 */
+  private speechWeightAt(text: string, index: number): number {
+    const value = text.charAt(index);
+    const code = text.charCodeAt(index);
+    if (value === '\n') return 1.6;
+    if (this.isTrimChar(value)) return 0;
+    if (value === '。' || value === '！' || value === '？' || value === '!' || value === '?' ||
+      value === '；' || value === ';' || value === '…') {
+      return 1.4;
+    }
+    if (value === '，' || value === ',' || value === '、' || value === '：' || value === ':' ||
+      value === '—' || value === '–') {
+      return 0.7;
+    }
+    if (this.isClosingPunctuation(value) || SystemTtsReader.SPEECH_LEADING_CHARS.includes(value)) return 0;
+    if (code >= 0xDC00 && code <= 0xDFFF) return 0;
+    if (code >= 0x30 && code <= 0x39) return 0.8;
+    if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) return 0.35;
+    if (code < 0x80) return 0.2;
+    return 1;
+  }
+
+  /**
+   * 找 PCM 里连续至少 SYSTEM_QUIET_MIN_MS 的静音。阈值跟着这段的响度走（响亮部分的 4%），
+   * 不同音色、不同音量增益下都能用。开头和结尾的静音不算（那不是句间停顿）。
+   */
+  private findPcmQuietRuns(pcm: ArrayBuffer, sampleRate: number): PcmQuietRun[] {
+    const frames = Math.floor(pcm.byteLength / 2);
+    const rate = Math.max(8000, Math.round(sampleRate || 16000));
+    const windowFrames = Math.max(1, Math.round(rate * SystemTtsReader.SYSTEM_QUIET_WINDOW_MS / 1000));
+    const windowCount = Math.floor(frames / windowFrames);
+    if (windowCount < 4) {
+      return [];
+    }
+    const samples = new Int16Array(pcm, 0, frames);
+    const levels: number[] = [];
+    for (let window = 0; window < windowCount; window++) {
+      const base = window * windowFrames;
+      let total = 0;
+      let count = 0;
+      for (let index = 0; index < windowFrames; index += 2) {
+        total += Math.abs(samples[base + index]);
+        count++;
+      }
+      levels.push(count > 0 ? total / count : 0);
+    }
+    const sorted = levels.slice().sort((left: number, right: number) => left - right);
+    const loud = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
+    const threshold = Math.max(60, loud * 0.04);
+    const minWindows = Math.max(1, Math.round(SystemTtsReader.SYSTEM_QUIET_MIN_MS / SystemTtsReader.SYSTEM_QUIET_WINDOW_MS));
+    const runs: PcmQuietRun[] = [];
+    let runStart = -1;
+    for (let window = 0; window <= windowCount; window++) {
+      const quiet = window < windowCount && levels[window] <= threshold;
+      if (quiet) {
+        if (runStart < 0) runStart = window;
+        continue;
+      }
+      if (runStart >= 0 && window - runStart >= minWindows && runStart > 0 && window < windowCount) {
+        runs.push({ start: runStart * windowFrames, end: window * windowFrames });
+      }
+      runStart = -1;
+    }
+    return runs;
+  }
+
+  /**
+   * 把各句估算的起点按顺序对到停顿上（整体对齐，不是逐句就近）：语速不匀时估算会整体偏前或偏后，
+   * 逐句找最近的停顿容易错位，一错后面全错。动态规划在“按顺序、每处停顿最多用一次”的前提下让总代价
+   * 最小：离估算点越远代价越大，停顿越长越像句末代价越小，对不上停顿的句子记固定罚分并沿用估算位置。
+   * 对上的句子取停顿结束前一点（下一句刚要出声）。返回的帧严格递增。
+   */
+  private alignAnchorsToQuietRuns(runs: PcmQuietRun[], estimates: number[], sampleRate: number,
+    totalFrames: number): number[] {
+    const rate = Math.max(8000, Math.round(sampleRate || 16000));
+    const anchorCount = estimates.length;
+    const runCount = runs.length;
+    const reach = Math.max(2.5, totalFrames / rate * 0.35);
+    const unmatchedPenalty = 1;
+    const infinity = Number.MAX_VALUE / 4;
+    // cost[i][j]：前 i 句用前 j 处停顿的最小代价；choice 记来路：0 跳过停顿，1 对上，2 这句不对停顿。
+    const cost: number[][] = [];
+    const choice: number[][] = [];
+    for (let i = 0; i <= anchorCount; i++) {
+      cost.push(new Array<number>(runCount + 1).fill(infinity));
+      choice.push(new Array<number>(runCount + 1).fill(0));
+    }
+    for (let j = 0; j <= runCount; j++) {
+      cost[0][j] = 0;
+    }
+    for (let i = 1; i <= anchorCount; i++) {
+      cost[i][0] = cost[i - 1][0] + unmatchedPenalty;
+      choice[i][0] = 2;
+      for (let j = 1; j <= runCount; j++) {
+        let best = cost[i][j - 1];
+        let from = 0;
+        const run = runs[j - 1];
+        const distance = Math.abs((run.start + run.end) / 2 - estimates[i - 1]) / rate;
+        if (distance <= reach && cost[i - 1][j - 1] < infinity) {
+          const matched = cost[i - 1][j - 1] + distance - (run.end - run.start) / rate * 1.5;
+          if (matched < best) {
+            best = matched;
+            from = 1;
+          }
+        }
+        const skipped = cost[i - 1][j] + unmatchedPenalty;
+        if (skipped < best) {
+          best = skipped;
+          from = 2;
+        }
+        cost[i][j] = best;
+        choice[i][j] = from;
+      }
+    }
+    const matchedRun: number[] = new Array<number>(anchorCount).fill(-1);
+    let i = anchorCount;
+    let j = runCount;
+    while (i > 0) {
+      const from = choice[i][j];
+      if (j > 0 && from === 0) {
+        j--;
+      } else if (j > 0 && from === 1) {
+        matchedRun[i - 1] = j - 1;
+        i--;
+        j--;
+      } else {
+        i--;
+      }
+    }
+    const lead = Math.round(rate * 0.03);
+    const frames: number[] = [];
+    let previous = 0;
+    for (let index = 0; index < anchorCount; index++) {
+      let frame = 0;
+      if (matchedRun[index] >= 0) {
+        const run = runs[matchedRun[index]];
+        frame = Math.max(run.start, run.end - lead);
+      } else {
+        // 夹在前后两个对上的停顿之间，免得顺序颠倒。
+        let upper = totalFrames - 1;
+        for (let next = index + 1; next < anchorCount; next++) {
+          if (matchedRun[next] >= 0) {
+            upper = runs[matchedRun[next]].start - 1;
+            break;
+          }
+        }
+        frame = Math.min(Math.round(estimates[index]), upper);
+      }
+      frame = Math.max(frame, previous + 1);
+      frames.push(frame);
+      previous = frame;
+    }
+    return frames;
   }
 
   private systemTrailingPauseSeconds(text: string): number {
@@ -2111,52 +2225,6 @@ export class SystemTtsReader {
     }, waitMs);
   }
 
-  private splitCloudFocusChunks(chunk: TtsChunk): TtsChunk[] {
-    const sentenceChunks = this.splitText(
-      chunk.text, SystemTtsReader.CLOUD_TTS_FOCUS_CHUNK_LENGTH);
-    const result: TtsChunk[] = [];
-    for (const sentenceChunk of sentenceChunks) {
-      const absoluteStart = chunk.start + sentenceChunk.start;
-      const absoluteEnd = chunk.start + sentenceChunk.end;
-      let partStart = absoluteStart;
-      for (const breakOffset of this.optionFocusBreakOffsets) {
-        if (breakOffset <= partStart) {
-          continue;
-        }
-        if (breakOffset >= absoluteEnd) {
-          break;
-        }
-        const partEnd = this.extendTtsBreak(chunk.text, breakOffset - chunk.start,
-          absoluteEnd - chunk.start) + chunk.start;
-        this.appendFocusChunk(result, chunk, partStart, partEnd);
-        partStart = partEnd;
-      }
-      this.appendFocusChunk(result, chunk, partStart, absoluteEnd);
-    }
-    return result.length > 0 ? result : [chunk];
-  }
-
-  private appendFocusChunk(result: TtsChunk[], sourceChunk: TtsChunk, start: number, end: number): void {
-    let safeStart = Math.max(sourceChunk.start, Math.min(start, sourceChunk.end));
-    let safeEnd = Math.max(safeStart, Math.min(end, sourceChunk.end));
-    while (safeStart < safeEnd &&
-      this.isTrimChar(sourceChunk.text.charAt(safeStart - sourceChunk.start))) {
-      safeStart++;
-    }
-    while (safeEnd > safeStart &&
-      this.isTrimChar(sourceChunk.text.charAt(safeEnd - sourceChunk.start - 1))) {
-      safeEnd--;
-    }
-    if (safeEnd <= safeStart) {
-      return;
-    }
-    result.push({
-      text: sourceChunk.text.substring(safeStart - sourceChunk.start, safeEnd - sourceChunk.start),
-      start: safeStart,
-      end: safeEnd
-    });
-  }
-
   private normalizeFocusBreakOffsets(offsets: number[] | undefined, textLength: number): number[] {
     if (!offsets || offsets.length === 0 || textLength <= 0) {
       return [];
@@ -2250,8 +2318,8 @@ export class SystemTtsReader {
    * the requested range has nothing following it, so only that one still drops the comma.
    */
   private normalizeChunkForSpeech(text: string, protectTailPause: boolean = true): string {
-    const normalized = this.stripDecorativeSpeechSymbols(
-      this.normalizeMathNotationForSpeech(this.replaceUnsafeSpeechCharacters(text || '')))
+    const normalized = this.stripFootnoteMarkers(this.stripDecorativeSpeechSymbols(
+      this.normalizeMathNotationForSpeech(this.replaceUnsafeSpeechCharacters(text || ''))))
       .replace(/\r\n/g, '\n')
       .replace(/\s*\n+\s*/g, '。')
       .replace(/[ \t]{2,}/g, ' ')
@@ -2328,24 +2396,6 @@ export class SystemTtsReader {
   }
 
   /**
-   * Normalize once and retain a source-code-unit to speech-code-unit map. The map is deliberately
-   * calculated from prefixes so every replacement (math, whitespace, punctuation and trimming)
-   * follows the exact same rules as the text sent to the service.
-   */
-  private normalizeChunkForSpeechWithMap(text: string,
-    protectTailPause: boolean = true): NormalizedSpeechText {
-    const source = text || '';
-    const offsets: number[] = [];
-    for (let index = 0; index <= source.length; index++) {
-      offsets.push(this.normalizeChunkForSpeech(source.substring(0, index), protectTailPause).length);
-    }
-    return {
-      text: this.normalizeChunkForSpeech(source, protectTailPause),
-      sourceToSpeechOffsets: offsets
-    };
-  }
-
-  /**
    * Make common mathematical notation explicit for Chinese TTS. This is applied only to
    * the text sent to the synthesizer; TtsChunk offsets still refer to the original text so
    * reader highlighting and resume positions remain unchanged.
@@ -2409,6 +2459,15 @@ export class SystemTtsReader {
   private stripDecorativeSpeechSymbols(text: string): string {
     if (!text) return '';
     return text.replace(/[*＊※★☆◆◇■□●◎▲△▼▽♦♢❖✦✧]+/g, '');
+  }
+
+  /**
+   * 正文里的注释编号“[12]”“【3】”“〔4〕”会被读成“十二”“三”。只去掉方括号里只有 1～3 位数字的，
+   * “[第一章]”“【公告】”这类有字的照读。只作用于合成文本，原文偏移不变。
+   */
+  private stripFootnoteMarkers(text: string): string {
+    if (!text) return '';
+    return text.replace(/[\[【〔［]\s*\d{1,3}\s*[\]】〕］]/g, '');
   }
 
   /**
@@ -2830,7 +2889,203 @@ export class SystemTtsReader {
     return text || JSON.stringify(error);
   }
 
-  private splitSystemText(text: string, pageBreakOffsets: number[]): TtsChunk[] {
+  /**
+   * 系统音色的合成段：按自然段送，短段落可以并在一起，长段落在句末断开。不再为翻页切开句子，
+   * 段内的逐句高亮和翻页由 buildSystemFocusCues 在 PCM 里放提示点完成。
+   */
+  private splitSystemText(text: string): TtsChunk[] {
+    const chunks: TtsChunk[] = [];
+    this.appendPackedSpeechChunks(chunks, text, 0, text.length, {
+      rampPack: SystemTtsReader.SYSTEM_TTS_RAMP_PACK,
+      rampMax: SystemTtsReader.SYSTEM_TTS_RAMP_MAX,
+      pack: SystemTtsReader.SYSTEM_TTS_PACK_LENGTH,
+      max: SystemTtsReader.SYSTEM_TTS_PACK_LENGTH,
+      crossParagraph: true
+    });
+    return chunks;
+  }
+
+  /**
+   * 先把 [from, to) 断成整句，再按 limits 合并成朗读段追加到 result。段的序号接着 result 已有的
+   * 往下数，所以分几次追加（自定义音色按隐藏空白分区）时“开头几段短一些”仍只作用于真正的开头。
+   */
+  private appendPackedSpeechChunks(result: TtsChunk[], text: string, from: number, to: number,
+    limits: SpeechPackLimits): void {
+    const sentences = this.splitSpeechSentences(text, from, to);
+    let pendingStart = -1;
+    let pendingEnd = -1;
+    let index = 0;
+    while (index < sentences.length) {
+      // 一个自然段：[index, paragraphLast]
+      let paragraphLast = index;
+      while (paragraphLast < sentences.length - 1 && !sentences[paragraphLast].paragraphEnd) {
+        paragraphLast++;
+      }
+      const paragraphStart = sentences[index].start;
+      const paragraphEnd = sentences[paragraphLast].end;
+      if (pendingStart >= 0 && limits.crossParagraph &&
+        paragraphEnd - pendingStart <= this.speechPackLimit(limits, result.length)) {
+        pendingEnd = paragraphEnd;
+        index = paragraphLast + 1;
+        continue;
+      }
+      if (pendingStart >= 0) {
+        this.appendAbsoluteTextChunk(result, text, pendingStart, pendingEnd);
+        pendingStart = -1;
+      }
+      if (paragraphEnd - paragraphStart <= this.speechPackLimit(limits, result.length)) {
+        pendingStart = paragraphStart;
+        pendingEnd = paragraphEnd;
+      } else {
+        for (let cursor = index; cursor <= paragraphLast; cursor++) {
+          const sentence = sentences[cursor];
+          if (pendingStart >= 0 && sentence.end - pendingStart <= this.speechPackLimit(limits, result.length)) {
+            pendingEnd = sentence.end;
+            continue;
+          }
+          if (pendingStart >= 0) {
+            this.appendAbsoluteTextChunk(result, text, pendingStart, pendingEnd);
+            pendingStart = -1;
+          }
+          if (sentence.end - sentence.start > this.speechSentenceLimit(limits, result.length)) {
+            this.appendBalancedSpeechPieces(result, text, sentence.start, sentence.end,
+              this.speechSentenceLimit(limits, result.length));
+          } else {
+            pendingStart = sentence.start;
+            pendingEnd = sentence.end;
+          }
+        }
+      }
+      if (!limits.crossParagraph && pendingStart >= 0) {
+        this.appendAbsoluteTextChunk(result, text, pendingStart, pendingEnd);
+        pendingStart = -1;
+      }
+      index = paragraphLast + 1;
+    }
+    if (pendingStart >= 0) {
+      this.appendAbsoluteTextChunk(result, text, pendingStart, pendingEnd);
+    }
+  }
+
+  private speechPackLimit(limits: SpeechPackLimits, chunkIndex: number): number {
+    return chunkIndex < limits.rampPack.length ? limits.rampPack[chunkIndex] : limits.pack;
+  }
+
+  /** 整句不切开的上限；不低于合并上限，免得一句话比合并上限还短却被切。 */
+  private speechSentenceLimit(limits: SpeechPackLimits, chunkIndex: number): number {
+    const max = chunkIndex < limits.rampMax.length ? limits.rampMax[chunkIndex] : limits.max;
+    return Math.max(max, this.speechPackLimit(limits, chunkIndex));
+  }
+
+  /**
+   * 把 [from, to) 断成整句。句末是句号、问号、叹号、分号、换行；句末后面的引号括号跟着前一句；
+   * 句中的省略号（“小神……明白”）、小数点和网址里的点不算句末。
+   */
+  private splitSpeechSentences(text: string, from: number, to: number): SpeechSentence[] {
+    const result: SpeechSentence[] = [];
+    let start = from;
+    let index = from;
+    while (index < to) {
+      const value = text.charAt(index);
+      if (value === '\n') {
+        this.pushSpeechSentence(result, text, start, index, to);
+        if (result.length > 0) {
+          result[result.length - 1].paragraphEnd = true;
+        }
+        start = index + 1;
+        index++;
+        continue;
+      }
+      if (this.isSpeechSentenceEndAt(text, index)) {
+        const end = this.extendTtsBreak(text, index + 1, to);
+        this.pushSpeechSentence(result, text, start, end, to);
+        start = end;
+        index = Math.max(index + 1, end);
+        continue;
+      }
+      index++;
+    }
+    this.pushSpeechSentence(result, text, start, to, to);
+    if (result.length > 0) {
+      result[result.length - 1].paragraphEnd = true;
+    }
+    return result;
+  }
+
+  private isSpeechSentenceEndAt(text: string, index: number): boolean {
+    const value = text.charAt(index);
+    if (!this.isStrongSentenceEnd(value) || this.isNumericDecimalPoint(text, index) ||
+      this.isEllipsisInsideSentence(text, index)) {
+      return false;
+    }
+    // “baidu.com”“v1.2”里的点后面紧跟字母数字，不是句号。
+    return value !== '.' || !/[A-Za-z0-9]/.test(text.charAt(index + 1));
+  }
+
+  private pushSpeechSentence(result: SpeechSentence[], text: string, start: number, end: number,
+    limit: number): void {
+    let safeStart = start;
+    let safeEnd = end;
+    while (safeStart < safeEnd && this.isTrimChar(text.charAt(safeStart))) {
+      safeStart++;
+    }
+    while (safeEnd > safeStart && this.isTrimChar(text.charAt(safeEnd - 1))) {
+      safeEnd--;
+    }
+    if (safeEnd <= safeStart) {
+      return;
+    }
+    let next = end;
+    while (next < limit && text.charAt(next) !== '\n' && this.isTrimChar(text.charAt(next))) {
+      next++;
+    }
+    result.push({ start: safeStart, end: safeEnd, paragraphEnd: next >= limit || text.charAt(next) === '\n' });
+  }
+
+  /**
+   * 整句超过上限时在句中切开：先算要切成几块，再挑最接近等分位置的逗号、顿号、冒号或破折号
+   * （冒号、破折号优先），每块至少 SPEECH_MIN_PIECE_LENGTH 字。以前取窗口里第一个或最后一个逗号，
+   * 常切成一长一短。没有标点可切时才按字数硬切。
+   */
+  private appendBalancedSpeechPieces(result: TtsChunk[], text: string, start: number, end: number,
+    maxLength: number): void {
+    const minPiece = SystemTtsReader.SPEECH_MIN_PIECE_LENGTH;
+    let pieceStart = start;
+    while (end - pieceStart > maxLength) {
+      const pieceCount = Math.ceil((end - pieceStart) / maxLength);
+      const target = pieceStart + (end - pieceStart) / pieceCount;
+      const upper = Math.min(end - minPiece, pieceStart + maxLength);
+      let best = -1;
+      let bestScore = Number.MAX_VALUE;
+      for (let index = pieceStart + minPiece - 1; index < upper; index++) {
+        const value = text.charAt(index);
+        // 只在一串标点的最后一个后面切：“——”“……”不拆开。
+        if (text.charAt(index + 1) === value || !this.isCloudBreakAt(text, index, false)) {
+          continue;
+        }
+        const preferred = value === '：' || value === ':' || value === '—' || value === '–';
+        const score = Math.abs(index + 1 - target) - (preferred ? 6 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = index + 1;
+        }
+      }
+      let cut = best > pieceStart ? this.extendTtsBreak(text, best, end) :
+        this.safeHardCutIndex(text, Math.round(target), pieceStart);
+      if (cut <= pieceStart || cut >= end) {
+        cut = Math.min(end, pieceStart + maxLength);
+      }
+      this.appendAbsoluteTextChunk(result, text, pieceStart, cut);
+      pieceStart = cut;
+    }
+    this.appendAbsoluteTextChunk(result, text, pieceStart, end);
+  }
+
+  /**
+   * 逐句切分（每段 16～60 字，并在翻页处切开）。只在引擎拿不到 PCM、改由引擎直接出声时用：
+   * 那时没法在段内放提示点，高亮、翻页和暂停续读都只能落在段的开头。
+   */
+  private splitSystemSentenceText(text: string, pageBreakOffsets: number[]): TtsChunk[] {
     const chunks: TtsChunk[] = [];
     const preferredLength = 42;
     const minimumLength = 16;
@@ -2964,87 +3219,22 @@ export class SystemTtsReader {
     return chunks;
   }
 
+  /**
+   * 自定义/离线音色：同一自然段里的短句合并到 maxLength，换段一定断开；第一段短一些好早出声。
+   * 以前为了凑最小长度，会把“他愣住了。”拼进下一句，再从逗号处断开。
+   */
   private appendCustomTextRange(result: TtsChunk[], text: string, rangeStart: number,
     rangeEnd: number, maxLength: number): void {
-    let start = Math.max(0, Math.min(rangeStart, text.length));
-    const safeRangeEnd = Math.max(start, Math.min(rangeEnd, text.length));
-    while (start < safeRangeEnd) {
-      const chunkLength = result.length === 0 ?
-        Math.min(maxLength, SystemTtsReader.CUSTOM_TTS_FIRST_CHUNK_LENGTH) : maxLength;
-      let end = Math.min(safeRangeEnd, start + chunkLength);
-      const sentence = this.findSentenceBreak(text, start, end, chunkLength);
-      if (sentence > start && sentence <= safeRangeEnd) {
-        end = sentence;
-      }
-      end = this.extendTtsBreak(text, end, safeRangeEnd);
-      this.appendAbsoluteTextChunk(result, text, start, end);
-      start = end;
-    }
-  }
-
-  private splitCloudText(text: string): TtsChunk[] {
-    const chunks: TtsChunk[] = [];
-    let start = 0;
-    while (start < text.length) {
-      const firstChunk = chunks.length === 0;
-      const premium = this.optionCloudVoiceTier === 'PREMIUM';
-      const firstChunkLength = premium ?
-        SystemTtsReader.CLOUD_TTS_PREMIUM_FIRST_CHUNK_LENGTH :
-        SystemTtsReader.CLOUD_TTS_STANDARD_FIRST_CHUNK_LENGTH;
-      const firstChunkExtend = premium ?
-        SystemTtsReader.CLOUD_TTS_PREMIUM_FIRST_CHUNK_MAX_EXTEND :
-        SystemTtsReader.CLOUD_TTS_FIRST_CHUNK_MAX_EXTEND;
-      const preferredLength = firstChunk ? firstChunkLength : 200;
-      const minimumStrongLength = firstChunk ? Math.ceil(firstChunkLength * 0.8) : 80;
-      const minimumWeakLength = firstChunk ? Math.ceil(firstChunkLength * 0.8) : 140;
-      // The first chunk used to cap `maximumLength` at `preferredLength`, which made the
-      // "look forward for a strong break" step unreachable (its guard required
-      // `preferredEnd < limit`). The first chunk therefore always fell through to a comma and
-      // the cloud voice closed a half sentence with falling pitch. Allow the window to extend
-      // past the preferred length before downgrading to weak punctuation.
-      const maximumLength = firstChunk ? firstChunkLength + firstChunkExtend : 450;
-      const limit = Math.min(text.length, start + maximumLength);
-      const preferredEnd = Math.min(limit, start + preferredLength);
-      let breakPath = 'strong-last';
-      let end = this.findLastCloudBreak(text, start + minimumStrongLength, preferredEnd, true);
-      if (end <= start) {
-        breakPath = 'strong-first';
-        end = this.findFirstCloudBreak(text, preferredEnd, limit, true);
-      }
-      if (end <= start) {
-        breakPath = 'weak';
-        end = this.findLastCloudBreak(text, start + minimumWeakLength, limit, false);
-      }
-      if (end <= start) {
-        breakPath = 'hard';
-        end = this.safeHardCutIndex(text, limit, start);
-      }
-      end = this.extendTtsBreak(text, end, text.length);
-      if (breakPath === 'weak' || breakPath === 'hard') {
-        // Only the two degraded paths are worth surfacing: a comma-ended chunk and a hard cut
-        // are exactly the cases that sound unnatural, and logging every chunk drowns hilog.
-        console.info(`[TTS] cloud chunk break: path=${breakPath}, first=${firstChunk},` +
-          ` tier=${premium ? 'PREMIUM' : 'STANDARD'}, start=${start}, end=${end}`);
-      }
-      let chunkStart = start;
-      let chunkEnd = end;
-      while (chunkStart < chunkEnd && this.isTrimChar(text.charAt(chunkStart))) {
-        chunkStart++;
-      }
-      while (chunkEnd > chunkStart && this.isTrimChar(text.charAt(chunkEnd - 1))) {
-        chunkEnd--;
-      }
-      const chunk = text.substring(chunkStart, chunkEnd);
-      if (chunk) {
-        chunks.push({
-          text: chunk,
-          start: chunkStart,
-          end: chunkEnd
-        });
-      }
-      start = end;
-    }
-    return chunks;
+    const start = Math.max(0, Math.min(rangeStart, text.length));
+    const end = Math.max(start, Math.min(rangeEnd, text.length));
+    const first = Math.min(maxLength, SystemTtsReader.CUSTOM_TTS_FIRST_CHUNK_LENGTH);
+    this.appendPackedSpeechChunks(result, text, start, end, {
+      rampPack: [first],
+      rampMax: [first],
+      pack: maxLength,
+      max: maxLength,
+      crossParagraph: false
+    });
   }
 
   private findLastCloudBreak(text: string, from: number, to: number, strong: boolean): number {

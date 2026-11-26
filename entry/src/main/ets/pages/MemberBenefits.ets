@@ -4,16 +4,12 @@ import { AccountCommerceApi } from '../account/AccountCommerceApi';
 import { AccountApiError } from '../account/AccountCommerceModels';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { MembershipIcons } from '../account/MembershipIcons';
-import { MembershipCommerceService } from '../account/MembershipCommerceService';
 import { MembershipGiftRules } from '../account/MembershipGiftRules';
 import { CustomThemeQuota } from '../account/CustomThemeQuota';
 import { MembershipSnapshot } from '../account/MembershipModels';
 import { CloudFileClient } from '../account/CloudFileClient';
 import { CloudFileSummary } from '../account/CloudFileModels';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { SuperExclusiveThemes, ThemeIds } from '../theme/ThemeModels';
-import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
-import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { syncSystemBars } from '../utils/SystemBars';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -21,7 +17,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
-/** 我的权益：每月礼包、专属主题等要手动领取的权益和其余权益状态集中在这页，入口在会员卡上。 */
+/** 我的权益：每月礼包等要手动领取的权益和其余权益状态集中在这页，入口在会员卡上。 */
 @Entry
 @Component
 struct MemberBenefitsPage {
@@ -37,9 +33,7 @@ struct MemberBenefitsPage {
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
 
   aboutToAppear(): void {
-    this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
-    this.syncBars();
-    this.loadUsage();
+    router.back();
   }
 
   onPageShow(): void {
@@ -66,9 +60,6 @@ struct MemberBenefitsPage {
           this.giftCard()
         } else {
           this.giftUpsell()
-        }
-        if (this.isSuperMember()) {
-          this.exclusiveThemeCard()
         }
         this.benefitList()
       }
@@ -110,14 +101,10 @@ struct MemberBenefitsPage {
     return `${Math.max(0, Math.round(bytes / 1024))} KB`;
   }
 
-  /** 还没领取的权益条数：本期礼包、每套专属主题各算一条。 */
+  /** 还没领取的权益条数：本期礼包算一条。 */
   pendingCount(): number {
-    const revision = this.entitlementsRevision;
-    let count = MembershipGiftRules.pending(this.membership, this.membershipSku) ? 1 : 0;
-    if (revision >= 0 && this.isSuperMember()) {
-      count += SuperExclusiveThemes.IDS.filter((id: string) => !AccountSessionStore.hasOwnedEntitlement(id)).length;
-    }
-    return count;
+    const _revision = this.entitlementsRevision;
+    return MembershipGiftRules.pending(this.membership, this.membershipSku) ? 1 : 0;
   }
 
   @Builder
@@ -134,7 +121,7 @@ struct MemberBenefitsPage {
           .fontSize(AppFontSize.BODY_LARGE)
           .fontWeight(FontWeight.Bold)
           .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-        Text(!this.membershipSku ? '开通或恢复会员后，可在这里领取每月礼包与专属主题' :
+        Text(!this.membershipSku ? '开通或恢复会员后，可在这里领取每月礼包与查看权益状态' :
           (this.pendingCount() > 0 ? `${this.pendingCount()} 项权益待领取` : '本期权益都已领取'))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
@@ -323,80 +310,6 @@ struct MemberBenefitsPage {
     })
   }
 
-  // ---- 专属主题 ----
-
-  exclusiveThemeTagline(themeId: string): string {
-    if (themeId === ThemeIds.CELESTIAL_VAULT) return '午夜蓝穹顶，香槟金星轨';
-    return '曜黑藏书，香槟描金';
-  }
-
-  exclusiveThemeOwned(themeId: string): boolean {
-    return this.entitlementsRevision >= 0 && AccountSessionStore.hasOwnedEntitlement(themeId);
-  }
-
-  exclusiveThemeHint(themeId: string): string {
-    const owned = AccountSessionStore.entitlement(themeId);
-    return this.exclusiveThemeOwned(themeId) && owned ? `已领取 · 有效至 ${this.formatDate(owned.expiresAt)}` :
-      '每次领取一年，到期后可再次领取';
-  }
-
-  async claimExclusiveTheme(themeId: string): Promise<void> {
-    if (this.memberBusy) return;
-    if (AccountSessionStore.hasOwnedEntitlement(themeId)) {
-      router.pushUrl({ url: 'pages/ThemeSettings', params: { themeId: themeId } });
-      return;
-    }
-    const name = BuiltinThemeRegistry.findById(themeId).name;
-    const choice = await ThemedDialog.showDialog(this.getUIContext(), { title: `领取「${name}」`,
-      message: '终身超级会员专属，不扣除点数。领取后有效一年，到期后可再次手动领取。',
-      buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取一年', color: this.accentColor() }] });
-    if (choice.index !== 1) return;
-    this.memberBusy = true;
-    try {
-      await MembershipCommerceService.claimSuperTheme(getContext(this), themeId);
-      HdsFeedback.showToast(`已领取「${name}」，可在主题设置中应用`);
-    } catch (e) {
-      HdsFeedback.showToast((e as Error).message || '领取失败，请稍后重试');
-    } finally { this.memberBusy = false; }
-  }
-
-  @Builder
-  exclusiveThemeCard() {
-    Column({ space: AppSpacing.MD }) {
-      Column({ space: AppSpacing.XXS }) {
-        Text('专属主题').fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Medium).fontColor(this.primaryTextColor())
-        Text('终身超级会员专属 · 每套各领一年 · 不支持点数购买')
-          .fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
-      }.alignItems(HorizontalAlign.Start).width('100%')
-      ForEach(SuperExclusiveThemes.IDS, (themeId: string) => {
-        this.exclusiveThemeRow(themeId)
-      }, (themeId: string) => themeId)
-    }.width('100%').padding(AppSpacing.LG).borderRadius(ThemeRuntime.cardRadius())
-      .backgroundColor(this.cardColor())
-  }
-
-  @Builder
-  exclusiveThemeRow(themeId: string) {
-    Row({ space: AppSpacing.MD }) {
-      Image(ThemeAssetRegistry.themeBookCover(themeId, this.appDarkMode))
-        .width(56).height(78).objectFit(ImageFit.Cover).borderRadius(6)
-      Column({ space: AppSpacing.XXS }) {
-        Text(BuiltinThemeRegistry.findById(themeId).name).fontSize(AppFontSize.BODY)
-          .fontWeight(FontWeight.Medium).fontColor(this.primaryTextColor())
-        Text(this.exclusiveThemeTagline(themeId)).fontSize(AppFontSize.CAPTION).fontColor(this.accentColor())
-        Text(this.exclusiveThemeHint(themeId)).fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
-          .maxLines(2)
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Button(this.exclusiveThemeOwned(themeId) ? '查看' : '领取一年')
-        .height(34).fontSize(AppFontSize.CAPTION)
-        .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
-        .fontColor(this.exclusiveThemeOwned(themeId) ? this.accentColor() : ThemeRuntime.onAccentColor(this.accentColor()))
-        .backgroundColor(this.exclusiveThemeOwned(themeId) ? this.inputColor() : this.accentColor())
-        .enabled(!this.memberBusy).onClick(() => this.claimExclusiveTheme(themeId))
-    }.width('100%')
-  }
-
   // ---- 其余权益 ----
 
   largeSourceSyncText(): string {
@@ -444,9 +357,6 @@ struct MemberBenefitsPage {
         this.benefitRow($r('sys.symbol.paintpalette'), '自定义主题云同步', '素材与启动封面自动上传，换机自动恢复', true, undefined)
         this.benefitRow($r('sys.symbol.arrow_down'), '每月下载额度', '每月 1GB · 云空间下载', true, undefined)
       }
-      this.benefitRow($r('sys.symbol.paintpalette'), '会员主题库', '现有及新增会员主题，可直接应用', true, () => {
-        router.pushUrl({ url: 'pages/ThemeSettings' });
-      })
       if (this.isSuperMember()) {
         this.benefitRow($r('sys.symbol.folder'), '我的云空间', this.cloudSpaceText(), false, () => {
           router.pushUrl({ url: 'pages/CloudFiles' });

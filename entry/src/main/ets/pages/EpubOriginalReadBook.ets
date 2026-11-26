@@ -12,7 +12,7 @@ import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStor
 import { SmartControlKey } from '../utils/SmartControlKey';
 import { appDb } from '../model/data/AppDatabase';
 import { LocalBookService } from '../core/book/LocalBookService';
-import { LocalChapterContentLoader } from '../core/book/LocalChapterContentLoader';
+import { EpubTargetChapter, LocalChapterContentLoader } from '../core/book/LocalChapterContentLoader';
 import { EpubChapterPlanner, EpubChapterSegment } from '../core/book/EpubChapterPlanner';
 import { EpubConvertResult, EpubHtmlConverter } from '../core/book/EpubHtmlConverter';
 import { EpubNoteLink } from '../core/book/EpubNoteLink';
@@ -24,7 +24,7 @@ import { EpubDuokanExtensions, EpubDuokanPackage } from '../core/book/EpubDuokan
 import { util } from '@kit.ArkTS';
 import { EpubOriginalPosition, EpubOriginalSpot } from '../core/book/EpubOriginalPosition';
 import {
-  EpubOriginalLayoutOptions, EpubOriginalMargins, EpubOriginalScript, EpubOriginalTarget
+  EpubFixedScriptConfig, EpubOriginalLayoutOptions, EpubOriginalMargins, EpubOriginalScript, EpubOriginalTarget
 } from '../core/book/EpubOriginalScript';
 import { ReaderImageMarker } from '../core/book/ReaderImageMarker';
 import { ReaderNoteContent } from '../components/reader/ReaderNoteContent';
@@ -34,6 +34,8 @@ import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
 import { ReaderQuickJumpModel } from '../core/reader/ReaderQuickJumpModel';
 import { ReaderBrightnessSession } from '../utils/ReaderBrightnessSession';
+import { ReaderEyeCareFilter } from '../components/reader/ReaderEyeCareFilter';
+import { ReaderEyeCare } from '../utils/ReaderEyeCare';
 import { ReaderSettings, ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
@@ -98,6 +100,12 @@ import deviceInfo from '@ohos.deviceInfo';
 import { systemBarContentColor } from '../platform/SystemInsets';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
+import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
+import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
+import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
+import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
+import { fileUri } from '../platform/FileUri';
+import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/EpubFixedLayout';
 
 /** 本书的文件排版设置与位置（书籍变量）。 */
 const SCROLL_KEY = 'epubOriginalScroll';
@@ -107,6 +115,8 @@ const READER_FONT_KEY = 'epubOriginalReaderFont';
 const READER_FONT_SCOPE_KEY = 'epubOriginalFontScope';
 const DEFAULT_TAP_ZONES: number[] = [3, 3, 2, 3, 1, 2, 2, 2, 2];
 const POSITION_KEY = 'epubOriginalPosition';
+/** 书的变量：文件排版认出这本书是固定版式（应用排版据此提示一次）。 */
+const FIXED_LAYOUT_KEY = 'epubFixedLayout';
 /** 与普通阅读器共用的章内字符偏移（见 ReadBook 的 READER_PROGRESS_OFFSET_KEY）。 */
 const NATIVE_OFFSET_KEY = 'readProgressCharOffsetV2';
 const NATIVE_OFFSET_CHAPTER_KEY = 'readProgressCharOffsetChapterV2';
@@ -203,6 +213,8 @@ class EpubAnnotationBounds {
 class EpubOriginalBridge {
   /** 点到网页里画的划线（见 EpubOriginalScript 的 annoAt）。 */
   onAnnotation: (id: number, bounds: string) => void = (_id: number, _bounds: string): void => {};
+  /** 点了插图：图片地址与它在网页视口里的位置、原图尺寸、图注（JSON）。 */
+  onImage: (src: string, json: string) => void = (_src: string, _json: string): void => {};
   onReady: (count: number, page: number) => void;
   onPosition: (json: string) => void;
   onTap: (x: number, y: number) => void;
@@ -247,6 +259,10 @@ class EpubOriginalBridge {
 
   tap(x: number, y: number): void {
     setTimeout((): void => this.onTap(Number(x), Number(y)), 0);
+  }
+
+  image(src: string, json: string): void {
+    setTimeout((): void => this.onImage(`${src}`, `${json}`), 0);
   }
 
   annotation(id: number, bounds: string): void {
@@ -476,10 +492,24 @@ struct EpubOriginalReadBookPage {
   private extractRoot: string = '';
   /** OPF 里的多看扩展：全屏页与“~slim”图。 */
   private duokan: EpubDuokanPackage = new EpubDuokanPackage();
+  /** 固定版式（pre-paginated）声明；整本都不是时 fixed 为 false。 */
+  private fixedPackage: EpubFixedPackage = new EpubFixedPackage();
   private chapters: BookChapter[] = [];
   private documents: Map<string, string> = new Map<string, string>();
   private nativeTexts: Map<number, string> = new Map<number, string>();
   private spot: EpubOriginalSpot = new EpubOriginalSpot();
+  /** 点书内链接跳走后的“返回原处”胶囊：只记第一次跳走前的章节与位置，翻满 3 页或点 × 收起。 */
+  @State linkReturnVisible: boolean = false;
+  @State linkReturnTurns: number = 0;
+  @State linkReturnWhere: string = '';
+  @State linkReturnPageText: string = '';
+  private linkReturnChapter: number = -1;
+  private linkReturnSpot: EpubOriginalSpot = new EpubOriginalSpot();
+  private linkReturnKey: string = '';
+  private linkReturnSettleUntil: number = 0;
+  private linkJumpSerial: number = 0;
+  /** 正在全屏查看的插图；null 为没有打开。 */
+  @State imageViewer: ReaderImageViewerSpec | null = null;
   private readyTimer: number = -1;
   /** 上次收起或唤出菜单的时间：网页回报的点按晚一拍到达，紧跟在菜单切换之后的那一下不再重复切换。 */
   private menuToggledAt: number = 0;
@@ -553,6 +583,8 @@ struct EpubOriginalReadBookPage {
    * 正文就绪时比对渲染身份，相同就在下一帧撤掉（像素一致，看不出换），不同立即撤掉；最多盖 4 秒。
    */
   @State shelfOpeningPageSnapshot: image.PixelMap | null = null;
+  /** 上面那张图里已带着与现在相同的护眼滤层。 */
+  @State shelfOpeningPageSnapshotTinted: boolean = false;
   private shelfOpeningPageSnapshotIdentity: string = '';
   private shelfOpeningPageSnapshotTimer: number = -1;
   // ---- 朗读（EpubOriginalReadAloud）：文字取自网页正文，面板与系统媒体控件和普通阅读页共用 ----
@@ -743,6 +775,10 @@ struct EpubOriginalReadBookPage {
   }
 
   onBackPress(): boolean {
+    if (this.imageViewer) {
+      this.imageViewer = null;
+      return true;
+    }
     if (this.annotationMode) {
       this.closeAnnotationLayer();
       return true;
@@ -819,6 +855,13 @@ struct EpubOriginalReadBookPage {
       this.chapters = await appDb.getBookChapters(this.bookUrl);
       this.duokan = await this.readDuokanPackage();
       if (!this.alive) return;
+      if (this.fixedPackage.fixed && book.getVariable(FIXED_LAYOUT_KEY) !== '1') {
+        // 记下来：切到应用排版时提示一次“这本书是固定版式”。
+        book.putVariable(FIXED_LAYOUT_KEY, '1');
+        appDb.updateBook(book, false, 'epub_fixed_layout').catch((error: Error): void => {
+          console.warn('[EpubOriginal] save fixed layout flag failed:', error);
+        });
+      }
       if (this.chapters.length === 0) throw new Error('这本书没有可阅读的章节');
       this.book = book;
       this.title = book.name || '文件排版';
@@ -1007,7 +1050,7 @@ struct EpubOriginalReadBookPage {
   private turnByKey(direction: number): void {
     this.refreshScreenTimeout();
     if (this.paged) {
-      this.turnController.turn(direction > 0 ? 1 : -1);
+      this.turnController.turn(this.screenDirection(direction > 0 ? 1 : -1));
     } else {
       ReaderHaptics.pageTurned(ReaderInputKind.NOVEL, false);
       this.run(`__legado.screen(${direction > 0 ? 1 : -1})`);
@@ -1824,6 +1867,9 @@ struct EpubOriginalReadBookPage {
     slot.bridge.onAnnotation = (annotationId: number, bounds: string): void => {
       if (id === this.frontSlot) this.openAnnotationById(annotationId, bounds);
     };
+    slot.bridge.onImage = (src: string, json: string): void => {
+      if (id === this.frontSlot) this.openImageViewer(src, json);
+    };
     return slot;
   }
 
@@ -1848,6 +1894,7 @@ struct EpubOriginalReadBookPage {
       const opfPath = EpubDuokanExtensions.opfPath(container);
       if (!opfPath || !LocalBookService.exists(`${this.extractRoot}/${opfPath}`)) return new EpubDuokanPackage();
       const opf = await LocalChapterContentLoader.readHtmlFile(`${this.extractRoot}/${opfPath}`);
+      this.fixedPackage = EpubFixedLayout.parsePackage(opf, opfPath);
       return EpubDuokanExtensions.parsePackage(opf, opfPath);
     } catch (error) {
       console.warn('[EpubOriginal] read duokan package failed:', error);
@@ -1871,6 +1918,65 @@ struct EpubOriginalReadBookPage {
       if (absolute.startsWith(`${this.extractRoot}/`)) paths.push(absolute.substring(this.extractRoot.length + 1));
     }
     return paths;
+  }
+
+  /** 固定版式章节：这一章的文件都是 pre-paginated 页。 */
+  private isFixedChapter(index: number): boolean {
+    if (!this.fixedPackage.fixed) return false;
+    const paths = this.chapterPaths(index);
+    return paths.length > 0 && paths.every((path: string): boolean => this.fixedPackage.isFixed(path));
+  }
+
+  /** 当前是从右往左翻的固定版式页：点按、按键、滑动的左右方向反过来（翻页层的方向是屏幕上的方向）。 */
+  private fixedRtl(): boolean {
+    return this.fixedPackage.rtl && this.isFixedChapter(this.chapterIndex);
+  }
+
+  /** 阅读方向（1 往后读）↔ 翻页层的屏幕方向；从右往左翻的书两者相反。 */
+  private screenDirection(direction: number): number {
+    return this.fixedRtl() ? -direction : direction;
+  }
+
+  /**
+   * 固定版式章节的排页信息：各页大小（页面声明 → 书的统一大小 → 页里唯一那张图的尺寸）与单页、对开两种排法。
+   * 整本第一页（封面）单独一屏。
+   */
+  private async fixedConfig(index: number, pieces: EpubOriginalPiece[]): Promise<EpubFixedScriptConfig> {
+    const config = new EpubFixedScriptConfig();
+    for (const piece of pieces) {
+      let size = EpubFixedLayout.pageSize(piece.html);
+      if ((size[0] <= 0 || size[1] <= 0) && this.fixedPackage.width > 0 && this.fixedPackage.height > 0) {
+        size = [this.fixedPackage.width, this.fixedPackage.height];
+      }
+      if (size[0] <= 0 || size[1] <= 0) {
+        const image = this.singleImageOf(piece);
+        if (image) {
+          const natural = await LocalChapterContentLoader.imageSize(`${this.extractRoot}/${image}`);
+          if (natural[0] > 0 && natural[1] > 0) size = natural;
+        }
+      }
+      config.pages.push(size);
+    }
+    const toArray = (view: EpubFixedView): number[] => [view.left, view.right, view.center];
+    config.single = EpubFixedLayout.singleViews(pieces.length).map(toArray);
+    const cover = pieces.length > 0 && pieces[0].path === this.fixedPackage.firstPath;
+    config.spread = EpubFixedLayout.spreadViews(pieces.map((piece: EpubOriginalPiece): string =>
+      this.fixedPackage.sideOf(piece.path)), this.fixedPackage.rtl, cover).map(toArray);
+    config.canSpread = !this.fixedPackage.noSpread;
+    return config;
+  }
+
+  /** 页里只有一张图（常见于漫画式绘本）时那张图的路径（相对解压目录）；否则空串。 */
+  private singleImageOf(piece: EpubOriginalPiece): string {
+    if (EpubHtmlConverter.isImagePath(piece.path)) return piece.path;
+    const pattern = /<(?:img|image)\b[^>]*>/gi;
+    const tags = piece.html.match(pattern) || [];
+    if (tags.length !== 1) return '';
+    const src = EpubHtmlConverter.findHtmlAttribute(tags[0], ['src', 'xlink:href', 'href']);
+    if (!src || /^(?:data:|https?:)/i.test(src)) return '';
+    const resolved = EpubHtmlConverter.resolvePath(EpubOriginalDocument.directoryOf(piece.path),
+      EpubHtmlConverter.decodeEntities(src));
+    return resolved.replace(/^\/+/, '');
   }
 
   /** 多看全屏页：这一章的文件都标了 duokan-page-fullscreen（一般是封面）。 */
@@ -1924,7 +2030,12 @@ struct EpubOriginalReadBookPage {
       loaded.add(path);
       const file = new EpubOriginalPiece();
       file.path = path;
-      if (EpubHtmlConverter.isImagePath(path)) {
+      if (EpubHtmlConverter.isImagePath(path) && this.fixedPackage.isFixed(path)) {
+        // 固定版式里直接放图片的页：图片铺满整页（页面大小就是图片大小）。
+        const name = path.substring(path.lastIndexOf('/') + 1);
+        file.html = '<html><head></head><body style="margin:0"><img src="' + encodeURIComponent(name) +
+          '" style="display:block;width:100%;height:100%"/></body></html>';
+      } else if (EpubHtmlConverter.isImagePath(path)) {
         // spine 里直接放图片的书：包一层页面，图片按一屏大小居中。
         const name = path.substring(path.lastIndexOf('/') + 1);
         file.html = `<html><body><div style="text-align:center"><img src="${encodeURIComponent(name)}" ` +
@@ -1962,8 +2073,16 @@ struct EpubOriginalReadBookPage {
         options.slimTo.push(EpubOriginalDocument.urlFor(this.duokan.slimTo[i]));
       }
     }
-    const html = EpubOriginalDocument.build(pieces, relative, EpubOriginalScript.injection(options),
-      chapter.title || this.title);
+    let html = '';
+    if (this.isFixedChapter(index)) {
+      options.fixed = await this.fixedConfig(index, pieces);
+      options.fixedBackground = ThemeRuntime.pageColor(this.darkMode);
+      if (serial !== slot.serial || !this.alive) return;
+      html = EpubOriginalDocument.buildFixed(pieces, EpubOriginalScript.injection(options), chapter.title || this.title);
+    } else {
+      html = EpubOriginalDocument.build(pieces, relative, EpubOriginalScript.injection(options),
+        chapter.title || this.title);
+    }
     const url = EpubOriginalDocument.chapterUrl(index, serial);
     // 只留两个槽位正在用的章节文档。
     const keep = this.slots[1 - slot.id].url;
@@ -2587,10 +2706,12 @@ struct EpubOriginalReadBookPage {
    * 翻页层盖着当前页截图时，把底下换到相邻页：章内由网页原地换页；到了章首尾就换槽位到相邻章节
    * （下一章通常已预载好，瞬间换过去；没预载的现载，载太久就不播动画）。
    */
-  private async advanceForTurn(direction: number): Promise<boolean> {
+  private async advanceForTurn(screenDirection: number): Promise<boolean> {
     if (!this.alive || !this.ready || !this.paged || this.transitioning || this.pendingSlot >= 0 || this.jumpBusy) {
       return false;
     }
+    // 翻页层给的是屏幕方向；从右往左翻的书往右翻才是往后读。
+    const direction = this.screenDirection(screenDirection);
     this.showNotePopup = false;
     this.refreshScreenTimeout();
     const slot = this.front();
@@ -3068,6 +3189,7 @@ struct EpubOriginalReadBookPage {
       this.spot = spot;
       this.pageIndex = slot.pageIndex;
       this.pageCount = slot.pageCount;
+      this.countLinkReturnTurn();
       this.scheduleSave();
       this.schedulePrewarm();
     } catch (error) {
@@ -3086,13 +3208,14 @@ struct EpubOriginalReadBookPage {
       this.toggleMenu();
       return;
     }
-    const action = this.tapZoneAction(x, y);
+    // 从右往左翻的固定版式书：九宫格左右镜像，点左边往后读。
+    const action = this.tapZoneAction(this.fixedRtl() ? 1 - x : x, y);
     if (action === 1) {
       this.toggleMenu();
     } else if (action === 2 || action === 3) {
       const direction = action === 2 ? 1 : -1;
       if (this.paged) {
-        this.turnController.turn(direction);
+        this.turnController.turn(this.screenDirection(direction));
       } else {
         ReaderHaptics.pageTurned(ReaderInputKind.NOVEL, false);
         this.run(`__legado.screen(${direction})`);
@@ -3235,59 +3358,191 @@ struct EpubOriginalReadBookPage {
   }
 
   private jumpTo(path: string, fragment: string): void {
-    this.chapterForTarget(path, fragment).then((index: number): void => {
-      if (!this.alive) return;
-      if (index < 0) {
-        HdsFeedback.showToast('链接指向的内容不在正文里');
-        return;
-      }
-      if (index === this.chapterIndex && fragment) {
-        this.run(`__legado.goAnchor(${JSON.stringify(fragment)})`);
-        this.ttsUserMoved();
-        return;
-      }
-      const target = new EpubOriginalTarget();
-      target.kind = fragment ? 'anchor' : 'start';
-      target.anchor = fragment;
-      this.showChapter(index, target, 'fade');
-    });
+    const serial = ++this.linkJumpSerial;
+    const firstJump = this.linkReturnChapter < 0;
+    const originChapter = this.chapterIndex;
+    const originSpot = this.spot;
+    const where = this.linkWhereText();
+    LocalChapterContentLoader.chapterForTarget(this.chapters, `${this.extractRoot}/${path}`, fragment)
+      .then((found: EpubTargetChapter): void => {
+        const index = found.index;
+        if (!this.alive || serial !== this.linkJumpSerial) return;
+        if (index < 0) {
+          HdsFeedback.showToast('链接指向的内容不在正文里');
+          return;
+        }
+        if (firstJump) {
+          this.linkReturnChapter = originChapter;
+          this.linkReturnSpot = originSpot;
+          this.linkReturnWhere = where[0];
+          this.linkReturnPageText = where[1];
+        }
+        this.linkReturnTurns = 0;
+        this.linkReturnKey = '';
+        this.linkReturnSettleUntil = Date.now() + 800;
+        this.linkReturnVisible = true;
+        // 固定版式一个文件是一页：链到文件开头时也要落到那一页，而不是章首。
+        const anchor = fragment || (this.isFixedChapter(index) ? `legado-file:${path}` : '');
+        if (index === this.chapterIndex && anchor) {
+          this.run(`__legado.goAnchor(${JSON.stringify(anchor)})`);
+          this.ttsUserMoved();
+          return;
+        }
+        const target = new EpubOriginalTarget();
+        target.kind = anchor ? 'anchor' : 'start';
+        target.anchor = anchor;
+        this.showChapter(index, target, 'fade');
+      });
   }
 
-  /** 链接目标所在的章节：同一个文件切成多章时按锚点所在位置挑。 */
-  private async chapterForTarget(path: string, fragment: string): Promise<number> {
-    const absolute = `${this.extractRoot}/${path}`;
-    const candidates: number[] = [];
-    const ranges: EpubChapterSegment[] = [];
-    for (let index = 0; index < this.chapters.length; index++) {
-      const chapter = this.chapters[index];
-      const segments = EpubChapterPlanner.decodeSegments(chapter.variable);
-      if (segments.length === 0 &&
-        EpubHtmlConverter.normalizePath(EpubHtmlConverter.withoutFragment(chapter.resourceUrl || '')) === absolute) {
-        candidates.push(index);
-        ranges.push(new EpubChapterSegment());
-        continue;
-      }
-      for (const segment of segments) {
-        if (EpubHtmlConverter.normalizePath(segment.path) !== absolute) continue;
-        candidates.push(index);
-        ranges.push(segment);
-        break;
-      }
+  /** 胶囊上的“原处”：章节名与（翻页阅读时）页码。 */
+  private linkWhereText(): string[] {
+    const chapter = this.chapterIndex >= 0 && this.chapterIndex < this.chapters.length ?
+      this.chapters[this.chapterIndex] : null;
+    const title = (chapter?.title || this.title || '').trim();
+    return [title, this.paged && this.pageCount > 0 ? `${this.pageIndex + 1}/${this.pageCount}` : ''];
+  }
+
+  /** 位置报告里章节或页码变了算翻了一页；刚跳过去、网页还在排版时的几次报告不算。 */
+  private countLinkReturnTurn(): void {
+    if (!this.linkReturnVisible) return;
+    const key = `${this.chapterIndex}:${this.pageIndex}`;
+    if (key === this.linkReturnKey) return;
+    const first = !this.linkReturnKey;
+    this.linkReturnKey = key;
+    if (first || Date.now() < this.linkReturnSettleUntil) return;
+    this.linkReturnTurns++;
+    if (this.linkReturnTurns >= ReaderLinkReturnCapsule.TURN_LIMIT) this.closeLinkReturn();
+  }
+
+  private returnFromLink(): void {
+    const chapter = this.linkReturnChapter;
+    const spot = this.linkReturnSpot;
+    this.closeLinkReturn();
+    if (chapter < 0 || chapter >= this.chapters.length) return;
+    const target = new EpubOriginalTarget();
+    if (spot.snippet) {
+      target.kind = 'spot';
+      target.snippet = spot.snippet;
+      target.fraction = spot.fraction;
     }
-    if (candidates.length <= 1 || !fragment) return candidates.length > 0 ? candidates[0] : -1;
+    if (chapter === this.chapterIndex) {
+      if (target.kind === 'spot') this.run(`__legado.goSpot(${JSON.stringify(target.snippet)}, ${target.fraction})`);
+      this.ttsUserMoved();
+      return;
+    }
+    this.showChapter(chapter, target, 'fade');
+  }
+
+  private closeLinkReturn(): void {
+    this.linkJumpSerial++;
+    this.linkReturnVisible = false;
+    this.linkReturnChapter = -1;
+    this.linkReturnSpot = new EpubOriginalSpot();
+    this.linkReturnTurns = 0;
+    this.linkReturnKey = '';
+  }
+
+  // ---- 插图查看 ----
+
+  /** 网页里点了插图：地址换成解压目录里的文件，位置换成窗口坐标，打开查看器。 */
+  private openImageViewer(src: string, json: string): void {
+    if (this.imageViewer || this.menuVisible || this.annotationMode || !this.extractRoot) return;
+    const path = EpubOriginalDocument.pathOf(src);
+    const absolute = path ? `${this.extractRoot}/${path}` : '';
+    if (!absolute || !LocalBookService.exists(absolute)) return;
+    let report: Record<string, Object> = {};
     try {
-      const body = EpubHtmlConverter.bodyOf(await LocalChapterContentLoader.readHtmlFile(absolute));
-      const offset = EpubHtmlConverter.findAnchorOffset(body, fragment);
-      if (offset < 0) return candidates[0];
-      for (let index = candidates.length - 1; index >= 0; index--) {
-        const startId = ranges[index].startId;
-        const start = startId ? EpubHtmlConverter.findAnchorOffset(body, startId) : 0;
-        if (start >= 0 && start <= offset) return candidates[index];
-      }
-    } catch (error) {
-      console.warn('[EpubOriginal] locate link target failed:', error);
+      report = JSON.parse(json) as Record<string, Object>;
+    } catch (_) {
     }
-    return candidates[0];
+    const spec = new ReaderImageViewerSpec();
+    spec.source = absolute;
+    spec.uri = fileUri.getUriFromPath(absolute);
+    spec.caption = String(report['c'] ?? '');
+    spec.x = Number(report['x']) || 0;
+    spec.y = (Number(report['y']) || 0) + this.webInsetTop();
+    spec.width = Number(report['w']) || 0;
+    spec.height = Number(report['h']) || 0;
+    spec.naturalWidth = Number(report['nw']) || 0;
+    spec.naturalHeight = Number(report['nh']) || 0;
+    const drawn = ReaderImageViewerSpec.containRect(spec.x, spec.y, spec.width, spec.height, spec.naturalWidth,
+      spec.naturalHeight);
+    spec.x = drawn[0];
+    spec.y = drawn[1];
+    spec.width = drawn[2];
+    spec.height = drawn[3];
+    this.imageViewer = spec;
+  }
+
+  @Builder
+  imageViewerLayer(spec: ReaderImageViewerSpec) {
+    ReaderImageViewer({
+      src: spec.uri,
+      caption: spec.caption,
+      fromX: spec.x,
+      fromY: spec.y,
+      fromWidth: spec.width,
+      fromHeight: spec.height,
+      naturalWidth: spec.naturalWidth,
+      naturalHeight: spec.naturalHeight,
+      viewWidth: this.viewWidth,
+      viewHeight: this.viewHeight,
+      topInset: this.statusBarHeight,
+      bottomInset: this.navBarHeight,
+      darkMode: this.darkMode,
+      panelColor: this.solidPanelColor(),
+      textColor: ThemeRuntime.primaryTextColor(this.darkMode),
+      dividerColor: this.darkMode ? '#26FFFFFF' : '#14000000',
+      onSave: (): void => {
+        ReaderComicImageExport.saveToAlbum(this.getUIContext().getHostContext() as common.UIAbilityContext,
+          spec.source).then((saved: boolean): void => {
+          if (saved) HdsFeedback.showToast('已保存到相册');
+        }).catch((error: Error): void => {
+          HdsFeedback.showToast(`保存失败：${error.message || '未知错误'}`);
+        });
+      },
+      onShare: (): void => {
+        ReaderComicImageExport.share(this.getUIContext().getHostContext() as common.UIAbilityContext, spec.source)
+          .catch((error: Error): void => {
+            HdsFeedback.showToast(`分享失败：${error.message || '未知错误'}`);
+          });
+      },
+      // 不能按对象比较：@State 里存的是代理，与传进来的 spec 不相等，比较失败会留下一层透明的查看器挡住翻页。
+      onClose: (): void => { this.imageViewer = null; }
+    })
+      .position({ x: 0, y: 0 })
+      .width('100%')
+      .height('100%')
+  }
+
+  private shouldShowLinkReturnCapsule(): boolean {
+    return this.linkReturnVisible && this.linkReturnChapter >= 0 && this.ready && !this.menuVisible &&
+      !this.showTtsPanel && !this.annotationMode && !this.shouldShowTtsHoldCapsule();
+  }
+
+  @Builder
+  linkReturnCapsule() {
+    ReaderLinkReturnCapsule({
+      where: this.linkReturnWhere,
+      pageText: this.linkReturnPageText,
+      turns: this.linkReturnTurns,
+      darkMode: this.darkMode,
+      panelColor: this.solidPanelColor(),
+      textColor: ThemeRuntime.primaryTextColor(this.darkMode),
+      subTextColor: ThemeRuntime.subTextColor(this.darkMode),
+      accentColor: ThemeRuntime.accentColor(this.darkMode),
+      onBack: (): void => this.returnFromLink(),
+      onClose: (): void => this.closeLinkReturn()
+    })
+      // 停在页脚上方、正文最后一行之下。
+      .position({
+        x: (this.viewWidth - ReaderLinkReturnCapsule.WIDTH) / 2,
+        y: this.viewHeight - this.footerBand() - ReaderLinkReturnCapsule.HEIGHT - 8
+      })
+      .visibility(this.ttsCapsuleTurnHidden ? Visibility.Hidden : Visibility.Visible)
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 }))
+        .animation({ duration: 180, curve: Curve.EaseOut }))
   }
 
   // ---- 进度 ----
@@ -3774,7 +4029,12 @@ struct EpubOriginalReadBookPage {
     if (!pixelMap || !this.shelfOpenAnimating) return;
     const separator = meta.indexOf('\n');
     if (separator < 0 || meta.substring(0, separator) !== this.bookUrl) return;
-    this.shelfOpeningPageSnapshotIdentity = meta.substring(separator + 1);
+    const identity = meta.substring(separator + 1);
+    // 关书截图可能已带着当时的护眼滤层：与现在一致就在盖图期间藏起实时滤层，免得叠两层发黄；不一致就不用这张图。
+    const eyeCareTint = ReaderEyeCare.snapshotTint(identity);
+    if (eyeCareTint === ReaderEyeCare.SNAPSHOT_MISMATCH) return;
+    this.shelfOpeningPageSnapshotTinted = eyeCareTint === ReaderEyeCare.SNAPSHOT_TINTED;
+    this.shelfOpeningPageSnapshotIdentity = identity;
     this.shelfOpeningPageSnapshot = pixelMap;
     this.shelfOpeningPageSnapshotTimer = setTimeout((): void => {
       this.shelfOpeningPageSnapshotTimer = -1;
@@ -3810,7 +4070,7 @@ struct EpubOriginalReadBookPage {
   /** 这一页此刻的渲染身份：关书时随图存下，下次打开正文就绪时比对。 */
   private readerOpenSnapshotIdentity(): string {
     // 不带章内位置：就绪时 spot 还没从网页回报，而位置本身由保存的进度决定，书架已按章节核对过。
-    return `${this.chapterIndex}|${this.zoom}|${this.paged}|${this.darkMode}`;
+    return `${this.chapterIndex}|${this.zoom}|${this.paged}|${this.darkMode}|${ReaderEyeCare.snapshotTag()}`;
   }
 
   /** 关书时把当前页整张离屏截下来（与首页截图并行），下次从书架打开先盖它。 */
@@ -3969,6 +4229,10 @@ struct EpubOriginalReadBookPage {
   /** 朗读按钮、胶囊、“更多操作”：打开朗读面板，没在念就从当前屏开始念。 */
   private openTtsPanel(): void {
     if (!this.ready || this.failed) return;
+    if (this.isFixedChapter(this.chapterIndex)) {
+      HdsFeedback.showToast('固定版式的页面暂不支持朗读');
+      return;
+    }
     const tts = this.ensureReadAloud();
     tts.prepare();
     this.activePanel = '';
@@ -4647,6 +4911,12 @@ struct EpubOriginalReadBookPage {
 
       if (this.shouldShowTtsHoldCapsule()) {
         this.ttsHoldCapsule()
+      } else if (this.shouldShowLinkReturnCapsule()) {
+        this.linkReturnCapsule()
+      }
+
+      if (this.imageViewer) {
+        this.imageViewerLayer(this.imageViewer)
       }
 
       if (this.showTtsPanel) {
@@ -4684,6 +4954,9 @@ struct EpubOriginalReadBookPage {
           .visibility(this.shelfCoverVisible ? Visibility.Visible : Visibility.Hidden)
           .hitTestBehavior(HitTestMode.None)
       }
+      // 护眼滤层在最上面，正文、菜单、面板一起变暖。
+      ReaderEyeCareFilter({ dark: this.darkMode,
+        suppressed: this.shelfOpeningPageSnapshot !== null && this.shelfOpeningPageSnapshotTinted })
     }
     .width('100%')
     .height('100%')

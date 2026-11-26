@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "backgroundColor": "#F8F5EE",
+  "backPaperColor": "#FBFAF6",
+  "backEnglish": true,
+  "shape": {
+    "corner": 10,
+    "notchFromBottom": 96,
+    "notchR": 10,
+    "scallopR": 0,
+    "scallopStep": 0,
+    "bottomScallops": false
+  },
+  "root": {
+    "type": "column",
+    "width": "full",
+    "children": [
+      {
+        "type": "row",
+        "width": "full",
+        "padding": [12, 16, 12, 16],
+        "backgroundColor": "@accent",
+        "align": "center",
+        "justify": "between",
+        "children": [
+          {
+            "type": "column",
+            "space": 2,
+            "weight": 1,
+            "children": [
+              {
+                "type": "text",
+                "text": "{{setting.airlineName}}",
+                "fallback": "QINGYE AIRLINES",
+                "fontSize": 10,
+                "fontWeight": "bold",
+                "letterSpacing": 1.6,
+                "color": "#FFFDF8",
+                "maxLines": 1,
+                "uppercase": true
+              },
+              {
+                "type": "text",
+                "text": "BOARDING PASS · {{typeLabel}}",
+                "fontSize": 8.5,
+                "letterSpacing": 1,
+                "color": "#D9FFFDF8",
+                "maxLines": 1
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "{{trainNumber}}",
+            "fontSize": 14,
+            "fontWeight": "bolder",
+            "fontFamily": "serif",
+            "color": "#FFFFFF",
+            "tnum": true
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "width": "full",
+        "padding": [14, 16, 14, 16],
+        "space": 12,
+        "children": [
+          {
+            "type": "row",
+            "width": "full",
+            "align": "center",
+            "justify": "between",
+            "padding": [8, 12, 8, 12],
+            "borderRadius": 8,
+            "backgroundColor": "@accentSoft",
+            "children": [
+              {
+                "type": "column",
+                "space": 2,
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "DEPART",
+                    "fontSize": 8,
+                    "letterSpacing": 1.2,
+                    "color": "#6E6659"
+                  },
+                  {
+                    "type": "text",
+                    "text": "{{startMonthDay}}",
+                    "fallback": "{{startDate}}",
+                    "fontSize": 13,
+                    "fontWeight": "bold",
+                    "color": "#1E242B",
+                    "tnum": true
+                  }
+                ]
+              },
+              {
+                "type": "image",
+                "src": "assets/plane.svg",
+                "width": 20,
+                "height": 20,
+                "rotate": 90,
+                "tint": "@accent"
+              },
+              {
+                "type": "column",
+                "space": 2,
+                "align": "end",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "{{arrivalSub}}",
+                    "fontSize": 8,
+                    "letterSpacing": 1.2,
+                    "color": "#6E6659"
+                  },
+                  {
+                    "type": "text",
+                    "text": "{{arrivalStation}}",
+                    "fontSize": 13,
+                    "fontWeight": "bold",
+                    "color": "@accent"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "space": 12,
+            "align": "start",
+            "children": [
+              {
+                "type": "cover",
+                "width": 84,
+                "height": 116,
+                "borderRadius": 5
+              },
+              {
+                "type": "column",
+                "weight": 1,
+                "space": 6,
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "{{bookName}}",
+                    "fontSize": 17,
+                    "fontWeight": "bolder",
+                    "lineHeight": 22,
+                    "maxLines": 2,
+                    "color": "#1B222A"
+                  },
+                  {
+                    "type": "text",
+                    "text": "{{author}}",
+                    "fontSize": 11,
+                    "maxLines": 1,
+                    "color": "#5E656E"
+                  },
+                  {
+                    "type": "text",
+                    "text": "{{tagLine}}",
+                    "fontSize": 9.5,
+                    "maxLines": 1,
+                    "color": "@accent"
+                  },
+                  {
+                    "type": "row",
+                    "width": "full",
+                    "space": 8,
+                    "margin": [4, 0, 0, 0],
+                    "children": [
+                      {
+                        "type": "column",
+                        "weight": 1,
+                        "space": 2,
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "FLIGHT TIME",
+                            "fontSize": 7.5,
+                            "letterSpacing": 0.8,
+                            "color": "#8A8273"
+                          },
+                          {
+                            "type": "text",
+                            "text": "{{duration}}",
+                            "fontSize": 11,
+                            "fontWeight": "bold",
+                            "color": "#1E242B",
+                            "tnum": true,
+                            "maxLines": 1
+                          }
+                        ]
+                      },
+                      {
+                        "type": "column",
+                        "weight": 1,
+                        "space": 2,
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "RATING",
+                            "fontSize": 7.5,
+                            "letterSpacing": 0.8,
+                            "color": "#8A8273"
+                          },
+                          {
+                            "type": "text",
+                            "text": "{{ratingText}}",
+                            "fontSize": 11,
+                            "fontWeight": "bold",
+                            "color": "@accent",
+                            "tnum": true,
+                            "maxLines": 1
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "space": 8,
+            "padding": [6, 0, 2, 0],
+            "children": [
+              {
+                "type": "column",
+                "weight": 1,
+                "space": 2,
+                "children": [
+                  { "type": "text", "text": "DATE RANGE", "fontSize": 7.5, "letterSpacing": 0.8, "color": "#8A8273" },
+                  { "type": "text", "text": "{{rangeText}}", "fallback": "—", "fontSize": 10, "fontWeight": "medium", "color": "#2C323B", "tnum": true, "maxLines": 1 }
+                ]
+              },
+              {
+                "type": "column",
+                "width": 64,
+                "space": 2,
+                "align": "end",
+                "children": [
+                  { "type": "text", "text": "DAYS", "fontSize": 7.5, "letterSpacing": 0.8, "color": "#8A8273" },
+                  { "type": "text", "text": "{{activeDaysText}}", "fontSize": 10, "fontWeight": "medium", "color": "#2C323B", "tnum": true }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "divider",
+        "dashed": true,
+        "color": "#CFC6B6",
+        "thickness": 1,
+        "margin": [0, 14, 0, 14]
+      },
+      {
+        "type": "column",
+        "width": "full",
+        "height": 95,
+        "padding": [12, 16, 14, 16],
+        "justify": "between",
+        "children": [
+          {
+            "type": "text",
+            "when": "quote",
+            "text": "“{{quote}}”",
+            "fontSize": 9.5,
+            "lineHeight": 13,
+            "maxLines": 2,
+            "color": "#5C5448"
+          },
+          {
+            "type": "text",
+            "when": "!quote",
+            "text": "{{review}}",
+            "fallback": "{{yearLine}}",
+            "fontSize": 9.5,
+            "lineHeight": 13,
+            "maxLines": 2,
+            "color": "#6E6659"
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "align": "center",
+            "justify": "between",
+            "children": [
+              {
+                "type": "barcode",
+                "height": 24,
+                "count": 32,
+                "color": "#1E242B"
+              },
+              {
+                "type": "stamp",
+                "size": 36,
+                "rotate": -10
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

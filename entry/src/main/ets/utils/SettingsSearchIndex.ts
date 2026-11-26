@@ -14,8 +14,10 @@ export interface SettingsSearchPage {
   path: string;
   url: string;
   params?: Record<string, string>;
-  /** 只有开启在线阅读（网页解析）后才能进入。 */
+  /** 只有启用在线阅读类插件后才能进入。 */
   requiresWebParse?: boolean;
+  /** 只有启用书源管理插件（contributes.sourceManager）后才能进入。 */
+  requiresSourceManager?: boolean;
 }
 
 export interface SettingsSearchEntry {
@@ -28,6 +30,7 @@ export interface SettingsSearchEntry {
   /** 跳转后要高亮的设置行标题；空串表示只打开页面（入口行、面板里的滑杆）。 */
   focus: string;
   requiresWebParse: boolean;
+  requiresSourceManager: boolean;
 }
 
 const MINE: SettingsSearchPage = { key: 'Mine', path: '我的', url: '' };
@@ -49,8 +52,7 @@ const COVER: SettingsSearchPage = { key: 'CoverSettings', path: '书架设置 �
 const LOOK: SettingsSearchPage = { key: 'AppearanceSettings', path: '外观', url: 'pages/AppearanceSettings' };
 const OTHER: SettingsSearchPage = { key: 'OtherSettings', path: '其他设置', url: 'pages/OtherSettings' };
 const LAB: SettingsSearchPage = { key: 'LabSettings', path: '实验室', url: 'pages/LabSettings' };
-const WEB: SettingsSearchPage = { key: 'WebParseSettings', path: '在线阅读', url: 'pages/WebParseSettings' };
-const SEARCH: SettingsSearchPage = { key: 'SearchExploreSettings', path: '在线阅读 › 搜索与发现',
+const SEARCH: SettingsSearchPage = { key: 'SearchExploreSettings', path: '搜索与发现',
   url: 'pages/SearchExploreSettings', requiresWebParse: true };
 const SYNC: SettingsSearchPage = { key: 'DataSync', path: '数据同步', url: 'pages/DataSync' };
 
@@ -136,7 +138,8 @@ const ROWS: Row[] = [
   [AUDIO, 'AI 字幕', '导入模型文件', '网络不好时选择下载好的字幕模型文件', '字幕 导入'],
 
   [TTS, '', '朗读音色', '当前朗读使用的声音', '声音 发音人 语音'],
-  [TTS, '', '音色管理', '离线音色 / 系统音色 / 云端音色 / 自定义音色', '离线朗读 声音'],
+  [TTS, '', '音色管理', '离线音色 / 系统音色 / 自定义音色', '离线朗读 声音'],
+  [TTS, '', '多角色朗读', '识别人物与旁白，用离线音色和自定义音色分别朗读', '多音色 角色配音 旁白 对白 音色方案 人物'],
   [TTS, '', 'MiMo 朗读', '在线大模型朗读', '小米 在线朗读 大模型'],
   [TTS, '', '手动翻页后，朗读', '立即跟随 / 停留 3 秒后 / 不跟随', '翻页跟随 从本页听 回到朗读处 朗读不跟随'],
 
@@ -205,12 +208,10 @@ const ROWS: Row[] = [
   [OTHER, '缓存', '有声书离线音频', '查看并清理已下载的音频', '清理 存储 空间'],
   [OTHER, '交互', '智感握姿', '根据左右手握持，自动调整导航栏和部分操作按钮的位置', '单手 左手 右手 握持'],
 
+  [LAB, '显示', '墨水屏灰阶', '整个应用（含图片和弹窗）转为灰阶，日间与夜间都生效', '灰阶 黑白 灰度 墨水屏 电纸书 护眼'],
   [LAB, '兼容与诊断', '图片下载并发', '默认 4 张；图片站限流或加载不稳时调回 4 张', '并发 图片加载慢'],
   [LAB, '兼容与诊断', 'HTTP/1.1 兼容模式', '网页连接反复出现传输错误时可尝试开启', '网络错误'],
   [LAB, '浏览器看书', '浏览器看书', '同一局域网内的设备可用浏览器访问本机书架', '电脑 网页 局域网 传书'],
-
-  [WEB, '', '网页解析', '用你自己添加的书源打开网页，并排成适合阅读的版式', '在线阅读 书源 联网'],
-  [WEB, '', '导入安卓阅读备份', '导入安卓版阅读导出的 ZIP 备份', '安卓 迁移 legado'],
 
   [SEARCH, '结果展示', '显示结果封面', '在搜索和发现结果中显示封面', ''],
   [SEARCH, '结果展示', '使用书架封面', '搜索、发现及书籍详情沿用书架的封面来源，在封面设置里开关', ''],
@@ -233,8 +234,8 @@ const ROWS: Row[] = [
   [SYNC, '同步内容', '应用偏好', '显示模式、书架布局、搜索显示', '']
 ];
 
-/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读]。 */
-type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean];
+/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读, 需书源管理插件]。 */
+type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean, boolean?];
 
 const NAVS: Nav[] = [
   ['我的', '数据同步', '多设备同步书架、进度和设置', '云端 备份 多设备', 'pages/DataSync', undefined, false],
@@ -242,21 +243,23 @@ const NAVS: Nav[] = [
   ['我的', '我的标记', '打分、状态、标签与短评', '评分 短评 想读 弃读', 'pages/BookMarkList', undefined, false],
   ['我的', '票夹', '读过、在读、弃读的书各一张票，可存图分享', '票根 藏书卡 电影票 读完 出票', 'pages/TicketAlbum', undefined, false],
   ['我的', '书籍导入', '本地文件、WebDAV、OPDS、局域网传书', '导入 本地 txt epub 传书', 'pages/BookImport', undefined, false],
-  ['我的', '在线阅读', '网页解析开关', '网页解析 书源 联网', 'pages/WebParseSettings', undefined, false],
-  ['我的', '书源管理', '导入、分组、校验书源', '书源 源', 'pages/BookSource', undefined, true],
+  ['我的', '插件管理', '导入、开发与管理 JS、Python 和 HTML 插件', '插件 扩展 脚本 词典 python js html qyplugin', 'pages/PluginManager', undefined, false],
+  ['我的', '书源管理', '导入、分组、校验书源', '书源 源', 'pages/BookSource', undefined, true, true],
+  ['书源管理', '导入安卓阅读备份', '导入安卓版阅读导出的 ZIP 备份', '安卓 迁移 legado', 'pages/DataBackup',
+    { mode: 'import', sourceFormat: 'legado-android' }, true, true],
   ['我的', '阅读与收听', '小说、漫画、PDF、有声书、朗读', '', 'pages/Settings', undefined, false],
   ['我的', '书架设置', '布局、卡片信息、封面、隐私书架', '', 'pages/BookshelfSettings', undefined, false],
-  ['我的', '主题', '主题库与自定义主题', '皮肤 配色 主题包 主题封面 主题边框 书框', 'pages/ThemeSettings', undefined, false],
+  ['我的', '主题', '默认主题与自定义主题', '皮肤 配色 主题包 主题封面 主题边框 书框', 'pages/ThemeSettings', undefined, false],
   ['我的', '外观', '显示模式、材质、底栏', '', 'pages/AppearanceSettings', undefined, false],
   ['我的', '其他设置', '数据导入导出、缓存、交互', '', 'pages/OtherSettings', undefined, false],
-  ['我的', '实验室', '兼容与诊断、浏览器看书', '', 'pages/LabSettings', undefined, false],
+  ['我的', '实验室', '墨水屏灰阶、兼容与诊断、浏览器看书', '', 'pages/LabSettings', undefined, false],
   ['我的', '帮助', '使用说明与常见问题', '说明 教程', 'pages/Help', undefined, false],
   ['我的', '关于', '版本与开源许可', '版本 检查更新', 'pages/About', undefined, false],
   ['阅读与收听', '小说', '排版、背景、翻页', '', 'pages/Settings', { section: 'novel' }, false],
   ['阅读与收听', '漫画', '阅读方式、画面、AI 超分/着色/翻译', '', 'pages/ComicSettings', undefined, false],
   ['阅读与收听', 'PDF', '连续滚动、单双页、页面适配、AI 超分', '', 'pages/PdfSettings', undefined, false],
   ['阅读与收听', '有声书', '自动播放、边听边下、离线下载、AI 字幕', '听书', 'pages/AudioBookSettings', undefined, false],
-  ['阅读与收听', '朗读', '音色、倍速、MiMo 朗读、在线朗读字数', '听书 tts 语速 倍速', 'pages/TtsSettings', undefined, false],
+  ['阅读与收听', '朗读', '音色、倍速、MiMo 朗读', '听书 tts 语速 倍速', 'pages/TtsSettings', undefined, false],
   ['阅读与收听 › 小说', '排版', '字号、间距、边距、气泡大小', '版式 间距 边距', 'pages/Settings',
     { section: 'novel', group: '0' }, false],
   ['阅读与收听 › 小说', '页眉页脚', '内容、颜色、位置与进度条', '页码 时间 电量 标题栏', 'pages/Settings',
@@ -265,7 +268,7 @@ const NAVS: Nav[] = [
     { section: 'novel', group: '2' }, false],
   ['阅读与收听 › 小说', '阅读背景', '主题、背景图片、文字颜色', '护眼 背景色 壁纸 文字颜色', 'pages/Settings',
     { section: 'novel', group: '3' }, false],
-  ['在线阅读', '搜索与发现', '结果展示、搜索设置', '', 'pages/SearchExploreSettings', undefined, true]
+  ['我的', '搜索与发现', '结果展示、搜索设置', '', 'pages/SearchExploreSettings', undefined, true]
 ];
 
 function splitAliases(text: string): string[] {
@@ -275,20 +278,23 @@ function splitAliases(text: string): string[] {
 function buildEntries(): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
   const push = (page: SettingsSearchPage, section: string, title: string, description: string, aliases: string,
-    focus: string, requiresWebParse: boolean): void => {
+    focus: string, requiresWebParse: boolean, requiresSourceManager: boolean = false): void => {
     entries.push({ id: entries.length, page: page, section: section, title: title, description: description,
-      aliases: splitAliases(aliases), focus: focus, requiresWebParse: requiresWebParse });
+      aliases: splitAliases(aliases), focus: focus, requiresWebParse: requiresWebParse,
+      requiresSourceManager: requiresSourceManager });
   };
   NAVS.forEach((nav: Nav) => {
+    const reqSourceMgr = nav[7] === true;
     const page: SettingsSearchPage = { key: 'Mine', path: nav[0], url: nav[4], params: nav[5],
-      requiresWebParse: nav[6] };
-    push(page, '', nav[1], nav[2], nav[3], '', nav[6]);
+      requiresWebParse: nav[6], requiresSourceManager: reqSourceMgr };
+    push(page, '', nav[1], nav[2], nav[3], '', nav[6], reqSourceMgr);
   });
   TYPOGRAPHY_SLIDERS.forEach((item: string[]) => {
     push(NOVEL_TYPO, '排版', item[0], item[1], item[2], '', false);
   });
   ROWS.forEach((row: Row) => {
-    push(row[0], row[1], row[2], row[3], row[4], row[2], row[0].requiresWebParse === true || row[5] === true);
+    push(row[0], row[1], row[2], row[3], row[4], row[2], row[0].requiresWebParse === true || row[5] === true,
+      row[0].requiresSourceManager === true);
   });
   // 页眉页脚、阅读背景面板里的项目不是设置行，搜到后打开对应面板。
   push(NOVEL_INFO, '页眉页脚', '页眉内容', '书名、章节名、时间等', '标题栏', '', false);

@@ -1,4 +1,4 @@
-/** 系统/云端音色的本地可见性；键不依赖展示名称、下载状态或服务端排序。 */
+/** 系统/离线音色的本地可见性；键不依赖展示名称或下载状态。 */
 export class TtsVoiceAvailability {
   static readonly DEFAULT_KEY: string = 'system:0_1_zh-CN_';
 
@@ -10,15 +10,13 @@ export class TtsVoiceAvailability {
     return `system:${person}_${online}_${lang}_${known ? '' : (style || '')}`;
   }
 
-  static cloudKey(id: string): string { return `cloud:${id}`; }
-
   static localKey(id: string): string { return `local:${id}`; }
 
   static normalize(raw: string): string {
     const keys: string[] = [];
     for (const line of (raw || '').split('\n')) {
       const key = line.trim();
-      if ((key.startsWith('system:') || key.startsWith('cloud:') || key.startsWith('local:')) &&
+      if ((key.startsWith('system:') || key.startsWith('local:')) &&
         key !== TtsVoiceAvailability.DEFAULT_KEY && !keys.includes(key)) keys.push(key);
     }
     return keys.join('\n');

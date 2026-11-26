@@ -1,0 +1,459 @@
+/**
+ * 万象轻页 (io.qingye.modular) 插件运行时 TypeScript 类型声明
+ * API 版本: 1 (formatVersion: 1)
+ */
+
+export interface QingyeEnvInfo {
+  pluginId: string;
+  version: string;
+  platform: 'harmonyos' | 'node';
+  darkMode: boolean;
+  locale: string;
+}
+
+export interface QingyeHttpRequestOptions {
+  url: string;
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
+  headers?: Record<string, string>;
+  body?: string | Record<string, unknown>;
+  timeoutMs?: number;
+  responseType?: 'text' | 'bytes';
+}
+
+export interface QingyeHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+  finalUrl: string;
+  bytes?: Uint8Array;
+}
+
+export interface QingyeAesOptions {
+  mode: 'CBC' | 'ECB' | 'CTR';
+  padding?: 'PKCS7' | 'NoPadding';
+  keyHex?: string;
+  keyBase64?: string;
+  keyUtf8?: string;
+  ivHex?: string;
+  ivBase64?: string;
+  ivUtf8?: string;
+}
+
+export interface QingyeBookContext {
+  bookUrl: string;
+  name: string;
+  author: string;
+  origin: string;
+  chapterIndex: number;
+  chapterTitle: string;
+}
+
+export interface QingyeAnnotationItem {
+  id: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  selectedText: string;
+  noteText: string;
+  color: string;
+  createdAt: number;
+}
+
+export interface QingyeAddAnnotationSpec {
+  chapterIndex?: number;
+  chapterTitle?: string;
+  selectedText?: string;
+  /** selectedText 别名 */
+  bookText?: string;
+  noteText?: string;
+  /** noteText 别名 */
+  content?: string;
+  color?: string;
+  startOffset?: number;
+  endOffset?: number;
+  excerpt?: boolean;
+}
+
+export interface QingyePanelOpenSpec {
+  title?: string;
+  panel: string;
+  data?: Record<string, unknown>;
+  handler?: string;
+}
+
+export interface QingyeVerifyWebSpec {
+  url: string;
+  title?: string;
+  waitForSelector?: string;
+  callbackUrlPrefix?: string;
+}
+
+export interface QingyeSearchBookItem {
+  name: string;
+  author?: string;
+  bookUrl: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  latestChapterTitle?: string;
+  wordCount?: string;
+  variables?: Record<string, unknown>;
+  /** 单插件多形态 contentSources 增量 emitSearch 时用于区分目标子源。 */
+  sourceId?: string;
+  mediaType?: 'text' | 'comic' | 'audio' | 'video';
+}
+
+export interface ContentSourceContextFields {
+  sourceId?: string;
+  mediaType: 'text' | 'comic' | 'audio' | 'video';
+}
+
+export interface ContentSourceSearchRequest extends ContentSourceContextFields {
+  keyword: string;
+  page: number;
+}
+
+export interface ContentSourceExploreMenuItem {
+  title: string;
+  url?: string;
+  target?: string;
+  group?: string;
+}
+
+export interface ContentSourceExploreRequest extends ContentSourceContextFields {
+  url: string;
+  page: number;
+}
+
+export interface ContentSourceDetailRequest extends ContentSourceContextFields {
+  bookUrl: string;
+  name?: string;
+  author?: string;
+  variable?: string;
+}
+
+export interface ContentSourceTocRequest extends ContentSourceContextFields {
+  bookUrl: string;
+  tocUrl?: string;
+  name?: string;
+  variable?: string;
+}
+
+export interface ContentSourceChapterItem {
+  title: string;
+  url: string;
+  isVip?: boolean;
+  variable?: string | Record<string, unknown>;
+}
+
+export interface ContentSourceContentRequest extends ContentSourceContextFields {
+  bookUrl: string;
+  chapterUrl: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  variable?: string;
+}
+
+export interface ContentSourceDecodeImageRequest extends ContentSourceContextFields {
+  url: string;
+  index: number;
+}
+
+export interface ContentSourceMediaDrm {
+  algorithm: 'cenc';
+  keyHex: string;
+}
+
+export interface ContentSourceContentResponse {
+  text?: string;
+  html?: string;
+  images?: string[];
+  audioUrl?: string;
+  videoUrl?: string;
+  url?: string;
+  videoPage?: string;
+  headers?: Record<string, string>;
+  /** 宿主播放器支持的 ISO/IEC 23001-7 CENC (AES-128-CTR) 媒体流解密参数 */
+  drm?: ContentSourceMediaDrm;
+}
+
+export type QingyeSourceRouteTarget =
+  | 'BookSource'
+  | 'SearchExploreSettings'
+  | 'LegadoBackupImport'
+  | 'WebParseNotice';
+
+export interface QingyeSourceSummary {
+  totalSources: number;
+  enabledSources: number;
+  nativeSources: number;
+  compatSources: number;
+  pluginSources: number;
+  groupCount: number;
+  onlineBooks: number;
+}
+
+export interface QingyeHostNamespace {
+  rawCall(method: string, meta?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): unknown;
+  readonly env: {
+    info(): QingyeEnvInfo;
+  };
+  readonly config: {
+    get<T = unknown>(key?: string): T;
+    set(key: string, value: unknown): boolean;
+  };
+  readonly secrets: {
+    get(key: string): string;
+    set(key: string, value: string): boolean;
+  };
+  readonly kv: {
+    get<T = unknown>(key: string, fallback?: T): T;
+    set(key: string, value: unknown): boolean;
+    delete(key: string): boolean;
+    keys(): string[];
+  };
+  readonly fs: {
+    readText(relPath: string): string;
+    readBytes(relPath: string): Uint8Array;
+    writeText(relPath: string, text: string): boolean;
+    writeBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): boolean;
+    list(relDir?: string): string[];
+    remove(relPath: string): boolean;
+  };
+  readonly http: {
+    request(options: QingyeHttpRequestOptions, bodyBytes?: Uint8Array | ArrayBuffer): QingyeHttpResponse;
+    get(url: string, options?: Omit<QingyeHttpRequestOptions, 'url' | 'method'>): QingyeHttpResponse;
+    post(
+      url: string,
+      body?: string | Record<string, unknown> | Uint8Array | ArrayBuffer,
+      options?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>
+    ): QingyeHttpResponse;
+  };
+  readonly parser: {
+    css(html: string, rule: string): string;
+    cssAll(html: string, rule: string): string[];
+    xpath(html: string, expr: string): string[];
+    jsonpath(jsonOrObj: string | unknown, expr: string): unknown;
+    regex(text: string, pattern: string, replacement?: string): string | string[];
+  };
+  readonly crypto: {
+    hash(algorithm: 'MD5' | 'SHA1' | 'SHA256' | 'SHA512', data: string | Uint8Array): string;
+    hmac(
+      algorithm: 'SHA1' | 'SHA256' | 'SHA512',
+      key: string | { base64?: string; hex?: string; utf8?: string },
+      data: string | Uint8Array
+    ): string;
+    aesEncrypt(options: QingyeAesOptions, plainBytes: Uint8Array): Uint8Array;
+    aesDecrypt(options: QingyeAesOptions, cipherBytes: Uint8Array): Uint8Array;
+    base64Encode(data: string | Uint8Array): string;
+    base64Decode(b64Text: string): Uint8Array;
+  };
+  readonly reader: {
+    getBookContext(): QingyeBookContext | null;
+    getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
+    addAnnotation(spec: QingyeAddAnnotationSpec): boolean;
+  };
+  readonly source: {
+    getSummary(): QingyeSourceSummary;
+    openRoute(target: QingyeSourceRouteTarget): boolean;
+  };
+  readonly ui: {
+    toast(message: string): boolean;
+    openPanel(spec: QingyePanelOpenSpec): boolean;
+    postPanelMessage(data: unknown): boolean;
+    emitSearch(items: QingyeSearchBookItem[]): boolean;
+    verifyWeb(spec: QingyeVerifyWebSpec): string;
+  };
+  readonly log: {
+    info(...args: unknown[]): void;
+    warn(...args: unknown[]): void;
+    error(...args: unknown[]): void;
+  };
+}
+
+/** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
+export interface QingyeWebPanelBridge {
+  readonly initData: Record<string, unknown>;
+  invoke<T = unknown>(method: string, payload?: Record<string, unknown>): Promise<T>;
+  callPlugin<T = unknown>(handler: string, payload?: Record<string, unknown>): Promise<T>;
+  onMessage(listener: (payload: unknown) => void): () => void;
+  close(): Promise<boolean>;
+  readonly env: { info(): Promise<QingyeEnvInfo> };
+  readonly config: {
+    get<T = unknown>(key?: string): Promise<T>;
+    set(key: string, value: unknown): Promise<boolean>;
+  };
+  readonly kv: {
+    get<T = unknown>(key: string): Promise<T>;
+    set(key: string, value: unknown): Promise<boolean>;
+    delete(key: string): Promise<boolean>;
+    keys(): Promise<string[]>;
+  };
+  readonly http: {
+    get(url: string, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method'>): Promise<QingyeHttpResponse>;
+    post(url: string, body?: unknown, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>): Promise<QingyeHttpResponse>;
+  };
+  readonly reader: {
+    getBookContext(): Promise<QingyeBookContext | null>;
+    getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
+    addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
+  };
+  readonly source: {
+    getSummary(): Promise<QingyeSourceSummary>;
+    openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
+  };
+  readonly ui: {
+    toast(message: string): Promise<boolean>;
+  };
+}
+
+// ==================== Contributes Handler Contracts ====================
+
+export interface SettingActionHandlerRequest {
+  actionId: string;
+}
+
+export interface TranslationHandlerRequest {
+  text: string;
+  lines: string[];
+  sourceLanguage: string;
+  targetLanguage: string;
+  sourceLang: string;
+  targetLang: string;
+}
+
+export type TranslationHandlerResponse =
+  | string
+  | { text?: string; translatedText?: string; lines?: string[] };
+
+export interface ReaderActionHandlerRequest {
+  actionId: string;
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  selectedText: string;
+  bookType: 'text' | 'epub' | 'comic' | 'pdf';
+}
+
+export interface ContentProcessorHandlerRequest {
+  text: string;
+  content: string;
+  chapterIndex: number;
+  bookName: string;
+  author: string;
+  bookUrl: string;
+}
+
+export type ContentProcessorHandlerResponse =
+  | string
+  | { content?: string; text?: string };
+
+export interface InteractionFetchHandlerRequest {
+  sourceUrl: string;
+  sourceName: string;
+  bookId: string;
+  chapterId: string;
+}
+
+export interface InteractionActionItem {
+  order: number;
+  paragraphId?: string;
+  count?: number;
+  target: string;
+}
+
+export interface InteractionFetchHandlerResponse {
+  actions: InteractionActionItem[];
+}
+
+export interface InteractionPanelHandlerRequest {
+  target: string;
+}
+
+export interface TtsSynthesizeHandlerRequest {
+  text: string;
+  voiceId: string;
+  speed: number;
+}
+
+export interface TtsSynthesizeHandlerResponse {
+  outputFormat?: 'pcm16le' | 'mp3' | 'wav';
+  mimeType?: 'audio/pcm' | 'audio/l16' | 'audio/mpeg' | 'audio/mp3' | 'audio/wav' | 'audio/x-wav';
+  sampleRate?: number;
+  __bytes?: Uint8Array;
+}
+
+export interface FormatImporterHandlerRequest {
+  extension: string;
+  fileName: string;
+  byteLength: number;
+}
+
+export interface FormatImporterChapter {
+  title: string;
+  html?: string;
+  text?: string;
+  images?: string[];
+}
+
+export interface FormatImporterHandlerResponse {
+  title: string;
+  author?: string;
+  intro?: string;
+  coverAsset?: string;
+  isComic?: boolean;
+  chapters: FormatImporterChapter[];
+  assetsBase64?: Record<string, string>;
+}
+
+export interface CatalogBrowseHandlerRequest {
+  connectorId: string;
+  path: string;
+}
+
+export interface CatalogSearchHandlerRequest {
+  connectorId: string;
+  keyword: string;
+  path: string;
+}
+
+export interface CatalogDownloadHandlerRequest {
+  connectorId: string;
+  id: string;
+  path: string;
+  title: string;
+  format: string;
+}
+
+export interface CatalogItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  author?: string;
+  kind: 'folder' | 'book';
+  path: string;
+  format?: string;
+  sizeBytes?: number;
+}
+
+export interface CatalogBrowseHandlerResponse {
+  title?: string;
+  items: CatalogItem[];
+}
+
+export interface SourceManagerPreprocessImportRequest {
+  text: string;
+}
+
+export type SourceManagerPreprocessImportResponse =
+  | string
+  | { text: string; itemCount?: number };
+
+declare global {
+  const qingye: QingyeHostNamespace;
+  interface Window {
+    qingye: QingyeWebPanelBridge;
+    __QINGYE_INIT__?: Record<string, unknown>;
+  }
+}

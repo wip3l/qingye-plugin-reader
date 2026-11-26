@@ -5,9 +5,10 @@ import fs from '@ohos.file.fs';
 import { HttpTTS, JsRuntime, sleepMs } from '@legado/sourceengine';
 import { AppCookies } from '../platform/Cookies';
 import { TtsAvAudioPlayer } from './TtsAvAudioPlayer';
-import { PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
+import { TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
 import { HdsFeedback } from './HdsFeedback';
 import { PcmTimeStretch } from './PcmTimeStretch';
+import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
 
 class TtsRequestRule {
   url: string = '';
@@ -96,6 +97,15 @@ export class HttpTtsReader {
   async synthesize(voice: HttpTTS, text: string, speed: number = 1): Promise<HttpTtsAudio> {
     const generation = this.generation;
     const normalizedSpeed = this.normalizeSpeed(speed);
+    if (PluginTtsBridge.isPluginVoice(voice)) {
+      const pluginAudio = await this.withRateLimit(voice, generation,
+        (): Promise<HttpTtsAudio> => PluginTtsBridge.synthesize(voice, text, normalizedSpeed));
+      this.assertGeneration(generation);
+      if (pluginAudio.filePath) {
+        this.retainCacheFile(pluginAudio.filePath);
+      }
+      return pluginAudio;
+    }
     const engineSpeed = this.speedMode(voice) === 'engine';
     try {
       // 播放器变速时接口只要原速音频：倍速变量一律按 1 倍代入，换倍速也能命中同一份缓存。
@@ -127,6 +137,11 @@ export class HttpTtsReader {
       // the final page. Surface the error so the reader stops at the exact paragraph and can retry it later.
       throw error as Error;
     }
+  }
+
+  /** 合成出来但不交给 writeAudio 播放的音频：放开它占着的缓存文件。 */
+  discardAudio(audio: HttpTtsAudio): void {
+    if (audio.filePath) this.releaseCacheFile(audio.filePath);
   }
 
   async writeAudio(audio: HttpTtsAudio, onPlaybackStart?: (durationMs: number) => void): Promise<void> {
@@ -202,18 +217,13 @@ export class HttpTtsReader {
     }
   }
 
-  async writeTimedPcm(audio: HttpTtsAudio, cues: PcmPlaybackCue[]): Promise<void> {
-    if (audio.filePath || !audio.pcm || audio.pcm.byteLength === 0) {
-      throw new Error('时间轴朗读需要 PCM 音频');
-    }
-    // 时间轴音频（云端音色）已按倍速合成，提示点也按原样的帧位置排，播放器保持 1 倍。
-    this.pcmPlayerSpeedActive = false;
-    this.pcmPlayer.setSpeed(1);
-    await this.pcmPlayer.writeTimedSegment(audio.pcm, audio.sampleRate, cues);
-  }
-
   async drain(): Promise<void> {
     await this.pcmPlayer.drain();
+  }
+
+  /** 章与章之间下一章的语音还没写来时往输出里垫静音（见 TtsPcmAudioPlayer.startGapFill）。 */
+  startGapFill(): void {
+    this.pcmPlayer.startGapFill();
   }
 
   async pause(): Promise<void> {

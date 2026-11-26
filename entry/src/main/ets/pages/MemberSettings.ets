@@ -1,3 +1,4 @@
+import { router } from '@kit.ArkUI';
 import { MemberSettingsStore } from '../account/MemberSettingsStore';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingSwitchRow } from '../components/common/SettingRow';
@@ -14,6 +15,10 @@ struct MemberSettingsPage {
   @StorageProp('memberIdentityVisible') identityVisible: boolean = true;
   @StorageProp('memberSettingsVisible') settingsVisible: boolean = true;
   @State saving: boolean = false;
+
+  aboutToAppear(): void {
+    router.back();
+  }
 
   onPageShow(): void {
     syncSystemBars(getContext(this), this.appDarkMode, ThemeRuntime.pageColor(this.appDarkMode));

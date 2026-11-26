@@ -12,7 +12,6 @@ export class TtsSettings {
   installedVoiceKeys: string = '';
   customVoiceId: string = '';
   customVoices: string = '';
-  cloudVoiceId: string = '';
   disabledVoiceKeys: string = '';
 }
 
@@ -25,7 +24,6 @@ export class TtsSettingsStore {
   static readonly KEY_INSTALLED_VOICE_KEYS: string = 'ttsInstalledVoiceKeys';
   static readonly KEY_CUSTOM_VOICE_ID: string = 'ttsCustomVoiceId';
   static readonly KEY_CUSTOM_VOICES: string = 'ttsCustomVoices';
-  static readonly KEY_CLOUD_VOICE_ID: string = 'ttsCloudVoiceId';
   static readonly KEY_DISABLED_VOICE_KEYS: string = 'ttsDisabledVoiceKeys';
   private static readonly STORE_NAME: string = 'tts_settings';
   private static cachedSettings: TtsSettings | null = null;
@@ -53,8 +51,6 @@ export class TtsSettingsStore {
       store, TtsSettingsStore.KEY_CUSTOM_VOICE_ID, storageSettings.customVoiceId);
     settings.customVoices = await TtsSettingsStore.getString(
       store, TtsSettingsStore.KEY_CUSTOM_VOICES, storageSettings.customVoices);
-    settings.cloudVoiceId = await TtsSettingsStore.getString(
-      store, TtsSettingsStore.KEY_CLOUD_VOICE_ID, storageSettings.cloudVoiceId);
     settings.disabledVoiceKeys = await TtsSettingsStore.getString(
       store, TtsSettingsStore.KEY_DISABLED_VOICE_KEYS, storageSettings.disabledVoiceKeys);
     TtsSettingsStore.cachedSettings = TtsSettingsStore.clone(settings);
@@ -80,7 +76,6 @@ export class TtsSettingsStore {
     await store.put(TtsSettingsStore.KEY_INSTALLED_VOICE_KEYS, normalized.installedVoiceKeys);
     await store.put(TtsSettingsStore.KEY_CUSTOM_VOICE_ID, normalized.customVoiceId);
     await store.put(TtsSettingsStore.KEY_CUSTOM_VOICES, normalized.customVoices);
-    await store.put(TtsSettingsStore.KEY_CLOUD_VOICE_ID, normalized.cloudVoiceId);
     await store.put(TtsSettingsStore.KEY_DISABLED_VOICE_KEYS, normalized.disabledVoiceKeys);
     await store.flush();
   }
@@ -96,7 +91,6 @@ export class TtsSettingsStore {
     AppStorage.setOrCreate(TtsSettingsStore.KEY_INSTALLED_VOICE_KEYS, normalized.installedVoiceKeys);
     AppStorage.setOrCreate(TtsSettingsStore.KEY_CUSTOM_VOICE_ID, normalized.customVoiceId);
     AppStorage.setOrCreate(TtsSettingsStore.KEY_CUSTOM_VOICES, normalized.customVoices);
-    AppStorage.setOrCreate(TtsSettingsStore.KEY_CLOUD_VOICE_ID, normalized.cloudVoiceId);
     AppStorage.setOrCreate(TtsSettingsStore.KEY_DISABLED_VOICE_KEYS, normalized.disabledVoiceKeys);
   }
 
@@ -110,7 +104,6 @@ export class TtsSettingsStore {
     settings.installedVoiceKeys = AppStorage.get<string>(TtsSettingsStore.KEY_INSTALLED_VOICE_KEYS) || '';
     settings.customVoiceId = AppStorage.get<string>(TtsSettingsStore.KEY_CUSTOM_VOICE_ID) || '';
     settings.customVoices = AppStorage.get<string>(TtsSettingsStore.KEY_CUSTOM_VOICES) || '';
-    settings.cloudVoiceId = AppStorage.get<string>(TtsSettingsStore.KEY_CLOUD_VOICE_ID) || '';
     settings.disabledVoiceKeys = AppStorage.get<string>(TtsSettingsStore.KEY_DISABLED_VOICE_KEYS) || '';
     return TtsSettingsStore.clone(settings);
   }
@@ -183,12 +176,10 @@ export class TtsSettingsStore {
     settings.installedVoiceKeys = source.installedVoiceKeys || '';
     settings.customVoiceId = source.customVoiceId || '';
     settings.customVoices = source.customVoices || '';
-    settings.cloudVoiceId = source.cloudVoiceId || '';
     settings.disabledVoiceKeys = TtsVoiceAvailability.normalize(source.disabledVoiceKeys);
-    const selectedKey = settings.cloudVoiceId ? TtsVoiceAvailability.cloudKey(settings.cloudVoiceId) :
-      TtsVoiceAvailability.systemKey(settings.person, settings.online, settings.language, settings.style);
+    const selectedKey = TtsVoiceAvailability.systemKey(
+      settings.person, settings.online, settings.language, settings.style);
     if (!settings.customVoiceId && !TtsVoiceAvailability.isEnabled(settings.disabledVoiceKeys, selectedKey)) {
-      settings.cloudVoiceId = '';
       settings.person = 0;
       settings.online = 1;
       settings.style = '';

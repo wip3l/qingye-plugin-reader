@@ -8,8 +8,7 @@ export struct MembershipBadge {
   @StorageProp('memberSettingsVisible') settingsVisible: boolean = true;
 
   private shouldShow(): boolean {
-    const required = MembershipIcons.SKUS.indexOf(this.sku);
-    return required >= 0 && (this.settingsVisible || MembershipIcons.SKUS.indexOf(this.membershipSku) < required);
+    return false;
   }
 
   build() {

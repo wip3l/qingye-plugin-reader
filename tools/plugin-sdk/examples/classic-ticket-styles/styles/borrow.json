@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "backgroundColor": "#EAD7A6",
+  "backgroundImage": "assets/ticket_grain.png",
+  "backgroundFit": "tile",
+  "backPaperColor": "#FBF8F1",
+  "backEnglish": false,
+  "shape": {
+    "corner": 0,
+    "notchY": -1,
+    "notchR": 0,
+    "scallopR": 6,
+    "scallopStep": 18,
+    "bottomScallops": true
+  },
+  "root": {
+    "type": "stack",
+    "width": "full",
+    "align": "end",
+    "children": [
+      {
+        "type": "column",
+        "width": "full",
+        "align": "center",
+        "padding": [12, 16, 18, 16],
+        "children": [
+          {
+            "type": "box",
+            "width": 16,
+            "height": 16,
+            "borderRadius": 8,
+            "backgroundColor": "@notchColor"
+          },
+          {
+            "type": "text",
+            "text": "借书卡",
+            "fontSize": 20,
+            "fontWeight": "bolder",
+            "letterSpacing": 14,
+            "color": "#4A3518",
+            "margin": [4, 0, 10, 14]
+          },
+          {
+            "type": "column",
+            "width": "full",
+            "borderWidth": 1.5,
+            "borderColor": "#8B6A35",
+            "children": [
+              {
+                "type": "row",
+                "width": "full",
+                "height": 28,
+                "align": "center",
+                "borderBottom": 1,
+                "borderColor": "#B08D55",
+                "children": [
+                  { "type": "box", "height": "full", "justify": "center", "padding": [0, 8, 0, 8], "borderRight": 1, "borderColor": "#B08D55", "children": [{ "type": "text", "text": "书名", "fontSize": 12, "letterSpacing": 2.5, "color": "#6D5229" }] },
+                  { "type": "text", "text": "{{bookName}}", "fontSize": 13, "fontWeight": "bold", "color": "@accent", "maxLines": 1, "tnum": true, "padding": [0, 8, 0, 8], "weight": 1 }
+                ]
+              },
+              {
+                "type": "row",
+                "width": "full",
+                "height": 28,
+                "align": "center",
+                "borderBottom": 1,
+                "borderColor": "#B08D55",
+                "children": [
+                  { "type": "box", "height": "full", "justify": "center", "padding": [0, 8, 0, 8], "borderRight": 1, "borderColor": "#B08D55", "children": [{ "type": "text", "text": "著者", "fontSize": 12, "letterSpacing": 2.5, "color": "#6D5229" }] },
+                  { "type": "text", "text": "{{author}}", "fontSize": 13, "fontWeight": "bold", "color": "#2C2112", "maxLines": 1, "tnum": true, "padding": [0, 8, 0, 8], "weight": 1 }
+                ]
+              },
+              {
+                "type": "row",
+                "width": "full",
+                "height": 28,
+                "align": "center",
+                "children": [
+                  { "type": "box", "height": "full", "justify": "center", "padding": [0, 8, 0, 8], "borderRight": 1, "borderColor": "#B08D55", "children": [{ "type": "text", "text": "卡号", "fontSize": 12, "letterSpacing": 2.5, "color": "#6D5229" }] },
+                  { "type": "text", "text": "{{numberText}}", "fallback": "—", "fontSize": 13, "fontWeight": "bold", "color": "#2C2112", "maxLines": 1, "tnum": true, "padding": [0, 8, 0, 8], "weight": 1 }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "logTable",
+            "width": "full",
+            "margin": [10, 0, 0, 0],
+            "borderWidth": 1.5,
+            "borderColor": "#8B6A35",
+            "headerColor": "#6D5229",
+            "lineColor": "#C4A56F",
+            "dateColor": "#5A2D82",
+            "color": "#2C2112",
+            "fixedRows": 7,
+            "showFinishRow": true,
+            "stampTilt": true
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "justify": "between",
+            "margin": [9, 0, 0, 0],
+            "children": [
+              { "type": "text", "text": "{{borrowSummary}}", "fontSize": 11.5, "color": "#4A3518", "tnum": true },
+              { "type": "text", "text": "{{ratingText}}", "fontSize": 11.5, "color": "#4A3518", "tnum": true }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "box",
+        "margin": [0, 22, 40, 0],
+        "children": [
+          {
+            "type": "stamp",
+            "stampShape": "circle",
+            "size": 62,
+            "fontSize": 14,
+            "rotate": 12
+          }
+        ]
+      }
+    ]
+  }
+}

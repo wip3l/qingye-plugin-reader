@@ -1,4 +1,5 @@
 import { ReaderImageCache } from './ReaderImageCache';
+import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -123,17 +124,18 @@ export class ComicImagePipeline {
     const embedded = this.dataImageBytes(spec.url);
     if (!embedded && !/^https?:\/\//i.test(spec.url)) return spec.url || raw;
     const decodeRule = source.contentRule?.imageDecode || '';
-    if (!embedded && !forceLocal && !spec.hasOptions && !decodeRule) return spec.url;
+    const hasPluginDecode = Boolean(source && PluginContentSourceBridge.hasImageDecoder(source));
+    if (!embedded && !forceLocal && !spec.hasOptions && !decodeRule && !hasPluginDecode) return spec.url;
     const cacheDir = AppStorage.get<string>('appFilesDir') || '';
     if (!cacheDir) {
-      if (spec.decodeAlgorithm || spec.decodeScript) throw new Error('正文图片解密失败：图片缓存目录不可用');
+      if (spec.decodeAlgorithm || spec.decodeScript || hasPluginDecode) throw new Error('正文图片解密失败：图片缓存目录不可用');
       return spec.url;
     }
     const dir = ReaderImageCache.directory();
     this.ensureDir(dir);
     // data: 地址可能很长，缓存标识里只放它的摘要。
     const urlIdentity = embedded ? `data:${digestHashHex('SHA256', spec.url)}` : spec.url;
-    const cacheIdentity = `${source.bookSourceUrl}\n${urlIdentity}\n${decodeRule}` +
+    const cacheIdentity = `${source.bookSourceUrl}\n${urlIdentity}\n${decodeRule}${hasPluginDecode ? ':qy_plugin' : ''}` +
       `\n${spec.decodeAlgorithm}\n${spec.decodeKey}\n${spec.decodeIv}\n${spec.decodeIvPrefixBytes || 0}` +
       `\n${JSON.stringify(spec.headers)}`;
     const cacheKey = spec.decodeScript ? digestHashHex('SHA256', JSON.stringify({
@@ -180,6 +182,9 @@ export class ComicImagePipeline {
         return spec.url;
       }
       bytes = response.data;
+    }
+    if (source && PluginContentSourceBridge.hasImageDecoder(source) && !this.looksLikeImage(bytes)) {
+      bytes = await PluginContentSourceBridge.decodeImageBytes(source, spec.url, imageIndex, bytes);
     }
     if (spec.decodeScript && (spec.processPlainImages || !this.looksLikeImage(bytes))) {
       const scriptStarted = Date.now();

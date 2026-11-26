@@ -17,6 +17,7 @@ import { WebBookService } from '../core/book/WebBookService';
 import { BookSourceDataUrlSupport } from '../core/book/BookSourceDataUrlSupport';
 import { AudioUrlResolver } from '../core/book/AudioUrlResolver';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
+import { MediaDrmRegistry } from '../core/book/MediaDrmRegistry';
 import { AudioOfflineDownloadPrompt } from '../utils/AudioOfflineDownloadPrompt';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
@@ -928,7 +929,8 @@ struct AudioBookPage {
         const url = AudioUrlResolver.resolveAudioUrl(content, chapter.url || book.bookUrl || this.source?.bookSourceUrl || '');
         if (!url) throw new Error(AudioUrlResolver.invalidAudioAddressMessage(content, engine.contentError(chapterIndex)));
         const headers = AudioUrlResolver.audioHeaders(url, this.source, content);
-        await this.playback.play(book.bookUrl, chapterIndex, url, headers, startPositionMs, this.speed, timing);
+        const drm = MediaDrmRegistry.lookup(url);
+        await this.playback.play(book.bookUrl, chapterIndex, url, headers, startPositionMs, this.speed, timing, drm);
       }
       if (serial !== this.loadingSerial) return;
       this.statusText = '正在播放';

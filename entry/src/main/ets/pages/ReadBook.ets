@@ -4,6 +4,8 @@ import { HomeRoute } from '../utils/HomeRoute';
 import { ReaderBrightnessControl } from '../components/reader/ReaderBrightnessControl';
 import { ReaderSpreadSpine, READER_SPREAD_SPINE_WIDTH } from '../components/reader/ReaderSpreadSpine';
 import { ReaderBrightnessSession } from '../utils/ReaderBrightnessSession';
+import { ReaderEyeCareFilter } from '../components/reader/ReaderEyeCareFilter';
+import { ReaderEyeCare } from '../utils/ReaderEyeCare';
 import { ReaderQuickJumpContent } from '../components/reader/ReaderQuickJumpContent';
 import { READER_QUICK_JUMP_CAPSULE_HEIGHT, ReaderQuickJumpCapsule } from '../components/reader/ReaderQuickJumpCapsule';
 import {
@@ -15,7 +17,14 @@ import {
 } from '../components/reader/ReaderShelfCoverOpening';
 import { ReaderCacheCoordinator } from '../core/book/ReaderCacheCoordinator';
 import { BookCoverResolver } from '../utils/BookCoverResolver';
-import { applyReaderSystemBars, restoreReaderNavigation, syncDesktopTitleBar, syncSystemSafeAreas } from '../utils/SystemBars';
+import { ReaderFrontPage, ReaderFrontPageSpec } from '../core/reader/ReaderFrontPage';
+import { ReaderFrontPageText } from '../core/reader/ReaderFrontPageText';
+import { ReaderChapterEnd, ReaderChapterEndSpec } from '../core/reader/ReaderChapterEnd';
+import { ReaderChapterEndText } from '../core/reader/ReaderChapterEndText';
+import { ReaderWordSegmentRange } from '../core/reader/ReaderWordSegmentRange';
+import { textProcessing } from '@kit.NaturalLanguageKit';
+import { ChapterWordCounts } from '../core/book/ChapterWordCounts';
+import { applyReaderSystemBars, syncDesktopTitleBar, syncSystemSafeAreas } from '../utils/SystemBars';
 import { ReaderPageTurnAnimation } from '../core/reader/ReaderPageTurnAnimation';
 import { ReaderScreenScrollMotion } from '../core/reader/ReaderScreenScrollMotion';
 import displaySync from '@ohos.graphics.displaySync';
@@ -42,17 +51,15 @@ import { LengthMetrics } from '@ohos.arkui.node';
 import deviceInfo from '@ohos.deviceInfo';
 import display from '@ohos.display';
 import Animator, { AnimatorResult } from '@ohos.animator';
-// HdsTabs 带专属属性，编译器要求它直接从组件库引入；其余 HDS 符号走 platform/Hds。安卓构建会改写这一行。
-// 延迟加载：安卓上没有这个系统包，静态引用会在启动时终止进程；HdsTabs 只在 supportsHdsTabs() 为真时用到。
+// HdsTabs 带专属属性，编译器要求它直接从组件库引入；其余 HDS 符号走 platform/Hds。
+// 延迟加载：API 23 以下没有这个系统包，静态引用会在启动时终止进程；HdsTabs 只在 supportsHdsTabs() 为真时用到。
 import lazy { HdsTabs } from '@kit.UIDesignKit';
-import { AccountCommerceApi } from '../account/AccountCommerceApi';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
-import { TtsVoiceInfo } from '../account/AccountCommerceModels';
 import { AppDatabase, ReaderPaginationCacheRecord } from '../model/data/AppDatabase';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { ReaderImageMarker } from '../core/book/ReaderImageMarker';
-import { readStatsTracker } from '../core/stats/ReadStatsTracker';
+import { readStatsTracker, ReadStatsTracker } from '../core/stats/ReadStatsTracker';
 import { LocalBookService } from '../core/book/LocalBookService';
 import lazy { WebDavBookService } from '../webdav/WebDavBookService';
 import { BookSourceRuntimeSnapshotStore, BookSourceSettingValue } from '../core/book/BookSourceRuntimeSnapshot';
@@ -69,6 +76,7 @@ import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
 import lazy { SystemTtsReader, TtsChunk } from '../utils/SystemTtsReader';
 import { TtsCustomVoices, TtsVoiceOption } from '../utils/TtsVoiceModels';
 import { MimoStore } from '../utils/mimo/MimoStore';
+import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
 import { MimoVoiceChoice } from '../core/mimo/MimoVoicePolicy';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { TtsSentenceNavigator } from '../utils/TtsSentenceNavigator';
@@ -121,6 +129,7 @@ import {
   ReaderV2CommentDisplay,
   ReaderV2DocumentParser,
   ReaderV2HeadingHint,
+  ReaderV2ImageRef,
   ReaderV2SpeechText
 } from '../core/reader/ReaderV2Document';
 import {
@@ -170,9 +179,19 @@ import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { ReaderCustomThemeEditor } from '../components/reader/ReaderCustomThemeEditor';
 import { ReaderTtsCapsule } from '../components/reader/ReaderTtsControls';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
+import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
+import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
+import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
+import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../components/reader/ReaderAutoScrollControls';
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
+import { BoundPluginContribution, PluginPanelOpenSpec, PluginReaderActionContribution } from '@legado/pluginengine';
+import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
+import { AppPluginHost } from '../core/plugin/AppPluginHost';
+import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
+import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import {
   READER_AUTO_SCROLL_MODE_BLINDS, READER_AUTO_SCROLL_MODE_SCROLL, ReaderAutoScrollSettingsStore
 } from '../utils/ReaderAutoScrollSettingsStore';
@@ -284,6 +303,7 @@ import { EpubChapterPlanner } from '../core/book/EpubChapterPlanner';
 import { EpubConvertResult, EpubHeading } from '../core/book/EpubHtmlConverter';
 import { EpubNoteLink } from '../core/book/EpubNoteLink';
 import { LocalChapterContentLoader } from '../core/book/LocalChapterContentLoader';
+import { EpubLinkLocation, EpubLinkTarget } from '../core/book/EpubLinkTarget';
 import { ReaderNoteContent } from '../components/reader/ReaderNoteContent';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -297,8 +317,7 @@ import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderInputKind, ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchReaderHost, WatchReaderSnapshot, WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { READER_TURN_FRAME_RATE, applyReaderTurnFrameRate } from '../utils/ReaderTurnFrameRate';
-import { PlatformInfo } from '../platform/PlatformInfo';
-import { NAVIGATION_BAR_TAKES_TOUCHES, systemBarContentColor } from '../platform/SystemInsets';
+import { systemBarContentColor } from '../platform/SystemInsets';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
 const READER_CURRENT_PAGINATION_AHEAD_PAGE_COUNT = 4;
@@ -320,6 +339,8 @@ const READER_EYE_TURN_SETTINGS_PILL_HEIGHT = 26;
 // 推页接缝阴影的宽度（vp），以及被压住那页在完全盖住时浅纱的不透明度。
 const PUSH_PAGE_TURN_SHADOW_SIZE = 18;
 const PUSH_PAGE_TURN_SHADE_MAX_OPACITY = 0.45;
+// 揭页时移动那页的纸边细线宽度（vp），约等于一个物理像素。
+const REVEAL_PAGE_TURN_EDGE_LINE = 0.4;
 // 正文选中菜单里的自定义“替换”项 ID，用于与系统菜单项（复制/翻译等）区分。
 const READER_REPLACE_MENU_ITEM_ID: string = 'reader_replace_rule';
 // 正文选中菜单里的“划线”“笔记”两项。
@@ -328,6 +349,8 @@ const READER_ANNOTATE_NOTE_MENU_ITEM_ID: string = 'reader_annotate_note';
 const READER_EXCERPT_MENU_ITEM_ID: string = 'reader_excerpt';
 // 点按命中划线时借用书源按钮的触摸认领通道，标记以此开头。
 const READER_ANNOTATION_MARKER_PREFIX: string = 'reader-annotation:';
+/** 点中正文插图：后面跟着 ReaderImageViewerSpec 的编码（图片地址与它在窗口里画出的位置）。 */
+const READER_IMAGE_MARKER_PREFIX: string = 'reader-image:';
 
 /** 一章的划线在该章当前文本里的位置；文本或划线数据变了就重算。 */
 /** 镜像阅读页翻页后让后台朗读页换到的位置；连续翻页时只保留最后一次。 */
@@ -351,6 +374,9 @@ class ReaderAnnotationChapterRanges {
   ranges: BookAnnotationRange[] = [];
 }
 const READER_IDLE_WORK_RETRY_MS = 120;
+/** 等书封扉页封面超时的占位结果（真实路径不会是这个值）。 */
+const READER_FRONT_COVER_PENDING = '\u0000pending';
+const READER_FRONT_COVER_WAIT_MS = 300;
 // 翻页动画进行中，后台分页的每次同步排版（2–7ms）只在帧内还剩这么多空闲时才开始；一直没有就最多等 32ms。
 const READER_PAGINATION_MOTION_IDLE_MS = 5;
 // 连续快翻时卷页动画的时长比例，以及动画中途被下一次翻页催促时走完整页的时长。
@@ -428,6 +454,8 @@ struct ReadBookPage {
   @StorageProp('mimoConfigured') @Watch('onMimoVoiceStateChanged') mimoConfiguredState: boolean = false;
   @StorageProp('mimoVoicesRevision') @Watch('onMimoVoiceStateChanged') mimoVoicesRevision: number = 0;
   @StorageProp('mimoAnalysisAvailable') @Watch('onMimoVoiceStateChanged') mimoAnalysisState: boolean = false;
+  @StorageProp('castVoiceEnabled') @Watch('onMimoVoiceStateChanged') castVoiceEnabledState: boolean = false;
+  @StorageProp('castVoiceRevision') @Watch('onMimoVoiceStateChanged') castVoiceRevision: number = 0;
   @State bookUrl: string = '';
   @State book: Book | null = null;
   @State chapters: BookChapter[] = [];
@@ -437,7 +465,7 @@ struct ReadBookPage {
   // readerBackgroundMayBeAnimated 的缓存；初值用一个不会出现的地址，保证第一次一定探测。
   private readerAnimatedBackgroundProbeUri: string = '<unprobed>';
   private readerAnimatedBackgroundProbeResult: boolean = false;
-  @State currentChapterIndex: number = 0;
+  @State @Watch('onReaderLinkReturnPositionChanged') currentChapterIndex: number = 0;
   @State menuChapterPreviewIndex: number = 0;
   @State menuChapterSliderActive: boolean = false;
   @State menuChapterTooltipVisible: boolean = false;
@@ -503,6 +531,12 @@ struct ReadBookPage {
   @State readerCommentPanelSurface: string = '';
   @State readerInlinePageMode: boolean = false;
   @State readerInlinePage: NativeCommentPage = new NativeCommentPage();
+  @StorageProp('pluginRegistryRevision') @Watch('onPluginRegistryChanged') pluginRegistryRevision: number = 1;
+  @State readerPluginPanelMode: boolean = false;
+  @State readerPluginPanelPluginId: string = '';
+  @State readerPluginPanelPath: string = '';
+  @State readerPluginPanelInitJson: string = '{}';
+  private releasePluginPanelSubscription: (() => void) | null = null;
   private readerInlinePageSerial: number = 0;
   private readerCommentPanelHtml: string = '';
   private readerCommentPanelBaseUrl: string = '';
@@ -545,7 +579,7 @@ struct ReadBookPage {
   @State verificationTitle: string = '网页验证';
   @State @Watch('syncChangeSourceDialog') showChangeSourceDialog: boolean = false;
   @State contentPages: string[] = [];
-  @State currentPageIndex: number = 0;
+  @State @Watch('onReaderLinkReturnPositionChanged') currentPageIndex: number = 0;
   @State currentPageText: string = '';
   @State displayPageText: string = '';
   @State displayPageChapterIndex: number = 0;
@@ -651,6 +685,22 @@ struct ReadBookPage {
   @State readerSearchBarVisible: boolean = false;
   @State readerSearchReturnChapter: number = -1;
   @State readerSearchPaintVersion: number = 0;
+  /** 点书内链接跳走后的“返回原处”胶囊：只记第一次跳走前的位置，翻满 3 页或点 × 收起。 */
+  @State readerLinkReturnVisible: boolean = false;
+  @State readerLinkReturnTurns: number = 0;
+  @State readerLinkReturnWhere: string = '';
+  @State readerLinkReturnPageText: string = '';
+  private readerLinkReturnChapter: number = -1;
+  private readerLinkReturnOffset: number = -1;
+  /** 跳到目标后停下的位置（章:页）；位置每变一次算翻了一页。跳转进行中、刚落地的一小会儿不算。 */
+  private readerLinkReturnKey: string = '';
+  private readerLinkReturnSettleUntil: number = 0;
+  private readerLinkReturnCheckPending: boolean = false;
+  private readerLinkJumpSerial: number = 0;
+  private readerLinkJumping: boolean = false;
+  private readerLinkFlashTimer: number = -1;
+  /** 正在全屏查看的插图；null 为没有打开。 */
+  @State readerImageViewer: ReaderImageViewerSpec | null = null;
   private readerSearchReturnOffset: number = -1;
   private readerSearchResultQuery: string = '';
   private readerSearchHighlightChapter: number = -1;
@@ -1206,6 +1256,24 @@ struct ReadBookPage {
   @StorageLink('readerQuickJumpExpanded') readerQuickJumpExpanded: boolean = false;
   @StorageLink('readerQuickBookmarkEnabled') readerQuickBookmarkEnabled: boolean = true;
   @StorageLink('readerScrollTapTurn') readerScrollTapTurn: boolean = false;
+  @StorageLink('readerFrontPageEnabled') @Watch('onReaderFrontPageEnabledChanged') readerFrontPageEnabled: boolean = true;
+  /** 书封扉页上用的本机封面文件；空串画文字封面。 */
+  private readerFrontCoverPath: string = '';
+  private readerFrontCoverSerial: number = 0;
+  private readerFrontSpecInputs: string = '';
+  private readerFrontSpecCache: ReaderFrontPageSpec | null = null;
+  @StorageLink('readerChapterEndCardEnabled') @Watch('onReaderChapterEndEnabledChanged') readerChapterEndEnabled: boolean = true;
+  /** 今天这本书读了多少毫秒（章末卡片）；-1 还没取到。 */
+  private readerTodayReadMs: number = -1;
+  private readerTodayReadFetchedAt: number = 0;
+  private readerTodayReadSerial: number = 0;
+  /** 章末卡片上会变的数字的版本，并进划线版本号：变了就地重建卡片。 */
+  private readerChapterEndVersion: number = 0;
+  private readerChapterWordCache: Map<string, number> = new Map();
+  /** 长按选中一个汉字后，按系统分词扩成整个词：记下最初的选区（页内显示偏移），用户拖过手柄就不再改。 */
+  private readerWordRefineDisplay: number[] = [];
+  /** 最近一次把初始选区交给系统 Text 的控制器，分词结果晚到时用它改选区。 */
+  private readerV2NativeSelectionAppliedController: TextController | null = null;
   @StorageProp('readerPageTurnHapticsScope') readerPageTurnHapticsScope: number = 0;
   @StorageLink('readerHeaderEnabled') @Watch('onReaderChromeChanged') readerHeaderEnabled: boolean = false;
   @StorageLink('readerFooterEnabled') @Watch('onReaderChromeChanged') readerFooterEnabled: boolean = true;
@@ -1297,7 +1365,6 @@ struct ReadBookPage {
   @StorageLink('ttsInstalledVoiceKeys') ttsInstalledVoiceKeys: string = '';
   @StorageLink('ttsCustomVoiceId') ttsCustomVoiceId: string = '';
   @StorageLink('ttsCustomVoices') @Watch('onTtsCustomVoicesChanged') ttsCustomVoices: string = '';
-  @StorageLink('ttsCloudVoiceId') ttsCloudVoiceId: string = '';
   @StorageLink('ttsLocalVoiceId') ttsLocalVoiceId: string = '';
   @StorageProp('localTtsInstalledIds') localTtsInstalledIds: string = '';
   @StorageLink('ttsDisabledVoiceKeys') @Watch('onTtsAvailabilityChanged') ttsDisabledVoiceKeys: string = '';
@@ -1305,7 +1372,6 @@ struct ReadBookPage {
   @StorageLink('fullTextCacheCancelNonce') @Watch('onFullTextCacheCancelNonceChanged') fullTextCacheCancelNonce: number = 0;
   @State ttsVoices: TtsVoiceOption[] = [TtsVoiceCatalog.defaultVoice()];
   @State ttsCustomVoiceOptions: HttpTTS[] = [];
-  @State ttsCloudVoices: TtsVoiceInfo[] = [];
   @State ttsSelectedVoiceKey: string = '';
   @State ttsVoicesLoading: boolean = false;
   private ttsVoicesListed: boolean = false;
@@ -1401,6 +1467,8 @@ struct ReadBookPage {
    * 正文就绪时比对渲染身份，相同就在下一帧撤掉（像素一致，看不出换），不同立即撤掉；最多盖 4 秒。
    */
   @State shelfOpeningPageSnapshot: image.PixelMap | null = null;
+  /** 上面那张图里已带着与现在相同的护眼滤层。 */
+  @State shelfOpeningPageSnapshotTinted: boolean = false;
   private shelfOpeningPageSnapshotIdentity: string = '';
   private shelfOpeningPageSnapshotTimer: number = -1;
   /** 打开动画预计结束的时刻：相邻章节预加载排到这之后，免得排版抢主线程让放大掉帧。 */
@@ -1412,6 +1480,8 @@ struct ReadBookPage {
   private readerPageVisible: boolean = false;
   /** Whether the read in progress was started with MiMo, so its failures can offer the regular voice. */
   private ttsReadUsesMimo: boolean = false;
+  /** 这次朗读是“多角色朗读”（离线/自定义音色发声），失败时的提示和退路与 MiMo 朗读不同。 */
+  private ttsReadUsesCast: boolean = false;
   private readerCommentPanelMarker: string = '';
   private readerCommentPanelAnchorBottom: number = -1;
   private readerCommentPageAreaTop: number = -1;
@@ -1519,7 +1589,7 @@ struct ReadBookPage {
       ]);
       this.readerReplaceRules = initialReplaceRules;
       ReaderOpenTrace.mark(this.bookUrl, 'reader-settings-ready', `replaceRules=${initialReplaceRules.length}`);
-      // 开书只读朗读设置。音色列表要枚举系统音色、拉云端目录，还会加载整个朗读引擎，留到打开朗读面板、
+      // 开书只读朗读设置。音色列表要枚举系统音色，还会加载整个朗读引擎，留到打开朗读面板、
       // 设置面板或开始朗读时再取。
       this.loadTtsSettingsAndVoices(false);
       this.loadReaderTextRuling();
@@ -1551,6 +1621,10 @@ struct ReadBookPage {
     if (!this.readerFormatResolved) { this.readerFormatShowPending = true; return; }
     this.releaseReadingCache?.();
     this.releaseReadingCache = ReaderCacheCoordinator.watchReader((): string => this.book?.bookUrl || this.bookUrl);
+    this.releasePluginPanelSubscription?.();
+    this.releasePluginPanelSubscription = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec): void => {
+      this.openReaderPluginPanel(spec);
+    });
 
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
@@ -1646,6 +1720,10 @@ struct ReadBookPage {
 
   onBackPress(): boolean {
     if (!this.readerFormatResolved || this.readerPdfDispatched) return false;
+    if (this.readerImageViewer) {
+      this.readerImageViewer = null;
+      return true;
+    }
     if (this.keyboardDialogSession.isOpen()) {
       this.closeReaderKeyboardCapture();
       return true;
@@ -1768,6 +1846,8 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.releasePluginPanelSubscription?.();
+    this.releasePluginPanelSubscription = null;
     KnockShare.detach(this.ttsFloatingSessionOwnerId);
     ReaderEmojiImages.bind('', null);
     if (this.readerEmojiRepaintTimerId >= 0) {
@@ -1943,10 +2023,11 @@ struct ReadBookPage {
       this.releaseTtsCache = ReaderCacheCoordinator.retainBook(this.book.bookUrl);
     }
     this.releaseReadingCache?.(); this.releaseReadingCache = null;
+    this.releasePluginPanelSubscription?.(); this.releasePluginPanelSubscription = null;
     this.stopReaderHoldingHandTracking();
     this.releaseReaderKeyboard();
     this.pauseReaderAutoScroll('已暂停');
-    if (this.readerInlinePageMode) this.closeReaderCommentPanel();
+    if (this.readerInlinePageMode || this.readerPluginPanelMode) this.closeReaderCommentPanel();
     this.readerComicColor.setForeground(false);
     this.shortcutRoutingActive = false;
     this.readerPageVisible = false;
@@ -2082,7 +2163,6 @@ struct ReadBookPage {
     window.getLastWindow(getContext(this)).then((mainWindow: window.Window) => {
       mainWindow.setWindowLayoutFullScreen(true);
       mainWindow.setWindowSystemBarEnable(['navigation', 'status']);
-      restoreReaderNavigation(mainWindow);
       this.statusBarSafeHeight = 0;
     }).catch((err: Error) => {
       console.error('退出阅读沉浸模式失败:', err);
@@ -2224,6 +2304,16 @@ struct ReadBookPage {
       this.chapters = engine.chapters;
       this.initializeReaderComicMode();
       await this.initializeReaderTextConvert();
+      // 书封扉页的封面：没读过的书一打开就停在扉页，稍等一下封面（多半已在书架缓存里），免得先闪文字封面。
+      this.readerFrontCoverPath = '';
+      if (this.readerFrontPageEnabled && !this.isReaderComicModeActive()) {
+        await this.resolveReaderFrontCover(Book.hasStartedReading(this.book) ? 0 : READER_FRONT_COVER_WAIT_MS);
+      }
+      // 章末卡片上的“今天已读”：空闲时取一次，之后快读到章末时再更新。
+      this.readerTodayReadMs = -1;
+      if (this.readerChapterEndEnabled) this.refreshReaderTodayRead();
+      this.prewarmReaderWordSegment();
+      this.maybeShowFixedLayoutTip();
       if (loadSerial !== this.bookLoadSerial) {
         return;
       }
@@ -2237,11 +2327,13 @@ struct ReadBookPage {
         ReaderScrollAnchor.decode(this.book.getVariable(ReaderScrollAnchor.VARIABLE_KEY),
           this.currentChapterIndex, savedOffset) : null;
       this.readerContinuousAnchor = this.readerContinuousRestoreAnchor;
+      // 存下的页码不算书封扉页；读过的书按页码恢复时补回扉页那一页。没读过的书停在第 0 页，也就是扉页。
+      const frontShift = Book.hasStartedReading(this.book) ? this.readerFrontPageCount(this.currentChapterIndex) : 0;
       if (savedOffset >= 0) {
         this.readerTypographyRestoreOffset = savedOffset;
         this.pendingRestorePageIndex = -1;
       } else {
-        this.pendingRestorePageIndex = savedPosition;
+        this.pendingRestorePageIndex = savedPosition + frontShift;
       }
       // 打开恢复可能卡在 DB 分页缓存读取或死掉的排版链上：挂一个有界看门狗，
       // 任何路径都不会把用户永久留在“正在恢复阅读进度”遮罩。
@@ -2252,12 +2344,12 @@ struct ReadBookPage {
         // Seed the exit checkpoint before pagination starts. If the user immediately backs out, the transient
         // first incremental spread must never replace the last position that was already durable in the database.
         this.readerProgressAnchorChapterIndex = this.currentChapterIndex;
-        this.readerProgressAnchorPageIndex = savedPosition;
+        this.readerProgressAnchorPageIndex = savedPosition + frontShift;
         this.readerProgressAnchorOffset = savedOffset;
         const storedPageCount = Number(this.book.getVariable('readProgressPageCount'));
         const storedProgressChapter = Number.parseInt(this.book.getVariable('readProgressChapterIndex'));
         this.readerProgressAnchorPageCount = storedProgressChapter === this.currentChapterIndex &&
-          Number.isFinite(storedPageCount) && storedPageCount > 0 ? Math.round(storedPageCount) : 0;
+          Number.isFinite(storedPageCount) && storedPageCount > 0 ? Math.round(storedPageCount) + frontShift : 0;
         this.readerProgressAnchorPageText = this.book.getVariable('lastReadPageText') || '';
         this.readerProgressAnchorPageImage = this.book.getVariable('lastReadPageImage') || '';
       }
@@ -3595,12 +3687,31 @@ struct ReadBookPage {
       this.showReaderActionMenu = false;
       this.showReaderSourceCard = !this.showReaderSourceCard;
     })
-    .bindPopup(this.showMenu && this.showReaderSourceCard && !this.showToc && !this.showSettings,
-      ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-        this.readerSourceCard()
-      }, Placement.Bottom, this.appDarkMode, this.accentColor(), () => {
-        this.showReaderSourceCard = false;
-      }))
+  }
+
+  /**
+   * 书源信息卡挂在整行顶栏上而不是胶囊上：顶栏整屏宽、左右对称，Placement.Bottom 自然按屏幕左右居中，
+   * 宽度取底部面板的宽度，上下边线成一套。箭头按胶囊中心算（顶栏左内边距 18 + 返回键 40 + 胶囊左外边距），
+   * 仍指着胶囊。
+   */
+  readerSourceCardPopupOptions(): CustomPopupOptions {
+    const options = ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+      this.readerSourceCard()
+    }, Placement.Bottom, this.appDarkMode, this.accentColor(), () => {
+      this.showReaderSourceCard = false;
+    });
+    const viewportWidth = this.pageViewWidth > 0 ? this.pageViewWidth : 360;
+    const cardLeft = (viewportWidth - this.readerSourceCardWidth()) / 2;
+    const capsuleCenter = 18 + 40 + AppSpacing.MD + this.readerTitleCapsuleWidth / 2;
+    if (this.readerTitleCapsuleWidth > 0) {
+      options.enableArrow = true;
+      options.arrowOffset = Math.max(0, capsuleCenter - cardLeft);
+    }
+    return options;
+  }
+
+  readerSourceCardWidth(): number {
+    return this.readerFloatingBarWidth();
   }
 
   /** 胶囊第二行（小说与漫画相同）：网络书“书源 · 章节”；本地书“本地 · 格式 · 章节”。 */
@@ -3687,8 +3798,8 @@ struct ReadBookPage {
         .width('100%')
       }
     }
-    .width(288)
-    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .width(this.readerSourceCardWidth())
+    .padding({ left: 18, right: 18, top: 16, bottom: 16 })
   }
 
   @Builder
@@ -3698,6 +3809,7 @@ struct ReadBookPage {
         .fontSize(AppFontSize.CAPTION)
         .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
         .flexShrink(0)
+      // 链接、文件名放进浅底框里，和“本章”这类普通字段区分开，也看得出整段可以选中复制。
       Text(value)
         .fontSize(mono ? AppFontSize.MICRO + 1 : AppFontSize.CAPTION)
         .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
@@ -3706,6 +3818,9 @@ struct ReadBookPage {
         .wordBreak(mono ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
         .copyOption(CopyOptions.LocalDevice)
         .layoutWeight(1)
+        .padding(mono ? { left: 9, right: 9, top: 7, bottom: 7 } : 0)
+        .borderRadius(mono ? 10 : 0)
+        .backgroundColor(mono ? ThemeRuntime.softFillColor(this.appDarkMode) : Color.Transparent)
     }
     .width('100%')
     .alignItems(VerticalAlign.Top)
@@ -4420,6 +4535,12 @@ struct ReadBookPage {
 
       if (this.shouldShowTtsHoldCapsule()) {
         this.readerTtsHoldCapsule()
+      } else if (this.shouldShowReaderLinkReturnCapsule()) {
+        this.readerLinkReturnCapsule()
+      }
+
+      if (this.readerImageViewer) {
+        this.readerImageViewerLayer(this.readerImageViewer)
       }
 
       Column().width(1).height(1).position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
@@ -4524,6 +4645,9 @@ struct ReadBookPage {
           .height('100%')
           .visibility(this.shelfCoverVisible ? Visibility.Visible : Visibility.Hidden)
       }
+      // 护眼滤层在最上面，正文、菜单、面板一起变暖；随开书放大、关书缩回一起动。
+      ReaderEyeCareFilter({ dark: this.isReaderThemeDark(),
+        suppressed: this.shelfOpeningPageSnapshot !== null && this.shelfOpeningPageSnapshotTinted })
     }
     .width('100%')
     .height('100%')
@@ -4584,7 +4708,7 @@ struct ReadBookPage {
       detents: full ? [SheetSize.LARGE] : [height, SheetSize.LARGE],
       // 使用系统拖动条承接弹层手势；普通 Row 命中区不会自动驱动弹层高度。
       dragBar: true,
-      showClose: this.readerInlinePageMode,
+      showClose: this.readerInlinePageMode || this.readerPluginPanelMode,
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
       // 底色与评论页一致，拖动到网页尚未铺满的位置时也看不出接缝。
       backgroundColor: this.readerCommentPanelWebBackground(),
@@ -4600,7 +4724,7 @@ struct ReadBookPage {
 
   /** 评论页（含注入的反色样式）在深浅色下的大致底色，用作网页默认底色与弹层底色。 */
   readerCommentPanelWebBackground(): string {
-    if (this.readerInlinePageMode) return this.appDarkMode ? '#18191B' : '#FFFFFF';
+    if (this.readerInlinePageMode || this.readerPluginPanelMode) return this.appDarkMode ? '#18191B' : '#FFFFFF';
     if (this.readerCommentPanelSurface) return this.readerCommentPanelSurface;
     return this.appDarkMode ? '#131313' : '#FFFFFF';
   }
@@ -4627,7 +4751,17 @@ struct ReadBookPage {
   @Builder
   readerCommentPanel() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.readerInlinePageMode) {
+      if (this.readerPluginPanelMode) {
+        if (this.readerPluginPanelPluginId && this.readerPluginPanelPath) {
+          PluginSandboxWebView({
+            pluginId: this.readerPluginPanelPluginId,
+            panelPath: this.readerPluginPanelPath,
+            initialDataJson: this.readerPluginPanelInitJson,
+            darkMode: this.appDarkMode,
+            onCloseRequest: () => this.closeReaderCommentPanel()
+          })
+        }
+      } else if (this.readerInlinePageMode) {
         if (this.readerInlinePage.html) {
           NativeCommentPageView({ page: this.readerInlinePage, darkMode: this.appDarkMode })
         }
@@ -4772,6 +4906,8 @@ struct ReadBookPage {
     .position({ x: 0, y: 0 })
     .alignItems(VerticalAlign.Center)
     .transition(ReaderChromeMotion.top(this.getTopControlSafePadding() + 66))
+    .bindPopup(this.showMenu && this.showReaderSourceCard && !this.showToc && !this.showSettings,
+      this.readerSourceCardPopupOptions())
   }
 
   @Builder
@@ -4836,12 +4972,9 @@ struct ReadBookPage {
       Math.max(this.readerBottomMenuOverlayHeight(), this.readerBottomMenuPanelHeight() + this.readerSolidMenuBottomGap());
   }
 
-  /**
-   * 旧系统实色底栏离屏幕底边的距离。导航条接走点击的平台（安卓三键导航）要整条抬到导航条上面，
-   * 否则最下面一排按钮点不到。
-   */
+  /** 旧系统实色底栏离屏幕底边的距离。 */
   readerSolidMenuBottomGap(): number {
-    return NAVIGATION_BAR_TAKES_TOUCHES ? 14 + Math.max(0, this.navBarHeight) : 14;
+    return 14;
   }
 
   @Builder
@@ -5601,7 +5734,21 @@ struct ReadBookPage {
           '替换净化配置',
           () => this.openCurrentReaderReplaceRules(),
           true,
-          false
+          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length > 0
+        )
+        ForEach(
+          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()),
+          (bound: BoundPluginContribution<PluginReaderActionContribution>, idx: number) => {
+            this.readerActionMenuItem(
+              $r('sys.symbol.puzzle'),
+              bound.contribution.title,
+              () => this.runReaderPluginAction(bound.plugin.manifest.id, bound.contribution.id, ''),
+              true,
+              idx + 1 < PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length
+            )
+          },
+          (bound: BoundPluginContribution<PluginReaderActionContribution>) =>
+            `${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}`
         )
 
       }
@@ -6085,7 +6232,7 @@ struct ReadBookPage {
     ReaderBrightnessControl({
       value: this.readerBrightness, lastManualValue: this.readerLastManualBrightness,
       panelHeight: this.readerBrightnessControlHeight(), ready: this.readerBrightnessReady,
-      dark: this.isReaderThemeDark(), panelColor: this.readerPanelColor(),
+      dark: this.isReaderThemeDark(), onLeft: this.readerHoldingHandSide < 0, panelColor: this.readerPanelColor(),
       textColor: this.readerPanelTextColor(),
       accentColor: this.accentColor(), trackColor: this.readerChapterTrackColor(),
       thumbColor: this.readerSolidPanelColor(),
@@ -6104,7 +6251,7 @@ struct ReadBookPage {
   @Builder
   readerAutoScrollQuickActionButton() {
     ImmersiveBackButton({
-      icon: $r('sys.symbol.arrow_down'), iconOffsetX: 0,
+      icon: $r('sys.symbol.text_and_arrow_down'), iconOffsetX: 0,
       iconColor: this.readerControlIconColor(), darkMode: this.isReaderThemeDark(),
       buttonSize: 48, containerWidth: 48, containerHeight: 48, startInset: 0, compactLayout: true,
       accessibilityLabel: '开始自动滚动', onBack: () => { this.startReaderAutoScroll(); }
@@ -6418,6 +6565,178 @@ struct ReadBookPage {
         y: (this.pageViewHeight > 0 ? this.pageViewHeight : 720) - this.navBarHeight -
           ReaderContentSearchCapsule.HEIGHT - 36
       })
+      .transition(this.ttsMiniPlayerTransition())
+  }
+
+  // ---- 书内链接 ----
+
+  /** 点了 EPUB 里指向书内其他位置的链接：找到目标章和锚点处的文字，跳过去并显示“返回原处”胶囊。 */
+  openReaderEpubLink(action: ReaderActionData): void {
+    const book = this.book;
+    if (!book) return;
+    const serial = ++this.readerLinkJumpSerial;
+    LocalChapterContentLoader.locateLink(book, this.chapters, action.url)
+      .then((location: EpubLinkLocation | null): Promise<void> | void => {
+        if (serial !== this.readerLinkJumpSerial || book !== this.book) return;
+        if (!location) {
+          HdsFeedback.showToast('链接指向的内容不在正文里');
+          return;
+        }
+        return this.jumpToReaderEpubLink(location, serial);
+      }).catch((error: Error): void => {
+        console.warn('书内链接跳转失败:', error);
+        if (serial === this.readerLinkJumpSerial) HdsFeedback.showToast('链接打开失败');
+      });
+  }
+
+  async jumpToReaderEpubLink(location: EpubLinkLocation, serial: number): Promise<void> {
+    const firstJump = this.readerLinkReturnChapter < 0;
+    const originChapter = this.currentChapterIndex;
+    const originOffset = firstJump ? this.getReaderStableReflowOffset() : -1;
+    const where = firstJump ? this.readerLinkWhereText() : [this.readerLinkReturnWhere, this.readerLinkReturnPageText];
+    let range: number[] = [-1, -1];
+    let sourceLength = -1;
+    this.readerLinkJumping = true;
+    let jumped = false;
+    try {
+      jumped = await this.performReaderQuickJump(location.chapterIndex, -1, -1, false, false,
+        (source: string): number => {
+          const plain = ReaderActionMarker.strip(LocalBookService.stripEpubImageMarkers(source, true), true);
+          range = EpubLinkTarget.locate(plain, location.needle, location.estimate);
+          sourceLength = source.length;
+          return range[0] >= 0 ? range[0] : Math.max(0, Math.min(location.estimate, source.length));
+        });
+    } finally {
+      this.readerLinkJumping = false;
+    }
+    if (!jumped || serial !== this.readerLinkJumpSerial) return;
+    if (firstJump) {
+      this.readerLinkReturnChapter = originChapter;
+      this.readerLinkReturnOffset = originOffset;
+      this.readerLinkReturnWhere = where[0];
+      this.readerLinkReturnPageText = where[1];
+    }
+    this.readerLinkReturnTurns = 0;
+    this.readerLinkReturnKey = `${this.currentChapterIndex}:${this.currentPageIndex}`;
+    this.readerLinkReturnSettleUntil = Date.now() + 600;
+    this.readerLinkReturnVisible = true;
+    if (range[0] >= 0) {
+      this.flashReaderLinkTarget(location.chapterIndex, range[0], range[1], sourceLength);
+      if (this.isReaderNovelContinuousScrollModeActive()) this.scrollReaderContinuousToLinkTarget(serial, range[0], 0);
+    }
+  }
+
+  /** 胶囊上的“原处”：章节名与（翻页阅读时）页码。 */
+  readerLinkWhereText(): string[] {
+    const chapter = this.currentChapterIndex >= 0 && this.currentChapterIndex < this.chapters.length ?
+      this.chapters[this.currentChapterIndex] : null;
+    const title = (chapter?.title || '').trim();
+    if (this.isReaderNovelContinuousScrollModeActive() || this.contentPages.length === 0) return [title, ''];
+    const front = this.readerFrontPageCount(this.currentChapterIndex);
+    const count = this.contentPages.length - front;
+    const page = this.currentPageIndex - front + 1;
+    return [title, count > 0 && page >= 1 ? `${page}/${count}` : ''];
+  }
+
+  /** 落点那一段借正文查找的高亮浅色闪一下；正在用正文查找时不动它的高亮。 */
+  flashReaderLinkTarget(chapterIndex: number, start: number, end: number, sourceLength: number): void {
+    if (this.readerSearchBarVisible || end <= start || sourceLength < 0) return;
+    if (this.readerLinkFlashTimer >= 0) clearTimeout(this.readerLinkFlashTimer);
+    this.readerSearchHighlightChapter = chapterIndex;
+    this.readerSearchHighlightStart = start;
+    this.readerSearchHighlightEnd = end;
+    this.readerSearchHighlightSourceLength = sourceLength;
+    this.readerSearchPaintVersion++;
+    this.readerLinkFlashTimer = setTimeout((): void => {
+      this.readerLinkFlashTimer = -1;
+      if (!this.readerSearchBarVisible) this.clearReaderContentSearchHighlight();
+    }, 1600);
+  }
+
+  scrollReaderContinuousToLinkTarget(serial: number, sourceOffset: number, attempt: number): void {
+    setTimeout((): void => {
+      if (serial !== this.readerLinkJumpSerial || !this.isReaderNovelContinuousScrollModeActive()) return;
+      if (this.scrollReaderContinuousToSourceOffset(sourceOffset)) {
+        this.readerLinkReturnSettleUntil = Date.now() + 600;
+        this.scheduleReaderContinuousPositionUpdate();
+      } else if (attempt < 4) {
+        this.scrollReaderContinuousToLinkTarget(serial, sourceOffset, attempt + 1);
+      }
+    }, 80);
+  }
+
+  async returnFromReaderEpubLink(): Promise<void> {
+    const chapter = this.readerLinkReturnChapter;
+    const offset = this.readerLinkReturnOffset;
+    this.closeReaderLinkReturn();
+    if (chapter < 0 || chapter >= this.chapters.length) return;
+    this.readerLinkJumping = true;
+    try {
+      await this.performReaderQuickJump(chapter, -1, -1, false, false,
+        (source: string): number => Math.max(0, Math.min(offset, source.length)));
+    } finally {
+      this.readerLinkJumping = false;
+    }
+  }
+
+  closeReaderLinkReturn(): void {
+    this.readerLinkJumpSerial++;
+    this.readerLinkReturnVisible = false;
+    this.readerLinkReturnChapter = -1;
+    this.readerLinkReturnOffset = -1;
+    this.readerLinkReturnTurns = 0;
+    this.readerLinkReturnKey = '';
+  }
+
+  /** 章节或页码变了：同一帧里先后改章节和页码只算一次，跳转进行中与刚落地时不算。 */
+  onReaderLinkReturnPositionChanged(): void {
+    if (!this.readerLinkReturnVisible || this.readerLinkReturnCheckPending) return;
+    this.readerLinkReturnCheckPending = true;
+    setTimeout((): void => {
+      this.readerLinkReturnCheckPending = false;
+      if (!this.readerLinkReturnVisible) return;
+      const key = `${this.currentChapterIndex}:${this.currentPageIndex}`;
+      if (key === this.readerLinkReturnKey) return;
+      this.readerLinkReturnKey = key;
+      if (this.readerLinkJumping || Date.now() < this.readerLinkReturnSettleUntil) return;
+      this.readerLinkReturnTurns++;
+      if (this.readerLinkReturnTurns >= ReaderLinkReturnCapsule.TURN_LIMIT) this.closeReaderLinkReturn();
+    }, 0);
+  }
+
+  shouldShowReaderLinkReturnCapsule(): boolean {
+    return this.readerLinkReturnVisible && this.readerLinkReturnChapter >= 0 && !this.showMenu && !this.showToc &&
+      !this.showSettings && this.readerInitialPageReady && !this.shouldShowReaderContentSearchCapsule() &&
+      !this.isReaderComicModeActive() && !this.shouldBlockReaderInteraction();
+  }
+
+  @Builder
+  readerLinkReturnCapsule() {
+    ReaderLinkReturnCapsule({
+      where: this.readerLinkReturnWhere,
+      pageText: this.readerLinkReturnPageText,
+      turns: this.readerLinkReturnTurns,
+      darkMode: this.isReaderThemeDark(),
+      panelColor: this.readerPanelColor(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      accentColor: this.accentColor(),
+      onBack: () => {
+        this.returnFromReaderEpubLink().catch((error: Error) => {
+          console.warn('返回原处失败:', error);
+        });
+      },
+      onClose: () => { this.closeReaderLinkReturn(); }
+    })
+      .position({ x: 0, y: 0 })
+      // 停在页脚上方，与正文查找胶囊同一位置（两者不同时显示）。
+      .translate({
+        x: ((this.pageViewWidth > 0 ? this.pageViewWidth : 360) - ReaderLinkReturnCapsule.WIDTH) / 2,
+        y: (this.pageViewHeight > 0 ? this.pageViewHeight : 720) - this.navBarHeight -
+          ReaderLinkReturnCapsule.HEIGHT - 36
+      })
+      // 翻页（含手指拖动）时先藏起来：材质盖在翻动的正文上要每帧重算。只改可见性，不卸载、不重新布局。
+      .visibility(this.pageSlideDirection !== 0 || this.pageTurnAnimating ? Visibility.Hidden : Visibility.Visible)
       .transition(this.ttsMiniPlayerTransition())
   }
 
@@ -7273,7 +7592,7 @@ struct ReadBookPage {
   readerTtsQuickActionButton() {
     Stack({ alignContent: Alignment.Center }) {
       ImmersiveBackButton({
-        icon: $r('sys.symbol.play'),
+        icon: $r('sys.symbol.waveform_1'),
         iconOffsetX: 0,
         iconColor: this.readerControlIconColor(),
         darkMode: this.isReaderThemeDark(),
@@ -7957,7 +8276,7 @@ struct ReadBookPage {
   readerPreparedContentKey(content: string, chapterIndex: number): string {
     return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.hashText(content),
       this.readerReplaceRules.length, this.readerReplaceRulesUpdateTime,
-      this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : '');
+      `${this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : ''}${PluginContentBridge.activeSignature()}`);
   }
 
   getPreparedReaderContent(content: string, chapterIndex: number): string {
@@ -7968,6 +8287,7 @@ struct ReadBookPage {
   // paginate the raw body in that case: its cache key would never match the prepared chapter.
   readerContentNeedsPreparation(content: string): boolean {
     return ReaderContentPreprocessor.hasActiveContentRules(this.readerReplaceRules) ||
+      PluginContentBridge.hasActiveContentProcessors() ||
       this.isReaderTextConvertActive() ||
       (!this.isReaderComicModeActive() && ReaderImageSizeResolver.needsSizes(content));
   }
@@ -7980,6 +8300,10 @@ struct ReadBookPage {
     const startedAt = Date.now();
     let replaced = ReaderActionMarker.limit(
       await ReaderContentPreprocessor.apply(content, this.readerReplaceRules, this.book));
+    if (PluginContentBridge.hasActiveContentProcessors()) {
+      replaced = ReaderActionMarker.limit(
+        await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex));
+    }
     // 繁→简在替换净化之后：规则是按原文写的。转换前后等长，按原文记下的进度偏移照常可用。
     if (this.isReaderTextConvertActive()) {
       try {
@@ -8205,6 +8529,259 @@ struct ReadBookPage {
       !this.isReaderComicModeActive();
   }
 
+  /**
+   * 书封扉页的内容；不显示时返回 null（设置关闭、漫画、不是第一章）。翻页时每次取分页都要算缓存键，
+   * 所以只在书名、简介、章数、强调色、封面等变了时重建。
+   */
+  readerFrontPageSpecFor(chapterIndex: number): ReaderFrontPageSpec | null {
+    if (chapterIndex !== 0 || !this.readerFrontPageEnabled || !this.book || this.isReaderComicModeActive()) return null;
+    const intro = this.book.getDisplayIntro() || '';
+    const accent = ReaderV2Color.parse(this.accentColor(), 0xFF2E5A88);
+    const inputs = [this.book.bookUrl, this.book.name, this.book.author, this.book.kind, this.book.wordCount,
+      `${this.chapters.length}`, `${intro.length}`, intro.substring(0, 32), `${accent}`, this.readerFrontCoverPath]
+      .join('\u0001');
+    if (this.readerFrontSpecCache && inputs === this.readerFrontSpecInputs) return this.readerFrontSpecCache;
+    const spec = new ReaderFrontPageSpec();
+    spec.title = (this.book.name || '').trim();
+    spec.author = (this.book.author || '').trim();
+    spec.meta = ReaderFrontPageText.meta(this.chapters.length, this.book.wordCount);
+    spec.tags = ReaderFrontPageText.tags(this.book.kind);
+    spec.intro = intro;
+    spec.coverPath = this.readerFrontCoverPath;
+    spec.accentColor = accent;
+    this.readerFrontSpecInputs = inputs;
+    this.readerFrontSpecCache = spec;
+    return spec;
+  }
+
+  /** 这一章在翻页模式里有几页书封扉页（0 或 1）。滚动阅读的扉页在第一块正文里，不单独占页。 */
+  readerFrontPageCount(chapterIndex: number): number {
+    if (this.isReaderNovelContinuousScrollModeActive()) return 0;
+    return this.readerFrontPageSpecFor(chapterIndex) ? 1 : 0;
+  }
+
+  /** 分页缓存键里扉页那一段：不含封面路径（封面后到时就地换图，见 applyReaderFrontCover）。 */
+  readerFrontPageKeyIdentity(chapterIndex: number): string {
+    const spec = this.readerFrontPageSpecFor(chapterIndex);
+    return spec ? `_front_${spec.layoutIdentity()}` : '';
+  }
+
+  isReaderFrontPageShown(): boolean {
+    return this.currentPageIndex < this.readerFrontPageCount(this.currentChapterIndex);
+  }
+
+  /** 页眉页脚的页码不算扉页；停在扉页时整条不显示。 */
+  applyReaderFrontPageToInfoBar(context: ReaderInfoBarContext, chapterIndex: number, rawPageIndex: number): void {
+    const front = this.readerFrontPageCount(chapterIndex);
+    if (front <= 0) return;
+    context.frontPage = rawPageIndex < front;
+    context.pageIndex = ReaderFrontPageText.contentPageIndex(rawPageIndex, front);
+    context.pageCount = ReaderFrontPageText.contentPageCount(context.pageCount, front);
+  }
+
+  setReaderFrontPageEnabled(enabled: boolean): void {
+    this.readerFrontPageEnabled = enabled;
+    ReaderSettingsStore.saveFrontPageEnabled(getContext(this), enabled).catch((e: Error) => {
+      console.error('保存书封扉页设置失败:', e);
+    });
+  }
+
+  onReaderFrontPageEnabledChanged(): void {
+    if (this.readerEntryInitializing || !this.book) return;
+    if (this.readerFrontPageEnabled) this.resolveReaderFrontCover(0);
+    this.relayoutReaderForFrontPage();
+  }
+
+  /**
+   * 扉页开关变了：重排当前章（只有第一章受影响，其余章的缓存键本来就不含扉页）。停在扉页上时打开后仍在扉页，
+   * 关掉后回到第一章第一页；其余情况按当前阅读位置恢复。
+   */
+  relayoutReaderForFrontPage(): void {
+    if (this.currentChapterIndex !== 0 || !this.content) return;
+    const continuous = this.isReaderNovelContinuousScrollModeActive();
+    const readingOffset = this.getReaderStableReflowOffset();
+    const stayOnFront = !continuous && this.readerFrontPageEnabled && this.currentPageIndex === 0 &&
+      readingOffset <= 0;
+    if (!stayOnFront) this.readerTypographyRestoreOffset = readingOffset;
+    this.invalidateReaderTypographyLayout();
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = stayOnFront ? 0 :
+        this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(readingOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    this.saveReadingProgress();
+  }
+
+  /**
+   * 找扉页用的封面：与书架同一套规则（自定义封面、主题封面、图集），转成本机文件。waitMs 内拿到就直接用，
+   * 拿不到先画文字封面，到了再把已排好的扉页就地换图。
+   */
+  async resolveReaderFrontCover(waitMs: number): Promise<void> {
+    const book = this.book;
+    if (!book || !this.readerFrontPageEnabled) return;
+    const serial = ++this.readerFrontCoverSerial;
+    const raw = BookCoverResolver.first(book, this.isReaderThemeDark());
+    const context = getContext(this);
+    const task: Promise<string> = BookCoverResolver.prepareFile(context, raw)
+      .catch((error: Error): string => {
+        console.warn('准备书封扉页封面失败:', error);
+        return '';
+      });
+    const apply = (path: string): void => {
+      if (serial !== this.readerFrontCoverSerial || this.book !== book || path === this.readerFrontCoverPath) return;
+      this.applyReaderFrontCover(path);
+    };
+    if (waitMs > 0) {
+      const timeout = new Promise<string>((resolve: (value: string) => void): void => {
+        setTimeout((): void => resolve(READER_FRONT_COVER_PENDING), waitMs);
+      });
+      const early = await Promise.race([task, timeout]);
+      if (early !== READER_FRONT_COVER_PENDING) {
+        apply(early);
+        return;
+      }
+    }
+    task.then(apply);
+  }
+
+  /** 换上新的封面文件：已排好的扉页（翻页的扉页、滚动阅读第一块里的扉页）就地换图，再重画。 */
+  applyReaderFrontCover(path: string): void {
+    this.readerFrontCoverPath = path;
+    const spec = this.readerFrontPageSpecFor(0);
+    if (!spec) return;
+    const update = (page: ReaderV2PageLayout | undefined): void => {
+      if (!page) return;
+      let changed = false;
+      for (const decoration of page.decorations) {
+        if (decoration.kind === ReaderFrontPage.KIND_COVER) {
+          decoration.image = path;
+          changed = true;
+        }
+      }
+      // 换了封面图的页要换标识，常驻页和翻页纹理才不会沿用旧图。
+      if (changed && page.frontPage) {
+        page.identity = `${page.identity.replace(/_cover_[0-9a-z]*$/, '')}_cover_${ReaderFrontPage.hash(path)}`;
+      }
+    };
+    for (const pageSet of this.readerV2PageSetCache.values()) update(pageSet.pages[0]);
+    for (const result of this.readerPaginationCache.values()) update(result.v2Session?.pageSet.pages[0]);
+    for (const layout of this.readerContinuousV2Layouts.values()) update(layout);
+    if (this.currentChapterIndex !== 0) return;
+    this.refreshReaderTextRender();
+    this.forceCurrentReaderPageRender();
+    this.refreshCurrentReaderV2RetainedPages(true);
+  }
+
+  /** 章末卡片的内容；关着或漫画时返回 null。source 是这一章的完整正文（翻页模式是分页用的源文本）。 */
+  readerChapterEndSpecFor(chapterIndex: number, source: string): ReaderChapterEndSpec | null {
+    if (!this.readerChapterEndEnabled || !this.book || this.isReaderComicModeActive() || chapterIndex < 0) return null;
+    const spec = new ReaderChapterEndSpec();
+    const title = this.getChapterTitle(chapterIndex);
+    spec.headLabel = ReaderChapterEndText.headLabel(title);
+    spec.percentText = ReaderChapterEndText.bookPercent(chapterIndex, this.chapters.length);
+    spec.words = this.readerChapterWordCount(chapterIndex, source, title);
+    spec.todayMinutes = ReaderChapterEndText.todayMinutes(this.readerTodayReadMs);
+    let highlights = 0;
+    for (const annotation of this.readerAnnotations) {
+      if (annotation.chapterIndex === chapterIndex) highlights++;
+    }
+    spec.highlights = highlights;
+    if (chapterIndex + 1 < this.chapters.length) {
+      spec.nextTitle = ReaderChapterEndText.nextTitle(this.getChapterTitle(chapterIndex + 1));
+      spec.nextWords = ChapterWordCounts.countOf(this.chapters[chapterIndex + 1], this.book.bookUrl);
+    } else {
+      spec.endText = ReaderChapterEndText.endOfBook(this.book.origin === 'local');
+    }
+    spec.accentColor = ReaderV2Color.parse(this.accentColor(), 0xFF2E5A88);
+    return spec;
+  }
+
+  /** 本章字数，与目录同一种数法（不算章节名、标记和空白），按章记住。 */
+  readerChapterWordCount(chapterIndex: number, source: string, title: string): number {
+    const key = `${chapterIndex}_${source.length}`;
+    const cached = this.readerChapterWordCache.get(key);
+    if (cached !== undefined) return cached;
+    const count = Math.max(0, ChapterWordCounts.count(ReaderActionMarker.strip(source, false)) -
+      ChapterWordCounts.count(title));
+    if (this.readerChapterWordCache.size >= 8) this.readerChapterWordCache.clear();
+    this.readerChapterWordCache.set(key, count);
+    return count;
+  }
+
+  /** 分页缓存键里章末卡片那一段：只看开关，卡片里的数字变了原地重建，不重排。 */
+  readerChapterEndKeyIdentity(): string {
+    return this.readerChapterEndEnabled && !this.isReaderComicModeActive() ? '_end2' : '';
+  }
+
+  /** 数字变了：按原位置重建这一页的章末卡片。 */
+  refreshReaderChapterEndCard(page: ReaderV2PageLayout, chapterIndex: number, source: string): void {
+    const spec = this.readerChapterEndSpecFor(chapterIndex, source);
+    if (spec) ReaderChapterEnd.refresh(page, spec);
+  }
+
+  setReaderChapterEndEnabled(enabled: boolean): void {
+    this.readerChapterEndEnabled = enabled;
+    ReaderSettingsStore.saveChapterEndCardEnabled(getContext(this), enabled).catch((e: Error) => {
+      console.error('保存章末卡片设置失败:', e);
+    });
+  }
+
+  onReaderChapterEndEnabledChanged(): void {
+    if (this.readerEntryInitializing || !this.book || !this.content) return;
+    // 只影响各章最后一页的装饰，阅读位置按字符偏移原样恢复。
+    const readingOffset = this.getReaderStableReflowOffset();
+    const onFront = this.isReaderFrontPageShown();
+    if (!onFront) this.readerTypographyRestoreOffset = readingOffset;
+    this.invalidateReaderTypographyLayout();
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = onFront ? 0 : this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(readingOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    if (this.readerChapterEndEnabled) this.refreshReaderTodayRead();
+  }
+
+  /** 快读到一章末尾时（最后两页，或滚动阅读）更新“今天已读”，最多半分钟取一次。 */
+  maybeRefreshReaderTodayRead(): void {
+    if (!this.readerChapterEndEnabled || !this.book || Date.now() - this.readerTodayReadFetchedAt < 30000) return;
+    const nearEnd = this.isReaderNovelContinuousScrollModeActive() ||
+      this.currentPageIndex >= this.contentPages.length - 2;
+    if (nearEnd) this.refreshReaderTodayRead();
+  }
+
+  /** 先把正在计的那一段记进库，再查今天这本书的合计；取到后就地更新章末卡片。 */
+  refreshReaderTodayRead(): void {
+    const bookUrl = this.book?.bookUrl || '';
+    if (!bookUrl) return;
+    this.readerTodayReadFetchedAt = Date.now();
+    const serial = ++this.readerTodayReadSerial;
+    const ownerId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
+    // 库查询的回调落在主线程，翻页动画中途回来会掉帧，等动画停了再查。
+    this.runWhenReaderIdle((): void => {
+      readStatsTracker.flushAndWait()
+        .then((): Promise<number> => AppDatabase.getInstance().getBookReadMsOnDay(bookUrl,
+          ReadStatsTracker.dayKeyOf(Date.now()), ownerId))
+        .then((ms: number): void => {
+          if (serial !== this.readerTodayReadSerial || this.book?.bookUrl !== bookUrl) return;
+          const changed = ReaderChapterEndText.todayMinutes(ms) !== ReaderChapterEndText.todayMinutes(this.readerTodayReadMs);
+          this.readerTodayReadMs = ms;
+          if (!changed) return;
+          this.readerChapterEndVersion++;
+          this.refreshReaderPageDecorations();
+        })
+        .catch((error: Error): void => {
+          console.warn('读取今天的阅读时长失败:', error);
+        });
+    }, 1500, (): boolean => this.isReaderPageMotionActive());
+  }
+
   getReaderInfoBarContext(): ReaderInfoBarContext {
     const context = new ReaderInfoBarContext();
     context.bookName = this.book?.name || '';
@@ -8223,6 +8800,7 @@ struct ReadBookPage {
       context.doublePage = false;
     } else if (!this.isReaderComicModeActive()) {
       this.fillPagedReaderInfoProgress(context);
+      this.applyReaderFrontPageToInfoBar(context, context.chapterIndex, this.currentPageIndex);
     }
     context.timeText = this.readerInfoTimeText;
     context.batteryPercent = this.readerInfoBatteryPercent;
@@ -8309,9 +8887,11 @@ struct ReadBookPage {
     if (!incoming || this.pageSlideDirection === 0) return context;
     const chapterIndex = this.clampChapterIndex(this.pageTurnIncomingChapterIndex);
     const pageIndex = Math.max(0, this.pageTurnIncomingPageIndex);
+    const frontShift = this.readerFrontPageCount(chapterIndex);
     if (chapterIndex === context.chapterIndex) {
-      if (pageIndex === context.pageIndex) return context;
-      context.pageIndex = pageIndex;
+      if (pageIndex === this.currentPageIndex) return context;
+      context.frontPage = pageIndex < frontShift;
+      context.pageIndex = ReaderFrontPageText.contentPageIndex(pageIndex, frontShift);
       if (context.chapterProgressRatio >= 0) {
         const chapterSource = this.pagedContentText;
         const ends = this.contentPageEnds;
@@ -8327,8 +8907,10 @@ struct ReadBookPage {
     context.chapterProgressRatio = -1;
     const source = this.pageTurnIncomingDocumentSource;
     const pagination = source ? this.getCachedReaderPagination(chapterIndex, source) : null;
-    context.pageCount = pagination ? pagination.pages.length : 0;
+    context.pageCount = ReaderFrontPageText.contentPageCount(pagination ? pagination.pages.length : 0, frontShift);
     context.pageCountPending = !pagination || pagination.complete !== true;
+    context.frontPage = pageIndex < frontShift;
+    context.pageIndex = ReaderFrontPageText.contentPageIndex(pageIndex, frontShift);
     if (pagination && context.pageCountPending && pageIndex < pagination.ends.length) {
       const end = pagination.ends[pageIndex];
       if (end > 0 && end < source.length) context.chapterProgressRatio = end / source.length;
@@ -9527,6 +10109,7 @@ struct ReadBookPage {
   }
 
   syncCurrentPageText(): void {
+    this.maybeRefreshReaderTodayRead();
     this.setCurrentPageText(this.getCurrentPageText());
   }
 
@@ -10217,6 +10800,8 @@ struct ReadBookPage {
     this.readerQuickJumpMode = ReaderQuickJumpModel.normalizeMode(settings.quickJumpMode);
     this.readerQuickBookmarkEnabled = settings.quickBookmarkEnabled;
     this.readerScrollTapTurn = settings.scrollTapTurn;
+    this.readerFrontPageEnabled = settings.frontPageEnabled;
+    this.readerChapterEndEnabled = settings.chapterEndCardEnabled;
     this.readerHeaderEnabled = settings.readerHeaderEnabled;
     this.readerFooterEnabled = settings.readerFooterEnabled;
     this.readerInfoBarConfigRaw = settings.readerInfoBarConfig;
@@ -10538,7 +11123,6 @@ struct ReadBookPage {
     this.ttsInstalledVoiceKeys = settings.installedVoiceKeys;
     this.ttsCustomVoiceId = settings.customVoiceId;
     this.ttsCustomVoices = settings.customVoices;
-    this.ttsCloudVoiceId = settings.cloudVoiceId;
     this.ttsDisabledVoiceKeys = settings.disabledVoiceKeys;
     this.ttsCustomVoiceOptions = TtsCustomVoices.parse(settings.customVoices);
   }
@@ -10546,8 +11130,6 @@ struct ReadBookPage {
   onTtsAvailabilityChanged(): void {
     this.ttsVoices = this.ttsVoices.filter((voice: TtsVoiceOption): boolean =>
       TtsVoiceCatalog.systemEnabled(voice, this.ttsDisabledVoiceKeys));
-    this.ttsCloudVoices = this.ttsCloudVoices.filter((voice: TtsVoiceInfo): boolean =>
-      TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys));
     this.ttsSelectedVoiceKey = this.currentTtsVoiceKey();
     this.publishTtsFloatingVoices();
     this.loadTtsVoices();
@@ -10576,7 +11158,6 @@ struct ReadBookPage {
     settings.installedVoiceKeys = this.ttsInstalledVoiceKeys;
     settings.customVoiceId = this.ttsCustomVoiceId;
     settings.customVoices = this.ttsCustomVoices;
-    settings.cloudVoiceId = this.ttsCloudVoiceId;
     settings.disabledVoiceKeys = this.ttsDisabledVoiceKeys;
     return settings;
   }
@@ -10596,36 +11177,10 @@ struct ReadBookPage {
     this.ttsVoicesLoading = true;
     this.ttsVoicesListed = true;
     try {
-      const voiceResults = await Promise.all([
-        SystemTtsReader.listAvailableVoices(),
-        AccountCommerceApi.fetchTtsCatalog().catch(() => null)
-      ]);
-      const voices = voiceResults[0] as TtsVoiceOption[];
-      const catalog = voiceResults[1];
-      this.ttsCloudVoices = catalog ? catalog.voices.filter((voice: TtsVoiceInfo): boolean =>
-        TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys)) : [];
-      if (catalog && this.ttsCloudVoiceId && !this.findCurrentCloudTtsVoice()) {
-        const previousVoiceId = this.ttsCloudVoiceId;
-        const fallbackVoice = this.ttsCloudVoices.find((voice: TtsVoiceInfo) => voice.id === 'xiaoyan') ||
-          this.ttsCloudVoices[0];
-        this.ttsCloudVoiceId = fallbackVoice ? fallbackVoice.id : '';
-        console.warn(`[TTS] unsupported cloud voice migrated: ${previousVoiceId} -> ${this.ttsCloudVoiceId}`);
-        this.saveTtsSettings();
-      }
-      if (!catalog && this.ttsCloudVoiceId) {
-        const fallbackCloudVoice = new TtsVoiceInfo();
-        fallbackCloudVoice.id = this.ttsCloudVoiceId;
-        fallbackCloudVoice.name = '云端音色';
-        this.ttsCloudVoices = [fallbackCloudVoice];
-      }
+      const voices = await SystemTtsReader.listAvailableVoices();
       this.ttsVoices = TtsVoiceCatalog.applyInstalledOverrides(TtsVoiceCatalog.mergeWithDefault(voices),
         this.ttsInstalledVoiceKeys).filter((voice: TtsVoiceOption): boolean =>
           TtsVoiceCatalog.systemEnabled(voice, this.ttsDisabledVoiceKeys));
-      const currentCloudVoice = this.findCurrentCloudTtsVoice();
-      if (currentCloudVoice) {
-        this.ttsSelectedVoiceKey = TtsVoiceCatalog.cloudVoiceKey(currentCloudVoice);
-        return;
-      }
       const currentCustomVoice = this.findCurrentCustomTtsVoice();
       if (currentCustomVoice) {
         this.ttsSelectedVoiceKey = TtsVoiceCatalog.customVoiceKey(currentCustomVoice);
@@ -10650,7 +11205,6 @@ struct ReadBookPage {
       this.ttsStyle = '';
       this.ttsLanguage = 'zh-CN';
       this.ttsCustomVoiceId = '';
-      this.ttsCloudVoiceId = '';
       this.saveTtsSettings();
       this.ttsSelectedVoiceKey = this.currentTtsVoiceKey();
       console.warn('加载朗读音色失败:', e);
@@ -10671,7 +11225,7 @@ struct ReadBookPage {
       HdsFeedback.showToast(voice.downloadable ? '请到朗读设置下载该音色' : '该系统音色当前不可用');
       return;
     }
-    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false);
+    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false); if (restartSpeaking) CastVoiceStore.setEnabled(false);
     const shouldResume = restartSpeaking && (this.isTtsSpeaking || this.ttsReader?.isSpeaking());
     if (shouldResume) {
       this.stopTtsReading();
@@ -10681,7 +11235,6 @@ struct ReadBookPage {
     this.ttsStyle = voice.style;
     this.ttsLanguage = voice.language;
     this.ttsCustomVoiceId = '';
-    this.ttsCloudVoiceId = '';
     LocalTtsSelection.clear(getContext(this));
     this.ttsSelectedVoiceKey = TtsVoiceCatalog.voiceKey(voice);
     this.saveTtsSettings();
@@ -10789,10 +11342,6 @@ struct ReadBookPage {
     if (localVoice) {
       return LocalTtsModels.voiceKey(localVoice);
     }
-    const cloudVoice = this.findCurrentCloudTtsVoice();
-    if (cloudVoice) {
-      return TtsVoiceCatalog.cloudVoiceKey(cloudVoice);
-    }
     const customVoice = this.findCurrentCustomTtsVoice();
     if (customVoice) {
       return TtsVoiceCatalog.customVoiceKey(customVoice);
@@ -10807,7 +11356,7 @@ struct ReadBookPage {
   }
 
   isCurrentTtsVoice(voice: TtsVoiceOption): boolean {
-    if (this.ttsCustomVoiceId || this.ttsCloudVoiceId || this.currentLocalTtsVoice()) {
+    if (this.ttsCustomVoiceId || this.currentLocalTtsVoice()) {
       return false;
     }
     return voice.id === this.ttsPerson && voice.online === this.ttsOnline &&
@@ -10820,13 +11369,12 @@ struct ReadBookPage {
       HdsFeedback.showToast('该自定义音色已禁用');
       return;
     }
-    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false);
+    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false); if (restartSpeaking) CastVoiceStore.setEnabled(false);
     const shouldResume = restartSpeaking && (this.isTtsSpeaking || this.ttsReader?.isSpeaking());
     if (shouldResume) {
       this.stopTtsReading();
     }
     this.ttsCustomVoiceId = String(voice.id);
-    this.ttsCloudVoiceId = '';
     LocalTtsSelection.clear(getContext(this));
     this.ttsSelectedVoiceKey = TtsVoiceCatalog.customVoiceKey(voice);
     this.saveTtsSettings();
@@ -10849,29 +11397,6 @@ struct ReadBookPage {
     return (this.ttsCustomVoiceId || '') === String(voice.id);
   }
 
-  applyCloudTtsVoice(voice: TtsVoiceInfo, restartSpeaking: boolean): void {
-    if (!TtsVoiceCatalog.cloudEnabled(voice, this.ttsDisabledVoiceKeys)) return;
-    if (!AccountSessionStore.isLoggedIn()) {
-      HdsFeedback.showToast('请先登录账号后使用在线音色');
-      return;
-    }
-    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false);
-    const shouldResume = restartSpeaking && (this.isTtsSpeaking || this.ttsReader?.isSpeaking());
-    if (shouldResume) {
-      this.stopTtsReading();
-    }
-    this.ttsCloudVoiceId = voice.id;
-    this.ttsCustomVoiceId = '';
-    LocalTtsSelection.clear(getContext(this));
-    this.ttsSelectedVoiceKey = TtsVoiceCatalog.cloudVoiceKey(voice);
-    this.saveTtsSettings();
-    if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
-        console.warn('切换在线朗读音色后恢复失败:', e);
-      });
-    }
-  }
-
   currentLocalTtsVoice(): LocalTtsModel | undefined {
     if (!this.ttsLocalVoiceId || this.localTtsInstalledIds === undefined) return undefined;
     return LocalTtsSelection.current();
@@ -10887,13 +11412,12 @@ struct ReadBookPage {
       HdsFeedback.showToast(LocalTtsModels.MEMBER_REQUIRED);
       return;
     }
-    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false);
+    if (restartSpeaking && MimoStore.load().enabled) MimoStore.setEnabled(false); if (restartSpeaking) CastVoiceStore.setEnabled(false);
     const shouldResume = restartSpeaking && (this.isTtsSpeaking || this.ttsReader?.isSpeaking());
     if (shouldResume) {
       this.stopTtsReading();
     }
     LocalTtsSelection.select(getContext(this), voice.id);
-    this.ttsCloudVoiceId = '';
     this.ttsCustomVoiceId = '';
     this.ttsSelectedVoiceKey = LocalTtsModels.voiceKey(voice);
     this.saveTtsSettings();
@@ -10902,16 +11426,6 @@ struct ReadBookPage {
         console.warn('切换离线朗读音色后恢复失败:', e);
       });
     }
-  }
-
-  findCurrentCloudTtsVoice(): TtsVoiceInfo | undefined {
-    const selectedId = (this.ttsCloudVoiceId || '').trim();
-    if (!selectedId) return undefined;
-    return this.ttsCloudVoices.find((voice: TtsVoiceInfo) => voice.id === selectedId);
-  }
-
-  isCurrentCloudTtsVoice(voice: TtsVoiceInfo): boolean {
-    return (this.ttsCloudVoiceId || '') === voice.id;
   }
 
   selectableCustomTtsVoices(): HttpTTS[] {
@@ -10923,14 +11437,11 @@ struct ReadBookPage {
   }
 
   selectedTtsVoiceTitle(): string {
+    if (CastVoiceStore.enabled()) return CastVoiceStore.title();
     if (MimoStore.load().enabled) return MimoStore.selectedVoiceTitle(this.bookUrl);
     const localVoice = this.currentLocalTtsVoice();
     if (localVoice) {
       return LocalTtsModels.voiceTitle(localVoice);
-    }
-    const cloudVoice = this.findCurrentCloudTtsVoice();
-    if (cloudVoice) {
-      return TtsVoiceCatalog.cloudVoiceTitle(cloudVoice);
     }
     const customVoice = this.findCurrentCustomTtsVoice();
     if (customVoice && customVoice.enabled !== false) {
@@ -10941,9 +11452,6 @@ struct ReadBookPage {
       return TtsVoiceCatalog.voiceTitle(systemVoice);
     }
     const customVoices = this.selectableCustomTtsVoices();
-    if (this.ttsCloudVoices.length > 0) {
-      return TtsVoiceCatalog.cloudVoiceTitle(this.ttsCloudVoices[0]);
-    }
     if (customVoices.length > 0) {
       return TtsVoiceCatalog.customVoiceTitle(customVoices[0]);
     }
@@ -10956,6 +11464,8 @@ struct ReadBookPage {
    * before MiMo is set up, so switching it off hides them and the settings entry.
    */
   mimoQuickVoiceLabels(): string[] {
+    // 开着多角色朗读时它排在最前面（点它进设置），选下面任何一个常规音色就关掉多角色。
+    if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
     if (!MimoStore.load().enabled) return [];
     try { return MimoStore.voiceChoices(this.bookUrl).map((choice: MimoVoiceChoice): string => choice.label); }
     catch (_) { return []; }
@@ -10967,13 +11477,14 @@ struct ReadBookPage {
     if (shouldResume) this.stopTtsReading();
     try {
       if (!MimoStore.selectVoice(choice, this.bookUrl)) { this.getUIContext().getRouter().pushUrl({ url: 'pages/MimoSettings' }); return; }
+      CastVoiceStore.setEnabled(false);
       this.publishTtsFloatingVoices();
       if (shouldResume) this.startTtsReadingFromCurrentPosition(false).catch((error: Error) => HdsFeedback.showToast(error.message));
     } catch (error) { HdsFeedback.showToast((error as Error).message); }
   }
 
   regularTtsVoiceCount(): number {
-    return this.selectableLocalTtsVoices().length + this.ttsCloudVoices.length +
+    return this.selectableLocalTtsVoices().length +
       this.selectableCustomTtsVoices().length + this.selectableSystemTtsVoices().length;
   }
 
@@ -11003,9 +11514,6 @@ struct ReadBookPage {
     for (const voice of this.selectableLocalTtsVoices()) {
       options.push({ value: LocalTtsModels.voiceTitle(voice) });
     }
-    for (const voice of this.ttsCloudVoices) {
-      options.push({ value: TtsVoiceCatalog.cloudVoiceTitle(voice) });
-    }
     for (const voice of this.selectableCustomTtsVoices()) {
       options.push({ value: TtsVoiceCatalog.customVoiceTitle(voice) });
     }
@@ -11026,6 +11534,7 @@ struct ReadBookPage {
   }
 
   ttsQuickVoiceSelectedIndex(): number {
+    if (CastVoiceStore.enabled()) return 0;
     const mimoLabels = this.mimoQuickVoiceLabels();
     if (mimoLabels.length > 0 && MimoStore.load().enabled) {
       return MimoStore.voiceChoices(this.bookUrl).findIndex((choice: MimoVoiceChoice): boolean => choice.key === MimoStore.selectedVoiceKey(this.bookUrl));
@@ -11035,21 +11544,22 @@ struct ReadBookPage {
       LocalTtsModels.voiceKey(voice) === this.currentTtsVoiceKey());
     if (localIndex >= 0) return mimoLabels.length + localIndex;
     const offset = mimoLabels.length + localVoices.length;
-    const cloudIndex = this.ttsCloudVoices.findIndex((voice: TtsVoiceInfo) =>
-      this.isCurrentCloudTtsVoice(voice));
-    if (cloudIndex >= 0) return offset + cloudIndex;
     const customVoices = this.selectableCustomTtsVoices();
     const customIndex = customVoices.findIndex((voice: HttpTTS) => this.isCurrentCustomTtsVoice(voice));
-    if (customIndex >= 0) return offset + this.ttsCloudVoices.length + customIndex;
+    if (customIndex >= 0) return offset + customIndex;
     const systemVoices = this.selectableSystemTtsVoices();
     const systemIndex = systemVoices.findIndex((voice: TtsVoiceOption) => this.isCurrentTtsVoice(voice));
-    if (systemIndex >= 0) return offset + this.ttsCloudVoices.length + customVoices.length + systemIndex;
+    if (systemIndex >= 0) return offset + customVoices.length + systemIndex;
     return offset;
   }
 
   selectTtsQuickVoice(selectedIndex: number): void {
     if (selectedIndex < 0) return;
     const mimoLabels = this.mimoQuickVoiceLabels();
+    if (CastVoiceStore.enabled() && selectedIndex < mimoLabels.length) {
+      this.getUIContext().getRouter().pushUrl({ url: 'pages/CastReading' });
+      return;
+    }
     if (selectedIndex < mimoLabels.length) {
       const choice = MimoStore.voiceChoices(this.bookUrl)[selectedIndex];
       if (choice) this.applyMimoPresetChoice(choice);
@@ -11065,13 +11575,8 @@ struct ReadBookPage {
       this.applyLocalTtsVoice(localVoices[regularIndex], true);
       return;
     }
-    const index = regularIndex - localVoices.length;
-    if (index < this.ttsCloudVoices.length) {
-      this.applyCloudTtsVoice(this.ttsCloudVoices[index], true);
-      return;
-    }
+    const customIndex = regularIndex - localVoices.length;
     const customVoices = this.selectableCustomTtsVoices();
-    const customIndex = index - this.ttsCloudVoices.length;
     if (customIndex < customVoices.length) {
       this.applyCustomTtsVoice(customVoices[customIndex], true);
       return;
@@ -11829,7 +12334,7 @@ struct ReadBookPage {
       this.paginateContent(this.content);
       if (typographyChanged) this.scheduleReaderLayoutStabilization(readingOffset);
       this.saveReadingProgress();
-      if (this.showReaderCommentPanel && !this.readerInlinePageMode) {
+      if (this.showReaderCommentPanel && !this.readerInlinePageMode && !this.readerPluginPanelMode) {
         this.readerCommentPanelLoadSerial++;
         this.readerCommentPanelLoading = true;
         this.readerCommentPanelError = false;
@@ -12314,12 +12819,14 @@ struct ReadBookPage {
       this.scheduleReaderContinuousPositionUpdate();
       return true;
     }
-    if (page < this.contentPages.length) {
-      return this.performReaderQuickJump(chapterIndex, -1, this.getPageStartOffset(page));
+    // 页数模式的页码不算书封扉页，换回分页里的序号。
+    const rawPage = page + this.readerFrontPageCount(chapterIndex);
+    if (rawPage < this.contentPages.length) {
+      return this.performReaderQuickJump(chapterIndex, -1, this.getPageStartOffset(rawPage));
     }
-    if (this.readerKnownPageStartOffset(page) >= 0) {
+    if (this.readerKnownPageStartOffset(rawPage) >= 0) {
       // 总页数来自已存分页时，没排到的页按存下的页首位置定位，排完后正好落在同一页。
-      return this.performReaderQuickJump(chapterIndex, -1, this.readerKnownPageStartOffset(page));
+      return this.performReaderQuickJump(chapterIndex, -1, this.readerKnownPageStartOffset(rawPage));
     }
     // 漫画增量排版期间总页数来自图片计数，未排到的页按比例取，排完后落到同一序号。
     return this.performReaderQuickJump(chapterIndex, (page + 0.5) / count);
@@ -12605,7 +13112,7 @@ struct ReadBookPage {
       if (comic) this.comicImageActions().onChapterBecameCurrent(targetChapter);
       this.readerProgressRestoreConfirmed = true;
       engine.curIdx = targetChapter;
-      engine.curPos = page;
+      engine.curPos = ReaderFrontPageText.contentPageIndex(page, this.readerFrontPageCount(targetChapter));
       committed = true;
       await this.saveReadingProgress(false, true);
       if (serial !== this.quickJumpSerial || bookUrl !== this.bookUrl || this.currentChapterIndex !== targetChapter ||
@@ -12785,6 +13292,10 @@ struct ReadBookPage {
     }
     const clippedFirstLine = continuous && this.readerContinuousAnchor?.chapterIndex === chapterIndex &&
       this.readerContinuousAnchor.viewportOffsetVp < 0;
+    // 存的页码与页数都不算书封扉页：扉页和第一章第一页都存成 0。
+    const frontShift = continuous ? 0 : this.readerFrontPageCount(chapterIndex);
+    pageIndex = ReaderFrontPageText.contentPageIndex(pageIndex, frontShift);
+    progressPageCount = ReaderFrontPageText.contentPageCount(progressPageCount, frontShift);
     if (!Book.hasStartedReading(this.book) && chapterIndex <= 0 && pageIndex <= 0 &&
       (!continuous || (characterOffset <= 0 && !clippedFirstLine))) {
       if (engine.book?.bookUrl === this.book.bookUrl) {
@@ -14556,6 +15067,16 @@ struct ReadBookPage {
           this.readerTapZoneSettingItem()
         }
       }
+
+      this.readerSwitchSettingItem('书封扉页', '第一章前加一页书封、书名和简介，新书第一次打开先停在这页',
+        this.readerFrontPageEnabled, (checked: boolean) => {
+          this.setReaderFrontPageEnabled(checked);
+        })
+
+      this.readerSwitchSettingItem('章末卡片', '一章最后一页的留白里显示本章字数、今天已读和下一章，放不下就不显示',
+        this.readerChapterEndEnabled, (checked: boolean) => {
+          this.setReaderChapterEndEnabled(checked);
+        })
     }
 
     ReaderSettingGroup({ title: '屏幕', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
@@ -14659,23 +15180,20 @@ struct ReadBookPage {
         })
     }
 
-    // 安卓首版不带眼动翻页（EyeTurnController 在安卓上不启动）。
-    if (!PlatformInfo.ANDROID) {
-      ReaderSettingGroup({ title: '眼动', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
-        // Builder arguments are passed by value and do not refresh, so this text covers both recognition modes.
-        this.readerSwitchSettingItem('眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理',
-          this.readerEyeTurnEnabled, (checked: boolean) => {
-            this.eyeTurn().setEnabled(checked);
-          })
+    ReaderSettingGroup({ title: '眼动', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+      // Builder arguments are passed by value and do not refresh, so this text covers both recognition modes.
+      this.readerSwitchSettingItem('眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理',
+        this.readerEyeTurnEnabled, (checked: boolean) => {
+          this.eyeTurn().setEnabled(checked);
+        })
 
-        if (this.readerEyeTurnEnabled) {
-          this.readerSwitchSettingItem('新版识别模型（beta）',
-            '识别更稳，不怕暗光和眼镜；开启后看向屏幕上沿以外翻页，耗电略多',
-            this.readerEyeTurnModelEnabled, (checked: boolean) => {
-              this.eyeTurn().setModelEnabled(checked);
-            })
-          this.readerEyeTurnCalibrationSettingItem()
-        }
+      if (this.readerEyeTurnEnabled) {
+        this.readerSwitchSettingItem('新版识别模型（beta）',
+          '识别更稳，不怕暗光和眼镜；开启后看向屏幕上沿以外翻页，耗电略多',
+          this.readerEyeTurnModelEnabled, (checked: boolean) => {
+            this.eyeTurn().setModelEnabled(checked);
+          })
+        this.readerEyeTurnCalibrationSettingItem()
       }
     }
   }
@@ -14822,7 +15340,6 @@ struct ReadBookPage {
 
       ReaderTtsVoicePickerPanel({
         localVoices: this.selectableLocalTtsVoices(),
-        cloudVoices: this.ttsCloudVoices,
         customVoices: this.selectableCustomTtsVoices(),
         systemVoices: this.selectableSystemTtsVoices(),
         selectedKey: this.currentTtsVoiceKey(),
@@ -14842,10 +15359,6 @@ struct ReadBookPage {
         onSelectLocalVoice: (voice: LocalTtsModel): void => {
           this.showTtsVoiceDropdown = false;
           this.applyLocalTtsVoice(voice, true);
-        },
-        onSelectCloudVoice: (voice: TtsVoiceInfo): void => {
-          this.showTtsVoiceDropdown = false;
-          this.applyCloudTtsVoice(voice, true);
         },
         onSelectCustomVoice: (voice: HttpTTS): void => {
           this.showTtsVoiceDropdown = false;
@@ -15312,6 +15825,7 @@ struct ReadBookPage {
     if (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_NONE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
@@ -15805,14 +16319,20 @@ struct ReadBookPage {
         return;
       }
       this.publishTtsFloatingSession();
-      const cloudVoice = this.findCurrentCloudTtsVoice();
-      this.ttsReadUsesMimo = MimoStore.load().enabled;
+      this.ttsReadUsesCast = CastVoiceStore.enabled();
+      this.ttsReadUsesMimo = this.ttsReadUsesCast || MimoStore.load().enabled;
       await this.ttsEngine().start(text, {
         mimo: this.ttsReadUsesMimo,
+        castVoices: this.ttsReadUsesCast,
         mimoBook: this.book?.bookUrl || '',
         mimoBookName: this.book?.name || '',
         mimoChapter: String(this.currentChapterIndex),
         mimoSourceOffset: this.ttsTextStartOffset,
+        onTailQueued: (): void => {
+          this.prepareTtsNextChapter(token).catch((e: Error) => {
+            console.warn('[TTS] prepare next chapter failed:', e?.message || e);
+          });
+        },
         onFinished: () => {
           this.continueTtsReading(token).catch((e: Error) => {
             console.warn('连续朗读续播失败:', e);
@@ -15855,9 +16375,6 @@ struct ReadBookPage {
           }
           this.ttsMediaSession().onAudioStarted();
         },
-        cloudVoiceId: cloudVoice?.id || '',
-        cloudVoiceName: cloudVoice?.name || '',
-        cloudVoiceTier: cloudVoice?.tier || 'STANDARD',
         person: this.ttsPerson,
         online: this.ttsOnline,
         style: this.ttsStyle,
@@ -15900,8 +16417,11 @@ struct ReadBookPage {
         { text: '改用单音色', color: this.accentColor() }]
     });
     if (result.index === 1 && failedToken === this.ttsReadToken && this.readerPageVisible) {
-      MimoStore.load().multi = false;
-      MimoStore.saveSettings();
+      if (this.ttsReadUsesCast) CastVoiceStore.setEnabled(false);
+      else {
+        MimoStore.load().multi = false;
+        MimoStore.saveSettings();
+      }
       await this.startTtsReadingFromCurrentPosition(false);
     }
   }
@@ -15911,12 +16431,14 @@ struct ReadBookPage {
     if (!this.readerPageVisible) { HdsFeedback.showToast(message); return; }
     const failedToken = this.ttsReadToken;
     const result = await ThemedDialog.showDialog(this.getUIContext(), {
-      title: 'MiMo 朗读已暂停', message: message + '\n已保留朗读位置，可改用常规音色继续。',
+      title: this.ttsReadUsesCast ? '多角色朗读已暂停' : 'MiMo 朗读已暂停',
+      message: message + '\n已保留朗读位置，可改用常规音色继续。',
       buttons: [{ text: '稍后再试', color: this.getSubTextColor() },
         { text: '改用常规朗读', color: this.accentColor() }]
     });
     if (result.index === 1 && failedToken === this.ttsReadToken && this.readerPageVisible) {
-      MimoStore.setEnabled(false);
+      if (this.ttsReadUsesCast) CastVoiceStore.setEnabled(false);
+      else MimoStore.setEnabled(false);
       await this.startTtsReadingFromCurrentPosition(false);
     }
   }
@@ -16589,6 +17111,57 @@ struct ReadBookPage {
     }
   }
 
+  /**
+   * 连续朗读本章最后一段已送去合成：取下一章正文，按开读时同样的流程（正文净化、章节名、新版排版的朗读文本、
+   * 跳过开头的动作标记）算出下一章章首的朗读文本，交给引擎提前合成开头几段（见 SystemTtsReader.prepareNext）。
+   * 算得和真正开读时不一样也只是用不上，不会读错。
+   */
+  async prepareTtsNextChapter(token: number): Promise<void> {
+    const stale = (): boolean => token !== this.ttsReadToken || !this.ttsAutoContinue || this.ttsChapterSwitching;
+    if (stale() || this.isReaderComicModeActive() || !this.isCurrentReaderEngineBook()) return;
+    // 读者翻去了别的章：章末不会直接进下一章（见 continueTtsReading），不提前。
+    const chapterIndex = this.currentChapterIndex;
+    if (this.ttsFocusChapterIndex >= 0 && this.ttsFocusChapterIndex !== chapterIndex) return;
+    const nextIndex = chapterIndex + 1;
+    if (nextIndex >= this.chapters.length) return;
+    // 定时关闭在一分钟内到点，多半读不到下一章。
+    if (this.ttsSleepTimerEndAt > 0 && this.ttsSleepTimerEndAt - Date.now() < 60000) return;
+    const body = await this.readerEngine().peekContent(nextIndex);
+    if (!body || stale() || this.currentChapterIndex !== chapterIndex) return;
+    const processed = await this.prepareReaderContentRules(body, nextIndex);
+    if (!processed || stale() || this.currentChapterIndex !== chapterIndex) return;
+    const source = this.buildPagedSourceText(nextIndex, processed);
+    const start = this.ttsSpeechStartOffset(source, 0);
+    let text = '';
+    if (this.shouldUseReaderLayoutV2(source)) {
+      // 开读时朗读文本取自新版排版文档；预加载通常已经排好，没排就在这里排（换章时本来也要排）。
+      let document = this.readerV2Document(nextIndex, source);
+      if (!document) {
+        this.getOrCreateReaderPagination(nextIndex, source);
+        document = this.readerV2Document(nextIndex, source);
+      }
+      if (!document) return;
+      text = ReaderV2SpeechText.build(document, start).text;
+    } else {
+      text = this.ttsPlainSpeechText(source, start);
+    }
+    if (!text.trim() || stale() || this.currentChapterIndex !== chapterIndex) return;
+    const castVoices = CastVoiceStore.enabled();
+    this.ttsEngine().prepareNext(text, {
+      mimo: castVoices || MimoStore.load().enabled,
+      castVoices: castVoices,
+      mimoBook: this.book?.bookUrl || '',
+      mimoBookName: this.book?.name || '',
+      mimoChapter: String(nextIndex),
+      mimoSourceOffset: start,
+      person: this.ttsPerson,
+      online: this.ttsOnline,
+      style: this.ttsStyle,
+      language: this.ttsLanguage,
+      speed: this.ttsSpeed
+    });
+  }
+
   finishTtsReading(preserveControls: boolean = false): void {
     // A failed voice must leave the player usable so another voice can be selected and retried.
     // Keep only an existing owned session; never replace a newer reader's controls.
@@ -17024,8 +17597,7 @@ struct ReadBookPage {
     const pageStart = this.getCurrentPageStartOffset();
     let start = startOffset >= pageStart || (allowBeforePage && startOffset >= 0) ?
       Math.min(Math.round(startOffset), source.length) : pageStart;
-    const containingMarker = ReaderActionMarker.findRawRangeContaining(source, start);
-    if (containingMarker.length >= 2) start = containingMarker[1];
+    start = this.ttsSpeechStartOffset(source, start);
     this.ttsTextStartOffset = start;
     if (this.shouldUseReaderLayoutV2(source)) {
       const document = this.readerV2Document(this.currentChapterIndex, source);
@@ -17035,6 +17607,17 @@ struct ReadBookPage {
       }
     }
     this.readerV2ActiveSpeechText = null;
+    return this.ttsPlainSpeechText(source, start);
+  }
+
+  /** 朗读起点落在动作标记（图片、章评入口等）里时挪到标记之后。 */
+  ttsSpeechStartOffset(source: string, start: number): number {
+    const containingMarker = ReaderActionMarker.findRawRangeContaining(source, start);
+    return containingMarker.length >= 2 ? containingMarker[1] : start;
+  }
+
+  /** 没有新版排版文档时的朗读文本：去掉图片与动作标记。 */
+  ttsPlainSpeechText(source: string, start: number): string {
     return ReaderActionMarker.strip(LocalBookService.stripEpubImageMarkers(source.substring(start), true), true);
   }
 
@@ -17904,6 +18487,12 @@ ${leading}` : leading;
           if (this.stackPageTurnClipsCurrentText()) {
             this.readerStackPageTurnEdgeShadow()
           }
+        } else if (this.isRevealPageTurnAnimation()) {
+          // 层级由 zIndex 按翻页方向决定（往前翻时目标页在上），两页的挂载顺序与推页相同，换方向时不重建。
+          this.readerIncomingPageSurface(this.pageTurnIncomingRenderVersion,
+            this.getVisiblePageTurnIncomingText(), 'incoming_primary')
+          this.readerCurrentPageSurface(currentRenderVersion, currentText, ttsRenderVersion)
+          this.readerRevealPageTurnShadow()
         } else {
           this.readerIncomingPageSurface(this.pageTurnIncomingRenderVersion,
             this.getVisiblePageTurnIncomingText(), 'incoming_primary')
@@ -17936,6 +18525,12 @@ ${leading}` : leading;
           if (this.stackPageTurnClipsCurrentText()) {
             this.readerStackPageTurnEdgeShadow()
           }
+        } else if (this.isRevealPageTurnAnimation()) {
+          // 层级由 zIndex 按翻页方向决定（往前翻时目标页在上），两页的挂载顺序与推页相同，换方向时不重建。
+          this.readerIncomingPageSurface(this.pageTurnIncomingRenderVersion,
+            this.getVisiblePageTurnIncomingText(), 'incoming_alternate')
+          this.readerCurrentPageSurfaceAlternate(currentRenderVersion, currentText, ttsRenderVersion)
+          this.readerRevealPageTurnShadow()
         } else {
           this.readerIncomingPageSurface(this.pageTurnIncomingRenderVersion,
             this.getVisiblePageTurnIncomingText(), 'incoming_alternate')
@@ -18001,6 +18596,86 @@ ${leading}` : leading;
       })
       .opacity(this.stackPageTurnEdgeShadowOpacity())
       .hitTestBehavior(HitTestMode.None)
+  }
+
+  /**
+   * 揭页：移动那页（往后翻是当前页、往前翻是目标页）的右（下）边缘在下面那页上落一道柔和阴影，
+   * 边缘内侧再画一根极细的纸边。两者都叠在两页之上，阴影只落在边缘外侧，不盖住移动那页。
+   */
+  @Builder
+  readerRevealPageTurnShadow() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width(this.isVerticalPageTurnAnimation() ? '100%' : ReaderPageTurnAnimation.REVEAL_SHADOW_SIZE)
+        .height(this.isVerticalPageTurnAnimation() ? ReaderPageTurnAnimation.REVEAL_SHADOW_SIZE : '100%')
+        .position(this.isVerticalPageTurnAnimation() ?
+          { x: 0, y: this.revealPageTurnEdge() } : { x: this.revealPageTurnEdge(), y: 0 })
+        .linearGradient({
+          direction: this.isVerticalPageTurnAnimation() ? GradientDirection.Bottom : GradientDirection.Right,
+          colors: ReaderPageTurnAnimation.revealShadowColors(this.isReaderThemeDark())
+        })
+      Column()
+        .width(this.isVerticalPageTurnAnimation() ? '100%' : REVEAL_PAGE_TURN_EDGE_LINE)
+        .height(this.isVerticalPageTurnAnimation() ? REVEAL_PAGE_TURN_EDGE_LINE : '100%')
+        .position(this.isVerticalPageTurnAnimation() ?
+          { x: 0, y: this.revealPageTurnEdge() - REVEAL_PAGE_TURN_EDGE_LINE } :
+          { x: this.revealPageTurnEdge() - REVEAL_PAGE_TURN_EDGE_LINE, y: 0 })
+        .backgroundColor(ReaderPageTurnAnimation.revealEdgeColor(this.isReaderThemeDark()))
+    }
+    .width('100%')
+    .height('100%')
+    .zIndex(3)
+    .opacity(ReaderPageTurnAnimation.revealShadowOpacity(this.revealPageTurnEdge(), this.revealPageTurnExtent()))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  revealPageTurnExtent(): number {
+    return this.isVerticalPageTurnAnimation() ? this.getPageTurnHeight() : this.getPageTurnWidth();
+  }
+
+  /** 揭页时移动那页的右（下）边缘：往后翻时当前页在走，往前翻时目标页在走。 */
+  revealPageTurnEdge(): number {
+    const vertical = this.isVerticalPageTurnAnimation();
+    const extent = this.revealPageTurnExtent();
+    const moving = this.pageSlideDirection > 0 ?
+      (vertical ? this.getCurrentPageTurnY() : this.getCurrentPageTurnX()) :
+      (vertical ? this.getIncomingSlideY() : this.getIncomingSlideX());
+    return Math.max(0, Math.min(extent, moving + extent));
+  }
+
+  /** 揭页往前翻时目标页盖在当前页上面。 */
+  revealPageTurnIncomingOnTop(): boolean {
+    return this.isRevealPageTurnAnimation() && this.pageSlideDirection < 0 && this.shouldRenderSlidingPageTurn();
+  }
+
+  /**
+   * 背景动图时纸是透明的，揭页下面那页（往后翻是目标页、往前翻是当前页）的正文要裁掉还被盖住的部分，
+   * 只留移动那页边缘之后露出来的一段。
+   */
+  revealPageTurnClipsUnderText(): boolean {
+    return this.isRevealPageTurnAnimation() && this.readerBackgroundMayBeAnimated() &&
+      this.shouldRenderSlidingPageTurn();
+  }
+
+  revealPageTurnUnderClip(): RectShape {
+    const width = this.getPageTurnWidth();
+    const height = this.getPageTurnHeight();
+    const edge = this.revealPageTurnEdge();
+    const size = Math.max(0, this.revealPageTurnExtent() - edge);
+    return this.isVerticalPageTurnAnimation() ?
+      new RectShape({ width: width, height: size }).offset({ x: 0, y: edge }) :
+      new RectShape({ width: size, height: height }).offset({ x: edge, y: 0 });
+  }
+
+  // 不需要裁时给一个远大于屏幕的矩形，等于不裁，不影响其他翻页方式里超出页面的绘制。
+  unclippedPageTurnRect(): RectShape {
+    return new RectShape({ width: 100000, height: 100000 }).offset({ x: -50000, y: -50000 });
+  }
+
+  /** 目标页正文的裁剪：只有揭页往后翻、背景动图时目标页在下面，需要裁。 */
+  incomingPageTurnClip(): RectShape {
+    return this.revealPageTurnClipsUnderText() && this.pageSlideDirection > 0 ?
+      this.revealPageTurnUnderClip() : this.unclippedPageTurnRect();
   }
 
   /** 目标页前缘：从后面盖进来时是它的左（上）边，从前面盖进来时是它的右（下）边。 */
@@ -18335,12 +19010,14 @@ ${leading}` : leading;
       .width('100%')
       .height('100%')
       .padding({ top: this.getReaderPageContentTopPadding() })
+      .clipShape(this.incomingPageTurnClip())
     }
     .width('100%')
     .height('100%')
     .id(`reader_incoming_${this.pageTurnIncomingChapterIndex}_${this.pageTurnIncomingPageIndex}_${renderVersion}`)
     .backgroundColor(this.readerContentLayerColor())
     .renderGroup(true)
+    .zIndex(this.revealPageTurnIncomingOnTop() ? 2 : 0)
     .translate({ x: this.getIncomingSlideX(), y: this.getIncomingSlideY() })
     .opacity(this.getVisiblePageTurnIncomingOpacity())
     .clip(true)
@@ -19283,6 +19960,12 @@ ${leading}` : leading;
       return;
     }
     const now = Date.now();
+    if (marker.startsWith(READER_IMAGE_MARKER_PREFIX)) {
+      if (now - this.readerSourceActionOpenedAt < 500 || this.readerImageViewer) return;
+      this.readerSourceActionOpenedAt = now;
+      this.readerImageViewer = ReaderImageViewerSpec.decode(marker.substring(READER_IMAGE_MARKER_PREFIX.length));
+      return;
+    }
     if (now - this.readerSourceActionOpenedAt < 500) return;
     const action: ReaderActionData | null = ReaderActionMarker.parse(marker);
     if (action && EpubNoteLink.isNote(action.url)) {
@@ -19291,10 +19974,26 @@ ${leading}` : leading;
       this.openReaderEpubNote(action, tapX, tapY);
       return;
     }
+    if (action && EpubNoteLink.isLink(action.url)) {
+      this.readerSourceActionOpenedAt = now;
+      this.openReaderEpubLink(action);
+      return;
+    }
     if (action && MixedVideoChapter.isPlayAction(action.url)) {
       // 图文书里视频章卡片上的“播放视频”。
       this.readerSourceActionOpenedAt = now;
       this.openMixedVideoChapter(MixedVideoChapter.chapterIndexOf(action.url));
+      return;
+    }
+    if (action && PluginContentBridge.isPluginInteractionUrl(action.url)) {
+      this.readerSourceActionOpenedAt = now;
+      PluginContentBridge.handleInteractionClick(action.url, this.book, this.currentChapterIndex)
+        .then((spec: PluginPanelOpenSpec | null): void => {
+          if (spec) this.openReaderPluginPanel(spec);
+        })
+        .catch((error: Error): void => {
+          HdsFeedback.showToast(`插件交互失败：${error.message || '未知错误'}`);
+        });
       return;
     }
     const source = this.currentReaderSource();
@@ -19462,6 +20161,7 @@ ${leading}` : leading;
     const serial = ++this.readerInlinePageSerial;
     this.readerSourceActionOpenedAt = Date.now();
     this.readerInlinePage = new NativeCommentPage();
+    this.readerPluginPanelMode = false;
     this.readerInlinePageMode = true;
     this.readerInlinePageError = '';
     this.readerCommentPanelMarker = marker;
@@ -19499,6 +20199,7 @@ ${leading}` : leading;
       return;
     }
     this.readerInlinePageSerial++;
+    this.readerPluginPanelMode = false;
     this.readerInlinePageMode = false;
     this.readerSourceActionOpenedAt = Date.now();
     this.readerCommentPanelLoadSerial++;
@@ -19647,8 +20348,77 @@ ${leading}` : leading;
     this.showReaderCommentPanel = false;
   }
 
+  openReaderPluginPanel(spec: PluginPanelOpenSpec): void {
+    this.readerInlinePageSerial++;
+    this.readerInlinePageMode = false;
+    this.readerPluginPanelMode = true;
+    this.readerPluginPanelPluginId = spec.pluginId;
+    this.readerPluginPanelPath = spec.panelPath;
+    this.readerPluginPanelInitJson = JSON.stringify(spec.initialData || {});
+    this.readerCommentPanelTitle = spec.title || '插件面板';
+    this.readerCommentPanelLoading = false;
+    this.readerCommentPanelError = false;
+    this.readerCommentPanelSurface = '';
+    this.showReaderCommentPanel = true;
+  }
+
+  onPluginRegistryChanged(): void {
+    if (this.readerEntryInitializing || !this.readerPageVisible || !this.content) {
+      return;
+    }
+    ReaderPreparedContentCache.forgetBook(this.bookUrl);
+    this.paginateContent(this.content);
+  }
+
+  currentPluginBookType(): 'text' | 'epub' | 'comic' | 'pdf' {
+    if (this.isReaderComicModeActive()) return 'comic';
+    if (this.book && LocalBookService.isPdfBook(this.book)) return 'pdf';
+    if (this.book && LocalBookService.formatOf(this.book).toLowerCase() === 'epub') return 'epub';
+    return 'text';
+  }
+
+  runReaderPluginAction(pluginId: string, actionId: string, selectedText: string, chapterIndex: number = -1): void {
+    const resolvedChapterIndex = chapterIndex >= 0 ? chapterIndex : this.currentChapterIndex;
+    const chapterTitle = this.chapters[resolvedChapterIndex]?.title || '';
+    PluginReaderActionBridge.execute(pluginId, actionId, {
+      book: this.book,
+      chapterIndex: resolvedChapterIndex,
+      chapterTitle: chapterTitle,
+      selectedText: selectedText,
+      bookType: this.currentPluginBookType()
+    }).then((spec: PluginPanelOpenSpec | null): void => {
+      if (spec) this.openReaderPluginPanel(spec);
+    }).catch((error: Error): void => {
+      HdsFeedback.showToast(`插件执行失败：${error.message || '未知错误'}`);
+    });
+  }
+
+  runReaderPluginTranslateSelection(selectedText: string): void {
+    const trimmed = (selectedText || '').trim();
+    if (!trimmed) return;
+    const pairs = PluginTranslationBridge.listAvailablePairs();
+    if (pairs.length === 0) return;
+    const pair = pairs[0];
+    PluginTranslationBridge.translateLines([trimmed], pair.from, pair.to)
+      .then((lines: string[]): void => {
+        const out = (lines[0] || '').trim();
+        if (out) {
+          HdsFeedback.showToast(`${pair.label}：${out}`);
+        } else {
+          HdsFeedback.showToast('插件未返回译文');
+        }
+      })
+      .catch((error: Error): void => {
+        HdsFeedback.showToast(`插件翻译失败：${error.message || '未知错误'}`);
+      });
+  }
+
   resetReaderCommentPanelState(): void {
     this.readerInlinePageSerial++;
+    this.readerPluginPanelMode = false;
+    this.readerPluginPanelPluginId = '';
+    this.readerPluginPanelPath = '';
+    this.readerPluginPanelInitJson = '{}';
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();
     this.readerInlinePageError = '';
@@ -20355,6 +21125,9 @@ ${leading}` : leading;
     const document = ReaderV2DocumentParser.parse(source, chapterIndex, this.readerLayoutChapterTitle(chapterIndex),
       this.readerV2HeadingHints(chapterIndex), ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw),
       this.readerCommentDisplay());
+    // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
+    document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
+    document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
     const session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
     const result: ReaderPaginationResult = {
       source: source,
@@ -20497,7 +21270,7 @@ ${leading}` : leading;
   }
 
   readerAnnotationStamp(): string {
-    return `${this.readerAnnotationVersion}_${this.readerAnnotationShowNoteDot ? 1 : 0}_` +
+    return `${this.readerAnnotationVersion}_${this.readerAnnotationShowNoteDot ? 1 : 0}_e${this.readerChapterEndVersion}_` +
       ReaderTextRuling.stamp(this.readerTextRulingSpec());
   }
 
@@ -20567,6 +21340,8 @@ ${leading}` : leading;
     source: string, chunkStart: number): void {
     const stamp = this.readerAnnotationStamp();
     if (page.annotationStamp === stamp) return;
+    // 章末卡片的数字（今天已读、本章划线）跟着这个版本号原地重建。
+    if (page.chapterEndMode > 0) this.refreshReaderChapterEndCard(page, chapterIndex, source);
     page.ruling = this.readerTextRulingSpec();
     if (this.readerAnnotations.length === 0) {
       page.annotationMarks = [];
@@ -21108,6 +21883,16 @@ ${leading}` : leading;
           menuItems.push({ id: TextMenuItemId.of(READER_EXCERPT_MENU_ITEM_ID), content: '摘录' });
         }
         for (const menuItem of rest) menuItems.push(menuItem);
+        const pluginActions = PluginReaderActionBridge.getSelectionActions(this.currentPluginBookType());
+        for (const bound of pluginActions) {
+          menuItems.push({
+            id: TextMenuItemId.of(PluginReaderActionBridge.menuItemId(bound.plugin.manifest.id, bound.contribution.id)),
+            content: bound.contribution.title
+          });
+        }
+        if (PluginTranslationBridge.listAvailablePairs().length > 0) {
+          menuItems.push({ id: TextMenuItemId.of('qy_plugin_translate_selection'), content: '插件翻译' });
+        }
         menuItems.push({ id: TextMenuItemId.of(READER_REPLACE_MENU_ITEM_ID), content: '替换' });
         return menuItems;
       },
@@ -21120,6 +21905,22 @@ ${leading}` : leading;
           this.scheduleReaderTextSelectionClear();
           this.createReaderAnnotationFromSelection(page, chapterIndex, selectionStart, selectionEnd,
             !annotate && !excerpt, excerpt);
+          return true;
+        }
+        const pluginActions = PluginReaderActionBridge.getSelectionActions(this.currentPluginBookType());
+        for (const bound of pluginActions) {
+          const menuId = PluginReaderActionBridge.menuItemId(bound.plugin.manifest.id, bound.contribution.id);
+          if (item.id.equals(TextMenuItemId.of(menuId))) {
+            const selectedText = textProvider().substring(range.start ?? 0, range.end ?? 0);
+            this.scheduleReaderTextSelectionClear();
+            this.runReaderPluginAction(bound.plugin.manifest.id, bound.contribution.id, selectedText, chapterIndex);
+            return true;
+          }
+        }
+        if (item.id.equals(TextMenuItemId.of('qy_plugin_translate_selection'))) {
+          const selectedText = textProvider().substring(range.start ?? 0, range.end ?? 0);
+          this.scheduleReaderTextSelectionClear();
+          this.runReaderPluginTranslateSelection(selectedText);
           return true;
         }
         if (item.id.equals(TextMenuItemId.of(READER_REPLACE_MENU_ITEM_ID))) {
@@ -21353,6 +22154,27 @@ ${leading}` : leading;
         .id('reader_selection_annotate_note').onClick(() => { this.createReaderAnnotationFromDesktopSelection(true); })
       Button('摘录').fontColor(this.accentColor()).backgroundColor(Color.Transparent)
         .id('reader_selection_excerpt').onClick(() => { this.createReaderAnnotationFromDesktopSelection(false, true); })
+      ForEach(
+        PluginReaderActionBridge.getSelectionActions(this.currentPluginBookType()),
+        (bound: BoundPluginContribution<PluginReaderActionContribution>) => {
+          Button(bound.contribution.title).fontColor(this.accentColor()).backgroundColor(Color.Transparent)
+            .onClick(() => {
+              const text = this.readerDesktopSelectedText();
+              this.scheduleReaderTextSelectionClear();
+              this.runReaderPluginAction(bound.plugin.manifest.id, bound.contribution.id, text);
+            })
+        },
+        (bound: BoundPluginContribution<PluginReaderActionContribution>) =>
+          `desk:${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}`
+      )
+      if (PluginTranslationBridge.listAvailablePairs().length > 0) {
+        Button('插件翻译').fontColor(this.accentColor()).backgroundColor(Color.Transparent)
+          .onClick(() => {
+            const text = this.readerDesktopSelectedText();
+            this.scheduleReaderTextSelectionClear();
+            this.runReaderPluginTranslateSelection(text);
+          })
+      }
       Button('替换').fontColor(this.getTextColor()).backgroundColor(Color.Transparent)
         .id('reader_selection_replace').onClick(() => {
         const text = this.readerDesktopSelectedText();
@@ -21593,7 +22415,8 @@ ${leading}` : leading;
 
   readerV2AnimatedDecorations(page: ReaderV2PageLayout | null): ReaderV2PageDecoration[] {
     if (!page || page.decorations.length === 0) return [];
-    return page.decorations.filter((decoration: ReaderV2PageDecoration): boolean =>
+    // 书封扉页的封面图（kind 非空）始终画在画布上，即使是动图也只取第一帧。
+    return page.decorations.filter((decoration: ReaderV2PageDecoration): boolean => !decoration.kind &&
       decoration.rect.right - decoration.rect.left > 0.5 && decoration.rect.bottom - decoration.rect.top > 0.5 &&
         ReaderRasterAssets.isAnimatedArtwork(decoration.image));
   }
@@ -22104,6 +22927,7 @@ ${leading}` : leading;
         try {
           controller.setTextSelection(this.readerV2NativeSelectionPendingStart,
             this.readerV2NativeSelectionPendingEnd, { menuPolicy: MenuPolicy.SHOW });
+          this.readerV2NativeSelectionAppliedController = controller;
         } catch (_) {
         }
       }, calibrated ? 32 : 0);
@@ -22129,6 +22953,77 @@ ${leading}` : leading;
         .hitTestBehavior(HitTestMode.None)
       }
     }
+  }
+
+  /**
+   * 长按选中的是一个汉字时，在后台用系统分词找出它所在的词，把选区扩成整个词。分词结果晚到、用户已拖过手柄、
+   * 或这台设备没有分词能力时什么都不改（保持只选一个字）。
+   */
+  refineReaderSelectionToWord(page: ReaderV2PageLayout, text: string, position: number, start: number, end: number,
+    serial: number): void {
+    this.readerWordRefineDisplay = [];
+    if (end - start !== 1 || !ReaderWordSegmentRange.isCjk(text.charAt(position)) ||
+      !canIUse('SystemCapability.AI.NaturalLanguage.TextProcessing')) return;
+    const window = ReaderWordSegmentRange.window(text, position);
+    const sentence = text.substring(window[0], window[1]);
+    if (sentence.length < 2) return;
+    const startedAt = Date.now();
+    this.readerWordRefineDisplay = [this.readerV2SelectionDisplayStart, this.readerV2SelectionDisplayEnd];
+    const initial = this.readerWordRefineDisplay;
+    textProcessing.getWordSegment(sentence).then((segments: textProcessing.WordSegment[]): void => {
+      // 晚于 1.5 秒、换了一次长按、选区已被拖动过，都不再改。
+      if (Date.now() - startedAt > 1500 || serial !== this.readerTextSelectionSerial ||
+        this.readerV2NativeSelectionPendingSerial !== serial || this.readerWordRefineDisplay !== initial ||
+        this.readerV2SelectionDisplayStart !== initial[0] || this.readerV2SelectionDisplayEnd !== initial[1]) return;
+      const range = ReaderWordSegmentRange.rangeAt(sentence,
+        segments.map((segment: textProcessing.WordSegment): string => segment.word), position - window[0]);
+      if (!range) return;
+      const wordStart = window[0] + range[0];
+      const wordEnd = window[0] + range[1];
+      if (wordStart === start && wordEnd === end) return;
+      this.readerV2NativeSelectionPendingStart = wordStart;
+      this.readerV2NativeSelectionPendingEnd = wordEnd;
+      this.readerV2SelectionDisplayStart = this.readerV2DisplayOffsetForPageSelection(page, wordStart);
+      this.readerV2SelectionDisplayEnd = this.readerV2DisplayOffsetForPageSelection(page, wordEnd);
+      this.readerWordRefineDisplay = [this.readerV2SelectionDisplayStart, this.readerV2SelectionDisplayEnd];
+      this.readerV2SelectionPaintVersion++;
+      if (this.isReaderDesktopSelection() && this.readerDesktopSelectionPage === page) {
+        this.readerDesktopSelectionStart = wordStart;
+        this.readerDesktopSelectionEnd = wordEnd;
+      }
+      // 系统 Text 已经按一个字选好时改成整个词；还没选好的，等它按改过的 pending 选。
+      const controller = this.readerV2NativeSelectionAppliedController;
+      if (controller) {
+        try {
+          controller.setTextSelection(wordStart, wordEnd, { menuPolicy: MenuPolicy.SHOW });
+        } catch (_) {
+        }
+      }
+      this.refreshReaderSelectionHandles();
+    }).catch((error: Error): void => {
+      console.info('长按分词不可用，保持选中一个字:', error?.message || '');
+    });
+  }
+
+  /**
+   * 固定版式 EPUB（文件排版认出来后记在书的变量里）在应用排版里只是提取出的文字：提示一次用文件排版看原样。
+   */
+  maybeShowFixedLayoutTip(): void {
+    const book = this.book;
+    if (!book || book.getVariable('epubFixedLayout') !== '1' || book.getVariable('epubFixedLayoutTip') === '1') return;
+    book.putVariable('epubFixedLayoutTip', '1');
+    AppDatabase.getInstance().updateBook(book, false, 'epub_fixed_layout_tip').catch((error: Error): void => {
+      console.warn('保存固定版式提示状态失败:', error);
+    });
+    HdsFeedback.showToast('这本书是固定版式，切到“文件排版”能看到原样');
+  }
+
+  /** 进阅读页时空闲预热一次分词引擎，第一次长按不用等它启动。 */
+  prewarmReaderWordSegment(): void {
+    if (!this.readerLongPressSelectText || !canIUse('SystemCapability.AI.NaturalLanguage.TextProcessing')) return;
+    this.runWhenReaderIdle((): void => {
+      textProcessing.getWordSegment('开始阅读').catch((): void => {});
+    }, 4000, (): boolean => this.isReaderPageMotionActive());
   }
 
   onReaderV2NativeSelectionChanged(page: ReaderV2PageLayout, chapterIndex: number, pageIndex: number,
@@ -22282,7 +23177,96 @@ ${leading}` : leading;
     const hit: ReaderV2TapResult = ReaderV2GestureRouter.hitTest(page, snapshot, xPx, yPx);
     if (hit.kind === 'action') return hit.marker;
     const annotationId = page ? ReaderV2AnnotationPainter.hitTest(page, xPx, yPx, this.toMeasurePx(10)) : 0;
-    return annotationId > 0 ? `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}` : '';
+    if (annotationId > 0) return `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}`;
+    // 页面在窗口里的原点：点按的窗口坐标减去它在页面里的坐标。
+    return this.readerV2ImageMarkerAt(page, this.readerV2Document(this.currentChapterIndex, this.pagedContentText),
+      xPx, yPx,
+      this.readerTapLayerGlobalX + xVp - px2vp(xPx),
+      this.readerTapLayerGlobalY + this.readerV2SurfaceTopOffset() + yVp - px2vp(yPx));
+  }
+
+  /**
+   * 点中的是不是正文插图：是的话返回打开查看器用的标记。整页插图只有点中间那一列才算，点两侧照常翻页。
+   * originX / originY 是页面左上角在窗口里的位置（vp）。
+   */
+  readerV2ImageMarkerAt(page: ReaderV2PageLayout | null, document: ReaderV2Document | null | undefined, xPx: number,
+    yPx: number, originX: number, originY: number): string {
+    if (!page || this.isReaderComicModeActive()) return '';
+    const fragment = page.fragments.find((item: ReaderV2PageFragment): boolean =>
+      !!item.imageSource && item.imageRect.contains(xPx, yPx, 0, 0));
+    if (!fragment || this.readerV2BrokenImageSources.includes(fragment.imageSource)) return '';
+    const uri = this.readerImageUriForSource(fragment.imageSource);
+    if (!uri) return '';
+    const rect = fragment.imageRect;
+    const ref = document ? document.images.find((image: ReaderV2ImageRef): boolean =>
+      image.source === fragment.imageSource) : undefined;
+    const drawn = ReaderImageViewerSpec.containRect(rect.left, rect.top, rect.width(), rect.height(),
+      ref ? ref.width : 0, ref ? ref.height : 0);
+    if (px2vp(drawn[2]) < 48 && px2vp(drawn[3]) < 48) return '';
+    const content = page.contentRect;
+    if (content.height() > 0 && rect.height() >= content.height() * 0.6) {
+      const third = content.width() / 3;
+      if (xPx < content.left + third || xPx > content.right - third) return '';
+    }
+    const spec = new ReaderImageViewerSpec();
+    spec.source = fragment.imageSource;
+    spec.uri = uri;
+    spec.x = originX + px2vp(drawn[0]);
+    spec.y = originY + px2vp(drawn[1]);
+    spec.width = px2vp(drawn[2]);
+    spec.height = px2vp(drawn[3]);
+    spec.naturalWidth = ref ? ref.width : 0;
+    spec.naturalHeight = ref ? ref.height : 0;
+    return `${READER_IMAGE_MARKER_PREFIX}${spec.encode()}`;
+  }
+
+  saveReaderViewerImage(): void {
+    const spec = this.readerImageViewer;
+    if (!spec) return;
+    ReaderComicImageExport.saveToAlbum(getContext(this) as common.UIAbilityContext, spec.source)
+      .then((saved: boolean): void => {
+        if (saved) HdsFeedback.showToast('已保存到相册');
+      }).catch((error: Error): void => {
+        HdsFeedback.showToast(`保存失败：${error.message || '未知错误'}`);
+      });
+  }
+
+  shareReaderViewerImage(): void {
+    const spec = this.readerImageViewer;
+    if (!spec) return;
+    ReaderComicImageExport.share(getContext(this) as common.UIAbilityContext, spec.source)
+      .catch((error: Error): void => {
+        HdsFeedback.showToast(`分享失败：${error.message || '未知错误'}`);
+      });
+  }
+
+  @Builder
+  readerImageViewerLayer(spec: ReaderImageViewerSpec) {
+    ReaderImageViewer({
+      src: spec.uri,
+      caption: spec.caption,
+      fromX: spec.x,
+      fromY: spec.y,
+      fromWidth: spec.width,
+      fromHeight: spec.height,
+      naturalWidth: spec.naturalWidth,
+      naturalHeight: spec.naturalHeight,
+      viewWidth: this.pageViewWidth > 0 ? this.pageViewWidth : 360,
+      viewHeight: this.pageViewHeight > 0 ? this.pageViewHeight : 720,
+      topInset: this.statusBarSafeHeight,
+      bottomInset: this.navBarHeight,
+      darkMode: this.isReaderThemeDark(),
+      panelColor: this.readerPanelColor(),
+      textColor: this.readerPanelTextColor(),
+      dividerColor: this.readerPanelBorderColor(),
+      onSave: () => { this.saveReaderViewerImage(); },
+      onShare: () => { this.shareReaderViewerImage(); },
+      // 不能按对象比较：@State 里存的是代理，与传进来的 spec 不相等，比较失败会留下一层透明的查看器挡住翻页。
+      onClose: () => { this.readerImageViewer = null; }
+    })
+      .position({ x: 0, y: 0 })
+      .width('100%')
+      .height('100%')
   }
 
   readerV2LocatedPagePoint(xVp: number, yVp: number): number[] {
@@ -22384,6 +23368,8 @@ ${leading}` : leading;
         this.readerV2SelectionDisplayStart = this.readerV2DisplayOffsetForPageSelection(page, start);
         this.readerV2SelectionDisplayEnd = this.readerV2DisplayOffsetForPageSelection(page, end);
         this.readerV2SelectionPaintVersion++;
+        this.readerV2NativeSelectionAppliedController = null;
+        this.refineReaderSelectionToWord(page, text, position, start, end, serial);
         this.readerV2NativeSelectionHostVersion++;
         // PC / 二合一设备上 setTextSelection(MenuPolicy.SHOW) 不会显示系统菜单。
         // 两种阅读方式共用这个操作条；复制内容随原生选区变化，而非固定取整页。
@@ -22622,6 +23608,12 @@ ${leading}` : leading;
         ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw), this.readerCommentDisplay());
       // Identical text can occur in different chunks. Their selection/progress maps still own different offsets.
       document.identity = `continuous_${request.key}`;
+      // 滚动阅读：书封扉页排在第一章第一块正文的上方一屏。
+      if (request.index === 0) document.frontPage = this.readerFrontPageSpecFor(request.chapter);
+      // 章末卡片接在一章最后一块正文后面。
+      if (request.index === this.readerContinuousEndsOf(request.chapter).length - 1) {
+        document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
+      }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
         this.buildReaderV2RegexStyles(document), valid);
       if (!layout || !valid()) return;
@@ -23287,7 +24279,9 @@ ${leading}` : leading;
       this.toMeasurePx(this.readerSourceActionHitSlopY));
     if (action) return action.marker;
     const annotationId = ReaderV2AnnotationPainter.hitTest(layout, located[1], located[2], this.toMeasurePx(10));
-    return annotationId > 0 ? `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}` : '';
+    if (annotationId > 0) return `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}`;
+    return this.readerV2ImageMarkerAt(layout, this.readerContinuousV2Documents.get(layout.identity), located[1],
+      located[2], globalX - px2vp(located[1]), globalY - px2vp(located[2]));
   }
 
   selectReaderContinuousV2TextAtPoint(globalX: number, globalY: number, serial: number, attempt: number): void {
@@ -23379,7 +24373,12 @@ ${leading}` : leading;
     if (!pixelMap || !this.shelfOpenAnimating) return;
     const separator = meta.indexOf('\n');
     if (separator < 0 || meta.substring(0, separator) !== this.bookUrl) return;
-    this.shelfOpeningPageSnapshotIdentity = meta.substring(separator + 1);
+    const identity = meta.substring(separator + 1);
+    // 关书截图可能已带着当时的护眼滤层：与现在一致就在盖图期间藏起实时滤层，免得叠两层发黄；不一致就不用这张图。
+    const eyeCareTint = ReaderEyeCare.snapshotTint(identity);
+    if (eyeCareTint === ReaderEyeCare.SNAPSHOT_MISMATCH) return;
+    this.shelfOpeningPageSnapshotTinted = eyeCareTint === ReaderEyeCare.SNAPSHOT_TINTED;
+    this.shelfOpeningPageSnapshotIdentity = identity;
     this.shelfOpeningPageSnapshot = pixelMap;
     this.shelfOpeningPageSnapshotTimer = setTimeout((): void => {
       this.shelfOpeningPageSnapshotTimer = -1;
@@ -23416,7 +24415,7 @@ ${leading}` : leading;
   readerOpenSnapshotIdentity(): string {
     return `${this.buildReaderPaginationCacheKey(this.currentChapterIndex, this.pagedContentText)}|` +
       `${this.currentPageIndex}|${this.appDarkMode}|${this.currentReaderThemeIndex()}|` +
-      `${this.readerHeaderEnabled}|${this.readerFooterEnabled}`;
+      `${this.readerHeaderEnabled}|${this.readerFooterEnabled}|${ReaderEyeCare.snapshotTag()}`;
   }
 
   /** 关书时把当前页整张离屏截下来（与首页截图并行），下次从书架打开先盖它。 */
@@ -23688,7 +24687,7 @@ ${leading}` : leading;
       `${this.readerHeaderEnabled}_${this.readerFooterEnabled}_` +
       `${this.readerExtendToStatusBar}_${this.isLandscapeDoublePageActive()}_${this.readerTypographyCacheIdentity()}_` +
       `${this.readerParagraphCommentPaginationIdentity()}_` +
-      `${source.length}_${this.readerPaginationSourceHash(source)}`;
+      `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity()}`;
   }
 
   readerPaginationSourceHash(source: string): number {
@@ -25680,13 +26679,17 @@ ${leading}` : leading;
     return this.effectivePageTurnAnimationType() === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH;
   }
 
-  // 叠页与推页移动的是整张纸，纸张背景要跟着页面走，不能留在根背景上不动。
+  isRevealPageTurnAnimation(): boolean {
+    return this.effectivePageTurnAnimationType() === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL;
+  }
+
+  // 叠页、推页与揭页移动的是整张纸，纸张背景要跟着页面走，不能留在根背景上不动。
   pageTurnSheetsOwnPaper(): boolean {
-    return this.isStackPageTurnAnimation() || this.isPushPageTurnAnimation();
+    return this.isStackPageTurnAnimation() || this.isPushPageTurnAnimation() || this.isRevealPageTurnAnimation();
   }
 
   /**
-   * 叠页、推页的页面是否各自画一份背景图。背景是动图时不画：每张页面各挂一个动图 Image，翻页开始和结束时页面
+   * 叠页、推页、揭页的页面是否各自画一份背景图。背景是动图时不画：每张页面各挂一个动图 Image，翻页开始和结束时页面
    * 重建会让动图从头重新加载，各份的帧也对不上，翻页时就会闪。这时背景只留根上那一份不动，页面透明只移动正文；
    * 坐标系仍按“页面自己带背景”走（全屏页面、内部让状态栏），分页不受影响。
    */
@@ -25710,13 +26713,18 @@ ${leading}` : leading;
     return this.readerAnimatedBackgroundProbeResult;
   }
 
-  /** 叠页时当前页仍露在外面的那一段（以当前页自身坐标）；目标页从哪边盖进来，就裁掉哪边。 */
+  /**
+   * 叠页时当前页仍露在外面的那一段（以当前页自身坐标）；目标页从哪边盖进来，就裁掉哪边。
+   * 揭页往前翻时当前页在下面，同样只留目标页边缘之后露出来的一段。
+   */
   stackPageTurnUncoveredClip(): RectShape {
     const width = this.getPageTurnWidth();
     const height = this.getPageTurnHeight();
+    if (this.revealPageTurnClipsUnderText() && this.pageSlideDirection < 0) {
+      return this.revealPageTurnUnderClip();
+    }
     if (!this.stackPageTurnClipsCurrentText()) {
-      // 不需要裁时给一个远大于屏幕的矩形，等于不裁，不影响其他翻页方式里超出页面的绘制。
-      return new RectShape({ width: 100000, height: 100000 }).offset({ x: -50000, y: -50000 });
+      return this.unclippedPageTurnRect();
     }
     const vertical = this.isVerticalPageTurnAnimation();
     const extent = vertical ? height : width;
@@ -26868,6 +27876,10 @@ ${leading}` : leading;
       type === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return 0;
     }
+    // 揭页往前翻时目标页盖过来，当前页不动。
+    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL && this.pageSlideDirection < 0) {
+      return 0;
+    }
     return this.pageTransitionX + this.pageSlideOffsetX;
   }
 
@@ -26883,6 +27895,9 @@ ${leading}` : leading;
       return 0;
     }
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK) {
+      return 0;
+    }
+    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL && this.pageSlideDirection < 0) {
       return 0;
     }
     return this.pageSlideOffsetY;
@@ -26918,6 +27933,10 @@ ${leading}` : leading;
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK) {
       return direction > 0 ? width + offsetX : offsetX - width;
     }
+    // 揭页往后翻时目标页原地不动，等当前页滑开后露出来。
+    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL && direction > 0) {
+      return 0;
+    }
     return direction > 0 ? width + offsetX : offsetX - width;
   }
 
@@ -26937,6 +27956,9 @@ ${leading}` : leading;
     }
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK) {
       return direction > 0 ? height + offsetY : offsetY - height;
+    }
+    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL && direction > 0) {
+      return 0;
     }
     return direction > 0 ? height + offsetY : offsetY - height;
   }

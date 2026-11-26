@@ -15,6 +15,7 @@ export struct MaterialUnderlineTabs {
   static readonly HEIGHT: number = 44;
   private static readonly PADDING: number = 6;
   private static readonly INDICATOR_WIDTH: number = 18;
+  private static readonly MAX_FIXED_TABS: number = 5;
 
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
@@ -28,12 +29,69 @@ export struct MaterialUnderlineTabs {
     return ThemeRuntime.accentColor(this.appDarkMode);
   }
 
+  private scrollable(): boolean {
+    return this.labels.length > MaterialUnderlineTabs.MAX_FIXED_TABS;
+  }
+
+  private tabItemWidth(): number {
+    const usable = Math.max(1, this.barWidth - MaterialUnderlineTabs.PADDING * 2);
+    if (!this.scrollable()) {
+      return usable / Math.max(1, this.labels.length);
+    }
+    return Math.max(66, Math.floor(usable / 4.5));
+  }
+
+  private contentWidth(): number {
+    if (!this.scrollable()) return this.barWidth;
+    return this.tabItemWidth() * this.labels.length + MaterialUnderlineTabs.PADDING * 2;
+  }
+
   /** 指示条居中在选中项下方；各项等宽平分去掉两侧留白后的宽度。 */
   private indicatorX(): number {
-    const count = Math.max(1, this.labels.length);
-    const itemWidth = (this.barWidth - MaterialUnderlineTabs.PADDING * 2) / count;
+    const itemWidth = this.tabItemWidth();
     return MaterialUnderlineTabs.PADDING + itemWidth * Math.max(0, this.selectedIndex) +
       (itemWidth - MaterialUnderlineTabs.INDICATOR_WIDTH) / 2;
+  }
+
+  @Builder
+  tabStrip() {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Row() {
+        ForEach(this.labels, (label: string, index: number) => {
+          Text(label)
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontWeight(this.selectedIndex === index ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.selectedIndex === index ? this.accentColor() :
+              ThemeRuntime.subTextColor(this.appDarkMode))
+            .animation({ duration: 180, curve: Curve.Friction })
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Center)
+            .width(this.scrollable() ? this.tabItemWidth() : undefined)
+            .layoutWeight(this.scrollable() ? 0 : 1)
+            .height('100%')
+            .accessibilityText(label)
+            .accessibilitySelected(this.selectedIndex === index)
+            .onClick(() => {
+              if (index !== this.selectedIndex) this.onSelect(index);
+            })
+        }, (label: string, index: number) => `${index}:${label}`)
+      }
+      .width(this.scrollable() ? this.contentWidth() : '100%')
+      .height('100%')
+      .padding({ left: MaterialUnderlineTabs.PADDING, right: MaterialUnderlineTabs.PADDING })
+
+      Row()
+        .width(MaterialUnderlineTabs.INDICATOR_WIDTH)
+        .height(3)
+        .borderRadius(1.5)
+        .backgroundColor(this.accentColor())
+        .translate({ x: this.indicatorX(), y: -5 })
+        .animation({ curve: curves.springMotion(0.3, 1) })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width(this.scrollable() ? this.contentWidth() : '100%')
+    .height('100%')
   }
 
   build() {
@@ -46,41 +104,17 @@ export struct MaterialUnderlineTabs {
           fallbackColor: ThemeRuntime.cardColor(this.appDarkMode),
           glowColor: `#40${this.accentColor().substring(1)}`
         }) {
-          Stack({ alignContent: Alignment.BottomStart }) {
-            Row() {
-              ForEach(this.labels, (label: string, index: number) => {
-                Text(label)
-                  .fontSize(AppFontSize.BODY_LARGE)
-                  .fontWeight(this.selectedIndex === index ? FontWeight.Medium : FontWeight.Regular)
-                  .fontColor(this.selectedIndex === index ? this.accentColor() :
-                    ThemeRuntime.subTextColor(this.appDarkMode))
-                  .animation({ duration: 180, curve: Curve.Friction })
-                  .maxLines(1)
-                  .textAlign(TextAlign.Center)
-                  .layoutWeight(1)
-                  .height('100%')
-                  .accessibilityText(label)
-                  .accessibilitySelected(this.selectedIndex === index)
-                  .onClick(() => {
-                    if (index !== this.selectedIndex) this.onSelect(index);
-                  })
-              }, (label: string) => label)
+          if (this.scrollable()) {
+            Scroll() {
+              this.tabStrip()
             }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
             .width('100%')
             .height('100%')
-            .padding({ left: MaterialUnderlineTabs.PADDING, right: MaterialUnderlineTabs.PADDING })
-
-            Row()
-              .width(MaterialUnderlineTabs.INDICATOR_WIDTH)
-              .height(3)
-              .borderRadius(1.5)
-              .backgroundColor(this.accentColor())
-              .translate({ x: this.indicatorX(), y: -5 })
-              .animation({ curve: curves.springMotion(0.3, 1) })
-              .hitTestBehavior(HitTestMode.None)
+          } else {
+            this.tabStrip()
           }
-          .width('100%')
-          .height('100%')
         }
       }
     }

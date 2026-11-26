@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>番茄阅读专注</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>阅读番茄钟</strong>
+      <span id="statsBadge" class="sub">累计完成 0 次</span>
+    </div>
+    <div id="bookInfo" class="sub" style="margin-top:4px">正在读取当前阅读上下文…</div>
+    <div id="clock" class="timer-display">25:00</div>
+    <div class="presets">
+      <button data-min="15">15 分钟</button>
+      <button data-min="25">25 分钟</button>
+      <button data-min="45">45 分钟</button>
+    </div>
+    <div class="controls" style="margin-top:12px">
+      <button id="btnToggle" class="primary">开始专注</button>
+      <button id="btnReset">重置</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>章节灵感速记</strong>
+    <div class="sub">直接写入当前阅读书籍的原生笔记库</div>
+    <textarea id="noteInput" placeholder="记录此刻的阅读感悟…"></textarea>
+    <div style="display:flex;justify-content:flex-end;margin-top:8px">
+      <button id="btnSaveNote" class="primary">保存读书笔记</button>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

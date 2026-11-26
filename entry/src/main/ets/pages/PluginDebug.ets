@@ -1,0 +1,366 @@
+import { router } from '@kit.ArkUI';
+import fs from '@ohos.file.fs';
+import { HttpClient } from '@legado/sourceengine';
+import {
+  InstalledPluginRecord,
+  PluginLogEntry,
+  PluginNetworkTrace,
+  PluginRegistry,
+  PluginRuntimeMetrics
+} from '@legado/pluginengine';
+import { PageScaffold } from '../components/common/PageScaffold';
+import { AppFontSize } from '../theme/AppFontSize';
+import { AppSpacing } from '../theme/AppSpacing';
+import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { HdsFeedback } from '../utils/HdsFeedback';
+import { syncSystemBars } from '../utils/SystemBars';
+
+@Entry
+@Component
+struct PluginDebugPage {
+  @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('themeRevision') themeRevision: number = 0;
+
+  @State plugins: InstalledPluginRecord[] = [];
+  @State selectedPluginId: string = '';
+  @State handlerName: string = '';
+  @State argsJson: string = '{"text":"hello world"}';
+  @State devServerUrl: string = 'http://127.0.0.1:9527/bundle.qyplugin';
+
+  @State running: boolean = false;
+  @State outputText: string = '';
+  @State metrics: PluginRuntimeMetrics | null = null;
+  @State logs: PluginLogEntry[] = [];
+  @State traces: PluginNetworkTrace[] = [];
+
+  aboutToAppear(): void {
+    this.syncBars();
+    const params = router.getParams() as Record<string, Object> | undefined;
+    const initialId = String(params?.['pluginId'] || '');
+    this.loadPlugins(initialId);
+  }
+
+  onPageShow(): void {
+    this.syncBars();
+  }
+
+  private syncBars(): void {
+    syncSystemBars(getContext(this), this.appDarkMode, ThemeRuntime.pageColor(this.appDarkMode));
+  }
+
+  private async loadPlugins(preferredId: string = ''): Promise<void> {
+    await PluginRegistry.getInstance().ensureInitialized();
+    const all = PluginRegistry.getInstance().listAll();
+    this.plugins = all;
+    if (preferredId && all.some((p) => p.manifest.id === preferredId)) {
+      this.selectPlugin(preferredId);
+    } else if (!this.selectedPluginId && all.length > 0) {
+      this.selectPlugin(all[0].manifest.id);
+    } else if (this.selectedPluginId) {
+      this.refreshDiagnostics();
+    }
+  }
+
+  private selectPlugin(pluginId: string): void {
+    this.selectedPluginId = pluginId;
+    const rec = PluginRegistry.getInstance().getPlugin(pluginId);
+    if (rec) {
+      const c = rec.manifest.contributes;
+      this.handlerName =
+        c.translation?.handler ||
+        c.readerActions?.[0]?.handler ||
+        c.contentProcessor?.handler ||
+        c.tts?.handler ||
+        c.formatImporters?.[0]?.handler ||
+        c.contentSource?.handlers.search ||
+        c.contentSources?.[0]?.handlers.search ||
+        '';
+    }
+    this.refreshDiagnostics();
+  }
+
+  private refreshDiagnostics(): void {
+    if (!this.selectedPluginId) return;
+    const reg = PluginRegistry.getInstance();
+    this.metrics = reg.getMetrics(this.selectedPluginId);
+    this.logs = reg.getLogs(this.selectedPluginId);
+    this.traces = reg.getNetworkTraces(this.selectedPluginId);
+  }
+
+  private async runHandlerTest(): Promise<void> {
+    if (!this.selectedPluginId || !this.handlerName.trim() || this.running) {
+      HdsFeedback.showToast('请选择插件并填写要调用的导出函数名');
+      return;
+    }
+    let parsedArgs: Record<string, Object | null> = {};
+    try {
+      parsedArgs = JSON.parse(this.argsJson || '{}') as Record<string, Object | null>;
+    } catch (_) {
+      HdsFeedback.showToast('测试入参必须是合法 JSON 对象');
+      return;
+    }
+
+    this.running = true;
+    this.outputText = '运行中…';
+    try {
+      const res = await PluginRegistry.getInstance().invokePlugin<Object | null>(
+        this.selectedPluginId,
+        this.handlerName.trim(),
+        parsedArgs,
+        { cpuTimeoutMs: 5000, wallTimeoutMs: 30000 }
+      );
+      const binNote = res.bytes ? `\n[二进制返回: ${res.bytes.byteLength} bytes]` : '';
+      this.outputText =
+        `耗时：CPU ${res.cpuMs.toFixed(1)} ms | 总计 ${res.wallMs.toFixed(1)} ms | 宿主等待 ${res.hostWaitMs.toFixed(1)} ms | 内存 ${(res.memoryBytes / 1024).toFixed(1)} KiB\n` +
+        JSON.stringify(res.data, null, 2) + binNote;
+    } catch (e) {
+      this.outputText = `执行报错：\n${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      this.running = false;
+      this.refreshDiagnostics();
+    }
+  }
+
+  private async hotReloadFromDevServer(): Promise<void> {
+    const url = this.devServerUrl.trim();
+    if (!/^https?:\/\//i.test(url) || this.running) {
+      HdsFeedback.showToast('请输入开发服务器 .qyplugin 地址');
+      return;
+    }
+    this.running = true;
+    const cacheDir = getContext(this).cacheDir;
+    const tempZip = `${cacheDir}/plugin_hotreload_${Date.now()}.zip`;
+    try {
+      if (!fs.accessSync(cacheDir)) {
+        fs.mkdirSync(cacheDir, true);
+      }
+      const client = new HttpClient(10000);
+      const bin = await client.executeBinary({
+        url,
+        method: 'GET',
+        headers: {},
+        connectTimeout: 8000,
+        readTimeout: 10000
+      });
+      if (!bin.success || bin.data.byteLength === 0) {
+        throw new Error(bin.error || `拉取失败 (HTTP ${bin.statusCode})`);
+      }
+      const fd = fs.openSync(tempZip, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const ab = bin.data.buffer.slice(bin.data.byteOffset, bin.data.byteOffset + bin.data.byteLength);
+        fs.writeSync(fd.fd, ab);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const preview = await PluginRegistry.getInstance().prepareInstall(tempZip);
+      const rec = await PluginRegistry.getInstance().commitInstall(preview);
+      await this.loadPlugins(rec.manifest.id);
+      HdsFeedback.showToast(`已热重载：${rec.manifest.name} (${rec.manifest.version})`);
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '热重载失败');
+    } finally {
+      this.running = false;
+      try {
+        if (fs.accessSync(tempZip)) fs.unlinkSync(tempZip);
+      } catch (_) {}
+    }
+  }
+
+  @Builder
+  pageContent() {
+    Column({ space: AppSpacing.MD }) {
+      Column({ space: AppSpacing.SM }) {
+        Text('开发热重载（配合 qyplugin serve）')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        Row({ space: AppSpacing.SM }) {
+          TextInput({ text: this.devServerUrl, placeholder: 'http://192.168.x.x:9527/bundle.qyplugin' })
+            .height(38)
+            .layoutWeight(1)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .onChange((v: string) => {
+              this.devServerUrl = v;
+            })
+          Button('热重载')
+            .height(38)
+            .enabled(!this.running)
+            .fontColor('#FFFFFF')
+            .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.hotReloadFromDevServer();
+            })
+        }
+      }
+      .width('100%')
+      .padding(AppSpacing.LG)
+      .borderRadius(ThemeRuntime.cardRadius())
+      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+
+      if (this.plugins.length > 0) {
+        Column({ space: AppSpacing.SM }) {
+          Text('选择调试插件')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Scroll() {
+            Row({ space: AppSpacing.SM }) {
+              ForEach(this.plugins, (p: InstalledPluginRecord) => {
+                Text(`${p.manifest.name} (${p.manifest.runtime.toUpperCase()})`)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(this.selectedPluginId === p.manifest.id
+                    ? '#FFFFFF'
+                    : ThemeRuntime.primaryTextColor(this.appDarkMode))
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(14)
+                  .backgroundColor(this.selectedPluginId === p.manifest.id
+                    ? ThemeRuntime.accentColor(this.appDarkMode)
+                    : ThemeRuntime.inputColor(this.appDarkMode))
+                  .onClick(() => {
+                    this.selectPlugin(p.manifest.id);
+                  })
+              }, (p: InstalledPluginRecord) => p.manifest.id)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+
+          TextInput({ placeholder: '导出函数名（如 onTranslate / onLookup）', text: this.handlerName })
+            .height(38)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .onChange((v: string) => {
+              this.handlerName = v;
+            })
+
+          TextArea({ placeholder: 'JSON 入参', text: this.argsJson })
+            .height(84)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .onChange((v: string) => {
+              this.argsJson = v;
+            })
+
+          Row({ space: AppSpacing.SM }) {
+            Button(this.running ? '正在执行…' : '调用函数')
+              .layoutWeight(1)
+              .height(38)
+              .enabled(!this.running)
+              .fontColor('#FFFFFF')
+              .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .onClick(() => {
+                this.runHandlerTest();
+              })
+            Button('清空日志')
+              .height(38)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+              .onClick(() => {
+                if (this.selectedPluginId) {
+                  PluginRegistry.getInstance().clearLogs(this.selectedPluginId);
+                  this.refreshDiagnostics();
+                }
+              })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.metrics) {
+        Column({ space: 4 }) {
+          Text('最近运行指标')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Text(`会话常驻：${this.metrics.activeSession ? '活跃' : '已回收'} · 累计调用：${this.metrics.totalInvocations} 次`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          Text(`上次 CPU：${this.metrics.lastCpuMs.toFixed(1)} ms · 宿主等待：${this.metrics.lastHostWaitMs.toFixed(1)} ms · 堆内存：${(this.metrics.lastMemoryBytes / 1024).toFixed(1)} KiB`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.outputText) {
+        Column({ space: 4 }) {
+          Text('执行返回结果')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Text(this.outputText)
+            .fontSize(12)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      Column({ space: 4 }) {
+        Text(`控制台日志 (${this.logs.length})`)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        if (this.logs.length === 0) {
+          Text('暂无日志输出')
+            .fontSize(12)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        } else {
+          ForEach(this.logs, (entry: PluginLogEntry, idx: number) => {
+            Text(`[${entry.level.toUpperCase()}] ${entry.message}`)
+              .fontSize(12)
+              .fontColor(entry.level === 'error'
+                ? ThemeRuntime.dangerColor(this.appDarkMode)
+                : ThemeRuntime.primaryTextColor(this.appDarkMode))
+          }, (_entry: PluginLogEntry, idx: number) => `${idx}`)
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(AppSpacing.LG)
+      .borderRadius(ThemeRuntime.cardRadius())
+      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+
+      if (this.traces.length > 0) {
+        Column({ space: 4 }) {
+          Text(`网络请求轨迹 (${this.traces.length})`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          ForEach(this.traces, (t: PluginNetworkTrace, idx: number) => {
+            Text(`${t.method} ${t.url} → ${t.error ? t.error : `HTTP ${t.status}`} (${t.durationMs}ms)`)
+              .fontSize(12)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          }, (_t: PluginNetworkTrace, idx: number) => `tr_${idx}`)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+    }
+    .width('calc(100% - 24vp)')
+    .margin({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD })
+  }
+
+  build() {
+    Stack() {
+      PageScaffold({
+        title: '插件调试台',
+        content: () => {
+          this.pageContent();
+        }
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

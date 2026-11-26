@@ -350,7 +350,7 @@ export class LocalTtsModels {
     return TtsVoiceAvailability.localKey(model.id);
   }
 
-  /** 左滑禁用的离线音色不出现在朗读时的可选列表里，和系统/云端音色一致。 */
+  /** 左滑禁用的离线音色不出现在朗读时的可选列表里，和系统音色一致。 */
   static isEnabled(model: LocalTtsModel): boolean {
     return TtsVoiceAvailability.isEnabled(AppStorage.get<string>('ttsDisabledVoiceKeys') || '',
       LocalTtsModels.availabilityKey(model));

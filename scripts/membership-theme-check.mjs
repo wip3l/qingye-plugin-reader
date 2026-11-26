@@ -33,13 +33,14 @@ function fixture() {
     vm.runInContext(stripTypeScriptTypes(source.replace(/^import\s[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, ''),
       { mode: 'strip' }), sandbox);
   }
-  const { store, guard } = vm.runInContext('({store: AccountSessionStore, guard: MembershipThemeGuard})', sandbox);
+  const { store, guard, exclusiveIds } = vm.runInContext(
+    '({store: AccountSessionStore, guard: MembershipThemeGuard, exclusiveIds: SuperExclusiveThemes.IDS})', sandbox);
   const account = (overrides = {}) => ({ userId: 'a', memberVerifiedAt: now,
     memberThemeIds: ['member-theme'], iapDebtPoints: 0, entitlements: [],
     membership: { active: true, restricted: false, serverNow: now,
       state: { sku: 'MONTHLY', expiresAt: now + hour } }, ...overrides });
   const login = value => store.saveLogin({}, { sessionToken: 'token-' + value.userId, account: value });
-  return { now, state, saved, applied, icons, values, store, guard, account, login };
+  return { now, state, saved, applied, icons, values, store, guard, exclusiveIds, account, login };
 }
 
 test('member themes follow server expiry, debt, explicit inclusion and bounded offline time', async () => {
@@ -144,9 +145,16 @@ test('a theme trial starting while the guard awaits settings is not canceled by 
 const EXCLUSIVE = ['obsidian-archive', 'celestial-vault'];
 const SUPER = now => ({ active: true, restricted: false, serverNow: now, state: { sku: 'SUPER_LIFETIME', expiresAt: null } });
 
+function exclusiveFixture() {
+  const f = fixture();
+  assert.deepEqual(Array.from(f.exclusiveIds), []);
+  f.exclusiveIds.push(...EXCLUSIVE);
+  return f;
+}
+
 test('exclusive themes require both super membership and an unexpired manual grant', async () => {
   for (const themeId of EXCLUSIVE) {
-    const f = fixture();
+    const f = exclusiveFixture();
     const member = SUPER(f.now);
     await f.login(f.account({ membership: member, memberThemeIds: [themeId] }));
     assert.equal(f.store.hasValidEntitlement(themeId), false, 'Membership library must not auto-grant');
@@ -175,7 +183,7 @@ test('expired exclusive theme and every custom source fall back; exclusive icon 
         ['customLightSources', 'customDarkSources'].map(mode =>
           ({ themeId: 'custom', [mode]: { [category + 'ThemeId']: themeId } })))
     ]) {
-      const f = fixture();
+      const f = exclusiveFixture();
       f.state.load = async () => ({ ...settings, customAccent: '#123456' });
       f.values.set('appIconId', 'theme_' + themeId.replace('-', '_'));
       await f.login(f.account({ membership: SUPER(f.now), entitlements: [{ themeId, expiresAt: f.now }] }));
@@ -189,7 +197,7 @@ test('expired exclusive theme and every custom source fall back; exclusive icon 
 
 test('each exclusive theme needs its own grant', async () => {
   // Owning one exclusive theme does not cover a scheme that borrows the other one.
-  const f = fixture();
+  const f = exclusiveFixture();
   f.state.load = async () => ({ themeId: 'custom', customBaseThemeId: 'obsidian-archive',
     customDarkSources: { readerThemeId: 'celestial-vault' } });
   f.values.set('appIconId', 'theme_obsidian_archive');
@@ -202,7 +210,7 @@ test('each exclusive theme needs its own grant', async () => {
 
 test('valid exclusive annual grant remains applied until expiry', async () => {
   for (const themeId of EXCLUSIVE) {
-    const f = fixture();
+    const f = exclusiveFixture();
     f.state.load = async () => ({ themeId });
     await f.login(f.account({ membership: SUPER(f.now), entitlements: [{ themeId, expiresAt: f.now + hour }] }));
     await f.guard.refresh({});

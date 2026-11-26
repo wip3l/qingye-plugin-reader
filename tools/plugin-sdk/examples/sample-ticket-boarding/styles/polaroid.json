@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "backgroundColor": "#FAF7F0",
+  "backPaperColor": "#FAF7F0",
+  "backEnglish": false,
+  "shape": {
+    "corner": 6,
+    "notchY": -1,
+    "notchR": 0,
+    "scallopR": 0,
+    "scallopStep": 0
+  },
+  "root": {
+    "type": "column",
+    "width": "full",
+    "padding": [14, 14, 18, 14],
+    "space": 12,
+    "children": [
+      {
+        "type": "stack",
+        "width": "full",
+        "height": 292,
+        "borderRadius": 3,
+        "backgroundColor": "#1C1A17",
+        "clip": true,
+        "children": [
+          {
+            "type": "cover",
+            "width": "full",
+            "height": "full",
+            "borderRadius": 0
+          },
+          {
+            "type": "box",
+            "width": "full",
+            "height": 68,
+            "posX": 0,
+            "posY": 224,
+            "gradient": {
+              "angle": 180,
+              "colors": ["#00000000", "#88000000"]
+            }
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "posX": 0,
+            "posY": 262,
+            "padding": [0, 10, 0, 10],
+            "align": "center",
+            "justify": "between",
+            "children": [
+              {
+                "type": "text",
+                "text": "{{numberText}}",
+                "fallback": "{{stampText}}",
+                "fontSize": 11,
+                "fontFamily": "serif",
+                "color": "#F8F4EC",
+                "tnum": true
+              },
+              {
+                "type": "text",
+                "text": "{{ratingText}}",
+                "fontSize": 10.5,
+                "fontWeight": "bold",
+                "color": "#FFE49E",
+                "tnum": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "width": "full",
+        "space": 5,
+        "padding": [2, 2, 0, 2],
+        "children": [
+          {
+            "type": "text",
+            "text": "{{bookName}}",
+            "fontSize": 18,
+            "fontWeight": "bolder",
+            "lineHeight": 23,
+            "maxLines": 2,
+            "color": "#26211B"
+          },
+          {
+            "type": "text",
+            "text": "{{author}} · {{rangeText}}",
+            "fontSize": 10.5,
+            "maxLines": 1,
+            "color": "#736A5E",
+            "tnum": true
+          },
+          {
+            "type": "text",
+            "when": "quote",
+            "text": "“{{quote}}”",
+            "fontSize": 10,
+            "lineHeight": 15,
+            "maxLines": 2,
+            "color": "#4E463B",
+            "margin": [3, 0, 0, 0]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "width": "full",
+        "align": "center",
+        "justify": "between",
+        "padding": [4, 2, 0, 2],
+        "children": [
+          {
+            "type": "column",
+            "space": 2,
+            "children": [
+              {
+                "type": "text",
+                "text": "{{setting.polaroidCaption}}",
+                "fallback": "READING MOMENT",
+                "fontSize": 9,
+                "fontWeight": "bold",
+                "letterSpacing": 1.8,
+                "color": "@accent",
+                "uppercase": true
+              },
+              {
+                "type": "text",
+                "text": "{{summaryLine}}",
+                "fontSize": 9.5,
+                "color": "#8C8273",
+                "tnum": true
+              }
+            ]
+          },
+          {
+            "type": "stamp",
+            "stampShape": "rect",
+            "rotate": -6
+          }
+        ]
+      }
+    ]
+  }
+}

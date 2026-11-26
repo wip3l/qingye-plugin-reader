@@ -95,6 +95,20 @@ function fixture(settings = {}) {
     },
     CloudFileItem: class { constructor() { this.meta = null; } },
     CloudFileMeta: class {},
+    CloudUploadJob: class {},
+    CloudThemeSync: {
+      KIND: 'THEME',
+      clearRemote: () => {},
+      sync: async () => {},
+      recordUploaded: async () => {},
+      cleanupStaging: () => {}
+    },
+    CloudThemeChange: { listen: () => {} },
+    CloudSyncIssueStore: {
+      KIND_FILE: 'file',
+      create: (kind, key, title, message) => ({ kind, key, title, message }),
+      record: async () => {}
+    },
     AppDatabase: { getInstance: () => ({
       initWithContext: async () => {},
       getAllBooks: async () => books.slice(),
@@ -281,10 +295,13 @@ test('both file scopes off leaves local and cloud contents untouched', async () 
   assert.equal(f.sync.remoteFonts().length, 0);
 });
 
-test('sync page gates both switches by membership and restores the previous value on save failure', async () => {
+test('sync page gates file scope switches by membership and restores the previous value on save failure', async () => {
   const pageSource = fs.readFileSync(new URL('../entry/src/main/ets/pages/DataSync.ets', import.meta.url), 'utf8');
-  const match = /^  async setFileScopeEnabled\([\s\S]*?\n  }/m.exec(pageSource);
-  assert.ok(match);
+  const extract = name => {
+    const match = new RegExp(`^  (?:async )?${name}\\([\\s\\S]*?\\n  }`, 'm').exec(pageSource);
+    assert.ok(match, name);
+    return match[0];
+  };
   let sku = '';
   let prompts = 0;
   let saves = 0;
@@ -294,33 +311,40 @@ test('sync page gates both switches by membership and restores the previous valu
     AccountSessionStore: { activeMembershipSku: () => sku },
     CloudAutoSync: { schedule: () => { scheduled++; } }, getContext: () => ({})
   });
-  vm.runInContext(stripTypeScriptTypes(`globalThis.page = { ${match[0]} }`, { mode: 'strip' }), sandbox);
+  const methods = ['fileScopeEnabled', 'applyFileScope', 'setFileScopeEnabled'].map(extract).join(',\n');
+  vm.runInContext(stripTypeScriptTypes(`globalThis.page = { ${methods} }`, { mode: 'strip' }), sandbox);
   const page = sandbox.page;
-  Object.assign(page, { saving: false, localBooksEnabled: false, customFontsEnabled: false,
+  Object.assign(page, { saving: false, localBooksEnabled: false, customFontsEnabled: false, customThemesEnabled: false,
     promptSuperMembership: async () => { prompts++; },
     saveSettings: async () => { saves++; return saveSucceeds; } });
   for (const tier of ['', 'MONTHLY', 'ANNUAL', 'LIFETIME']) {
     sku = tier;
-    await page.setFileScopeEnabled(true, true);
-    await page.setFileScopeEnabled(false, true);
+    await page.setFileScopeEnabled('BOOK', true);
+    await page.setFileScopeEnabled('FONT', true);
+    await page.setFileScopeEnabled('THEME', true);
     assert.equal(page.localBooksEnabled, false);
     assert.equal(page.customFontsEnabled, false);
+    assert.equal(page.customThemesEnabled, false);
   }
-  assert.equal(prompts, 8);
+  assert.equal(prompts, 12);
   assert.equal(saves, 0);
   assert.equal(scheduled, 0);
   sku = 'SUPER_LIFETIME';
-  await page.setFileScopeEnabled(true, true);
-  await page.setFileScopeEnabled(false, true);
+  await page.setFileScopeEnabled('BOOK', true);
+  await page.setFileScopeEnabled('FONT', true);
+  await page.setFileScopeEnabled('THEME', true);
   assert.equal(page.localBooksEnabled, true);
   assert.equal(page.customFontsEnabled, true);
-  assert.equal(scheduled, 2);
+  assert.equal(page.customThemesEnabled, true);
+  assert.equal(scheduled, 3);
   saveSucceeds = false;
-  await page.setFileScopeEnabled(true, false);
-  await page.setFileScopeEnabled(false, false);
+  await page.setFileScopeEnabled('BOOK', false);
+  await page.setFileScopeEnabled('FONT', false);
+  await page.setFileScopeEnabled('THEME', false);
   assert.equal(page.localBooksEnabled, true);
   assert.equal(page.customFontsEnabled, true);
-  assert.equal(scheduled, 2);
+  assert.equal(page.customThemesEnabled, true);
+  assert.equal(scheduled, 3);
 });
 
 test('fonts: removal elsewhere follows; DETACHED keeps; re-import after removal uploads again', async () => {

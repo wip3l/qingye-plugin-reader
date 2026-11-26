@@ -6,6 +6,7 @@ import { BookSourceStageRuleSupport } from './BookSourceStageRuleSupport';
 import { SearchChineseScript, SearchKeywordVariants, SearchSourcePlan } from './SearchChineseScript';
 import { SourceHostQueue } from './SourceHostQueue';
 import { SourceFormProfile } from './SourceFormProfile';
+import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 
 export interface SearchProgress {
   done: number;
@@ -532,7 +533,8 @@ export class SearchCoordinator {
       if (stopped()) {
         return this.sourceResult([], BookSource.VALIDATION_TEMPORARY_ERROR, '校验已取消');
       }
-      if (options.validationOnly === true && !NativeSourceService.isNative(source)) {
+      if (options.validationOnly === true && !NativeSourceService.isNative(source) &&
+        !PluginContentSourceBridge.isPluginSource(source)) {
         const compatibilityIssue = this.validationCompatibilityIssue(source);
         if (compatibilityIssue) {
           AppStorage.setOrCreate('searchLastSourceError',
@@ -548,6 +550,27 @@ export class SearchCoordinator {
           MAX_RESULTS_PER_SOURCE), options.maxResultsPerCategory !== undefined);
       if (stopped()) {
         return this.sourceResult([], BookSource.VALIDATION_TEMPORARY_ERROR, '校验已取消');
+      }
+      if (PluginContentSourceBridge.isPluginSource(source)) {
+        const emitted: SearchBook[] = [];
+        const pluginBooks = await PluginContentSourceBridge.search(
+          source,
+          keyword,
+          this.currentPage,
+          onPartial && options.validationOnly !== true
+            ? (batch: SearchBook[]) => {
+                if (stopped()) return;
+                emitted.push(...batch);
+                onPartial(batch);
+              }
+            : null
+        );
+        const combined = emitted.concat(pluginBooks);
+        debugPassed = combined.length > 0;
+        debugError = debugPassed ? '' : '未搜索到结果';
+        return combined.length > 0
+          ? this.sourceResult(combined, BookSource.VALIDATION_PASSED, '')
+          : this.sourceResult([], BookSource.VALIDATION_NO_RESULTS, '未搜索到结果');
       }
       if (NativeSourceService.isNative(source)) {
         const nativeResult = await this.searchNative(source, keyword, options, responseLimit, budget, stopped,

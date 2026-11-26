@@ -15,6 +15,7 @@ import { EpubConvertResult, EpubHtmlConverter } from './EpubHtmlConverter';
 import { EpubTextOffsetMap } from './EpubTextOffsetMap';
 import { MobiImportTask } from '../concurrency/MobiImportTask';
 import { PdfBookService } from './pdf/PdfBookService';
+import { PluginFormatImporterBridge } from '../plugin/PluginFormatImporterBridge';
 import { ComicArchiveChapter, ComicArchiveContent, LocalArchiveImport } from './LocalArchiveImport';
 import { TxtChapterMatcher, TxtTocResolvedRule, TxtTocRules } from './TxtTocRules';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
@@ -137,9 +138,9 @@ export class LocalBookService {
   static readonly EPUB_IMAGE_MARKER_SUFFIX: string = ReaderImageMarker.SUFFIX;
 
   private static readonly TXT_PARSER_VERSION: string = '10';
-  // 10 / 2：注释编号换成可点的注释标记。11：音频的封面图、视频的海报当插图显示。
-  private static readonly EPUB_PARSER_VERSION: string = '11';
-  private static readonly MOBI_PARSER_VERSION: string = '2';
+  // 10 / 2：注释编号换成可点的注释标记。11：音频的封面图、视频的海报当插图显示。12 / 3：书内链接换成可点的跳转标记。
+  private static readonly EPUB_PARSER_VERSION: string = '12';
+  private static readonly MOBI_PARSER_VERSION: string = '3';
   private static readonly CBZ_PARSER_VERSION: string = '1';
   /** 导入时同时预读的正文文件数。 */
   private static readonly IMPORT_READ_AHEAD: number = 4;
@@ -166,14 +167,18 @@ export class LocalBookService {
   private static readonly TXT_TOC_HINT_DISMISSED_KEY: string = 'localTocHintDismissed';
 
   static isSupportedFormat(format: string): boolean {
-    return LocalBookService.SUPPORTED_FORMATS.includes((format || '').toLowerCase());
+    const clean = (format || '').toLowerCase();
+    return LocalBookService.SUPPORTED_FORMATS.includes(clean) || PluginFormatImporterBridge.hasImporter(clean);
   }
 
   static bookTypeForFormat(format: string): number {
     const value = (format || '').toLowerCase();
     if (value === 'pdf') return LocalBookService.TYPE_PDF;
-    return value === 'epub' || value === 'mobi' || value === 'cbz' ? LocalBookService.TYPE_EPUB :
-      LocalBookService.TYPE_TXT;
+    if (LocalBookService.SUPPORTED_FORMATS.includes(value)) {
+      return value === 'epub' || value === 'mobi' || value === 'cbz' ? LocalBookService.TYPE_EPUB :
+        LocalBookService.TYPE_TXT;
+    }
+    return PluginFormatImporterBridge.bookTypeFor(value, LocalBookService.TYPE_TXT, LocalBookService.TYPE_EPUB);
   }
 
   /** 本地书的格式；早期导入没有记录 localFormat 时按书籍类型推断。 */
@@ -212,7 +217,8 @@ export class LocalBookService {
     if (format === 'epub') return LocalBookService.EPUB_PARSER_VERSION;
     if (format === 'mobi') return LocalBookService.MOBI_PARSER_VERSION;
     if (format === 'cbz') return LocalBookService.CBZ_PARSER_VERSION;
-    return LocalBookService.TXT_PARSER_VERSION;
+    if (format === 'txt') return LocalBookService.TXT_PARSER_VERSION;
+    return PluginFormatImporterBridge.parserVersionFor(format);
   }
 
   static isLocalBook(book: Book): boolean {
@@ -443,7 +449,9 @@ export class LocalBookService {
     const options = new picker.DocumentSelectOptions();
     options.selectMode = picker.DocumentSelectMode.FILE;
     options.maxSelectNumber = 500;
-    options.fileSuffixFilters = ['电子书|.txt,.epub,.mobi,.pdf,.cbz,.zip'];
+    const extraExts = PluginFormatImporterBridge.supportedExtensions().map((e: string) => `.${e}`);
+    const suffixSpec = ['.txt', '.epub', '.mobi', '.pdf', '.cbz', '.zip'].concat(extraExts).join(',');
+    options.fileSuffixFilters = [`电子书|${suffixSpec}`];
     const result = await selectDocuments(context, options);
     const paths: LocalBookFile[] = [];
     for (const uri of result) {
@@ -1430,6 +1438,24 @@ export class LocalBookService {
     id: string): Promise<EpubPackageData> {
     if (format === 'mobi') return await LocalBookService.parseMobi(context, path, id);
     if (format === 'cbz') return await LocalBookService.parseComicArchive(context, path, id);
+    if (format !== 'epub' && PluginFormatImporterBridge.hasImporter(format)) {
+      const imported = await PluginFormatImporterBridge.parsePackage(context, format, path, id);
+      const pkg = new EpubPackageData();
+      pkg.title = imported.title;
+      pkg.author = imported.author;
+      pkg.coverPath = imported.coverPath;
+      pkg.extractRoot = imported.extractRoot;
+      pkg.isComic = imported.isComic;
+      pkg.chapters = imported.chapters.map((ch): LocalChapterData => {
+        const item = new LocalChapterData();
+        item.title = ch.title;
+        item.content = ch.content;
+        item.sourcePath = ch.sourcePath;
+        item.imageOnly = ch.imageOnly;
+        return item;
+      });
+      return pkg;
+    }
     return await LocalBookService.parseEpub(context, path, id);
   }
 

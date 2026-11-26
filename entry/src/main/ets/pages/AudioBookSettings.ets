@@ -114,13 +114,13 @@ struct AudioBookSettingsPage {
   }
 
   private openMemberBenefits(): void {
-    router.pushUrl({ url: 'pages/MemberBenefits' }).catch((error: Error) => console.warn('打开会员权益失败:', error));
+    HdsFeedback.showToast('当前账号暂不支持此功能');
   }
 
   private subtitleModelDescription(): string {
     if (this.subtitleImporting) return this.subtitleImporting;
     if (!this.subtitleMember() && this.subtitleModelState !== SubtitleModelStore.INSTALLED) {
-      return `会员专享 · 模型约 ${SubtitleModelStore.totalLabel()}，本地识别，不上传音频`;
+      return `模型约 ${SubtitleModelStore.totalLabel()}，本地识别，不上传音频`;
     }
     if (this.subtitleModelState === SubtitleModelStore.DOWNLOADING) {
       const total = SubtitleModelStore.totalBytes();
@@ -138,7 +138,7 @@ struct AudioBookSettingsPage {
     if (this.subtitleModelState === SubtitleModelStore.DOWNLOADING) return '取消';
     // 会员到期后仍可删除已下载的模型释放空间。
     if (this.subtitleModelState === SubtitleModelStore.INSTALLED) return '删除';
-    return this.subtitleMember() ? '下载' : '开通会员';
+    return this.subtitleMember() ? '下载' : '暂不可用';
   }
 
   async onSubtitleModelTap(): Promise<void> {
@@ -306,7 +306,7 @@ struct AudioBookSettingsPage {
     }.width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
       .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
 
-    Text('AI 字幕为会员专享，在听书面板封面下方的“字幕”页签里显示，识别全在手机上完成。在线章节会先按边听边下取本章音频，听过后自动删除。')
+    Text('AI 字幕在听书面板封面下方的“字幕”页签里显示，识别全在手机上完成。在线章节会先按边听边下取本章音频，听过后自动删除。')
       .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.XXL })
   }

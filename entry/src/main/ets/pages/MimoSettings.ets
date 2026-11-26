@@ -305,7 +305,7 @@ struct MimoSettingsPage {
       if (this.notice) {
         Text(this.notice).fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.subTextColor(this.dark)).width('100%')
       }
-      Text('MiMo 用量计入你自己的小米账号，不消耗 App 在线朗读字数包。多角色朗读的人物识别与语音合成分别计费。')
+      Text('MiMo 用量计入你自己的小米账号。多角色朗读的人物识别与语音合成分别计费。')
         .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark)).width('100%')
     }.width('100%').constraintSize({ maxWidth: 760 })
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG })

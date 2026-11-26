@@ -380,7 +380,7 @@ export struct ReaderComicDisplaySettingsPanel {
   private aiDescription(description: string, access: string): string {
     if (access === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED) {
       return this.trialOpen && !this.loggedIn ? '登录后免费试用，至 11 月 10 日（北京时间）' :
-        '免费试用已结束，开通会员继续使用';
+        '当前账号暂不支持此功能';
     }
     return this.trialOpen ? `${AiAccessPolicy.TRIAL_LABEL}。${description}` : description;
   }
@@ -402,7 +402,7 @@ export struct ReaderComicDisplaySettingsPanel {
         title: 'AI超分',
         minimumMembership: this.trialOpen ? '' : 'MONTHLY',
         description: this.aiDescription('', this.superResolutionAccess),
-        actionText: this.trialOpen && !this.loggedIn ? '登录后免费试用' : '开通会员',
+        actionText: this.trialOpen && !this.loggedIn ? '登录后免费试用' : '',
         textColor: this.colors.textColor,
         subTextColor: this.colors.subTextColor,
         buttonColor: this.colors.buttonColor,
@@ -439,8 +439,8 @@ export struct ReaderComicDisplaySettingsPanel {
         minimumMembership: this.trialOpen ? '' : 'MONTHLY',
         description: this.colorAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED ?
           this.aiDescription('', this.colorAccess) : '当前设备不支持本地着色引擎',
-        actionText: this.colorAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED ?
-          (this.trialOpen && !this.loggedIn ? '登录后免费试用' : '开通会员') : '',
+        actionText: this.colorAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED && this.trialOpen && !this.loggedIn ?
+          '登录后免费试用' : '',
         textColor: this.colors.textColor,
         subTextColor: this.colors.subTextColor,
         buttonColor: this.colors.buttonColor,

@@ -74,7 +74,7 @@ export class VideoPlaylistProxy {
     return VideoPlaylistProxy.instance;
   }
 
-  /** 开不了本机端口（安卓版等）时返回 null，调用方照常直接播放原地址。 */
+  /** 开不了本机端口时返回 null，调用方照常直接播放原地址。 */
   async open(url: string, headers: Record<string, string>, mode: VideoPlaylistMode): Promise<VideoPlaylistSession | null> {
     if (this.idleTimer >= 0) {
       clearTimeout(this.idleTimer);

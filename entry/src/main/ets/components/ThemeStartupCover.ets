@@ -194,7 +194,7 @@ export struct ThemeStartupCover {
   }
 
   usesBusinessCover(): boolean {
-    return !!this.customImagePath || !this.isDefaultTheme();
+    return !!this.customImagePath || !!this.themeImage();
   }
 
   resolvedThemeId(): string {

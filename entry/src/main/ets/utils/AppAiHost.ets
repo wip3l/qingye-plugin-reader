@@ -11,8 +11,14 @@ import { ComicColorModelDownload } from '../account/ComicColorModelDownload';
 
 /** The app retains membership, network/image source and cache policy. */
 export class AppAiHost implements AiHost {
+  static hasExternalTranslationProvider: (() => boolean) | null = null;
   static install(): void { AiRuntime.install(new AppAiHost()); }
-  isAllowed(feature: string): boolean { return AiAccessPolicy.isAllowed(feature); }
+  isAllowed(feature: string): boolean {
+    if (feature === 'translation' && AppAiHost.hasExternalTranslationProvider && AppAiHost.hasExternalTranslationProvider()) {
+      return true;
+    }
+    return AiAccessPolicy.isAllowed(feature);
+  }
   cacheDir(): string { return AppStorage.get<string>('appCacheDir') || ''; }
   downloadImage(source: string): Promise<Uint8Array> { return ReaderComicImageExport.downloadImage(source); }
   downloadColorModel(file: string, destination: string, bytes: number, active: () => boolean,

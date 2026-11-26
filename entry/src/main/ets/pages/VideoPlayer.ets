@@ -14,6 +14,7 @@ import { syncSystemBars } from '../utils/SystemBars';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
 import { VideoPlaybackSource, VideoPlaybackSupport, VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
 import { VideoAvSession, VideoAvSessionListener } from '../utils/VideoAvSession';
 import { MixedVideoChapter } from '../core/book/MixedVideoChapter';
@@ -156,6 +157,8 @@ struct VideoPlayerPage {
   @State videoPageUrl: string = '';
   /** 当前这集由书源接管播放列表请求（content.playlist）；没有时为 null。 */
   private videoPlaylist: VideoPlaylistMode | null = null;
+  /** 当前这集的 CENC 解密信息（仅停留在内存会话中）。 */
+  private videoDrm: MediaDrmSpec | null = null;
   /** Video 组件播直播失败后改用 AVPlayer 的那一集；换到别的集时清掉。 */
   private liveAvEpisode: number = -1;
   @State @Watch('syncKeepScreenOn') playbackFailed: boolean = false;
@@ -553,19 +556,20 @@ struct VideoPlayerPage {
     this.statusText = '正在缓冲...';
     // 先于 videoUrl 赋值：“听”按钮看它决定显不显示。
     this.videoPlaylist = result.playlist;
+    this.videoDrm = result.drm;
     this.videoUrl = result.url;
     const headers = result.headers || {};
     this.videoHeaders = headers;
     const attempt = new VideoNativeAttempt(++this.activeAttemptId, result.url);
     // 只有 User-Agent 时媒体服务器几乎不校验，仍用 Video 组件；有 Referer、Cookie 等才必须带上。
-    // 书源要接管播放列表（content.playlist）时也用 AVPlayer：分片要带上书源请求头，Video 组件不发请求头。
+    // 书源要接管播放列表（content.playlist）或返回 CENC DRM 时也用 AVPlayer。
     // 直播在 Video 组件里会失败（见 onVideoError），同一集改用 AVPlayer 重播。
     const liveOnAv = this.liveAvEpisode === target;
     if (!liveOnAv) this.liveAvEpisode = -1;
-    if (result.playlist || liveOnAv ||
+    if (result.drm || result.playlist || liveOnAv ||
       Object.keys(headers).some((name: string): boolean => name.toLowerCase() !== 'user-agent')) {
       attempt.surface = new XComponentController();
-      attempt.session = new VideoAvSession(result.url, headers, this.speed, this.avListener(attempt), result.playlist);
+      attempt.session = new VideoAvSession(result.url, headers, this.speed, this.avListener(attempt), result.playlist, result.drm);
     }
     console.info(`[VideoPlayer] play episode=${target} resume=${this.resumeSec} reload=${isReload} ` +
       `retry=${isRetry} headers=${Object.keys(headers).length}`);
@@ -844,11 +848,13 @@ struct VideoPlayerPage {
     const position = this.durablePositionSec();
     const url = this.videoUrl;
     const headers = this.videoHeaders;
+    const drm = this.videoDrm;
     this.saveProgress(true);
     this.cancelResolve();
     this.stopPlayback();
     // 之后回到画面要重新取地址（听的时候可能已经换了集或地址过期）。
     this.videoUrl = '';
+    this.videoDrm = null;
     this.statusText = '';
     this.showEpisodes = false;
     this.showControls = true;
@@ -866,6 +872,7 @@ struct VideoPlayerPage {
       episodeIndex: this.episodeIndex,
       url: url,
       headers: headers,
+      drm: drm,
       positionSec: position,
       speed: this.speed,
       autoNext: this.autoNext

@@ -14,7 +14,6 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { copyFile, saveDocuments, selectDocuments } from '../platform/Files';
-import { PlatformInfo } from '../platform/PlatformInfo';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
@@ -764,11 +763,6 @@ struct DataBackupPage {
   }
 
   async writeBackupToUri(sourcePath: string, targetUri: string): Promise<void> {
-    if (PlatformInfo.ANDROID) {
-      // 安卓的保存地址是 content://，fs 打不开，由平台层经原生桥整个写过去。
-      await copyFile(sourcePath, targetUri);
-      return;
-    }
     let source: fs.File | null = null;
     let target: fs.File | null = null;
     let stage = '检查临时备份文件';

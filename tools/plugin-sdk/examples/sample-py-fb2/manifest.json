@@ -1,0 +1,46 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.pyfb2",
+  "name": "FB2 电子书导入与中西文排版净化",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "基于嵌入式 PocketPy 的多文件 Python 插件示例：支持本地 .fb2 电子书格式解析导入，以及阅读正文中西文间距与省略号规范化。",
+  "runtime": "python",
+  "main": "src/main.py",
+  "permissions": [
+    "book.import",
+    "reader.content"
+  ],
+  "settings": [
+    {
+      "key": "normalizeEllipsis",
+      "type": "boolean",
+      "label": "规范化连续句点为中文省略号",
+      "default": true
+    },
+    {
+      "key": "spaceCjkLatin",
+      "type": "boolean",
+      "label": "自动补充汉字与英文数字间距",
+      "default": true
+    }
+  ],
+  "contributes": {
+    "formatImporters": [
+      {
+        "id": "fb2_importer",
+        "name": "FictionBook (.fb2) 电子书导入器",
+        "extensions": ["fb2"],
+        "bookType": "epub",
+        "handler": "import_fb2"
+      }
+    ],
+    "contentProcessor": {
+      "id": "cjk_typography",
+      "title": "中西文盘古间距与标点优化",
+      "handler": "polish_typography",
+      "order": 120
+    }
+  }
+}

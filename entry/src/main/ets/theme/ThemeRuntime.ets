@@ -792,36 +792,17 @@ export class ThemeRuntime {
     }
     if (style === ThemeBubbleStyles.QQ_SOFT || style === ThemeBubbleStyles.QQ_SOLID ||
       style === ThemeBubbleStyles.CAPSULE || style === ThemeBubbleStyles.PAPER ||
-      style === ThemeBubbleStyles.NEON || style === ThemeBubbleStyles.CLASSIC_GLASS ||
-      style === ThemeBubbleStyles.WARM_SCROLL || style === ThemeBubbleStyles.FOREST_DEW ||
-      style === ThemeBubbleStyles.INK_BRUSH || style === ThemeBubbleStyles.NEON_PULSE ||
-      style === ThemeBubbleStyles.STRAWBERRY_RIBBON ||
-      style === ThemeBubbleStyles.CRIMSON_STAMP || style === ThemeBubbleStyles.CELADON_SLIP ||
-      style === ThemeBubbleStyles.ROSE_FRAME || style === ThemeBubbleStyles.MOON_HALO ||
-      style === ThemeBubbleStyles.SWORD_TALISMAN || style === ThemeBubbleStyles.QINGLUAN_JADE ||
-      style === ThemeBubbleStyles.PIPI_SOFT_PAW || style === ThemeBubbleStyles.MECHA_COMM ||
-      style === ThemeBubbleStyles.STARWISH_RIBBON || style === ThemeBubbleStyles.PENCIL_MARK ||
-      style === ThemeBubbleStyles.GILDED_ORBIT || style === ThemeBubbleStyles.HARBOR_POSTCARD ||
-      style === ThemeBubbleStyles.CELESTIAL_ORBIT) {
+      style === ThemeBubbleStyles.NEON) {
       return style;
     }
     const fallbackStyle = (fallback || '').trim();
+    if (ThemePackRegistry.isPackId(fallbackStyle)) {
+      const pack = ThemePackRegistry.get(fallbackStyle);
+      if (pack && pack.hasBubble()) return fallbackStyle;
+    }
     if (fallbackStyle === ThemeBubbleStyles.QQ_SOFT || fallbackStyle === ThemeBubbleStyles.QQ_SOLID ||
       fallbackStyle === ThemeBubbleStyles.CAPSULE || fallbackStyle === ThemeBubbleStyles.PAPER ||
-      fallbackStyle === ThemeBubbleStyles.NEON || fallbackStyle === ThemeBubbleStyles.CLASSIC_GLASS ||
-      fallbackStyle === ThemeBubbleStyles.WARM_SCROLL || fallbackStyle === ThemeBubbleStyles.FOREST_DEW ||
-      fallbackStyle === ThemeBubbleStyles.INK_BRUSH || fallbackStyle === ThemeBubbleStyles.NEON_PULSE ||
-      fallbackStyle === ThemeBubbleStyles.STRAWBERRY_RIBBON ||
-      fallbackStyle === ThemeBubbleStyles.CRIMSON_STAMP || fallbackStyle === ThemeBubbleStyles.CELADON_SLIP ||
-      fallbackStyle === ThemeBubbleStyles.ROSE_FRAME || fallbackStyle === ThemeBubbleStyles.MOON_HALO ||
-      fallbackStyle === ThemeBubbleStyles.SWORD_TALISMAN ||
-      fallbackStyle === ThemeBubbleStyles.QINGLUAN_JADE ||
-      fallbackStyle === ThemeBubbleStyles.PIPI_SOFT_PAW ||
-      fallbackStyle === ThemeBubbleStyles.MECHA_COMM ||
-      fallbackStyle === ThemeBubbleStyles.STARWISH_RIBBON ||
-      fallbackStyle === ThemeBubbleStyles.PENCIL_MARK ||
-      fallbackStyle === ThemeBubbleStyles.GILDED_ORBIT || fallbackStyle === ThemeBubbleStyles.HARBOR_POSTCARD ||
-      fallbackStyle === ThemeBubbleStyles.CELESTIAL_ORBIT) {
+      fallbackStyle === ThemeBubbleStyles.NEON) {
       return fallbackStyle;
     }
     return ThemeBubbleStyles.QQ_SOFT;

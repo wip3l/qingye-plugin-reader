@@ -1,6 +1,12 @@
 import { WebParseSettingsStore } from '../utils/WebParseSettingsStore';
 import { ReaderRasterAssets } from '../core/reader/ReaderRasterAssets';
 import { AppAiHost } from '../utils/AppAiHost';
+import { AppPluginHost } from '../core/plugin/AppPluginHost';
+import { PluginRegistry } from '@legado/pluginengine';
+import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
+import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
+import { LocalBookService } from '../core/book/LocalBookService';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
 import { ComicColorizer } from '@legado/aiengine';
 import { ImmersiveLightSettingsStore } from '../utils/ImmersiveLightSettingsStore';
@@ -37,6 +43,7 @@ import { LocalTtsModels } from '../utils/localtts/LocalTtsModels';
 import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { MimoStore } from '../utils/mimo/MimoStore';
+import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
 import { ReaderProgressCheckpoint } from '../utils/ReaderProgressCheckpoint';
 import { ReadingContinuation, QYBOOK_UTD } from '../utils/ReadingContinuation';
 import { AppIntentActions } from '../utils/AppIntentActions';
@@ -56,6 +63,7 @@ import { Book, BookSourceRuntimeStore, NativeSourceInteraction, SourceScriptNoti
 import { AppSourceInteraction } from '../utils/AppSourceInteraction';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { CrashReportStore } from '../utils/CrashReportStore';
+import { CrashContextTrail } from '../utils/CrashContextTrail';
 import { AppDatabase } from '../model/data/AppDatabase';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
@@ -67,6 +75,7 @@ import { ReadStatsSettingsStore } from '../utils/ReadStatsSettingsStore';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { ReaderCacheBudget } from '../core/book/ReaderCacheBudget';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
+import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
@@ -76,9 +85,12 @@ import { ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { syncDesktopTitleBar, releaseSystemBarListeners } from '../utils/SystemBars';
-import { installCookiePort } from '../platform/Cookies';
-import { setSpeechCacheDir } from '../platform/SpeechKit';
 import { systemBarContentColor } from '../platform/SystemInsets';
+import { receivedShareFile } from '../platform/Share';
+
+const SHARE_WANT_ACTION = 'ohos.want.action.sendData';
+// 冷启动等分享数据的上限：系统分享服务没响应时也不能把启动页一直挂着。
+const SHARE_RESOLVE_TIMEOUT_MS = 1500;
 
 export default class EntryAbility extends UIAbility {
   private modeDependentThemeKey: string = '';
@@ -98,18 +110,22 @@ export default class EntryAbility extends UIAbility {
   private mainWindowStage: window.WindowStage | null = null;
   // 系统全局字体的 ID，后台换了手机字体后回到前台靠它发现变化。
   private systemFontId: string = '';
+  // 冷启动时从分享面板取文件是异步的，首个页面要等它决定是否进导入页。
+  private launchSharePromise: Promise<void> = Promise.resolve();
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onCreate');
     ReaderRasterAssets.bindContext(this.context);
     AppStorage.setOrCreate('startupT0', Date.now());
-    // 执行任何书源之前装好平台的 Cookie 端口（鸿蒙上不装，内核用 ArkWeb Cookie 库）。
-    installCookiePort();
-    setSpeechCacheDir(this.context.cacheDir);
+    // 本次运行的状态（页面、内存采样）先开始记：上次运行的崩溃事件到达时要按进程号取它那次的记录。
+    CrashContextTrail.start(this.context);
     // 上次运行的闪退/卡死/被系统结束事件在订阅后由系统投递，越早订阅越早拿到。
     CrashReportStore.start(this.context);
     this.networkBootstrapPromise = NetworkSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复网络设置失败:', error);
+    });
+    WindowGrayscaleStore.load(this.context).catch((error: Error) => {
+      console.warn('恢复墨水屏灰阶设置失败:', error);
     });
     AudioOfflineSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复离线音频设置失败:', error);
@@ -125,6 +141,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('appFilesDir', this.context.filesDir);
     AppIntentActions.install(this.context);
     try { MimoStore.load(); } catch (_) {}
+    // 把多角色朗读的开关状态发布到 AppStorage，朗读设置和播放面板打开时就能读到。
+    CastVoiceStore.enabled();
     AppStorage.setOrCreate('pendingBookSourceImportUri', '');
     AppStorage.setOrCreate('pendingBookSourceImportUrl', '');
     AppStorage.setOrCreate('pendingBookSourceImportNonce', 0);
@@ -142,6 +160,12 @@ export default class EntryAbility extends UIAbility {
     AccountSessionStore.initializeStorage();
     AiAccessPolicy.initialize();
     AppAiHost.install();
+    AppPluginHost.install(this.context);
+    PluginTranslationBridge.install();
+    PluginContentBridge.install();
+    PluginTtsBridge.install();
+    AppStorage.setOrCreate('pendingPluginImportUri', '');
+    AppStorage.setOrCreate('pendingPluginImportNonce', 0);
     this.memberSettingsBootstrapPromise = MemberSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复会员设置失败:', error);
     });
@@ -228,7 +252,6 @@ export default class EntryAbility extends UIAbility {
     PersistentStorage.persistProp('ttsInstalledVoiceKeys', '');
     PersistentStorage.persistProp('ttsCustomVoiceId', '');
     PersistentStorage.persistProp('ttsCustomVoices', '');
-    PersistentStorage.persistProp('ttsCloudVoiceId', '');
     PersistentStorage.persistProp('ttsOfflineSdkModeMigrated', false);
     if (!AppStorage.get<boolean>('ttsOfflineSdkModeMigrated')) {
       if (AppStorage.get<number>('ttsOnline') === 0 &&
@@ -453,6 +476,16 @@ export default class EntryAbility extends UIAbility {
       ReadingContinuation.accept(this.context, want);
     }
     this.handleLaunchWant(want);
+    if (this.needsSharedFileLookup(want)) {
+      let timer = -1;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHARE_RESOLVE_TIMEOUT_MS);
+      });
+      const lookup = this.handleSharedWant(want).then(() => undefined).catch((e: Error) => {
+        hilog.warn(0x0000, 'testTag', 'Read shared file failed: %{public}s', JSON.stringify(e));
+      });
+      this.launchSharePromise = Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
+    }
   }
 
   onDestroy(): void {
@@ -473,7 +506,7 @@ export default class EntryAbility extends UIAbility {
       this.memberSettingsBootstrapPromise, this.networkBootstrapPromise,
       this.smartGripBootstrapPromise, this.homeBackdropBootstrapPromise,
       this.homeTabBarBootstrapPromise, this.footprintBootstrapPromise,
-      this.webParseBootstrapPromise]).finally(() => {
+      this.webParseBootstrapPromise, this.launchSharePromise]).finally(() => {
       this.loadStartupContent(windowStage);
     });
   }
@@ -489,7 +522,9 @@ export default class EntryAbility extends UIAbility {
     const usesSystemStartup = ThemeRuntime.startupThemeId(darkMode) === ThemeIds.PLAIN_DEFAULT &&
       !customStartupImage;
     const hasPendingImport = !!AppStorage.get<string>('pendingBookSourceImportUri') ||
-      !!AppStorage.get<string>('pendingLocalBookImportUri');
+      !!AppStorage.get<string>('pendingLocalBookImportUri') ||
+      !!AppStorage.get<string>('pendingThemeImportUri') ||
+      !!AppStorage.get<string>('pendingPluginImportUri');
     const initialPage = usesSystemStartup && !hasPendingImport ? 'pages/Index' : 'pages/Startup';
     windowStage.loadContent(initialPage, (err) => {
       if (err.code) {
@@ -498,6 +533,16 @@ export default class EntryAbility extends UIAbility {
       }
       hilog.info(0x0000, 'testTag', 'StartupTrace %{public}s content loaded %{public}d',
         initialPage, Date.now());
+      try {
+        WindowGrayscaleStore.attach(windowStage.getMainWindowSync());
+      } catch (error) {
+        console.warn('墨水屏灰阶取主窗口失败:', error);
+      }
+      try {
+        CrashContextTrail.watchPages(windowStage.getMainWindowSync().getUIContext());
+      } catch (error) {
+        console.warn('记录页面切换失败:', error);
+      }
       this.syncStartupWindow(windowStage);
       this.scheduleDeferredStartupInitialization();
     });
@@ -554,6 +599,7 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     releaseSystemBarListeners();
+    WindowGrayscaleStore.detach();
     this.mainWindowStage = null;
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
@@ -561,6 +607,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     ReaderCacheBudget.scheduleStartupTrim();
     ComicColorizer.setAppForeground(true);
+    WindowGrayscaleStore.reapply();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
     readStatsTracker.setAppForeground(true);
     AppStorage.setOrCreate<number>('appLifecycleForegroundRevision', Date.now());
@@ -605,16 +652,40 @@ export default class EntryAbility extends UIAbility {
     if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
       ReadingContinuation.accept(this.context, want);
     }
-    let launchTarget = this.handleLaunchWant(want);
-    if (launchTarget === 'bookSource' && !WebParseSettingsStore.enabled()) {
-      // 规则文件只在网页解析开启后接收。
+    const launchTarget = this.handleLaunchWant(want);
+    if (this.needsSharedFileLookup(want)) {
+      this.handleSharedWant(want).then((target: string) => this.openLaunchTarget(target)).catch((e: Error) => {
+        hilog.warn(0x0000, 'testTag', 'Read shared file failed: %{public}s', JSON.stringify(e));
+      });
+      return;
+    }
+    this.openLaunchTarget(launchTarget);
+  }
+
+  // 分享面板拉起时文件不一定写在 want 里，要向系统分享服务要。
+  private needsSharedFileLookup(want: Want): boolean {
+    return want.action === SHARE_WANT_ACTION && !this.externalFileUri(want);
+  }
+
+  private async handleSharedWant(want: Want): Promise<string> {
+    const shared = await receivedShareFile(want);
+    if (!shared) return '';
+    const fileWant: Want = { action: want.action, uri: shared.uri, type: shared.utd };
+    return this.handleLaunchWant(fileWant);
+  }
+
+  private openLaunchTarget(target: string): void {
+    let launchTarget = target;
+    if (launchTarget === 'bookSource' && !WebParseSettingsStore.sourceManagerEnabled()) {
+      // 规则文件只在书源管理扩展插件启用后接收。
       AppStorage.setOrCreate('pendingBookSourceImportUri', '');
-      HdsFeedback.showToast('请先在“我的 › 在线阅读”里开启网页解析');
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用书源管理插件');
       launchTarget = '';
     }
     if (launchTarget && this.mainWindowStage) {
       const targetUrl = launchTarget === 'bookSource' ? 'pages/BookSource' :
         launchTarget === 'themeImport' ? 'pages/ThemeSettings' :
+        launchTarget === 'pluginImport' ? 'pages/PluginManager' :
         (launchTarget === 'audioBook' ? 'pages/AudioBook' : 'pages/Startup');
       this.mainWindowStage.getMainWindow().then((mainWindow: window.Window) => {
         const appRouter = mainWindow.getUIContext().getRouter();
@@ -657,6 +728,7 @@ export default class EntryAbility extends UIAbility {
     AiAccessPolicy.stop();
     ComicColorizer.setAppForeground(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
+    CrashContextTrail.flush();
     readStatsTracker.setAppForeground(false);
     // Page.onPageShow is shared by real route returns and a simple Home/lock-screen resume. Publish a
     // background revision so retained pages do not treat the foreground transition as a settings change.
@@ -672,6 +744,7 @@ export default class EntryAbility extends UIAbility {
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
     ComicColorizer.onMemoryPressure(level);
+    PluginRegistry.getInstance().onMemoryPressure();
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -756,13 +829,19 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('pendingThemeImportNonce', nonce + 1);
       return 'themeImport';
     }
+    if (externalUri && externalFormat === 'qyplugin') {
+      AppStorage.setOrCreate('pendingPluginImportUri', externalUri);
+      const nonce = AppStorage.get<number>('pendingPluginImportNonce') || 0;
+      AppStorage.setOrCreate('pendingPluginImportNonce', nonce + 1);
+      return 'pluginImport';
+    }
     if (externalUri && externalFormat === 'qybook') {
       // 碰一碰收到的在线书：加入书架（需本机有对应规则）并打开到对方的阅读位置。
       // 只在网页解析开启时接收；冷启动时开关还在恢复，等它读完再判断。
       const raw = this.readExternalText(externalUri);
       this.webParseBootstrapPromise.finally(() => {
         if (!WebParseSettingsStore.enabled()) {
-          HdsFeedback.showToast('请先在“我的 › 在线阅读”里开启网页解析');
+          HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用在线阅读插件');
         } else if (raw) {
           ReadingContinuation.acceptRaw(this.context, raw);
         }
@@ -775,7 +854,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('pendingBookSourceImportNonce', nonce + 1);
       return 'bookSource';
     }
-    if (externalUri && (externalFormat === 'txt' || externalFormat === 'epub' || externalFormat === 'mobi' || externalFormat === 'pdf')) {
+    if (externalUri && (externalFormat === 'txt' || externalFormat === 'epub' || externalFormat === 'mobi' ||
+      externalFormat === 'pdf' || LocalBookService.isSupportedFormat(externalFormat))) {
       AppStorage.setOrCreate('pendingLocalBookImportUri', externalUri);
       AppStorage.setOrCreate('pendingLocalBookImportFormat', externalFormat);
       AppStorage.setOrCreate('pendingLocalBookImportName', externalName);
@@ -812,8 +892,9 @@ export default class EntryAbility extends UIAbility {
     const extension = this.isSupportedExternalExtension(uriExtension) ? uriExtension : nameExtension;
     if (this.isSupportedExternalExtension(extension)) return extension;
     const type = (want.type || '').toLowerCase();
-    if (type === 'io.legado.read.qytheme') return 'qytheme';
-    if (type === QYBOOK_UTD) return 'qybook';
+    if (type === 'io.qingye.modular.qytheme' || type === 'io.legado.read.qytheme') return 'qytheme';
+    if (type === 'io.qingye.modular.qyplugin') return 'qyplugin';
+    if (type === QYBOOK_UTD || type === 'io.legado.read.qybook') return 'qybook';
     if (type === 'application/json' || type === 'text/json' || type === 'application/x-json' ||
       type === 'general.json') return 'json';
     if (type === 'general.epub' || type === 'application/epub+zip' ||
@@ -927,7 +1008,7 @@ export default class EntryAbility extends UIAbility {
           bytes[3] === 0x46 && bytes[4] === 0x2D) return 'pdf';
         if (bytes[0] === 0x50 && bytes[1] === 0x4B &&
           ((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06))) {
-          return 'epub';
+          return this.sniffZipFormat(file);
         }
         // PalmDB 头第 60 字节起是类型与创建者标识。
         if (readLength >= 68 && util.TextDecoder.create('utf-8').decodeWithStream(bytes.subarray(60, 68),
@@ -952,9 +1033,58 @@ export default class EntryAbility extends UIAbility {
     return '';
   }
 
+  // 没有扩展名和类型的 ZIP 按中央目录里的文件名分：EPUB 有 mimetype，主题包有 theme.json，
+  // 插件包根目录有 manifest.json。读不出来时沿用旧行为当 EPUB。
+  private sniffZipFormat(file: fs.File): string {
+    try {
+      const size = fs.statSync(file.fd).size;
+      const tailLength = Math.min(size, 65557);
+      const tail = new ArrayBuffer(tailLength);
+      fs.readSync(file.fd, tail, { offset: size - tailLength, length: tailLength });
+      const tailView = new DataView(tail);
+      let eocd = -1;
+      for (let i = tailLength - 22; i >= 0; i--) {
+        if (tailView.getUint32(i, true) === 0x06054B50) {
+          eocd = i;
+          break;
+        }
+      }
+      if (eocd < 0) return 'epub';
+      const entryCount = tailView.getUint16(eocd + 10, true);
+      const directorySize = tailView.getUint32(eocd + 12, true);
+      const directoryOffset = tailView.getUint32(eocd + 16, true);
+      if (directorySize <= 0 || directorySize > 4 * 1024 * 1024 || directoryOffset + directorySize > size) {
+        return 'epub';
+      }
+      const directory = new ArrayBuffer(directorySize);
+      fs.readSync(file.fd, directory, { offset: directoryOffset, length: directorySize });
+      const view = new DataView(directory);
+      const decoder = util.TextDecoder.create('utf-8');
+      let hasManifest = false;
+      let pos = 0;
+      for (let n = 0; n < entryCount && pos + 46 <= directorySize; n++) {
+        if (view.getUint32(pos, true) !== 0x02014B50) break;
+        const nameLength = view.getUint16(pos + 28, true);
+        const extraLength = view.getUint16(pos + 30, true);
+        const commentLength = view.getUint16(pos + 32, true);
+        if (pos + 46 + nameLength > directorySize) break;
+        const name = decoder.decodeWithStream(new Uint8Array(directory, pos + 46, nameLength), { stream: false });
+        if (name === 'mimetype') return 'epub';
+        if (name === 'theme.json') return 'qytheme';
+        if (name === 'manifest.json') hasManifest = true;
+        pos += 46 + nameLength + extraLength + commentLength;
+      }
+      return hasManifest ? 'qyplugin' : 'epub';
+    } catch (e) {
+      hilog.warn(0x0000, 'testTag', 'Sniff zip entries failed: %{public}s', JSON.stringify(e));
+      return 'epub';
+    }
+  }
+
   private isSupportedExternalExtension(extension: string): boolean {
     return extension === 'json' || extension === 'txt' || extension === 'epub' || extension === 'mobi' || extension === 'pdf' ||
-      extension === 'qytheme' || extension === 'qybook';
+      extension === 'qytheme' || extension === 'qybook' || extension === 'qyplugin' ||
+      LocalBookService.isSupportedFormat(extension);
   }
 
   private readExternalText(uri: string): string {

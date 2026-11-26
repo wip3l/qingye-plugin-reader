@@ -8,11 +8,13 @@ const choices=[{key:'multi',label:'MiMo · 自动多角色',multi:true},
  {key:'child',presetId:'child',label:'MiMo · 儿童·清亮',multi:false},
  {key:'custom',presetId:'custom',label:'MiMo · 我的提示词',multi:false}];
 let configured=true,selected='multi',routes=0;const calls=[];
+let castOn=false;
 const context=vm.createContext({
+ CastVoiceStore:{enabled:()=>castOn,title:()=>'多角色 · 默认方案',setEnabled:value=>{castOn=value}},
  MimoStore:{voiceChoices:()=>choices,load:()=>({enabled:true,multi:selected==='multi'}),isConfigured:()=>configured,
  selectedVoiceKey:()=>selected,selectedVoiceTitle:()=>choices.find(c=>c.key===selected).label,
  selectVoice:(c,book)=>{selected=c.key;calls.push([c.key,book]);return true}},
- TtsVoiceCatalog:{cloudVoiceTitle:()=> 'cloud',customVoiceTitle:()=> 'custom',voiceTitle:()=> 'system'},
+ TtsVoiceCatalog:{customVoiceTitle:()=> 'custom',voiceTitle:()=> 'system'},
  LocalTtsModels:{voiceTitle:()=> 'local',voiceKey:model=>'local:'+model.id,selectableModels:()=>[]},
  HdsFeedback:{showToast:message=>{throw Error(message)}},console
 });
@@ -21,17 +23,24 @@ const reader=vm.runInContext(stripTypeScriptTypes('({'+[
  'mimoQuickVoiceLabels','regularTtsVoiceCount','applyMimoPresetChoice','ttsQuickVoiceOptions','ttsQuickVoiceLabels',
  'ttsQuickVoiceSelectedIndex','selectTtsQuickVoice'].map(n=>method(readerSource,n)).join(',')+'})'),context);
 Object.assign(reader,{bookUrl:'current-book',isTtsSpeaking:false,ttsReader:{isSpeaking:()=>false},
- ttsCloudVoices:[{}],selectableLocalTtsVoices:()=>[{id:'offline'}],currentTtsVoiceKey:()=>'',selectableCustomTtsVoices:()=>[{}],selectableSystemTtsVoices:()=>[{}],
- isCurrentCloudTtsVoice:()=>false,isCurrentCustomTtsVoice:()=>false,isCurrentTtsVoice:()=>false,
+ selectableLocalTtsVoices:()=>[{id:'offline'}],currentTtsVoiceKey:()=>'',selectableCustomTtsVoices:()=>[{}],selectableSystemTtsVoices:()=>[{}],
+ isCurrentCustomTtsVoice:()=>false,isCurrentTtsVoice:()=>false,
  getUIContext:()=>({getRouter:()=>({pushUrl:()=>routes++})}),publishTtsFloatingVoices(){},
- applyLocalTtsVoice:()=>calls.push(['local']),applyCloudTtsVoice:()=>calls.push(['cloud']),applyCustomTtsVoice:()=>calls.push(['custom']),applyTtsVoice:()=>calls.push(['system'])});
+ applyLocalTtsVoice:()=>calls.push(['local']),applyCustomTtsVoice:()=>calls.push(['custom']),applyTtsVoice:()=>calls.push(['system'])});
 assert.deepEqual(Array.from(reader.ttsQuickVoiceLabels()).slice(0,3),choices.map(c=>c.label));
 for(let i=0;i<choices.length;i++){reader.selectTtsQuickVoice(i);assert.equal(selected,choices[i].key);assert.equal(reader.ttsQuickVoiceSelectedIndex(),i);assert.equal(calls.at(-1)[1],'current-book');}
-for(const [offset,name] of [[0,'local'],[1,'cloud'],[2,'custom'],[3,'system']]){reader.selectTtsQuickVoice(choices.length+offset);assert.equal(calls.at(-1)[0],name,'regular-provider indexes remain aligned');}
-reader.selectTtsQuickVoice(choices.length+4);assert.equal(routes,1,'trailing settings entry still opens settings');
+// 多角色朗读开着时它是列表第一项：点它进设置；下面的常规音色位置不变。
+castOn=true;const routesBefore=routes;
+assert.equal(reader.ttsQuickVoiceLabels()[0],'多角色 · 默认方案');
+assert.equal(reader.ttsQuickVoiceSelectedIndex(),0);
+reader.selectTtsQuickVoice(0);assert.equal(routes,routesBefore+1,'the multi-voice entry opens its settings');
+reader.selectTtsQuickVoice(1);assert.equal(calls.at(-1)[0],'local','regular voices follow the multi-voice entry');
+castOn=false;routes=routesBefore;
+for(const [offset,name] of [[0,'local'],[1,'custom'],[2,'system']]){reader.selectTtsQuickVoice(choices.length+offset);assert.equal(calls.at(-1)[0],name,'regular-provider indexes remain aligned');}
+reader.selectTtsQuickVoice(choices.length+3);assert.equal(routes,1,'trailing settings entry still opens settings');
 configured=false;const before=calls.length;reader.selectTtsQuickVoice(1);assert.equal(routes,2);assert.equal(calls.length,before,'no key navigates to setup without activating a preset');
 const settings=vm.runInContext(stripTypeScriptTypes('({'+method(settingsSource,'voiceSelectOptions')+'})'),context);
-Object.assign(settings,{mimoChoices:choices,cloudVoices:[],enabledCustomVoices:()=>[],voices:[],
+Object.assign(settings,{mimoChoices:choices,enabledCustomVoices:()=>[],voices:[],
  selectMimoVoice:c=>calls.push([c.key])});
 const options=settings.voiceSelectOptions();assert.deepEqual(Array.from(options).slice(0,3).map(o=>o.value),choices.map(c=>c.label));
 options[2].selectVoice();assert.equal(calls.at(-1)[0],'custom');

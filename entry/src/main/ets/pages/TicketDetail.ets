@@ -20,6 +20,7 @@ import { BookMarkStatus } from '../model/book/BookMark';
 import { BookMarkService } from '../core/mark/BookMarkService';
 import { ReadingTicket, ReadingTicketRules } from '../core/ticket/ReadingTicket';
 import { ReadingTicketBack, ReadingTicketLoader } from '../core/ticket/ReadingTicketLoader';
+import { PluginTicketStyleBridge, TicketStyleOption } from '../core/plugin/PluginTicketStyleBridge';
 
 /** 导出图就是票和它四周留给阴影的透明边，不带底板。 */
 const EXPORT_ID: string = 'reading_ticket_export';
@@ -36,8 +37,10 @@ struct TicketDetailPage {
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('ticketCoverSuperResolution') coverSrEnabled: boolean = true;
   @StorageProp('ticketOriginalCover') originalCover: boolean = false;
+  @StorageProp('pluginRegistryRevision') @Watch('onPluginsChanged') pluginRegistryRevision: number = 1;
   @State ticket: ReadingTicket | null = null;
   @State back: ReadingTicketBack = new ReadingTicketBack();
+  @State styleOptions: TicketStyleOption[] = [];
   @State loaded: boolean = false;
   @State ticketStyle: string = TicketAlbumStore.STYLE_PAPER;
   @State showBack: boolean = false;
@@ -64,11 +67,17 @@ struct TicketDetailPage {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
+  private onPluginsChanged(): void {
+    this.styleOptions = PluginTicketStyleBridge.listStyleOptions();
+    this.ticketStyle = PluginTicketStyleBridge.resolveActiveStyle(this.ticketStyle);
+  }
+
   private async load(): Promise<void> {
     try {
       const context = this.context();
       await TicketAlbumStore.load(context);
-      this.ticketStyle = TicketAlbumStore.currentStyle();
+      this.styleOptions = PluginTicketStyleBridge.listStyleOptions();
+      this.ticketStyle = PluginTicketStyleBridge.resolveActiveStyle(TicketAlbumStore.currentStyle());
       const tickets = await ReadingTicketLoader.loadAll(context);
       const ticket = tickets.find((item: ReadingTicket): boolean => item.workKey === this.workKey) || null;
       if (ticket && !ticket.accent) ticket.accent = await ReadingTicketLoader.accentOf(context, ticket.coverUrl);
@@ -278,10 +287,18 @@ struct TicketDetailPage {
           .fontColor(ThemeRuntime.subTextColor(this.darkMode))
 
         MaterialUnderlineTabs({
-          labels: TicketAlbumStore.STYLE_NAMES,
-          selectedIndex: Math.max(0, TicketAlbumStore.STYLES.indexOf(this.ticketStyle)),
+          labels: this.styleOptions.length > 0
+            ? this.styleOptions.map((item: TicketStyleOption): string => item.name)
+            : TicketAlbumStore.STYLE_NAMES,
+          selectedIndex: Math.max(0, this.styleOptions.length > 0
+            ? this.styleOptions.findIndex((item: TicketStyleOption): boolean => item.id === this.ticketStyle)
+            : TicketAlbumStore.STYLES.indexOf(this.ticketStyle)),
           onSelect: (index: number): void => {
-            this.ticketStyle = TicketAlbumStore.STYLES[index];
+            if (this.styleOptions.length > 0 && index >= 0 && index < this.styleOptions.length) {
+              this.ticketStyle = this.styleOptions[index].id;
+            } else {
+              this.ticketStyle = TicketAlbumStore.STYLES[index];
+            }
             if (this.showBack) this.flip();
           }
         })

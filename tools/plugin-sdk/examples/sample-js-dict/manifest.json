@@ -1,0 +1,69 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.jsdict",
+  "name": "轻页随身词典与生词本",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "多文件 QuickJS ES Module + HTML 卡片插件示例：支持正文划词释义、离线生词本管理与英汉互译。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "storage",
+    "reader.selection",
+    "bookshelf.read",
+    "annotations.write"
+  ],
+  "settings": [
+    {
+      "key": "autoSaveLookup",
+      "type": "boolean",
+      "label": "查词时自动加入生词本",
+      "description": "划词查询命中词条后自动记录到插件 KV 生词本",
+      "default": false
+    },
+    {
+      "key": "notePrefix",
+      "type": "text",
+      "label": "导出笔记前缀",
+      "default": "[生词]"
+    }
+  ],
+  "contributes": {
+    "translation": {
+      "id": "en_zh_glossary",
+      "name": "轻页离线英汉词典翻译",
+      "handler": "translateLines",
+      "languagePairs": [
+        { "from": "en", "to": "zh", "label": "英 → 汉" },
+        { "from": "*", "to": "zh", "label": "自动 → 汉" }
+      ]
+    },
+    "readerActions": [
+      {
+        "id": "lookup_selection",
+        "title": "轻页查词",
+        "placement": "selection",
+        "bookTypes": ["text", "epub"],
+        "handler": "lookupSelection",
+        "panel": "assets/card.html"
+      },
+      {
+        "id": "open_vocab",
+        "title": "生词本",
+        "placement": "menu",
+        "bookTypes": ["text", "epub"],
+        "handler": "openVocabPanel",
+        "panel": "assets/card.html"
+      }
+    ],
+    "tools": [
+      {
+        "id": "vocab_center",
+        "title": "轻页生词本",
+        "panel": "assets/card.html",
+        "handler": "openVocabPanel"
+      }
+    ]
+  }
+}

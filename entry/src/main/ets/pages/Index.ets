@@ -2,8 +2,8 @@ import { AnimatorResult, FrameNode, router, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
 import { WebRuntimeAvailability } from '../utils/WebRuntimeAvailability';
-// HdsTabs 带专属属性，编译器要求它直接从组件库引入；其余 HDS 符号走 platform/Hds。安卓构建会改写这一行。
-// 延迟加载：安卓上没有这个系统包，静态引用会在启动时终止进程；HdsTabs 只在 supportsHdsTabs() 为真时用到。
+// HdsTabs 带专属属性，编译器要求它直接从组件库引入；其余 HDS 符号走 platform/Hds。
+// 延迟加载：API 23 以下没有这个系统包，静态引用会在启动时终止进程；HdsTabs 只在 supportsHdsTabs() 为真时用到。
 import lazy { HdsTabs } from '@kit.UIDesignKit';
 import type { HdsBarWidthRangeOptions as KitBarWidthOptions, HdsTabsController as KitTabsController } from '@kit.UIDesignKit';
 import { HdsAnimationMode, HdsBarWidthRangeOptions, HdsTabsController } from '../platform/Hds';
@@ -988,7 +988,7 @@ struct Index {
       if (this.stageRuntimeMounted && WebRuntimeAvailability.isAvailable()) {
         Web({ src: 'about:blank', controller: this.stageRuntimeController })
           .width(1)
-          // 隐藏的脚本运行环境，不参与焦点；安卓上 Web 拿到焦点会吞掉返回键。
+          // 隐藏的脚本运行环境，不参与焦点。
           .focusable(false)
           .height(1)
           .opacity(0.01)
@@ -1295,8 +1295,7 @@ struct Index {
   }
 
   /** 悬浮底栏宽度：朗读时或关了“自适应宽度”都和伴生条同宽；否则交给系统按页签数决定。 */
-  // HdsTabs 要的是系统包里的类型。platform/Hds 在鸿蒙上转出的就是它们，这两处转换不改变任何值；
-  // 安卓上 platform/Hds 是替身，类型对不上，但那里不会走到 HdsTabs 分支。
+  // HdsTabs 要的是系统包里的类型。platform/Hds 转出的就是它们，这两处转换不改变任何值。
   kitTabsController(): KitTabsController {
     return this.immersiveTabsController as Object as KitTabsController;
   }

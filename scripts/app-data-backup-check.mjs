@@ -142,6 +142,12 @@ function harness(t, nestedTarget = false) {
     ReaderReplaceRuleStore: { load: async () => [], save: async () => {} },
     TtsSettingsStore: { load: async () => ({ customVoices: '' }), save: async () => {} },
     MimoStore: { reloadVoices() {} },
+    PluginRegistry: {
+      getInstance: () => ({
+        exportBackupState: async () => active.pluginBackup || '',
+        restoreBackupState: async raw => { active.pluginBackup = raw; }
+      })
+    },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
     LocalBookService: {
       TYPE_EPUB: 1,
@@ -198,7 +204,7 @@ function harness(t, nestedTarget = false) {
   };
   const selection = (...keys) => Object.assign(new Selection(), {
     sources: false, bookshelf: false, progress: false, bookmarks: false, localBooks: false, settings: false,
-    searchHistory: false
+    searchHistory: false, plugins: false
   }, Object.fromEntries(keys.map(key => [key, true])));
   return { service, Selection, source, target, fonts, write, addBook, selection, zlib, api: sandbox.api,
     from: states.get(source.filesDir), to: states.get(target.filesDir),
@@ -270,7 +276,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '三体').review, '本机更新');
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '活着').finishTime, 100);
   assert.equal(result.progress, 2);
-  assert.equal(result.settings, 16);
+  assert.equal(result.settings, 17);
   assert.equal(h.to.prefs.get('immersive_light_settings').immersiveLightLevel, 'balanced');
   assert.equal(h.to.books.get('local://1').durChapterPos, 120);
   assert.equal(fs.readFileSync(`${h.target.filesDir}/local_books/1.txt`, 'utf8'), '本地书正文');

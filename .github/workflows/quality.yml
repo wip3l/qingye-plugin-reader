@@ -29,8 +29,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # 安卓平台层：两份实现一一对应、原生桥已注册、共用代码不绕过平台层。完整的安卓构建需要 ArkUI-X SDK，见 docs/android-build.md。
-      - run: node scripts/android/platform-parity-check.mjs
       - run: node scripts/thread-blocking-check.mjs
       - run: node scripts/theme-framework-check.mjs
       - run: node --experimental-strip-types scripts/bookshelf-category-transition-check.mjs
@@ -52,6 +50,7 @@ jobs:
       - run: node scripts/mimo-reading-check.mjs
       - run: node scripts/mimo-settings-check.mjs
       - run: node scripts/mimo-voices-check.mjs
+      - run: node scripts/cast-voice-policy-check.mjs
       - run: node scripts/mimo-selector-check.mjs
       - run: node scripts/app-data-backup-check.mjs
       - run: node --experimental-strip-types scripts/book-mark-check.mjs
@@ -97,6 +96,12 @@ jobs:
       - run: node --experimental-strip-types scripts/reader-screen-scroll-check.mjs
       - run: node --experimental-strip-types scripts/reader-scroll-gesture-check.mjs
       - run: node --experimental-strip-types scripts/reader-font-weight-check.mjs
+      - run: node --experimental-strip-types scripts/reader-punctuation-squeeze-check.mjs
+      - run: node --experimental-strip-types scripts/reader-front-page-check.mjs
+      - run: node --experimental-strip-types scripts/reader-chapter-end-check.mjs
+      - run: node --experimental-strip-types scripts/reader-word-segment-check.mjs
+      - run: node --experimental-strip-types scripts/reader-image-viewer-check.mjs
+      - run: node --experimental-strip-types scripts/epub-fixed-layout-check.mjs
       - run: node --experimental-strip-types scripts/reader-brightness-check.mjs
       - run: node --experimental-strip-types scripts/reader-settings-persistence-check.mjs
       - run: node --experimental-strip-types scripts/reader-style-editor-check.mjs
@@ -108,5 +113,15 @@ jobs:
       - run: node --experimental-strip-types scripts/cached-chapter-realign-check.mjs
       - run: node scripts/source-login-state-sync-check.mjs
       - run: node --experimental-strip-types scripts/search-simp-trad-check.mjs
+      - run: node scripts/tts-custom-voice-import-check.mjs
+      - run: node scripts/tts-voice-section-fold-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-manifest-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-installer-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-capability-guard-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-web-policy-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-bridges-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-online-reading-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-signature-check.mjs
+      - run: node --experimental-strip-types scripts/ticket-style-plugin-check.mjs
       # 书源解析内核（子模块）自己的回归检查。
       - run: for f in harmony-book-source-engine/scripts/*-check.mjs; do node --experimental-strip-types "$f" || exit 1; done

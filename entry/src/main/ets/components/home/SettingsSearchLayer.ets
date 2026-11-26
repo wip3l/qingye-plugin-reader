@@ -1,4 +1,4 @@
-import { promptAction, router } from '@kit.ArkUI';
+import { router } from '@kit.ArkUI';
 import preferences from '@ohos.data.preferences';
 import { TextTranslator } from '@legado/aiengine';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -50,7 +50,8 @@ export struct SettingsSearchLayer {
   @Prop statusBarHeight: number = 0;
   @Prop navBarHeight: number = 0;
   @StorageLink('mineSearchActive') mineSearchActive: boolean = false;
-  @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('webParseEnabled') @Watch('onOnlineStateChanged') webParseEnabled: boolean = false;
+  @StorageProp('sourceManagerEnabled') @Watch('onOnlineStateChanged') sourceManagerEnabled: boolean = false;
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @State keyword: string = '';
@@ -98,6 +99,12 @@ export struct SettingsSearchLayer {
     this.runSearch();
   }
 
+  onOnlineStateChanged(): void {
+    if (this.keyword.trim()) {
+      this.runSearch();
+    }
+  }
+
   runSearch(): void {
     const query = this.keyword;
     if (!query.trim()) {
@@ -105,14 +112,16 @@ export struct SettingsSearchLayer {
       this.faqResults = [];
       return;
     }
-    let settings = searchSettings(query, SEARCHABLE_ENTRIES);
+    let settings = searchSettings(query, SEARCHABLE_ENTRIES)
+      .filter((entry: SettingsSearchEntry): boolean => !this.isBlocked(entry));
     let faq = this.searchFaq(query);
     if (settings.length === 0 && faq.length === 0) {
       // 可能是繁体输入：折成简体再搜一次；字典第一次用到时才加载。
       if (this.toSimplified) {
         const simplified = this.toSimplified(query);
         if (simplified !== query) {
-          settings = searchSettings(simplified, SEARCHABLE_ENTRIES);
+          settings = searchSettings(simplified, SEARCHABLE_ENTRIES)
+            .filter((entry: SettingsSearchEntry): boolean => !this.isBlocked(entry));
           faq = this.searchFaq(simplified);
         }
       } else {
@@ -160,17 +169,14 @@ export struct SettingsSearchLayer {
   }
 
   isBlocked(entry: SettingsSearchEntry): boolean {
-    return entry.requiresWebParse && !this.webParseEnabled;
+    if (entry.requiresSourceManager && !this.sourceManagerEnabled) return true;
+    if (entry.requiresWebParse && !this.webParseEnabled) return true;
+    return false;
   }
 
   openEntry(entry: SettingsSearchEntry): void {
     this.rememberKeyword();
     if (this.isBlocked(entry)) {
-      try {
-        promptAction.showToast({ message: `先开启网页解析，才能使用“${entry.title}”` });
-      } catch (e) {
-      }
-      SettingsFocus.open('pages/WebParseSettings', undefined, '网页解析');
       return;
     }
     SettingsFocus.open(entry.page.url, entry.page.params, entry.focus);
@@ -236,7 +242,7 @@ export struct SettingsSearchLayer {
               Column() {
                 ForEach(this.results, (entry: SettingsSearchEntry, index: number) => {
                   this.settingRow(entry, index < this.results.length - 1)
-                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}`)
+                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}:${this.sourceManagerEnabled}`)
               }
               .width('100%')
               .borderRadius(ThemeRuntime.largeRadius())
@@ -472,14 +478,6 @@ export struct SettingsSearchLayer {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (this.isBlocked(entry)) {
-        Text('需开启在线阅读')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(ThemeRuntime.warningColor(this.appDarkMode))
-          .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 2, bottom: 2 })
-          .borderRadius(10)
-          .border({ width: 1, color: ThemeRuntime.warningColor(this.appDarkMode) })
-      }
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(18)
         .fontColor([this.subTextColor()])
@@ -489,7 +487,7 @@ export struct SettingsSearchLayer {
     .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
     .border({ width: { bottom: showDivider ? 0.5 : 0 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
     .alignItems(VerticalAlign.Center)
-    .accessibilityText(`${entry.title}，位于${entry.page.path}${this.isBlocked(entry) ? '，需开启在线阅读' : ''}`)
+    .accessibilityText(`${entry.title}，位于${entry.page.path}`)
     .onClick(() => this.openEntry(entry))
   }
 

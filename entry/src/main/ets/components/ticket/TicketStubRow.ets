@@ -15,6 +15,7 @@ import { AppSpacing } from '../../theme/AppSpacing';
 @Component
 export struct TicketStubRow {
   @StorageProp('appDarkMode') darkMode: boolean = false;
+  @StorageProp('pluginRegistryRevision') @Watch('reload') pluginRegistryRevision: number = 1;
   @Prop mark: BookMark = new BookMark();
   /** workKey|status|updateTime，变了就重算这张票。 */
   @Prop @Watch('reload') markKey: string = '';

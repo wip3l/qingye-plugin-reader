@@ -1,12 +1,11 @@
 import { HttpTTS } from '@legado/sourceengine';
-import { AccountCommerceApi } from '../account/AccountCommerceApi';
-import { AccountSessionStore } from '../account/AccountSessionStore';
-import { TtsCatalogResponse, TtsVoiceInfo } from '../account/AccountCommerceModels';
 import { MimoVoiceChoice } from '../core/mimo/MimoVoicePolicy';
 import { HdsFeedback } from './HdsFeedback';
 import { LocalTtsModel, LocalTtsModels } from './localtts/LocalTtsModels';
 import { LocalTtsSelection } from './localtts/LocalTtsSelection';
 import { MimoStore } from './mimo/MimoStore';
+import { CastVoiceStore } from './mimo/CastVoiceStore';
+import { router } from '@kit.ArkUI';
 import { PlaybackSpeed } from './PlaybackSpeed';
 import { SystemTtsReader, TtsReadOptions } from './SystemTtsReader';
 import { TtsSettings, TtsSettingsStore } from './TtsSettingsStore';
@@ -15,7 +14,7 @@ import { TtsCustomVoices, TtsVoiceOption } from './TtsVoiceModels';
 
 /**
  * 朗读音色的选择与读写，给不在普通阅读页里的朗读（文件排版页）用。
- * 列表顺序、取舍规则与普通阅读页的快捷音色列表相同：MiMo（开着时）、离线、云端、自定义、系统，
+ * 列表顺序、取舍规则与普通阅读页的快捷音色列表相同：MiMo（开着时）、离线、自定义、系统，
  * 设置存同一份 TtsSettingsStore，两边换了音色彼此都能看到。
  */
 export class TtsVoicePicker {
@@ -27,11 +26,9 @@ export class TtsVoicePicker {
   private installedVoiceKeys: string = '';
   private customVoiceId: string = '';
   private customVoices: string = '';
-  private cloudVoiceId: string = '';
   private disabledVoiceKeys: string = '';
   private customOptions: HttpTTS[] = [];
   private systemVoices: TtsVoiceOption[] = [];
-  private cloudVoices: TtsVoiceInfo[] = [];
   private voicesLoading: boolean = false;
   private speedSaveTimer: number = -1;
   private readonly context: Context;
@@ -46,7 +43,7 @@ export class TtsVoicePicker {
     this.bookUrl = bookUrl;
   }
 
-  /** 读朗读设置；loadVoices 时再异步取系统与云端音色列表，取到后通知 onListChanged。 */
+  /** 读朗读设置；loadVoices 时再异步取系统音色列表，取到后通知 onListChanged。 */
   async load(loadVoices: boolean = true): Promise<void> {
     try {
       this.apply(await TtsSettingsStore.load(this.context));
@@ -70,7 +67,6 @@ export class TtsVoicePicker {
     this.installedVoiceKeys = settings.installedVoiceKeys;
     this.customVoiceId = settings.customVoiceId;
     this.customVoices = settings.customVoices;
-    this.cloudVoiceId = settings.cloudVoiceId;
     this.disabledVoiceKeys = settings.disabledVoiceKeys;
     this.customOptions = TtsCustomVoices.parse(settings.customVoices);
   }
@@ -85,7 +81,6 @@ export class TtsVoicePicker {
     settings.installedVoiceKeys = this.installedVoiceKeys;
     settings.customVoiceId = this.customVoiceId;
     settings.customVoices = this.customVoices;
-    settings.cloudVoiceId = this.cloudVoiceId;
     settings.disabledVoiceKeys = this.disabledVoiceKeys;
     return settings;
   }
@@ -103,30 +98,10 @@ export class TtsVoicePicker {
     this.voicesLoading = true;
     try {
       const voices: TtsVoiceOption[] = await SystemTtsReader.listAvailableVoices();
-      let catalog: TtsCatalogResponse | null = null;
-      try {
-        catalog = await AccountCommerceApi.fetchTtsCatalog();
-      } catch (_) {
-        catalog = null;
-      }
-      this.cloudVoices = catalog ? catalog.voices.filter((voice: TtsVoiceInfo): boolean =>
-        TtsVoiceCatalog.cloudEnabled(voice, this.disabledVoiceKeys)) : [];
-      if (catalog && this.cloudVoiceId && !this.currentCloudVoice()) {
-        const fallback = this.cloudVoices.find((voice: TtsVoiceInfo): boolean => voice.id === 'xiaoyan') ||
-          this.cloudVoices[0];
-        this.cloudVoiceId = fallback ? fallback.id : '';
-        this.save();
-      }
-      if (!catalog && this.cloudVoiceId) {
-        const fallbackCloud = new TtsVoiceInfo();
-        fallbackCloud.id = this.cloudVoiceId;
-        fallbackCloud.name = '云端音色';
-        this.cloudVoices = [fallbackCloud];
-      }
       this.systemVoices = TtsVoiceCatalog.applyInstalledOverrides(TtsVoiceCatalog.mergeWithDefault(voices),
         this.installedVoiceKeys).filter((voice: TtsVoiceOption): boolean =>
           TtsVoiceCatalog.systemEnabled(voice, this.disabledVoiceKeys));
-      if (!this.currentCloudVoice() && !this.currentCustomVoice() && !this.currentLocalVoice()) {
+      if (!this.currentCustomVoice() && !this.currentLocalVoice()) {
         const system = this.currentSystemVoice();
         if (!system || !system.available) {
           const first = this.systemVoices.find((voice: TtsVoiceOption): boolean => voice.available) ||
@@ -142,7 +117,6 @@ export class TtsVoicePicker {
       this.style = '';
       this.language = 'zh-CN';
       this.customVoiceId = '';
-      this.cloudVoiceId = '';
       this.save();
     } finally {
       this.voicesLoading = false;
@@ -152,12 +126,9 @@ export class TtsVoicePicker {
 
   /** 交给朗读引擎的音色与语速；mimo 时由 MiMo 负责发音。 */
   fillOptions(options: TtsReadOptions): void {
-    const cloud = this.currentCloudVoice();
-    options.mimo = MimoStore.load().enabled;
-    // 音色列表还没取回来时先按保存的云端音色读，不要悄悄换成系统音色。
-    options.cloudVoiceId = cloud?.id || (this.cloudVoices.length === 0 ? (this.cloudVoiceId || '').trim() : '');
-    options.cloudVoiceName = cloud?.name || '';
-    options.cloudVoiceTier = cloud?.tier || 'STANDARD';
+    // 多角色朗读开着时人物识别走 mimo 那条路径，发声用离线/自定义音色。
+    options.castVoices = CastVoiceStore.enabled();
+    options.mimo = options.castVoices || MimoStore.load().enabled;
     options.person = this.person;
     options.online = this.online;
     options.style = this.style;
@@ -189,6 +160,8 @@ export class TtsVoicePicker {
   // ---- 快捷音色列表 ----
 
   private mimoLabels(): string[] {
+    // 与普通阅读页一致：多角色朗读开着时它排在最前面，点它进设置，选常规音色就关掉。
+    if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
     if (!MimoStore.load().enabled) return [];
     try {
       return MimoStore.voiceChoices(this.bookUrl()).map((choice: MimoVoiceChoice): string => choice.label);
@@ -210,13 +183,12 @@ export class TtsVoicePicker {
   }
 
   private regularCount(): number {
-    return this.localVoices().length + this.cloudVoices.length + this.customList().length + this.systemList().length;
+    return this.localVoices().length + this.customList().length + this.systemList().length;
   }
 
   labels(): string[] {
     const labels: string[] = this.mimoLabels();
     for (const voice of this.localVoices()) labels.push(LocalTtsModels.voiceTitle(voice));
-    for (const voice of this.cloudVoices) labels.push(TtsVoiceCatalog.cloudVoiceTitle(voice));
     for (const voice of this.customList()) labels.push(TtsVoiceCatalog.customVoiceTitle(voice));
     for (const voice of this.systemList()) labels.push(TtsVoiceCatalog.voiceTitle(voice));
     if (labels.length === 0) labels.push('暂无可用音色');
@@ -226,6 +198,7 @@ export class TtsVoicePicker {
 
   selectedIndex(): number {
     const mimo = this.mimoLabels();
+    if (CastVoiceStore.enabled()) return 0;
     if (mimo.length > 0) {
       const key = MimoStore.selectedVoiceKey(this.bookUrl());
       return Math.max(0, MimoStore.voiceChoices(this.bookUrl()).findIndex((choice: MimoVoiceChoice): boolean =>
@@ -238,9 +211,6 @@ export class TtsVoicePicker {
       if (index >= 0) return index;
     }
     let offset = locals.length;
-    const cloudIndex = this.cloudVoices.findIndex((voice: TtsVoiceInfo): boolean => voice.id === this.cloudVoiceId);
-    if (cloudIndex >= 0) return offset + cloudIndex;
-    offset += this.cloudVoices.length;
     const customs = this.customList();
     const customIndex = customs.findIndex((voice: HttpTTS): boolean => String(voice.id) === this.customVoiceId);
     if (customIndex >= 0) return offset + customIndex;
@@ -253,6 +223,10 @@ export class TtsVoicePicker {
   select(index: number): boolean {
     if (index < 0) return false;
     const mimo = this.mimoLabels();
+    if (CastVoiceStore.enabled() && index < mimo.length) {
+      router.pushUrl({ url: 'pages/CastReading' });
+      return false;
+    }
     if (index < mimo.length) {
       const choice = MimoStore.voiceChoices(this.bookUrl())[index];
       if (!choice) return false;
@@ -265,6 +239,7 @@ export class TtsVoicePicker {
           this.onOpenMimoSettings();
           return false;
         }
+        CastVoiceStore.setEnabled(false);
       } catch (error) {
         HdsFeedback.showToast((error as Error).message);
         return false;
@@ -279,8 +254,6 @@ export class TtsVoicePicker {
     const locals = this.localVoices();
     if (regular < locals.length) return this.useLocalVoice(locals[regular]);
     regular -= locals.length;
-    if (regular < this.cloudVoices.length) return this.useCloudVoice(this.cloudVoices[regular]);
-    regular -= this.cloudVoices.length;
     const customs = this.customList();
     if (regular < customs.length) return this.useCustomVoice(customs[regular]);
     regular -= customs.length;
@@ -290,6 +263,7 @@ export class TtsVoicePicker {
   }
 
   private leaveMimo(): void {
+    CastVoiceStore.setEnabled(false);
     if (MimoStore.load().enabled) MimoStore.setEnabled(false);
   }
 
@@ -300,21 +274,7 @@ export class TtsVoicePicker {
     }
     this.leaveMimo();
     LocalTtsSelection.select(this.context, voice.id);
-    this.cloudVoiceId = '';
     this.customVoiceId = '';
-    this.save();
-    return true;
-  }
-
-  private useCloudVoice(voice: TtsVoiceInfo): boolean {
-    if (!AccountSessionStore.isLoggedIn()) {
-      HdsFeedback.showToast('请先登录账号后使用在线音色');
-      return false;
-    }
-    this.leaveMimo();
-    this.cloudVoiceId = voice.id;
-    this.customVoiceId = '';
-    LocalTtsSelection.clear(this.context);
     this.save();
     return true;
   }
@@ -322,7 +282,6 @@ export class TtsVoicePicker {
   private useCustomVoice(voice: HttpTTS): boolean {
     this.leaveMimo();
     this.customVoiceId = String(voice.id);
-    this.cloudVoiceId = '';
     LocalTtsSelection.clear(this.context);
     this.save();
     return true;
@@ -339,7 +298,6 @@ export class TtsVoicePicker {
     this.style = voice.style;
     this.language = voice.language;
     this.customVoiceId = '';
-    this.cloudVoiceId = '';
     LocalTtsSelection.clear(this.context);
     this.save();
     return true;
@@ -347,11 +305,6 @@ export class TtsVoicePicker {
 
   private currentLocalVoice(): LocalTtsModel | undefined {
     return LocalTtsSelection.current();
-  }
-
-  private currentCloudVoice(): TtsVoiceInfo | undefined {
-    const id = (this.cloudVoiceId || '').trim();
-    return id ? this.cloudVoices.find((voice: TtsVoiceInfo): boolean => voice.id === id) : undefined;
   }
 
   private currentCustomVoice(): HttpTTS | undefined {
@@ -364,7 +317,7 @@ export class TtsVoicePicker {
   }
 
   private isSystemVoice(voice: TtsVoiceOption): boolean {
-    if (this.customVoiceId || this.cloudVoiceId || this.currentLocalVoice()) return false;
+    if (this.customVoiceId || this.currentLocalVoice()) return false;
     return voice.id === this.person && voice.online === this.online && (voice.style || '') === (this.style || '') &&
       TtsVoiceCatalog.sameLanguage(voice.language || 'zh-CN', this.language || 'zh-CN');
   }

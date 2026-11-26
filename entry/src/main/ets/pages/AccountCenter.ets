@@ -26,7 +26,6 @@ import { CloudSyncSummary } from '../account/CloudSyncModels';
 import { HuaweiAccountService } from '../account/HuaweiAccountService';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { SuperExclusiveThemes } from '../theme/ThemeModels';
 import { syncSystemBars } from '../utils/SystemBars';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -36,11 +35,7 @@ import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { selectImages } from '../platform/Files';
-import { PlatformInfo } from '../platform/PlatformInfo';
 import { ThemedDialog } from '../utils/ThemedDialog';
-import {
-  checkExternalRecharge, EXTERNAL_RECHARGE_AVAILABLE, ExternalRechargeResult, redeemRechargeCode, startExternalRecharge
-} from '../platform/Payments';
 
 class BenefitCompareRow {
   title: string;
@@ -82,12 +77,6 @@ struct AccountCenterPage {
   @State ordersExpanded: boolean = false;
   @State sourceUsage: CloudSyncSummary = new CloudSyncSummary();
   @State showRechargeSheet: boolean = false;
-  /** 安卓：兑换码输入框与是否正在兑换。 */
-  @State redeemCodeInput: string = '';
-  @State redeeming: boolean = false;
-  /** 安卓：已在浏览器打开收银台、还没确认结果的支付宝订单；回到本页时查单。 */
-  private pendingRechargeOrderId: string = '';
-  private checkingRecharge: boolean = false;
   @State compareExpanded: boolean = false;
   @State editingProfile: boolean = false;
   @State profileNameInput: string = '';
@@ -147,10 +136,6 @@ struct AccountCenterPage {
       this.resetLoggedOutState();
       return;
     }
-    // 安卓：从浏览器的支付宝收银台回来，查一下刚才的订单。
-    if (this.pendingRechargeOrderId) {
-      this.checkPendingRecharge();
-    }
     // 从我的权益页领取礼包后返回，入口提示要跟着更新。
     if (this.accountLoggedIn) {
       this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
@@ -159,29 +144,17 @@ struct AccountCenterPage {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      PageScaffold({ title: '会员与账号', bottomInset: this.showPurchaseBar() ? 32 + this.purchaseBarHeight : 32,
+      PageScaffold({ title: '账号', bottomInset: 32,
         content: () => {
           this.pageContent()
         }, actions: () => {
           this.titleActions()
         } })
-      if (this.showPurchaseBar()) {
-        this.purchaseBar()
-      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.pageColor())
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .bindSheet($$this.showRechargeSheet, this.rechargeSheet(), {
-      height: SheetSize.FIT_CONTENT,
-      dragBar: true,
-      showClose: false,
-      backgroundColor: this.cardColor(),
-      onDisappear: () => {
-        this.showRechargeSheet = false;
-      }
-    })
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const width = this.areaDimension(newValue.width);
       const height = this.areaDimension(newValue.height);
@@ -205,9 +178,6 @@ struct AccountCenterPage {
         }
       } else {
         this.memberCard()
-        if (this.membership.restricted) {
-          this.noticeBanner('账号存在退款欠款，会员权益已暂停。充值后会自动抵扣，补齐即恢复。')
-        }
         if (this.memberError) {
           Text(this.memberError)
             .fontSize(AppFontSize.CAPTION)
@@ -215,17 +185,7 @@ struct AccountCenterPage {
             .width('100%')
             .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
         }
-        if (this.purchasableProducts().length > 0) {
-          this.planSection()
-        }
-        // 终身超级会员已是最高档，对比表收成一行，需要时再展开。
-        if (this.isSuperMember() && !this.compareExpanded) {
-          this.compareEntry()
-        } else {
-          this.benefitsCard()
-        }
         if (this.accountLoggedIn) {
-          this.serviceList()
           this.accountActions()
         } else {
           this.loginGuide()
@@ -260,21 +220,15 @@ struct AccountCenterPage {
       await HuaweiAccountService.initialize(this.context);
       if (AccountSessionStore.isLoggedIn() && AccountCommerceConfig.isServerConfigured()) {
         await this.refreshMembership(true);
-        if (this.huaweiServicesAvailable()) {
-          await this.loadIapProducts();
-          await this.recoverUnfinishedPurchases();
-        }
-      } else if (AccountCommerceConfig.isServerConfigured()) {
-        await this.refreshMembership(false);
       }
     } catch (e) {
       console.warn('初始化账号中心失败:', e);
     }
   }
 
-  /** 华为账号登录、应用内充值依赖华为账号服务和应用内支付，安卓上没有：只走用户名登录，不开放充值。 */
+  /** 仅保留用户名密码登录，隐藏华为账号登录与应用内充值。 */
   huaweiServicesAvailable(): boolean {
-    return !PlatformInfo.ANDROID;
+    return false;
   }
 
   /** 打开用户名登录页；register 为真时直接停在“注册”页签。 */
@@ -291,12 +245,7 @@ struct AccountCenterPage {
   }
 
   openRecharge(): void {
-    // 安卓上没有应用内支付：走平台层的应用外充值（支付宝 + 兑换码）；都没有时才提示去鸿蒙设备。
-    if (!this.huaweiServicesAvailable() && !EXTERNAL_RECHARGE_AVAILABLE) {
-      HdsFeedback.showToast('安卓版暂未开放充值，可在鸿蒙设备上充值，点数随账号同步');
-      return;
-    }
-    this.showRechargeSheet = true;
+    this.showRechargeSheet = false;
   }
 
   async login(): Promise<void> {
@@ -362,34 +311,18 @@ struct AccountCenterPage {
   }
 
   /**
-   * 读取会员目录与账号快照。fetchAccount 为 true 时重新拉取账号；登录流程刚拉取过时传 false。
-   * 未完成的会员购买先按原请求标识重试，结果不确定时不影响账号刷新。
+   * 刷新账号快照。fetchAccount 为 true 时重新拉取账号；登录流程刚拉取过时传 false。
    */
   async refreshMembership(fetchAccount: boolean): Promise<void> {
     if (this.memberBusy) return;
     this.memberBusy = true;
     this.memberError = '';
     try {
-      const token = AccountSessionStore.isLoggedIn() ? AccountSessionStore.token() : '';
-      try {
-        this.memberProducts = (await AccountCommerceApi.fetchMembershipCatalog(token)).products || [];
-        this.ensureSelectableSku();
-      } catch (e) {
-        this.memberError = this.errorMessage(e, '会员方案暂时无法加载，请稍后刷新');
-      }
       if (!AccountSessionStore.isLoggedIn()) return;
-      try {
-        await MembershipCommerceService.recover(this.context);
-      } catch (e) {
-        this.memberError = this.errorMessage(e, '上次会员购买仍在确认，请稍后刷新');
-      }
       if (fetchAccount) {
         await HuaweiAccountService.refresh(this.context);
       }
       this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
-      AccountCommerceApi.fetchSyncSummary(AccountSessionStore.token()).then((summary: CloudSyncSummary) => {
-        this.sourceUsage = summary;
-      }).catch(() => undefined);
     } catch (e) {
       this.memberError = this.errorMessage(e, '账号数据同步失败，请稍后刷新');
     } finally {
@@ -413,7 +346,7 @@ struct AccountCenterPage {
   async logout(): Promise<void> {
     const result = await ThemedDialog.showDialog(this.getUIContext(), {
       title: '退出登录',
-      message: '点数、会员和主题权益仍保存在云端，下次登录后会自动恢复。',
+      message: '云端同步数据仍保存在云端，下次登录后会自动恢复。',
       buttons: [
         { text: '取消', color: this.subTextColor() },
         { text: '退出', color: ThemeRuntime.dangerColor(this.appDarkMode) }
@@ -432,7 +365,7 @@ struct AccountCenterPage {
 
   beginEditProfile(): void {
     this.releaseProfileAvatarPreview();
-    this.profileNameInput = this.displayName || '华为用户';
+    this.profileNameInput = this.displayName || '用户';
     this.profileAvatarPreview = this.avatarUrl;
     this.profileAvatarBase64 = '';
     this.profileAvatarCrop = null;
@@ -794,7 +727,6 @@ struct AccountCenterPage {
       return;
     }
     if (!this.huaweiServicesAvailable()) {
-      await this.buyExternal(product);
       return;
     }
     this.purchasingProductId = product.productId;
@@ -815,96 +747,6 @@ struct AccountCenterPage {
     } finally {
       this.purchasingProductId = '';
     }
-  }
-
-  /** 安卓：服务端下单并在浏览器里打开支付宝收银台；付完回到本页时 onPageShow 查单。 */
-  async buyExternal(product: RechargeProduct): Promise<void> {
-    this.purchasingProductId = product.productId;
-    try {
-      this.pendingRechargeOrderId = await startExternalRecharge(product.productId, AccountSessionStore.token());
-      HdsFeedback.showToast('已打开支付宝收银台，付款后回到轻页即可到账');
-    } catch (e) {
-      HdsFeedback.showToast(this.errorMessage(e, '暂时无法发起支付宝付款'));
-    } finally {
-      this.purchasingProductId = '';
-    }
-  }
-
-  /** 查刚才的支付宝订单：通知可能比用户回来得晚，没结果时隔两秒再查，最多三次。 */
-  async checkPendingRecharge(): Promise<void> {
-    if (this.checkingRecharge || !this.pendingRechargeOrderId) return;
-    this.checkingRecharge = true;
-    const orderId = this.pendingRechargeOrderId;
-    try {
-      let result: ExternalRechargeResult | null = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (attempt > 0) await new Promise<void>((resolve: () => void): number => setTimeout(resolve, 2000));
-        result = await checkExternalRecharge(orderId, AccountSessionStore.token());
-        if (result.status !== 'PENDING') break;
-      }
-      if (!result || result.status === 'PENDING') {
-        HdsFeedback.showToast('还没收到付款结果，付款后回到本页会再查一次');
-        return;
-      }
-      this.pendingRechargeOrderId = '';
-      if (result.status === 'PAID') {
-        await HuaweiAccountService.refresh(this.context);
-        HdsFeedback.showToast(this.creditedMessage(result));
-        this.showRechargeSheet = false;
-      } else {
-        HdsFeedback.showToast('订单已关闭，没有扣款');
-      }
-    } catch (e) {
-      console.warn('查询充值订单失败:', e);
-    } finally {
-      this.checkingRecharge = false;
-    }
-  }
-
-  /** 安卓：兑换码。点数码到账充值点；会员码直接开通会员（差额留作充值点）。 */
-  async redeemCode(): Promise<void> {
-    if (this.redeeming) return;
-    if (!this.accountLoggedIn) {
-      HdsFeedback.showToast('请先登录');
-      return;
-    }
-    const code = this.redeemCodeInput.trim();
-    if (!code) {
-      HdsFeedback.showToast('请输入兑换码');
-      return;
-    }
-    this.redeeming = true;
-    try {
-      const result = await redeemRechargeCode(code, AccountSessionStore.token());
-      this.redeemCodeInput = '';
-      if (result.kind === 'membership') {
-        this.showRechargeSheet = false;
-        HdsFeedback.showToast(this.membershipRedeemedMessage(result));
-        // 与应用内开通一样：订单列表作废，升级为终身超级会员后立即开始云端同步。
-        this.orders = [];
-        this.ordersExpanded = false;
-        CloudAutoSync.schedule(this.context, 0);
-      } else {
-        HdsFeedback.showToast(this.creditedMessage(result));
-      }
-      await HuaweiAccountService.refresh(this.context);
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
-      this.ensureSelectableSku();
-    } catch (e) {
-      HdsFeedback.showToast(this.errorMessage(e, '兑换失败'));
-    } finally {
-      this.redeeming = false;
-    }
-  }
-
-  creditedMessage(result: ExternalRechargeResult): string {
-    const debtMessage = result.debtOffsetPoints > 0 ? `，其中 ${result.debtOffsetPoints} 点用于抵扣退款欠款` : '';
-    return `充值成功，已到账 ${result.creditedPoints} 点${debtMessage}`;
-  }
-
-  membershipRedeemedMessage(result: ExternalRechargeResult): string {
-    const rest = result.creditedPoints > 0 ? `，另有 ${result.creditedPoints} 点（升级抵扣或优惠）存入充值点` : '';
-    return `已开通${result.membershipName || '会员'}${rest}`;
   }
 
   async recoverUnfinishedPurchases(): Promise<void> {
@@ -975,7 +817,7 @@ struct AccountCenterPage {
   }
 
   showPurchaseBar(): boolean {
-    return !this.editingProfile && this.purchasableProducts().length > 0;
+    return false;
   }
 
   purchaseLabel(): string {
@@ -1058,12 +900,11 @@ struct AccountCenterPage {
   purchaseTerms(): string {
     return '1. 会员使用充值点开通，赠送点不可抵扣，不自动续费；确认前会显示服务端报价和实际扣点。\n' +
       '2. 月度、年度会员可叠加续费，有效期顺延；终身会员不重复购买，可补差价升级为终身超级会员。定期会员升级终身时，按尚未使用的时长折算抵扣，抵扣不退回、不提现。\n' +
-      '3. 会员主题包含现有及以后加入会员主题库的主题，单独售卖的主题除外；已单独购买的主题保留原有效期。\n' +
-      '4. 月度会员不含每月朗读礼包。年度会员每月标准 5000 字或精品 2500 字，终身会员 8000/4000 字，终身超级会员 12000/6000 字。按北京时间自然月（每月1日至月末）领取，每个账号每月标准或精品二选一，升级或重新开通不重复领取，未领不补发。领取时须有有效的年度或终身权益；年度会员用月度续费延长的时段不含礼包。已领字数可累计，在连续会员期内有效，到期后重新开通不恢复旧周期额度。\n' +
-      '5. 终身超级会员的云空间为书籍、字体、自定义主题与同步配置共用 1GB。下载额度按北京时间自然月计算，每月 1GB，每月1日零点重置，未用额度不结转。\n' +
-      '6. 发生内购退款形成欠款时，会员权益暂停，补齐后恢复。\n' +
-      '7. 自定义主题方案上限：普通用户 5 套、月度会员 10 套、年度会员 20 套、终身会员 50 套、终身超级会员 100 套。会员到期、退出登录或权益降级后，已有方案保留并可继续编辑使用，达到当前上限时不能新增。\n' +
-      '8. 主题分享（Beta）：有效会员可以导出、导入自定义主题包。主题包不包含也不转让任何主题的使用权，导入方尚未获得的主题部件显示为默认样式；会员到期后已导入的方案保留，但不能再导出或导入。';
+      '3. 月度会员不含每月朗读礼包。年度会员每月标准 5000 字或精品 2500 字，终身会员 8000/4000 字，终身超级会员 12000/6000 字。按北京时间自然月（每月1日至月末）领取，每个账号每月标准或精品二选一，升级或重新开通不重复领取，未领不补发。领取时须有有效的年度或终身权益；年度会员用月度续费延长的时段不含礼包。已领字数可累计，在连续会员期内有效，到期后重新开通不恢复旧周期额度。\n' +
+      '4. 终身超级会员的云空间为书籍、字体、自定义主题与同步配置共用 1GB。下载额度按北京时间自然月计算，每月 1GB，每月1日零点重置，未用额度不结转。\n' +
+      '5. 发生内购退款形成欠款时，会员权益暂停，补齐后恢复。\n' +
+      '6. 自定义主题方案上限：普通用户 5 套、月度会员 10 套、年度会员 20 套、终身会员 50 套、终身超级会员 100 套。会员到期、退出登录或权益降级后，已有方案保留并可继续编辑使用，达到当前上限时不能新增。\n' +
+      '7. 主题分享（Beta）：有效会员可以导出、导入自定义主题包。主题包不包含也不转让任何主题的使用权，导入方尚未获得的主题部件显示为默认样式；会员到期后已导入的方案保留，但不能再导出或导入。';
   }
 
   async showPurchaseTerms(): Promise<void> {
@@ -1077,7 +918,7 @@ struct AccountCenterPage {
 
   async buyMembership(): Promise<void> {
     if (!this.accountLoggedIn) {
-      // 安卓上没有华为账号，未登录时去用户名登录页（可切到注册）。
+      // 没有华为账号服务时，未登录去用户名登录页（可切到注册）。
       if (this.huaweiServicesAvailable()) {
         this.login();
       } else {
@@ -1095,14 +936,13 @@ struct AccountCenterPage {
       const purchaseUserId = AccountSessionStore.account().userId;
       const quote = await AccountCommerceApi.quoteMembership(product.sku, AccountSessionStore.token());
       if (quote.payablePoints > this.paidPoints) {
-        // 充值入口收进了点数行的面板，点数不够时在这里直接引导过去。安卓的面板里还有兑换码：会员码可直接开通。
-        const codeHint = EXTERNAL_RECHARGE_AVAILABLE ? `\n有${product.name}兑换码的话，在面板里输入即可直接开通，不用充值。` : '';
+        // 充值入口收进了点数行的面板，点数不够时在这里直接引导过去。
         const recharge = await ThemedDialog.showDialog(this.getUIContext(), {
           title: '充值点不足',
           message: `本次需扣除 ${quote.payablePoints} 充值点，当前 ${this.paidPoints} 点，还差 ` +
-            `${quote.payablePoints - this.paidPoints} 点。赠送点不可抵扣。${codeHint}`,
+            `${quote.payablePoints - this.paidPoints} 点。赠送点不可抵扣。`,
           buttons: [{ text: '取消', color: this.subTextColor() },
-            { text: EXTERNAL_RECHARGE_AVAILABLE ? '充值或兑换' : '去充值', color: this.accentColor() }]
+            { text: '去充值', color: this.accentColor() }]
         });
         if (recharge.index === 1) this.openRecharge();
         return;
@@ -1144,10 +984,10 @@ struct AccountCenterPage {
   }
 
   memberValidityText(): string {
-    if (!this.accountLoggedIn) return '登录后查看会员、点数与主题权益';
+    if (!this.accountLoggedIn) return '登录后查看会员、点数与权益';
     if (this.membership.restricted) return '权益暂停中';
     const state = this.membership.state;
-    if (!this.membershipSku || !state) return '开通会员畅享主题库，年度及终身会员每月领朗读礼包';
+    if (!this.membershipSku || !state) return '开通会员享自定义主题扩容与 AI 权益，年度及终身会员每月领朗读礼包';
     if (state.expiresAt === null) return '永久有效';
     return `有效期至 ${this.formatDate(state.expiresAt)} · 不自动续费`;
   }
@@ -1157,17 +997,10 @@ struct AccountCenterPage {
     return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
   }
 
-  /** 会员卡上“领取会员权益”入口的提示：本期礼包、每套专属主题还有没有没领的。 */
+  /** 会员卡上“领取会员权益”入口的提示：本期礼包还有没有没领的。 */
   benefitsEntryHint(): string {
-    const revision = this.entitlementsRevision;
-    const gift = MembershipGiftRules.pending(this.membership, this.membershipSku);
-    const themes = revision >= 0 && this.isSuperMember() ?
-      SuperExclusiveThemes.IDS.filter((id: string) => !AccountSessionStore.hasOwnedEntitlement(id)).length : 0;
-    const total = (gift ? 1 : 0) + themes;
-    if (total > 1) return `${total} 项权益待领取`;
-    if (gift) return '本期礼包待领取';
-    if (themes) return '专属主题待领取';
-    return '';
+    const _revision = this.entitlementsRevision;
+    return MembershipGiftRules.pending(this.membership, this.membershipSku) ? '本期礼包待领取' : '';
   }
 
   @Builder
@@ -1217,75 +1050,49 @@ struct AccountCenterPage {
             .height(60)
             .borderRadius(30)
             .objectFit(ImageFit.Cover)
-            .border({ width: 2, color: '#CCFFFFFF' })
         } else {
           Image($r('app.media.ic_default_reader_avatar'))
             .width(60)
             .height(60)
             .borderRadius(30)
             .objectFit(ImageFit.Cover)
-            .border({ width: 2, color: '#CCFFFFFF' })
         }
         Column({ space: AppSpacing.XS }) {
           Row({ space: AppSpacing.SM }) {
             Text(this.accountLoggedIn ? this.displayName : '未登录')
               .fontSize(AppFontSize.TITLE)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.membershipSku ? MembershipIcons.nameColor(this.membershipSku, this.appDarkMode) :
-                MembershipIcons.cardTextColor(this.appDarkMode))
+              .fontColor(this.primaryTextColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1)
-            if (this.membershipSku) {
-              Image(MembershipIcons.forSku(this.membershipSku))
-                .width(28)
-                .height(28)
-                .objectFit(ImageFit.Contain)
-                .flexShrink(0)
-            }
           }
-          // 不限宽时 Row 按昵称全长排开，会越过右侧“编辑资料”；限宽后昵称先省略，徽章始终完整。
           .width('100%')
           .alignItems(VerticalAlign.Center)
-          // 新用户赠点只发给华为账号，安卓上只能用户名注册，不提赠点。
-          Text(this.membershipSku ? MembershipIcons.label(this.membershipSku) :
-            (this.accountLoggedIn ? '普通用户' :
-              (this.huaweiServicesAvailable() ? '登录后新用户免费获得 300 点' : '注册或登录后，点数和会员随账号同步')))
+          Text(this.accountLoggedIn ? '已登录' : '使用用户名和密码登录，数据随账号同步')
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+            .fontColor(this.subTextColor())
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
         if (this.accountLoggedIn) {
           Text('编辑资料')
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+            .fontColor(this.accentColor())
             .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.SM, bottom: AppSpacing.SM })
             .borderRadius(14)
-            .backgroundColor(this.appDarkMode ? '#26FFFFFF' : '#66FFFFFF')
+            .backgroundColor(this.inputColor())
             .flexShrink(0)
             .onClick(() => {
               this.beginEditProfile();
             })
-        } else if (this.huaweiServicesAvailable()) {
-          Button(this.loading ? '登录中' : '华为账号登录')
-            .height(36)
-            .fontSize(AppFontSize.BODY)
-            .enabled(!this.loading)
-            .backgroundColor(this.accentColor())
-            .fontColor(ThemeRuntime.onAccentColor(this.accentColor()))
-            .onClick(() => {
-              this.login();
-            })
         } else {
-          // 安卓上没有华为账号：注册、登录都走用户名，两个入口并排放在卡片上。
           Row({ space: AppSpacing.SM }) {
             Button('注册')
               .height(36)
               .fontSize(AppFontSize.BODY)
-              .backgroundColor(Color.Transparent)
-              .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-              .border({ width: 1, color: MembershipIcons.cardSubTextColor(this.appDarkMode) })
+              .backgroundColor(this.inputColor())
+              .fontColor(this.primaryTextColor())
               .onClick(() => {
                 this.openPasswordLogin(true);
               })
@@ -1302,72 +1109,11 @@ struct AccountCenterPage {
         }
       }
       .width('100%')
-
-      Column({ space: AppSpacing.XS }) {
-        Text(this.membershipSku ? MembershipIcons.label(this.membershipSku) : '轻页会员')
-          .fontSize(AppFontSize.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-        Text(this.memberValidityText())
-          .fontSize(AppFontSize.BODY)
-          .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
-        Text(this.memberCardBenefits())
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
-          .margin({ top: AppSpacing.XS })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      if (this.accountLoggedIn) {
-        Row() {
-          this.pointCell(true)
-          Divider()
-            .vertical(true)
-            .height(32)
-            .color(this.appDarkMode ? '#33FFFFFF' : '#33000000')
-          this.pointCell(false)
-          Blank()
-          Text('充值')
-            .fontSize(AppFontSize.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-            .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.XS })
-            .borderRadius(14)
-            .border({ width: 1, color: MembershipIcons.cardSubTextColor(this.appDarkMode) })
-            .margin({ right: AppSpacing.MD })
-            .onClick(() => {
-              this.openRecharge();
-            })
-          Text('?')
-            .fontSize(AppFontSize.CAPTION)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
-            .textAlign(TextAlign.Center)
-            .width(22)
-            .height(22)
-            .borderRadius(11)
-            .border({ width: 1, color: MembershipIcons.cardSubTextColor(this.appDarkMode) })
-            .accessibilityText('点数使用说明')
-            .onClick(() => {
-              this.showPointsUsageDialog();
-            })
-        }
-        .width('100%')
-        .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
-        .borderRadius(ThemeRuntime.mediumRadius())
-        .backgroundColor(this.appDarkMode ? '#1FFFFFFF' : '#59FFFFFF')
-        .alignItems(VerticalAlign.Center)
-      }
-      if (this.accountLoggedIn && this.membershipSku) {
-        this.benefitsEntry()
-      }
     }
     .width('100%')
     .padding(AppSpacing.XL)
     .borderRadius(ThemeRuntime.cardRadius())
-    .linearGradient({ angle: 135, colors: MembershipIcons.cardGradient(this.membershipSku, this.appDarkMode) })
-    .shadow({ radius: 12, color: this.appDarkMode ? '#33000000' : '#1A6E5F48', offsetY: 4 })
+    .backgroundColor(this.cardColor())
   }
 
   // 点数要在 builder 里直接读状态：按值传进 @Builder 的数字不会随充值到账刷新。
@@ -1566,9 +1312,8 @@ struct AccountCenterPage {
   }
 
   memberCardBenefits(): string {
-    if (!this.membershipSku) return '会员主题库 · 朗读礼包 · 在线朗读优先';
-    const items: string[] = ['会员主题库'];
-    if (this.isSuperMember()) items.push('专属主题');
+    if (!this.membershipSku) return '自定义主题 · 朗读礼包 · 在线朗读优先';
+    const items: string[] = ['自定义主题扩容'];
     if (MembershipGiftRules.included(this.membership, this.membershipSku)) items.push('每月朗读礼包');
     items.push('在线朗读优先');
     if (this.isSuperMember()) items.push('1GB 云空间');
@@ -1589,8 +1334,6 @@ struct AccountCenterPage {
   compareRows(): BenefitCompareRow[] {
     const limits = this.sourceUsage.membershipLimitsEnabled;
     const rows: BenefitCompareRow[] = [
-      new BenefitCompareRow('会员主题库', '现有及新增会员主题', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('专属主题', '曜金藏书、星穹御藏 · 各领一年', ['—', '—', '—', '—', '✓']),
       new BenefitCompareRow('每月朗读礼包', '标准 / 精品（字）', ['—', '—', '5000\n2500', '8000\n4000', '12000\n6000']),
       new BenefitCompareRow('在线朗读优先排队', '高峰期优先', ['—', '✓', '✓', '✓', '✓']),
       new BenefitCompareRow('AI超分', '增强低清漫画与 PDF 扫描页', ['—', '✓', '✓', '✓', '✓']),
@@ -1785,7 +1528,7 @@ struct AccountCenterPage {
       .width('100%')
       .alignItems(VerticalAlign.Top)
 
-      Text('超级会员的同步配置与云文件共用 1GB；单个配置 960KB 为技术上限。单独售卖的主题不在会员主题库内。')
+      Text('超级会员的同步配置与云文件共用 1GB；单个配置 960KB 为技术上限。')
         .fontSize(AppFontSize.MICRO)
         .lineHeight(15)
         .fontColor(this.subTextColor())
@@ -2056,20 +1799,6 @@ struct AccountCenterPage {
         .onClick(() => {
           if (this.purchaseEnabled()) this.buyMembership();
         })
-      if (EXTERNAL_RECHARGE_AVAILABLE) {
-        // 安卓：会员兑换码不经过充值点，直接开通。
-        Text('有会员兑换码？点此兑换')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.accentColor())
-          .padding({ top: AppSpacing.XS })
-          .onClick(() => {
-            if (!this.accountLoggedIn) {
-              this.openPasswordLogin();
-              return;
-            }
-            this.openRecharge();
-          })
-      }
     }
     .width('100%')
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG,
@@ -2245,15 +1974,6 @@ struct AccountCenterPage {
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      Row({ space: AppSpacing.XS }) {
-        MembershipBadge({ sku: 'LIFETIME' })
-        Text(this.canUseAnimatedAvatar() ? '支持 GIF / WebP 动态头像：2MB 内，最多 120 帧，单帧不超过 1024×1024。'
-          : '终身会员和终身超级会员支持 GIF / WebP 动态头像。')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.subTextColor())
-          .layoutWeight(1)
-      }
-      .width('100%')
       TextInput({ text: this.profileNameInput, placeholder: '请输入昵称' })
         .width('100%')
         .height(44)
@@ -2267,7 +1987,7 @@ struct AccountCenterPage {
         .onChange((value: string) => {
           this.profileNameInput = value;
         })
-      Text('登录时默认使用华为账号的昵称和头像，在这里修改后不会再被覆盖。资料保存在账号服务端并随账号跨设备同步。')
+      Text('昵称和头像保存在账号服务端并随账号跨设备同步。')
         .fontSize(AppFontSize.CAPTION)
         .lineHeight(17)
         .fontColor(this.subTextColor())
@@ -2311,7 +2031,6 @@ struct AccountCenterPage {
       Text('• 点数分充值点和赠送点：充值点通过内购获得（1 元 = 10 点），赠送点为每个华为账号首次登录赠送 300 点\n' +
         '• 开通、续费或升级会员：仅支持充值点，赠送点不能抵扣\n' +
         '• 兑换精选主题：60 点/个（以主题页标示为准），有效期 365 天，充值点和赠送点均可支付，优先消耗赠送点\n' +
-        '• 兑换在线朗读字数包：在“我的-在线朗读”中兑换，仅支持充值点，赠送点不能兑换\n' +
         '• 点数仅限本应用内消费，不支持转让或提现；余额与主题权益跨设备同步')
         .fontSize(AppFontSize.BODY)
         .fontColor(this.subTextColor())
@@ -2350,10 +2069,7 @@ struct AccountCenterPage {
   rechargeSheet() {
     Column({ space: AppSpacing.SM }) {
       this.rechargeSection()
-      if (EXTERNAL_RECHARGE_AVAILABLE) {
-        this.redeemCodeSection()
-      }
-      Text(`当前充值点 ${this.paidPoints} · 可开通会员、兑换朗读字数包与主题`)
+      Text(`当前充值点 ${this.paidPoints} · 可开通会员与兑换主题`)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .width('100%')
@@ -2398,9 +2114,8 @@ struct AccountCenterPage {
                   .height(18)
                   .color(this.accentColor())
               } else {
-                // 安卓走支付宝，价格由服务端定，就是这个数；鸿蒙按应用内支付返回的本地价格显示。
-                Text(EXTERNAL_RECHARGE_AVAILABLE ? `¥${product.expectedPriceYuan}` :
-                  (product.localPrice || `预计 ¥${product.expectedPriceYuan}`))
+                // 按应用内支付返回的本地价格显示。
+                Text(product.localPrice || `预计 ¥${product.expectedPriceYuan}`)
                   .fontSize(AppFontSize.BODY)
                   .fontColor(this.accentColor())
               }
@@ -2430,54 +2145,10 @@ struct AccountCenterPage {
     .backgroundColor(this.cardColor())
   }
 
-  /** 安卓：兑换码充值（支付宝之外的另一条路，码在别处购买）。 */
-  @Builder
-  redeemCodeSection() {
-    Column({ space: AppSpacing.SM }) {
-      Text('兑换码')
-        .fontSize(AppFontSize.BODY_LARGE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.primaryTextColor())
-        .width('100%')
-      Row({ space: AppSpacing.SM }) {
-        TextInput({ placeholder: 'XXXX-XXXX-XXXX-XXXX', text: this.redeemCodeInput })
-          .layoutWeight(1)
-          .height(44)
-          .maxLength(24)
-          .borderRadius(ThemeRuntime.mediumRadius())
-          .backgroundColor(this.inputColor())
-          .fontColor(this.primaryTextColor())
-          .onChange((value: string) => {
-            this.redeemCodeInput = value;
-          })
-          .onSubmit(() => {
-            this.redeemCode();
-          })
-        Button(this.redeeming ? '兑换中' : '兑换')
-          .height(44)
-          .fontSize(AppFontSize.BODY)
-          .backgroundColor(this.accentColor())
-          .enabled(!this.redeeming)
-          .onClick(() => {
-            this.redeemCode();
-          })
-      }
-      .width('100%')
-      Text('会员兑换码直接开通会员，点数兑换码到账充值点；点数仅用于本应用数字内容，不支持转让或提现')
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-        .width('100%')
-    }
-    .width('100%')
-    .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.cardRadius())
-    .backgroundColor(this.cardColor())
-  }
-
   @Builder
   accountActions() {
     Column() {
-      this.serviceRow($r('sys.symbol.checkmark_shield'), '登录与账号安全', '华为账号、用户名密码、恢复码与注销', false, () => {
+      this.serviceRow($r('sys.symbol.checkmark_shield'), '登录与账号安全', '用户名、密码、恢复码与注销', false, () => {
         router.pushUrl({ url: 'pages/AccountSecurity' });
       })
     }
@@ -2506,19 +2177,13 @@ struct AccountCenterPage {
         .fontWeight(FontWeight.Bold)
         .fontColor(this.primaryTextColor())
         .width('100%')
-      Text(this.huaweiServicesAvailable() ?
-        '• 每个华为账号首次登录赠送 300 点\n• 点数余额、会员和主题权益可跨终端同步' :
-        '• 用户名和密码注册，注册后会给出恢复码，用来找回密码\n• 点数余额、会员和主题权益可跨终端同步，和鸿蒙设备上是同一个账号')
+      Text('• 使用用户名和密码注册账号，注册后会给出恢复码，用来找回密码\n• 登录后可跨终端同步书架、阅读进度与设置')
         .fontSize(AppFontSize.BODY)
         .fontColor(this.subTextColor())
         .lineHeight(22)
         .width('100%')
-      if (this.huaweiServicesAvailable()) {
-        this.loginGuideLink('不用华为账号？用用户名登录或注册', false)
-      } else {
-        this.loginGuideLink('没有账号？注册新账号', true)
-        this.loginGuideLink('已有账号，用户名登录', false)
-      }
+      this.loginGuideLink('没有账号？注册新账号', true)
+      this.loginGuideLink('已有账号，用户名登录', false)
     }
     .width('100%')
     .padding(AppSpacing.XL)
@@ -2547,7 +2212,7 @@ struct AccountCenterPage {
   @Builder
   serviceHint() {
     if (!AccountCommerceConfig.isServerConfigured()) {
-      Text('开发配置未完成：请在 AccountCommerceConfig.ets 填写 HTTPS 服务端地址，并在 module.json5 配置 AGC Client ID。')
+      Text('开发配置未完成：请在 AccountCommerceConfig.ets 填写 HTTPS 服务端地址。')
         .fontSize(AppFontSize.CAPTION)
         .fontColor('#C05A23')
         .lineHeight(18)
@@ -2556,7 +2221,7 @@ struct AccountCenterPage {
         .borderRadius(ThemeRuntime.mediumRadius())
         .backgroundColor(this.appDarkMode ? '#332216' : '#FFF3E8')
     } else {
-      Text('登录和购买表示你同意应用的用户协议、隐私政策与点数服务规则。华为账号登录时会获取昵称和头像作为默认资料，用户名注册只保存用户名和加密后的密码；昵称和头像保存到账号服务端并随账号同步；点数仅用于本应用数字内容，不支持转让或提现。')
+      Text('登录表示你同意应用的用户协议与隐私政策。用户名注册只保存用户名和加密后的密码；昵称和头像保存到账号服务端并随账号同步。')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .lineHeight(17)

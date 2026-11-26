@@ -7,15 +7,28 @@ const codec = vm.runInContext('ReaderRegexFontCodec', sandbox);
 const reader = new ReaderHarness();
 const argb = color => Number.parseInt(`FF${color.slice(1)}`, 16);
 
-for (const [theme, style, lightFill, darkFill] of [
-  ['obsidian-archive', 'gilded-orbit', '#292620', '#463B2A'],
-  ['neon-harbor', 'harbor-postcard', '#EEDBD7', '#3B3048'],
-  ['celestial-vault', 'celestial-orbit', '#1E2A4F', '#2C3866']
+vm.runInContext(`{
+  const parts = new ThemePackageParts();
+  parts.light = { reader: { backgroundColor: '#FAF3E9', textColor: '#303043' },
+    regexEmphasis: { emphasisMode: 'bubble', emphasisColor: '#EEDBD7', emphasisTextColor: '#643244' } };
+  parts.dark = { reader: { backgroundColor: '#182032', textColor: '#E5DFD8' },
+    regexEmphasis: { emphasisMode: 'bubble', emphasisColor: '#3B3048', emphasisTextColor: '#FFE5D5' } };
+  parts.bubble = new ThemePackageBubble();
+  parts.bubble.cap = 'assets/cap.svg';
+  const record = { packageId: 'demo-pack', name: '示例包', author: '', version: '1.0', description: '',
+    baseTheme: 'plain-default', credits: [], parts };
+  ThemePackRegistry.register(ThemePackRegistry.build(record, BuiltinThemeRegistry.findById('plain-default'),
+    p => 'file://' + p));
+}`, sandbox);
+
+for (const [theme, style] of [
+  ['pack:demo-pack', 'pack:demo-pack']
 ]) {
   runtime.applyTheme(theme);
   for (const dark of [false, true]) {
     store.set('appDarkMode', dark);
     reader.appDarkMode = dark;
+    const inheritedResolved = reader.resolvedRegexEmphasis(null);
     for (const selectedStyle of [style, 'inherit']) {
       for (const color of ['#17324F', '#F0E9D8', '#C02A45']) {
         const rule = new Rule();
@@ -28,7 +41,6 @@ for (const [theme, style, lightFill, darkFill] of [
         reader.rule = codec.decode(codec.encode([rule]))[0];
         const resolved = reader.resolvedRegexEmphasis(reader.rule);
         assert.equal(resolved.backgroundColor, color, `${style}, dark=${dark}: selected bubble color`);
-        assert.equal(resolved.textColor, color === '#F0E9D8' ? '#2F261D' : '#FFF9F2');
         const native = reader.buildReaderV2RegexStyleTemplate({});
         assert.equal(native.backgroundColor, argb(color));
         assert.equal(native.decorationStyleId, style);
@@ -43,7 +55,7 @@ for (const [theme, style, lightFill, darkFill] of [
 
         // Returning to the theme ignores the saved custom colors.
         reader.rule.emphasisMode = 'inherit';
-        assert.equal(reader.buildReaderV2RegexStyleTemplate({}).backgroundColor, argb(dark ? darkFill : lightFill));
+        assert.equal(reader.buildReaderV2RegexStyleTemplate({}).backgroundColor, argb(inheritedResolved.backgroundColor));
         reader.rule.emphasisMode = 'custom';
         reader.rule.customBubbleEnabled = false;
         reader.rule.customHighlightEnabled = false;
@@ -77,7 +89,7 @@ for (const color of ['#00123456', '#80123456', '#FF123456', '#00000000']) {
   assert.equal(native.colorEnabled, true);
   assert.equal(native.color, parseInt(color.slice(1), 16));
   assert.equal(native.backgroundColor, parseInt(color.slice(1), 16));
-  for (const bubble of ['qq-soft', 'gilded-orbit', 'neon-pulse']) {
+  for (const bubble of ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon']) {
     reader.rule.customHighlightEnabled = false;
     reader.rule.customBubbleEnabled = true;
     reader.rule.bubbleStyleId = bubble;

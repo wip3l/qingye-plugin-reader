@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 const policySource = fs.readFileSync(new URL('../entry/src/main/ets/core/mimo/MimoPolicy.ts', import.meta.url), 'utf8');
 const policy = vm.runInNewContext(stripTypeScriptTypes(policySource.replaceAll('export ', '') +
-  '\n({MimoPolicy,MimoSseParser,MimoRole,MimoUnit,MimoVoicePreset})'));
+  '\n({MimoPolicy,MimoSseParser,MimoRole,MimoUnit,MimoVoicePreset,CastVoiceRef,MimoAssignment,MimoAnalysis})'));
 const { MimoPolicy, MimoSseParser, MimoRole, MimoUnit } = policy;
 const voiceSource=fs.readFileSync(new URL('../entry/src/main/ets/core/mimo/MimoVoicePolicy.ts',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'').replace(/^export \{.*;\r?\n/gm,'').replaceAll('export ','');
@@ -130,7 +130,40 @@ const readingSource=fs.readFileSync(new URL('../entry/src/main/ets/utils/mimo/Mi
 const files=new Map();const storage=new Map([['appCacheDir','/cache']]);
 let networkCount=0;let failAt=0;let held=null;let holdNext=false;let clientStops=0;
 let inFlight=0;let maxInFlight=0;let slowSynth=false;const events=[];
-let savedCast=null;let proposals=[];let beforeReceive=null;const speechVoices=[];
+let savedCast=null;let proposals=[];let beforeReceive=null;const speechVoices=[];let assignRole=null;
+// 多角色朗读（离线/自定义音色发声）用的桩：真的策略，假的音色库与合成。
+const castPolicy=vm.runInNewContext(stripTypeScriptTypes(fs.readFileSync(new URL('../entry/src/main/ets/core/mimo/CastVoicePolicy.ts',import.meta.url),'utf8')
+  .replace(/^import .*;\r?\n/gm,'').replace(/^export \{.*;\r?\n/gm,'').replaceAll('export ','')+'\n({CastVoicePolicy})'),
+  {CastVoiceRef:policy.CastVoiceRef,MimoRole}).CastVoicePolicy;
+const castScheme=castPolicy.scheme('s','默认方案');const castUnsupported=new Set();const castSpoken=[];let castPcmWrites=[];
+let customAnalysis=null;const analysisTargets=[];let decodeFails=false;const localLevels=new Map();
+let localBusy=0;let localOverlap=false;
+const castStore={
+  blocker:()=>castPolicy.key(castScheme.narrator)&&!castUnsupported.has(castPolicy.key(castScheme.narrator))?'':'音色方案还没有选旁白音色',
+  voiceFor:(role,cast)=>castPolicy.voiceFor(role,cast.roles,castScheme,ref=>!castUnsupported.has(castPolicy.key(ref)),()=>'unknown'),
+  localModel:ref=>ref.kind==='local'?{id:ref.id}:undefined,
+  customVoice:ref=>ref.kind==='http'?{id:ref.id,concurrentRate:ref.id==='para'?'3/1000':(ref.id==='slow'?'3':'')}:undefined,
+  markUnsupported:key=>castUnsupported.add(key),
+  modelGroup:ref=>ref.kind==='local'?(ref.id.startsWith('solo')?'model-solo':'model-pack'):'',
+  usesCustomAnalysis:()=>!!customAnalysis,analysis:()=>customAnalysis||{url:'',model:''},analysisKey:async()=>'custom-key'};
+let bumpRevisionOnce=false;
+const localEngine={cancelAll(){},async synthesize(model,text,speed){
+  if(bumpRevisionOnce){bumpRevisionOnce=false;fakeStore.voiceRevision++;}
+  if(localBusy)localOverlap=true;localBusy++;await new Promise(r=>setTimeout(r,1));localBusy--;
+  castSpoken.push(['local:'+model.id,text,speed]);events.push('local:'+text);
+  const pcm=new Int16Array(2205);const amplitude=localLevels.get(model.id)||0;
+  for(let i=0;i<pcm.length;i++)pcm[i]=Math.round(Math.sin(i/6)*amplitude);
+  return {pcm:pcm.buffer,sampleRate:22050,speed:1,playerSpeed:false,filePath:''};}};
+class FakeHttpReader{stop(){} release(){} discardAudio(){}
+  async synthesize(voice,text,speed){castSpoken.push(['http:'+voice.id,text,speed]);
+    if(voice.id==='mp3')return {pcm:new ArrayBuffer(0),sampleRate:0,speed:speed,playerSpeed:true,filePath:'/cache/a.mp3'};
+    httpBusy.set(voice.id,(httpBusy.get(voice.id)||0)+1);if(httpBusy.get(voice.id)>1)httpOverlap=true;
+    httpPeak.set(voice.id,Math.max(httpPeak.get(voice.id)||0,httpBusy.get(voice.id)));
+    await new Promise(r=>setTimeout(r,1));httpBusy.set(voice.id,httpBusy.get(voice.id)-1);
+    return {pcm:new Int16Array(1600).buffer,sampleRate:16000,speed:speed,playerSpeed:true,filePath:''};}}
+const httpBusy=new Map();const httpPeak=new Map();let httpOverlap=false;
+const stretch={stretch16BitMono:(pcm,rate,factor)=>pcm.slice(0,Math.floor(pcm.byteLength/factor/2)*2)};
+const decodeTask={decode:async(path,rate)=>{if(decodeFails)throw Error('bad file');return new Int16Array(rate).buffer;}};
 const settings={multi:false,voice:'白桦',namespace:'test',enabled:true};
 const fakeStore={load:()=>settings,key:async()=>'test-key',onCredentialsChanged:[],
   library:()=>voicePolicy.MimoVoicePolicy.defaults(settings.voice),voiceRevision:0,
@@ -144,13 +177,13 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   writeSync:(p,b)=>{files.set(p,Buffer.from(b));return files.get(p).length},closeSync:()=>{},
   readSync:(p,b)=>{new Uint8Array(b).set(files.get(p));return files.get(p).length},
   renameSync:(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlinkSync:p=>files.delete(p)};
-class Player {write(){return Promise.resolve()} writeSegment(b,s,focus){focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
+class Player {write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
 class Client {
   stop(){clientStops++;}
-  async analyze(key,units,roles,context){
-    events.push('analyze:'+units[0].id);
+  async analyze(key,units,roles,context,onRetry,target){
+    events.push('analyze:'+units[0].id);analysisTargets.push([key,target?target.url:'']);
     await new Promise(r=>setTimeout(r,1));
-    return {roles:proposals,assignments:units.map(u=>({unitId:u.id,roleId:'narrator',emotion:'平静',confidence:1}))};
+    return {roles:proposals,assignments:units.map(u=>({unitId:u.id,roleId:assignRole?assignRole(u):'narrator',emotion:'平静',confidence:1}))};
   }
   async synthesize(key,text,voice,style,receive){
     speechVoices.push(voice);
@@ -164,8 +197,10 @@ class Client {
   }
 }
 const Session=vm.runInNewContext(stripTypeScriptTypes(readingSource+'\nMimoReadingSession'),{
-  fs:fakeFiles,MimoStore:fakeStore,MimoClient:Client,TtsPcmAudioPlayer:Player,MimoPolicy,MimoUnit,MimoRole,
+  fs:fakeFiles,MimoStore:fakeStore,MimoClient:Client,TtsPcmAudioPlayer:Player,MimoPolicy,MimoUnit,MimoRole,MimoAssignment:policy.MimoAssignment,MimoAnalysis:policy.MimoAnalysis,
   MimoVoicePolicy:voicePolicy.MimoVoicePolicy,MIMO_AGES:voicePolicy.MIMO_AGES,MIMO_GENDERS:voicePolicy.MIMO_GENDERS,MIMO_VOICES:['白桦','苏打','茉莉','冰糖'],
+  CastVoiceRef:policy.CastVoiceRef,CastVoicePolicy:castPolicy,CastVoiceStore:castStore,HttpTtsReader:FakeHttpReader,
+  LocalTtsEngine:localEngine,PcmTimeStretch:stretch,TtsAudioDecodeTask:decodeTask,MimoAnalysisTarget:class{url='';model='';},
   AppStorage:{get:k=>storage.get(k),setOrCreate:(k,v)=>storage.set(k,v)}});
 const session=new Session();const focus=[];
 const options={book:'book',chapter:'one',sourceOffset:0,speed:1,onAudio:()=>{},onFocus:u=>focus.push(u.text)};
@@ -249,4 +284,200 @@ savedCast.roles[0].preset={...customPreset,name:'本书保存的声音'};
 await session.read('这是本书保存版本显示检查。',options);
 assert.equal(storage.get('mimoCurrentRole'),'旁白 · 本书保存的声音');
 fakeStore.library=originalLibrary;
-console.log('MiMo session checks passed: source focus, cached replay, failed segment retention, short-unit merging, synthesis and analysis prefetch, stale chapter cancellation.');
+
+// 多角色朗读：人物识别照旧，发声换成离线/自定义音色；不走 MiMo 合成。
+files.clear();savedCast=null;focus.length=0;castSpoken.length=0;castPcmWrites=[];
+const castOptions={...options,cast:true,voiceSpeed:1.5,speakText:t=>t.replace(/\[\d+\]/g,'')};
+await assert.rejects(session.read('他推门进来。',castOptions),/旁白音色/,'a scheme without a narrator voice stops with a clear reason');
+decodeFails=true;
+castScheme.narrator=castPolicy.ref('local','narr','旁白声');
+castScheme.malePool=[castPolicy.ref('local','m1','男一'),castPolicy.ref('http','mp3','压缩男声')];
+castScheme.femalePool=[castPolicy.ref('http','f1','女一')];
+proposals=[{id:'shen',name:'沈砚',aliases:[],gender:'male',age:'unknown',ageEvidence:'',ageConfidence:0},
+  {id:'lin',name:'林晚',aliases:[],gender:'female',age:'unknown',ageEvidence:'',ageConfidence:0},
+  {id:'zhou',name:'周默',aliases:[],gender:'male',age:'unknown',ageEvidence:'',ageConfidence:0}];
+const speakerOf=[['“今晚的雨恐怕一时半会儿停不了了[12]。”','shen'],['“那我们就在这里多等一会儿好了。”','lin'],['“我去前面看看路是不是还通着。”','zhou']];
+assignRole=u=>(speakerOf.find(([line])=>u.text.includes(line.slice(1,8)))||[,'narrator'])[1];
+const castText='沈砚望着窗外慢慢地说了一句话：“今晚的雨恐怕一时半会儿停不了了[12]。”林晚把茶杯放回桌上轻声回答：“那我们就在这里多等一会儿好了。”周默已经站起身来拿起了伞：“我去前面看看路是不是还通着。”';
+const networkBeforeCast=networkCount;
+await session.read(castText,castOptions);
+assert.equal(focus.join(''),castText,'every unit is focused in order');
+assert.equal(networkCount,networkBeforeCast,'no MiMo synthesis in multi-voice reading');
+const voiceOfLine=line=>castSpoken.filter(([,text])=>text.includes(line)).map(([voice])=>voice);
+assert.deepEqual(voiceOfLine('沈砚望着窗外'),['local:narr'],'narration uses the scheme narrator');
+assert.deepEqual(voiceOfLine('今晚的雨'),['local:m1'],'the first male character takes the first pool voice');
+assert.ok(castSpoken.some(([voice,text])=>voice==='local:m1'&&!text.includes('[12]')),'footnote markers are removed before synthesis');
+assert.deepEqual(voiceOfLine('那我们就在这里'),['http:f1']);
+assert.deepEqual(voiceOfLine('我去前面看看').at(-1),'local:m1','a voice whose audio cannot be decoded is dropped and another pool voice reads the line');
+assert.ok(voiceOfLine('我去前面看看').includes('http:mp3'));
+assert.ok(castUnsupported.has('http:mp3'),'the undecodable voice is remembered');
+assert.ok(castSpoken.every(([,,speed])=>speed===1.5),'the reading speed reaches every voice');
+assert.ok(castPcmWrites.length>0&&castPcmWrites.every(([,rate])=>rate===24000),'all voices are written at one sample rate');
+assert.ok(castPcmWrites.some(([bytes])=>bytes===4800),'22.05 kHz offline audio is resampled to 24 kHz');
+assert.equal(localOverlap,false,'offline synthesis is serialised');
+assert.equal(castPolicy.key(savedCast.roles.find(r=>r.id==='shen').castVoice),'local:m1','pool picks are stored with the cast');
+assert.equal(storage.get('mimoCurrentRole'),'周默 · 男一');
+// 重读同一段：人物的音色不变，也不再去试 MP3 音色。
+castSpoken.length=0;focus.length=0;
+await session.read(castText,castOptions);
+assert.deepEqual(voiceOfLine('今晚的雨'),['local:m1']);
+assert.ok(!castSpoken.some(([voice])=>voice==='http:mp3'));
+
+// 二期：MP3 音色解码后和别的音色接在同一路输出里。
+decodeFails=false;castUnsupported.clear();savedCast=null;files.clear();castSpoken.length=0;focus.length=0;castPcmWrites=[];
+await session.read(castText,castOptions);
+assert.equal(focus.join(''),castText);
+assert.deepEqual(voiceOfLine('我去前面看看'),['http:mp3'],'the decoded MP3 voice reads its own line');
+assert.ok(!castUnsupported.has('http:mp3'));
+assert.ok(castPcmWrites.some(([bytes])=>bytes===Math.floor(24000/1.5)*2),'decoded audio is slowed or sped up locally, not by the shared player');
+
+// 重读同一段：识别结果按人物档案和原文缓存，不再请求模型。
+const analysesBefore=events.filter(e=>e.startsWith('analyze:')).length;
+castSpoken.length=0;focus.length=0;
+await session.read(castText,castOptions);
+assert.equal(events.filter(e=>e.startsWith('analyze:')).length,analysesBefore,'a replay reuses the stored analysis');
+assert.deepEqual(voiceOfLine('今晚的雨'),['local:m1'],'characters keep their voices on replay');
+
+// 整章预分析：后面的批次不等读到就接着识别，而且一批一批来。
+savedCast=null;files.clear();events.length=0;focus.length=0;proposals=[];assignRole=null;
+const longChapter=Array.from({length:40},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。').join('');
+await session.read(longChapter,castOptions);
+assert.equal(focus.join(''),longChapter);
+const analysisOrder=events.filter(e=>e.startsWith('analyze:'));
+assert.deepEqual(analysisOrder,['analyze:0','analyze:5','analyze:21','analyze:37'],'every batch of the chapter is analysed once, in order');
+assert.ok(events.indexOf('analyze:37')<events.findIndex(e=>e.includes('这是第30句')),'the last batch is analysed well before playback reaches it');
+
+// 按模型调度：旁白和人物用了两个离线模型时，同一个模型的片段排在一起合成。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;
+castScheme.narrator=castPolicy.ref('local','solo-narr','单独的旁白模型');
+castScheme.malePool=[castPolicy.ref('local','m1','男一')];castScheme.femalePool=[];
+proposals=[{id:'shen',name:'沈砚',aliases:[],gender:'male',age:'unknown',ageEvidence:'',ageConfidence:0}];
+assignRole=u=>u.text.startsWith('“')?'shen':'narrator';
+const alternating=Array.from({length:6},(_,i)=>'沈砚停下脚步想了很久才开口说出第'+i+'件事：“这是他说的第'+i+'句足够长的对白内容。”').join('');
+await session.read(alternating,castOptions);
+assert.equal(focus.join(''),alternating,'playback order is unchanged by the synthesis order');
+let switches=0;for(let i=1;i<castSpoken.length;i++){if(castSpoken[i][0]!==castSpoken[i-1][0])switches++;}
+assert.ok(switches<=6,'grouping by model: '+switches+' model switches for 12 alternating segments');
+assert.equal(castSpoken.length,12,'each segment is synthesised once');
+
+// 响度校准：一个很轻、一个很响的音色，写进播放器时差距明显缩小。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;castPcmWrites=[];
+castScheme.narrator=castPolicy.ref('local','quiet','轻声旁白');castScheme.malePool=[castPolicy.ref('local','loud','大嗓门')];
+localLevels.set('quiet',1200);localLevels.set('loud',20000);
+await session.read(alternating,castOptions);
+const peaks=castPcmWrites.map(([,,peak])=>peak).filter(peak=>peak>0);
+assert.ok(Math.max(...peaks)/Math.min(...peaks)<2.2,'loudness is evened out: '+Math.min(...peaks)+'..'+Math.max(...peaks));
+assert.ok(Math.max(...peaks)<=32000,'no clipping');
+localLevels.clear();
+
+// 合成期间人物档案变了（后台又认出了新人物）：这段重新走一遍分配，但不重复合成。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;proposals=[];assignRole=null;
+castScheme.narrator=castPolicy.ref('local','narr','旁白声');bumpRevisionOnce=true;
+const steady='他推开门走了进去，屋里一个人也没有，桌上的茶还冒着热气。';
+await session.read(steady,castOptions);
+assert.equal(focus.join(''),steady);
+assert.equal(castSpoken.length,1,'a cast change during synthesis does not synthesise the segment twice');
+
+// 换个起点重读：读过的句子按句命中，不再请求模型。
+savedCast=null;files.clear();events.length=0;focus.length=0;proposals=[];assignRole=null;
+const sentences=Array.from({length:12},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。');
+await session.read(sentences.join(''),castOptions);
+const firstPass=events.filter(e=>e.startsWith('analyze:')).length;
+assert.ok(firstPass>=2);
+const skipped=sentences.slice(0,3).join('').length;
+await session.read(sentences.slice(3).join(''),{...castOptions,sourceOffset:skipped});
+assert.equal(events.filter(e=>e.startsWith('analyze:')).length,firstPass,'starting three sentences later still hits the stored analysis');
+
+// 自定义音色：同一个音色一次只发一个请求，并且提前合成不止两段。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;httpOverlap=false;
+castScheme.narrator=castPolicy.ref('http','slow','慢接口旁白');
+let aheadAtFirstFocus=-1;
+await session.read(sentences.join(''),{...castOptions,onFocus:u=>{focus.push(u.text);if(aheadAtFirstFocus<0)aheadAtFirstFocus=castSpoken.length;}});
+assert.equal(focus.join(''),sentences.join(''));
+assert.equal(httpOverlap,false,'a plain concurrentRate number means one request at a time');
+assert.equal(castSpoken.length,12);
+// 并发率写成“3/1000”的音色可以同时发 3 个请求。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;httpPeak.clear();
+castScheme.narrator=castPolicy.ref('http','para','可并行的旁白');
+await session.read(sentences.join(''),castOptions);
+assert.equal(focus.join(''),sentences.join(''));
+assert.equal(httpPeak.get('para'),3,'up to three requests in flight for a voice configured as 3/1000');
+assert.equal(castSpoken.length,12,'each segment is still synthesised once');
+castScheme.narrator=castPolicy.ref('local','narr','旁白声');
+
+// 自定义音色的长句拆成几小段合成，离线音色不拆；高亮仍是整句一次。
+savedCast=null;files.clear();castSpoken.length=0;focus.length=0;
+castScheme.narrator=castPolicy.ref('http','slow','慢接口旁白');
+const longLine='他沿着河岸一直往前走，走过了那座早就没有人看守的旧桥，又走过了一片被大水冲得七零八落的芦苇荡，天色暗下来的时候，才终于看见了远处村口那盏昏黄的灯。';
+const opener='他在门口站了很久才终于推门进去。';
+await session.read(opener+longLine,castOptions);
+assert.deepEqual(focus,[opener,longLine],'one focus for the whole line');
+const longParts=castSpoken.map(([,text])=>text).filter(text=>text!==opener);
+assert.ok(longParts.length>=2,'a long line for a custom voice is synthesised in pieces: '+longParts.length);
+assert.equal(longParts.join(''),longLine,'the pieces cover the line exactly, in order');
+assert.ok(longParts.every(part=>part.length<=56),'no piece is long');
+castScheme.narrator=castPolicy.ref('local','narr','旁白声');castSpoken.length=0;focus.length=0;savedCast=null;files.clear();
+await session.read(opener+longLine,castOptions);
+assert.ok(castSpoken.some(([,text])=>text===longLine),'an offline voice gets the line whole');
+
+// 起播：开头是长句时在靠前的逗号处切开，引号里的对白不切。
+const head=MimoPolicy.shortenHead(MimoPolicy.split('很多年以后，面对行刑队的时候，上校将会回想起父亲带他去见识冰块的那个遥远的下午，那时的村子只有二十户人家。第二句。'));
+assert.ok(head[0].text.length<=40&&head[0].text.endsWith('，'),'the opening unit is cut at a comma: '+head[0].text);
+assert.equal(head.map(u=>u.text).join(''),'很多年以后，面对行刑队的时候，上校将会回想起父亲带他去见识冰块的那个遥远的下午，那时的村子只有二十户人家。第二句。');
+head.forEach((u,i)=>assert.equal(u.id,i));
+assert.equal(head[1].start,head[0].end);
+const quoted=MimoPolicy.split('“很多年以后，面对行刑队的时候，上校将会回想起父亲带他去见识冰块的那个遥远的下午，那时的村子只有二十户人家。”');
+assert.equal(MimoPolicy.shortenHead(quoted).length,quoted.length,'quoted speech is not cut');
+
+// 自定义分析接口：密钥和地址来自多角色朗读自己的设置。
+savedCast=null;files.clear();analysisTargets.length=0;customAnalysis={url:'https://example.test/v1/chat/completions',model:'some-model'};
+proposals=[];assignRole=null;castScheme.narrator=castPolicy.ref('local','narr','旁白声');
+await session.read('他推开门走了进去，屋里一个人也没有。',castOptions);
+assert.deepEqual(analysisTargets[0],['custom-key','https://example.test/v1/chat/completions']);
+customAnalysis=null;
+assignRole=null;proposals=[];
+
+// 跨章提前准备：本章最后一段送去合成时（onTailQueued）准备下一章；下一章开读时接过去，识别和合成都不重复。
+// 多角色朗读，紧接着开读（提前准备还在进行中）。
+savedCast=null;files.clear();castSpoken.length=0;events.length=0;focus.length=0;
+const aheadA='他推开门走了进去，屋里一个人也没有。';
+const aheadB='第二天一早他又回到了这里。门还是开着的，桌上多了一封信。';
+let tailCalls=0;
+await session.read(aheadA,{...castOptions,chapter:'a',onTailQueued:()=>{tailCalls++;session.prepare(aheadB,{...castOptions,chapter:'b'});}});
+assert.equal(tailCalls,1,'the tail is reported once per chapter');
+assert.ok(events.filter(e=>e==='analyze:0').length>=2,'the next chapter opening batch is analysed ahead');
+const aheadAnalyses=events.filter(e=>e.startsWith('analyze:')).length;
+focus.length=0;
+await session.read(aheadB,{...castOptions,chapter:'b'});
+assert.equal(focus.join(''),aheadB,'the adopted chapter is read in full');
+assert.equal(events.filter(e=>e.startsWith('analyze:')).length,aheadAnalyses,'the opening analysis is not requested again');
+const aheadPieces=castSpoken.filter(([,text])=>aheadB.includes(text)).map(([voice,text])=>voice+text);
+assert.equal(new Set(aheadPieces).size,aheadPieces.length,'no next-chapter piece is synthesised twice');
+// 准备做完再开读：开头几段直接用提前合成好的。
+savedCast=null;files.clear();castSpoken.length=0;events.length=0;
+await session.read(aheadA,{...castOptions,chapter:'a2',onTailQueued:()=>session.prepare(aheadB,{...castOptions,chapter:'b2'})});
+await new Promise(r=>setTimeout(r,30));
+assert.ok(castSpoken.some(([,text])=>aheadB.includes(text)),'the next chapter opening is synthesised ahead');
+focus.length=0;
+await session.read(aheadB,{...castOptions,chapter:'b2'});
+assert.equal(focus.join(''),aheadB);
+const readyPieces=castSpoken.filter(([,text])=>aheadB.includes(text)).map(([voice,text])=>voice+text);
+assert.equal(new Set(readyPieces).size,readyPieces.length,'prepared pieces are played rather than synthesised again');
+// MiMo 音色：提前合成进磁盘缓存，下一章开读时直接命中。
+files.clear();events.length=0;focus.length=0;
+const mimoA='这是上一章最后的一句话。';
+const mimoB='下一章的第一句话在这里。下一章的第二句话也在这里。下一章的第三句话在最后。';
+await session.read(mimoA,{...options,chapter:'ma',onTailQueued:()=>session.prepare(mimoB,{...options,chapter:'mb'})});
+await new Promise(r=>setTimeout(r,20));
+const mimoSynth=()=>events.filter(e=>e.startsWith('synth:')&&mimoB.includes(e.slice(6))).map(e=>e.slice(6));
+assert.ok(mimoSynth().length>=1,'the next chapter opening is synthesised ahead');
+await session.read(mimoB,{...options,chapter:'mb'});
+assert.equal(focus.join(''),mimoA+mimoB);
+assert.equal(new Set(mimoSynth()).size,mimoSynth().length,'prepared segments are played from the cache');
+// 对不上的准备作废，下一章照常读完。
+focus.length=0;
+await session.read(mimoA,{...options,chapter:'ma',onTailQueued:()=>session.prepare('别的文字。',{...options,chapter:'mb'})});
+focus.length=0;
+await session.read(mimoB,{...options,chapter:'mb'});
+assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
+console.log('MiMo session checks passed: source focus, cached replay, failed segment retention, short-unit merging, synthesis and analysis prefetch, stale chapter cancellation, next chapter preparation.');

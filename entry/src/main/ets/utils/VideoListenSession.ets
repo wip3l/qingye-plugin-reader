@@ -4,6 +4,7 @@ import { router } from '@kit.ArkUI';
 import { Book, BookChapter, BookSource } from '@legado/sourceengine';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { WebBookService } from '../core/book/WebBookService';
+import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
 import { VideoPlaybackSource } from '../core/book/VideoPlaybackSupport';
 import { AudioBookMediaCover } from './AudioBookMediaSession';
 import { BackgroundPermit } from './BackgroundPermit';
@@ -24,6 +25,7 @@ export interface VideoListenRequest {
   episodeIndex: number;
   url: string;
   headers: Record<string, string>;
+  drm?: MediaDrmSpec | null;
   positionSec: number;
   speed: number;
   autoNext: boolean;
@@ -76,6 +78,7 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
   private speed: number = 1;
   private url: string = '';
   private headers: Record<string, string> = {};
+  private drm: MediaDrmSpec | null = null;
   private active: boolean = false;
   /** 正在取这一集的播放地址；这期间播放器报的状态和进度都不算。 */
   private resolving: boolean = false;
@@ -128,6 +131,7 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
     this.speed = request.speed > 0 ? request.speed : 1;
     this.url = request.url;
     this.headers = request.headers;
+    this.drm = request.drm || null;
     this.positionMs = Math.max(0, Math.floor(request.positionSec * 1000));
     this.durationMs = 0;
     this.lastSavedSec = Math.floor(request.positionSec);
@@ -325,6 +329,7 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
     }
     this.url = result.url;
     this.headers = result.headers || {};
+    this.drm = result.drm || null;
     this.statusText = '正在缓冲…';
     this.publishDetails();
     await this.playUrl(this.positionMs);
@@ -391,7 +396,7 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
     if (!book || !this.url) return;
     const serial = this.resolveSerial;
     try {
-      await this.playback.play(book.bookUrl, this.episodeIndex, this.url, this.headers, startMs, this.speed);
+      await this.playback.play(book.bookUrl, this.episodeIndex, this.url, this.headers, startMs, this.speed, null, this.drm);
     } catch (error) {
       if (serial !== this.resolveSerial || !this.active) return;
       this.onPlaybackError((error as Error).message || String(error));

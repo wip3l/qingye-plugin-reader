@@ -419,6 +419,12 @@ function webHarness(strict = true) {
       }
     },
     SourceEngineHost: { setError() {}, getError: () => '' }, NativeSourceService: { isNative: () => false },
+    PluginContentSourceBridge: {
+      isPluginSource: () => false,
+      getBookInfo: async () => null,
+      getChapterList: async () => [],
+      getContent: async () => ''
+    },
     BookSourceMetadataSupport: { applyBook() {} }, BookSourceDataUrlSupport: { isEncodedSource: () => false },
     EncodedSourceUrl: { canHandle: () => false, decode: () => null, scalarVariables: () => ({}) },
     SourceRuntimeStage: { TOC: 'toc' }, BookUrlResolver: { effectiveBase: response => response.url },

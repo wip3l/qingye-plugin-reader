@@ -1,6 +1,7 @@
 import { NativeSourceService, BookSource, ExploreRule, SearchBook, HttpClient, AnalyzeUrl, AnalyzeRule, RuleContext, JsRuntime, VerificationSupport, EncodedSourceUrl, BookUrlResolver, PageCandidateUrl, BookSourceScriptRunner, BookTypeSupport, BookSourceRuntimeRouter, SourceRuntimeStage, BookSourceStageWebRuntime, StageWebRuntimeRequest, RuleExecutionService, RuleBatchExecutionRequest, RuleBatchExecutionResult, RuleFieldRequest, CooperativeScheduler, BookFieldSanitizer, RuleExecutionTarget, RuleValue, BookSourceDebugContext, LogText, NetworkErrorText } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
 import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
+import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
 import { BookSourceStageRuleSupport } from './BookSourceStageRuleSupport';
 import { ExploreTextMenu } from './ExploreTextMenu';
@@ -106,7 +107,7 @@ export class ExploreCoordinator {
     const options: ExploreSourceOption[] = [];
     for (const source of sources) {
       if (!source.enabledExplore || !source.exploreUrl) continue;
-      if (NativeSourceService.isNative(source)) {
+      if (PluginContentSourceBridge.isPluginSource(source) || NativeSourceService.isNative(source)) {
         // 同一地址以前可能是兼容书源，清掉它留下的平台选择器，免得发现页显示成旧的切换项。
         delete this.platformSelectors[source.bookSourceUrl];
         options.push({
@@ -147,6 +148,10 @@ export class ExploreCoordinator {
       if (cancelled()) return [];
       if (!source.enabledExplore || !source.exploreUrl) continue;
       if (sourceUrl && source.bookSourceUrl !== sourceUrl) continue;
+      if (PluginContentSourceBridge.isPluginSource(source)) {
+        entries.push(...await PluginContentSourceBridge.exploreMenus(source));
+        continue;
+      }
       if (NativeSourceService.isNative(source)) {
         entries.push(...await this.nativeEntries(source, debugContext, cancelled));
         continue;
@@ -175,6 +180,9 @@ export class ExploreCoordinator {
     this.noticeMessage = '';
     const source = await appDb.getBookSource(entry.sourceUrl);
     if (!source || cancelled()) return [];
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      return await PluginContentSourceBridge.explore(source, entry.url, page);
+    }
     if (NativeSourceService.isNative(source)) {
       return await this.exploreNative(source, entry, page, maxItems, debugContext, cancelled);
     }

@@ -1,3 +1,5 @@
+import { MediaDrmSpec } from './MediaDrmRegistry';
+
 /** 视频专用解析结果，不能把媒体头带到网页域。 */
 export class VideoPlaybackSource {
   url: string = '';
@@ -6,6 +8,8 @@ export class VideoPlaybackSource {
   error: string = '';
   /** 书源写了 content.playlist：播放列表经应用的本机代理取回处理（VideoPlaylistProxy）。 */
   playlist: VideoPlaylistMode | null = null;
+  /** CENC 加密媒体流描述符（如 AES-128-CTR），仅停留在内存会话中。 */
+  drm: MediaDrmSpec | null = null;
 }
 
 export class VideoPlaylistMode {

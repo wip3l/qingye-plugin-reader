@@ -30,8 +30,6 @@ const context = vm.createContext({
   },
   BookshelfPage: { SHELF_OPENING_BACKDROP_WAIT: 100 },
   getContext: () => ({}),
-  // 鸿蒙构建：书籍打开动画按设置走（安卓上恒关，见 BookshelfPage.bookOpenAnimationEnabled）。
-  PlatformInfo: { ANDROID: false },
   SHELF_OPENING_COVER_KEY: 'shelfOpeningCover',
   SHELF_OPENING_BACKDROP_KEY: 'shelfOpeningBackdrop',
   SHELF_OPENING_PAGE_SNAPSHOT_KEY: 'shelfOpeningPageSnapshot',

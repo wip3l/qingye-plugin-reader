@@ -1,0 +1,1049 @@
+import { router } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import fs from '@ohos.file.fs';
+import { HttpClient } from '@legado/sourceengine';
+import {
+  formatSignerFingerprint,
+  getManifestContentSources,
+  InstalledPluginRecord,
+  PluginInstallPreview,
+  PluginPanelOpenSpec,
+  PluginRegistry,
+  requiresWebParseGate
+} from '@legado/pluginengine';
+import { PageScaffold } from '../components/common/PageScaffold';
+import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
+import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
+import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
+import { PopupMenuAction } from '../components/common/PopupMenuAction';
+import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
+import { AppPluginHost } from '../core/plugin/AppPluginHost';
+import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
+import { copyFile, selectDocuments } from '../platform/Files';
+import { fileUri } from '../platform/FileUri';
+import { AppFontSize } from '../theme/AppFontSize';
+import { AppSpacing } from '../theme/AppSpacing';
+import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { HdsFeedback } from '../utils/HdsFeedback';
+import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
+import { ThemedDialog } from '../utils/ThemedDialog';
+import { syncSystemBars } from '../utils/SystemBars';
+import { WebParseSettingsStore } from '../utils/WebParseSettingsStore';
+
+@Entry
+@Component
+struct PluginManagerPage {
+  @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('themeRevision') themeRevision: number = 0;
+  @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('webParseNoticeAccepted') webParseNoticeAccepted: boolean = false;
+  @StorageProp('webParseNoticePending') webParseNoticePending: boolean = false;
+  @StorageProp('pluginRegistryRevision') @Watch('reloadList') pluginRegistryRevision: number = 1;
+  @StorageLink('pendingPluginImportUri') pendingPluginImportUri: string = '';
+  @StorageProp('pendingPluginImportNonce') @Watch('checkPendingExternalImport') pendingPluginImportNonce: number = 0;
+
+  @State plugins: InstalledPluginRecord[] = [];
+  @State selectedCategory: string = 'all';
+  @State searchKeyword: string = '';
+  @State busyMessage: string = '';
+  @State showAddMenu: boolean = false;
+  @State showPageMoreMenu: boolean = false;
+  /** 卡片「⋯」菜单正展开的插件 id，空串表示都没展开。 */
+  @State actionPluginId: string = '';
+
+  @State showUrlImportDialog: boolean = false;
+  @State importUrlInput: string = '';
+
+  @State showPreviewSheet: boolean = false;
+  @State activePreview: PluginInstallPreview | null = null;
+  @State previewNoticeChecked: boolean = false;
+
+  @State showToolPanelSheet: boolean = false;
+  @State activePanelPluginId: string = '';
+  @State activePanelTitle: string = '';
+  @State activePanelPath: string = '';
+  @State activePanelInitJson: string = '{}';
+
+  private unsubscribePanel: (() => void) | null = null;
+  private unsubscribePanelClose: (() => void) | null = null;
+
+  aboutToAppear(): void {
+    this.syncBars();
+    this.unsubscribePanel = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec) => {
+      this.activePanelPluginId = spec.pluginId;
+      this.activePanelTitle = spec.title;
+      this.activePanelPath = spec.panelPath;
+      this.activePanelInitJson = JSON.stringify(spec.initialData ?? {});
+      this.showToolPanelSheet = true;
+    });
+    this.unsubscribePanelClose = PluginOnlineReadingBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.reloadList();
+    this.checkPendingExternalImport();
+  }
+
+  aboutToDisappear(): void {
+    if (this.unsubscribePanel) {
+      this.unsubscribePanel();
+      this.unsubscribePanel = null;
+    }
+    if (this.unsubscribePanelClose) {
+      this.unsubscribePanelClose();
+      this.unsubscribePanelClose = null;
+    }
+  }
+
+  onPageShow(): void {
+    this.syncBars();
+    this.reloadList();
+    this.checkPendingExternalImport();
+  }
+
+  onBackPress(): boolean {
+    if (this.actionPluginId || this.showAddMenu || this.showPageMoreMenu) {
+      this.actionPluginId = '';
+      this.showAddMenu = false;
+      this.showPageMoreMenu = false;
+      return true;
+    }
+    return false;
+  }
+
+  private syncBars(): void {
+    syncSystemBars(getContext(this), this.appDarkMode, ThemeRuntime.pageColor(this.appDarkMode));
+  }
+
+  private reloadList(): void {
+    PluginRegistry.getInstance().ensureInitialized().then(() => {
+      this.plugins = PluginRegistry.getInstance().listAll();
+    }).catch(() => {});
+  }
+
+  private checkPendingExternalImport(): void {
+    const uri = this.pendingPluginImportUri;
+    if (!uri) return;
+    this.pendingPluginImportUri = '';
+    this.prepareImportFromUri(uri);
+  }
+
+  private inCategory(rec: InstalledPluginRecord, category: string): boolean {
+    const m = rec.manifest;
+    const c = m.contributes;
+    if (category === 'translation') return !!c.translation;
+    if (category === 'reader') return !!c.readerActions || !!c.contentProcessor || !!c.interaction;
+    if (category === 'tts') return !!c.tts;
+    if (category === 'import') return !!c.formatImporters || !!c.catalogConnectors;
+    if (category === 'source') return getManifestContentSources(m).length > 0 || !!c.sourceManager;
+    if (category === 'tool') return !!c.tools;
+    if (category === 'ticket') return !!c.ticketStyles && c.ticketStyles.length > 0;
+    return true;
+  }
+
+  private categoryCount(category: string): number {
+    return this.plugins.filter((rec: InstalledPluginRecord): boolean => this.inCategory(rec, category)).length;
+  }
+
+  /** 不搜索时按“已启用 / 已关闭”分组显示；两组都有插件才出组标题，否则就是一整列。 */
+  private groupedView(list: InstalledPluginRecord[]): boolean {
+    if (this.searchKeyword.trim()) return false;
+    const enabled = list.filter((rec: InstalledPluginRecord): boolean => rec.enabled).length;
+    return enabled > 0 && enabled < list.length;
+  }
+
+  private filteredPlugins(): InstalledPluginRecord[] {
+    const kw = this.searchKeyword.trim().toLowerCase();
+    return this.plugins.filter((rec: InstalledPluginRecord): boolean => {
+      const m = rec.manifest;
+      if (!this.inCategory(rec, this.selectedCategory)) return false;
+      if (!kw) return true;
+      return (
+        m.name.toLowerCase().includes(kw) ||
+        m.id.toLowerCase().includes(kw) ||
+        m.description.toLowerCase().includes(kw) ||
+        m.author.toLowerCase().includes(kw)
+      );
+    });
+  }
+
+  private async pickLocalPluginFile(): Promise<void> {
+    if (this.busyMessage) return;
+    try {
+      const picked = await selectDocuments(getContext(this) as common.UIAbilityContext, {
+        maxSelectNumber: 1,
+        fileSuffixFilters: ['插件包|.qyplugin,.zip']
+      });
+      if (!picked || picked.length === 0) return;
+      await this.prepareImportFromUri(picked[0]);
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '选择插件文件失败');
+    }
+  }
+
+  private pathFromUri(value: string): string {
+    if (value.startsWith('file://')) {
+      try {
+        return new fileUri.FileUri(value).path;
+      } catch (_) {
+        return decodeURIComponent(value.substring(7));
+      }
+    }
+    return value;
+  }
+
+  private localPathExists(path: string): boolean {
+    try {
+      return !!path && fs.accessSync(path);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private async prepareImportFromUri(externalUri: string): Promise<void> {
+    const ctx = getContext(this);
+    const tempZip = `${ctx.cacheDir}/plugin_import_${Date.now()}.zip`;
+    this.busyMessage = '正在校验插件包…';
+    try {
+      if (!fs.accessSync(ctx.cacheDir)) {
+        fs.mkdirSync(ctx.cacheDir, true);
+      }
+      const sourcePath = this.pathFromUri(externalUri);
+      let copiedLocal = false;
+      if (this.localPathExists(sourcePath)) {
+        try {
+          fs.copyFileSync(sourcePath, tempZip);
+          copiedLocal = true;
+        } catch (_) {
+          copiedLocal = false;
+        }
+      }
+      if (!copiedLocal) {
+        const srcUri = externalUri.startsWith('/') ? fileUri.getUriFromPath(externalUri) : externalUri;
+        await copyFile(srcUri, fileUri.getUriFromPath(tempZip));
+      }
+      const preview = await PluginRegistry.getInstance().prepareInstall(tempZip);
+      this.previewNoticeChecked = WebParseSettingsStore.isNoticeAccepted();
+      this.activePreview = preview;
+      this.showPreviewSheet = true;
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '插件包校验失败');
+    } finally {
+      this.busyMessage = '';
+      try {
+        if (fs.accessSync(tempZip)) fs.unlinkSync(tempZip);
+      } catch (_) {}
+    }
+  }
+
+  private async downloadAndPrepareFromUrl(): Promise<void> {
+    const targetUrl = this.importUrlInput.trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      HdsFeedback.showToast('请输入以 http:// 或 https:// 开头的插件地址');
+      return;
+    }
+    this.showUrlImportDialog = false;
+    const ctx = getContext(this);
+    const tempZip = `${ctx.cacheDir}/plugin_dl_${Date.now()}.zip`;
+    this.busyMessage = '正在下载并校验插件包…';
+    try {
+      if (!fs.accessSync(ctx.cacheDir)) {
+        fs.mkdirSync(ctx.cacheDir, true);
+      }
+      const client = new HttpClient(25000);
+      const bin = await client.executeBinary({
+        url: targetUrl,
+        method: 'GET',
+        headers: {},
+        connectTimeout: 20000,
+        readTimeout: 25000,
+        maxResponseBytes: 32 * 1024 * 1024
+      });
+      if (!bin.success || bin.statusCode < 200 || bin.statusCode >= 300 || bin.data.byteLength === 0) {
+        throw new Error(bin.error || `下载失败 (HTTP ${bin.statusCode})`);
+      }
+      const fd = fs.openSync(tempZip, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const ab = bin.data.buffer.slice(bin.data.byteOffset, bin.data.byteOffset + bin.data.byteLength);
+        fs.writeSync(fd.fd, ab);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const preview = await PluginRegistry.getInstance().prepareInstall(tempZip);
+      this.previewNoticeChecked = WebParseSettingsStore.isNoticeAccepted();
+      this.activePreview = preview;
+      this.showPreviewSheet = true;
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '从链接安装插件失败');
+    } finally {
+      this.busyMessage = '';
+      try {
+        if (fs.accessSync(tempZip)) fs.unlinkSync(tempZip);
+      } catch (_) {}
+    }
+  }
+
+  private async confirmInstallPreview(): Promise<void> {
+    const preview = this.activePreview;
+    if (!preview) return;
+    if (preview.requiresWebParse && !WebParseSettingsStore.isNoticeAccepted()) {
+      if (!this.previewNoticeChecked) {
+        HdsFeedback.showToast(`请先勾选“${WebParseSettingsStore.NOTICE_CHECK_LABEL}”`);
+        return;
+      }
+      await WebParseSettingsStore.accept(getContext(this));
+    }
+    this.activePreview = null;
+    this.showPreviewSheet = false;
+    this.busyMessage = '正在安装插件…';
+    try {
+      const rec = await PluginRegistry.getInstance().commitInstall(preview);
+      this.reloadList();
+      HdsFeedback.showToast(preview.isUpgrade
+        ? `已升级插件：${rec.manifest.name} (${rec.manifest.version})`
+        : `已安装插件：${rec.manifest.name}`);
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '安装插件失败');
+    } finally {
+      this.busyMessage = '';
+    }
+  }
+
+  private cancelInstallPreview(): void {
+    const preview = this.activePreview;
+    this.activePreview = null;
+    this.showPreviewSheet = false;
+    if (preview) {
+      PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
+    }
+  }
+
+  private runtimeBadgeText(runtime: string): string {
+    if (runtime === 'python') return 'Python';
+    if (runtime === 'html') return 'HTML';
+    if (runtime === 'declarative') return '模板';
+    return 'JS';
+  }
+
+  @Builder
+  headerActions() {
+    Row({ space: AppSpacing.MD }) {
+      ImmersiveHeaderAction({
+        icon: $r('sys.symbol.more'),
+        accessibilityLabel: '更多',
+        onTap: (): void => {
+          this.showPageMoreMenu = !this.showPageMoreMenu;
+        }
+      })
+        .bindPopup(this.showPageMoreMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel,
+          (): void => {
+            this.pageMoreMenu();
+          }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+            this.showPageMoreMenu = false;
+          }))
+    }
+    .margin({ right: AppSpacing.XL })
+  }
+
+  /** 右下角悬浮的“＋”，样式与书源页、OPDS 书库页的新增按钮一致，点开向上弹出安装方式。 */
+  @Builder
+  addPluginFloatingButton() {
+    Stack() {
+      ImmersiveMaterialSurface({
+        surfaceWidth: 52,
+        surfaceHeight: 52,
+        darkMode: this.appDarkMode,
+        fallbackColor: ThemeRuntime.cardColor(this.appDarkMode),
+        glowColor: `#40${ThemeRuntime.accentColor(this.appDarkMode).substring(1)}`
+      }) {
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(25)
+          .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+      }
+    }
+    .width(52)
+    .height(52)
+    .margin({ right: AppSpacing.XXL, bottom: this.navBarHeight + 22 })
+    .accessibilityText('安装插件')
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .onClick(() => {
+      this.showAddMenu = !this.showAddMenu;
+    })
+    .bindPopup(this.showAddMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+      this.addMenu();
+    }, Placement.TopRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+      this.showAddMenu = false;
+    }))
+  }
+
+  @Builder
+  addMenu() {
+    Column() {
+      PopupMenuAction($r('sys.symbol.square_and_arrow_down'), '从文件导入', ThemeRuntime.primaryTextColor(this.appDarkMode),
+        () => {
+          this.showAddMenu = false;
+          this.pickLocalPluginFile();
+        })
+      PopupMenuAction($r('sys.symbol.link'), '从链接安装', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.showAddMenu = false;
+        this.importUrlInput = '';
+        this.showUrlImportDialog = true;
+      })
+    }
+    .width(180)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  @Builder
+  pageMoreMenu() {
+    Column() {
+      PopupMenuAction($r('sys.symbol.doc_text'), '插件调试', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.showPageMoreMenu = false;
+        router.pushUrl({ url: 'pages/PluginDebug' }).catch(() => {});
+      })
+    }
+    .width(170)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  @Builder
+  categoryChip(id: string, label: string) {
+    if (id === 'all' || id === this.selectedCategory || this.categoryCount(id) > 0) {
+      this.categoryChipBody(id, `${label} ${this.categoryCount(id)}`)
+    }
+  }
+
+  @Builder
+  groupTitle(title: string) {
+    Text(title)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      .width('100%')
+      .padding({ left: AppSpacing.XS, top: AppSpacing.XS })
+  }
+
+  @Builder
+  categoryChipBody(id: string, label: string) {
+    Text(label)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(this.selectedCategory === id ? '#FFFFFF' : ThemeRuntime.subTextColor(this.appDarkMode))
+      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+      .borderRadius(16)
+      .backgroundColor(this.selectedCategory === id
+        ? ThemeRuntime.accentColor(this.appDarkMode)
+        : ThemeRuntime.cardColor(this.appDarkMode))
+      .onClick(() => {
+        this.selectedCategory = id;
+      })
+  }
+
+  /** 卡片右下角唯一的主按钮：有工具面板时打开面板，有票夹样式时去票夹，都没有返回空串不显示。 */
+  private mainActionLabel(rec: InstalledPluginRecord): string {
+    if (!rec.enabled) return '';
+    const c = rec.manifest.contributes;
+    if (c.tools && c.tools.length > 0) return c.tools[0].title || '打开面板';
+    if (c.ticketStyles && c.ticketStyles.length > 0) return '去票夹';
+    return '';
+  }
+
+  private runMainAction(rec: InstalledPluginRecord): void {
+    const c = rec.manifest.contributes;
+    if (c.tools && c.tools.length > 0) {
+      const t = c.tools[0];
+      this.activePanelPluginId = rec.manifest.id;
+      this.activePanelTitle = t.title;
+      this.activePanelPath = t.panel;
+      this.activePanelInitJson = JSON.stringify({ toolId: t.id });
+      this.showToolPanelSheet = true;
+      return;
+    }
+    if (c.ticketStyles && c.ticketStyles.length > 0) {
+      router.pushUrl({ url: 'pages/TicketAlbum' }).catch(() => {});
+    }
+  }
+
+  private openPluginSettings(pluginId: string): void {
+    router.pushUrl({ url: 'pages/PluginSettings', params: { pluginId: pluginId } }).catch(() => {});
+  }
+
+  private openPluginDebug(pluginId: string): void {
+    router.pushUrl({ url: 'pages/PluginDebug', params: { pluginId: pluginId } }).catch(() => {});
+  }
+
+  private async confirmUninstall(rec: InstalledPluginRecord): Promise<void> {
+    const removesSources = getManifestContentSources(rec.manifest).length > 0;
+    let index = -1;
+    try {
+      const res = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: `卸载「${rec.manifest.name}」？`,
+        message: removesSources
+          ? '插件文件、配置和保存的密钥会一并删除，它提供的书源也会移除，无法恢复。'
+          : '插件文件、配置和保存的密钥会一并删除，无法恢复。',
+        buttons: [
+          { text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+          { text: '卸载', color: ThemeRuntime.dangerColor(this.appDarkMode) }
+        ]
+      }, this.appDarkMode);
+      index = res.index;
+    } catch (_) {
+      return;
+    }
+    if (index !== 1) return;
+    try {
+      await PluginRegistry.getInstance().uninstallPlugin(rec.manifest.id);
+      this.reloadList();
+      HdsFeedback.showToast(`已卸载 ${rec.manifest.name}`);
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '卸载失败');
+    }
+  }
+
+  @Builder
+  pluginActionMenu(rec: InstalledPluginRecord) {
+    Column() {
+      PopupMenuAction($r('sys.symbol.gearshape'), '配置', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.actionPluginId = '';
+        this.openPluginSettings(rec.manifest.id);
+      })
+      PopupMenuAction($r('sys.symbol.doc_text'), '调试', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.actionPluginId = '';
+        this.openPluginDebug(rec.manifest.id);
+      })
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+      PopupMenuAction($r('sys.symbol.trash'), '卸载', ThemeRuntime.dangerColor(this.appDarkMode), () => {
+        this.actionPluginId = '';
+        this.confirmUninstall(rec);
+      })
+    }
+    .width(160)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  @Builder
+  pluginCard(rec: InstalledPluginRecord) {
+    Column({ space: AppSpacing.SM }) {
+      Row({ space: AppSpacing.MD }) {
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Text(rec.manifest.name)
+              .fontSize(AppFontSize.BODY_LARGE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(rec.enabled
+                ? ThemeRuntime.primaryTextColor(this.appDarkMode)
+                : ThemeRuntime.subTextColor(this.appDarkMode))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            Text(this.runtimeBadgeText(rec.manifest.runtime))
+              .fontSize(11)
+              .fontColor(rec.enabled ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode))
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(6)
+              .backgroundColor(rec.enabled
+                ? (this.appDarkMode ? '#24344D' : '#EBF3FF')
+                : ThemeRuntime.inputColor(this.appDarkMode))
+              .maxLines(1)
+              .flexShrink(0)
+          }
+          .width('100%')
+          if (rec.manifest.description) {
+            Text(rec.manifest.description)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        .opacity(rec.enabled ? 1 : 0.6)
+
+        AdaptiveSwitch({
+          isOn: rec.enabled,
+          onChange: (isOn: boolean) => {
+            PluginRegistry.getInstance().setPluginEnabled(rec.manifest.id, isOn).then(() => {
+              this.reloadList();
+              if (isOn && requiresWebParseGate(rec.manifest) && !WebParseSettingsStore.isNoticeAccepted()) {
+                router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
+              }
+            }).catch((e: Object) => {
+              HdsFeedback.showToast(e instanceof Error ? e.message : '切换状态失败');
+            });
+          }
+        })
+      }
+      .width('100%')
+
+      Row({ space: AppSpacing.SM }) {
+        Text(`${rec.manifest.author || rec.manifest.id} · v${rec.manifest.version}`)
+          .fontSize(11)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+          .opacity(rec.enabled ? 1 : 0.6)
+
+        if (this.mainActionLabel(rec)) {
+          Button({ type: ButtonType.Capsule }) {
+            Text(this.mainActionLabel(rec))
+              .fontSize(12)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .height(28)
+          .padding({ left: 12, right: 12 })
+          .constraintSize({ maxWidth: 140 })
+          .flexShrink(0)
+          .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .onClick(() => {
+            this.runMainAction(rec);
+          })
+        }
+
+        Stack() {
+          SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+            .fontSize(16)
+            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        }
+        .width(28)
+        .height(28)
+        .flexShrink(0)
+        .borderRadius(14)
+        .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+        .accessibilityText('更多操作')
+        .onClick(() => {
+          this.actionPluginId = this.actionPluginId === rec.manifest.id ? '' : rec.manifest.id;
+        })
+        .bindPopup(this.actionPluginId === rec.manifest.id,
+          ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+            this.pluginActionMenu(rec);
+          }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+            if (this.actionPluginId === rec.manifest.id) this.actionPluginId = '';
+          }))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(AppSpacing.LG)
+    .borderRadius(ThemeRuntime.cardRadius())
+    .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+    .onClick(() => {
+      this.openPluginSettings(rec.manifest.id);
+    })
+  }
+
+  @Builder
+  previewSheetContent() {
+    Column({ space: AppSpacing.MD }) {
+      if (this.activePreview) {
+        Text(this.activePreview.isUpgrade ? '确认升级插件' : '确认安装插件')
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+
+        Column({ space: 6 }) {
+          Text(`${this.activePreview.manifest.name} (${this.activePreview.manifest.runtime.toUpperCase()})`)
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          Text(this.activePreview.isUpgrade
+            ? `标识：${this.activePreview.manifest.id} · 版本 ${this.activePreview.previousVersion} → ${this.activePreview.manifest.version}`
+            : `标识：${this.activePreview.manifest.id} · 版本 ${this.activePreview.manifest.version}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          if (this.activePreview.manifest.description) {
+            Text(this.activePreview.manifest.description)
+              .fontSize(AppFontSize.BODY)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.MD)
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+
+        Column({ space: 4 }) {
+          Text('来源与签名')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Text(this.activePreview.signed
+            ? `已签名 · 签名者 ${formatSignerFingerprint(this.activePreview.signerFingerprint)}`
+            : '未签名')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.activePreview.signed
+              ? ThemeRuntime.primaryTextColor(this.appDarkMode)
+              : ThemeRuntime.warningColor(this.appDarkMode))
+          ForEach(this.activePreview.trustNotes, (note: string) => {
+            Text(`• ${note}`)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.warningColor(this.appDarkMode))
+          })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.activePreview.addedPermissions.length > 0 || this.activePreview.addedDomains.length > 0) {
+          Column({ space: 4 }) {
+            Text('本次升级新增')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            if (this.activePreview.addedPermissions.length > 0) {
+              Text(`权限：${this.activePreview.addedPermissions.join(', ')}`)
+                .fontSize(AppFontSize.BODY)
+                .fontColor(ThemeRuntime.dangerColor(this.appDarkMode))
+            }
+            if (this.activePreview.addedDomains.length > 0) {
+              Text(`联网域名：${this.activePreview.addedDomains.join(', ')}`)
+                .fontSize(AppFontSize.BODY)
+                .fontColor(ThemeRuntime.dangerColor(this.appDarkMode))
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.activePreview.contributionLabels.length > 0) {
+          Column({ space: 4 }) {
+            Text('提供的扩展能力')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            Text(this.activePreview.contributionLabels.join(' · '))
+              .fontSize(AppFontSize.BODY)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+
+        Column({ space: 4 }) {
+          Text('申请权限与安全说明')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Text(this.activePreview.manifest.permissions.length > 0
+            ? `权限项：${this.activePreview.manifest.permissions.join(', ')}`
+            : '零特殊系统权限（纯沙箱运行）')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          ForEach(this.activePreview.highRiskNotes, (note: string) => {
+            Text(`• ${note}`)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.activePreview.requiresWebParse && !this.webParseNoticeAccepted) {
+          Column({ space: AppSpacing.SM }) {
+            Row() {
+              Text('在线内容扩展使用须知')
+                .fontSize(AppFontSize.CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                .layoutWeight(1)
+              Text('查看全文')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+                .onClick(() => {
+                  router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'view' } });
+                })
+            }
+            .width('100%')
+
+            Text(WebParseSettingsStore.NOTICE_INTRO)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+
+            Row({ space: AppSpacing.SM }) {
+              Checkbox()
+                .select(this.previewNoticeChecked)
+                .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+                .onChange((val: boolean) => {
+                  this.previewNoticeChecked = val;
+                })
+              Text(WebParseSettingsStore.NOTICE_CHECK_LABEL)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                .layoutWeight(1)
+                .onClick(() => {
+                  this.previewNoticeChecked = !this.previewNoticeChecked;
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .padding(AppSpacing.MD)
+          .borderRadius(ThemeRuntime.mediumRadius())
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+        }
+
+        Row({ space: AppSpacing.MD }) {
+          Button('取消')
+            .layoutWeight(1)
+            .height(42)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+            .onClick(() => {
+              this.cancelInstallPreview();
+            })
+          Button(this.activePreview.isUpgrade ? '覆盖升级' : '确认安装')
+            .layoutWeight(1)
+            .height(42)
+            .fontColor('#FFFFFF')
+            .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.confirmInstallPreview();
+            })
+        }
+        .width('100%')
+        .margin({ top: AppSpacing.MD })
+      }
+    }
+    .width('100%')
+    .padding(AppSpacing.XL)
+  }
+
+  @Builder
+  toolPanelSheetContent() {
+    Column() {
+      Row() {
+        Text(this.activePanelTitle || '插件面板')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .layoutWeight(1)
+        Button('关闭')
+          .height(30)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .backgroundColor(Color.Transparent)
+          .onClick(() => {
+            this.showToolPanelSheet = false;
+          })
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.LG, right: AppSpacing.MD, top: AppSpacing.SM, bottom: AppSpacing.SM })
+
+      PluginSandboxWebView({
+        pluginId: this.activePanelPluginId,
+        panelPath: this.activePanelPath,
+        initialDataJson: this.activePanelInitJson,
+        darkMode: this.appDarkMode,
+        onCloseRequest: () => {
+          this.showToolPanelSheet = false;
+        }
+      })
+        .layoutWeight(1)
+        .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
+  }
+
+  @Builder
+  pageContent() {
+    Column({ space: AppSpacing.MD }) {
+      TextInput({ placeholder: '搜索已安装插件（名称 / ID / 描述）', text: this.searchKeyword })
+        .height(40)
+        .width('100%')
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .onChange((val: string) => {
+          this.searchKeyword = val;
+        })
+
+      Scroll() {
+        Row({ space: AppSpacing.SM }) {
+          this.categoryChip('all', '全部')
+          this.categoryChip('translation', '翻译')
+          this.categoryChip('reader', '阅读增强')
+          this.categoryChip('tts', '朗读音色')
+          this.categoryChip('import', '格式与书库')
+          this.categoryChip('source', '在线与书源')
+          this.categoryChip('ticket', '票夹样式')
+          this.categoryChip('tool', '独立工具')
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+
+      if (this.showUrlImportDialog) {
+        Column({ space: AppSpacing.SM }) {
+          Text('从网络链接安装 .qyplugin')
+            .fontSize(AppFontSize.BODY)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          TextInput({ placeholder: 'https://example.com/demo.qyplugin', text: this.importUrlInput })
+            .height(40)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .onChange((v: string) => {
+              this.importUrlInput = v;
+            })
+          Row({ space: AppSpacing.SM }) {
+            Button('取消')
+              .height(34)
+              .layoutWeight(1)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+              .onClick(() => {
+                this.showUrlImportDialog = false;
+              })
+            Button('下载校验')
+              .height(34)
+              .layoutWeight(1)
+              .fontColor('#FFFFFF')
+              .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .onClick(() => {
+                this.downloadAndPrepareFromUrl();
+              })
+          }
+        }
+        .width('100%')
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.webParseNoticePending) {
+        Row({ space: AppSpacing.MD }) {
+          Column({ space: 2 }) {
+            Text('有已启用插件待确认使用须知')
+              .fontSize(AppFontSize.BODY)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            Text('确认《在线内容扩展使用须知》后，相关扩展能力将立即生效')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Button('去确认')
+            .height(32)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor('#FFFFFF')
+            .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.busyMessage) {
+        Row({ space: AppSpacing.SM }) {
+          LoadingProgress().width(20).height(20).color(ThemeRuntime.accentColor(this.appDarkMode))
+          Text(this.busyMessage)
+            .fontSize(AppFontSize.BODY)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        }
+        .width('100%')
+        .padding(AppSpacing.MD)
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.filteredPlugins().length === 0) {
+        Column({ space: AppSpacing.SM }) {
+          Text('暂未安装匹配的插件')
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          Text('支持导入 JS（QuickJS ES Module）、Python（PocketPy 沙箱）及受控 HTML 面板插件 (.qyplugin)，所有用户免费开放开发与使用。')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding(AppSpacing.XXL)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      } else if (this.groupedView(this.filteredPlugins())) {
+        this.groupTitle(`已启用 · ${this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => rec.enabled).length}`)
+        ForEach(this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => rec.enabled),
+          (rec: InstalledPluginRecord) => {
+            this.pluginCard(rec)
+          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+        this.groupTitle(`已关闭 · ${this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => !rec.enabled).length}`)
+        ForEach(this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => !rec.enabled),
+          (rec: InstalledPluginRecord) => {
+            this.pluginCard(rec)
+          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+      } else {
+        ForEach(this.filteredPlugins(), (rec: InstalledPluginRecord) => {
+          this.pluginCard(rec)
+        }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+      }
+    }
+    .width('calc(100% - 24vp)')
+    .margin({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD })
+  }
+
+  build() {
+    Stack() {
+      PageScaffold({
+        title: '插件管理',
+        // 给右下角悬浮“＋”让出位置，最后一张卡片的按钮不被挡住。
+        bottomInset: 96,
+        content: () => {
+          this.pageContent();
+        },
+        actions: () => {
+          this.headerActions();
+        }
+      })
+
+      if (!this.busyMessage) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          this.addPluginFloatingButton()
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      // 一个组件只认最后一个 bindSheet：安装确认半模态与工具面板半模态各挂独立节点，避免后者覆盖前者导致弹窗瞬间关闭。
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showPreviewSheet, this.previewSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode),
+          onDisappear: () => {
+            if (this.activePreview) {
+              this.cancelInstallPreview();
+            }
+          }
+        })
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showToolPanelSheet, this.toolPanelSheetContent(), {
+          height: '82%',
+          showClose: false,
+          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode)
+        })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

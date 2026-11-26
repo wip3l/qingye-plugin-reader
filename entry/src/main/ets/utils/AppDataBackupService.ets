@@ -20,6 +20,8 @@ import { AndroidReadRecordImport } from '../core/stats/AndroidReadRecordImport';
 import { AndroidBackupJsonReader } from './AndroidBackupJsonReader';
 import { MimoVoiceLibrary, MimoVoicePolicy } from '../core/mimo/MimoVoicePolicy';
 import { MimoStore } from './mimo/MimoStore';
+import { CastLibrary, CastVoicePolicy } from '../core/mimo/CastVoicePolicy';
+import { CastVoiceStore } from './mimo/CastVoiceStore';
 import { BookAnnotation } from '../model/reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../model/book/BookMark';
 
@@ -232,6 +234,7 @@ export class AppDataBackupService {
     'custom_theme_schemes',
     'immersive_light_settings',
     'opds_settings',
+    'qingye_plugin_registry_v1',
     'read_stats_merges',
     'reader_replace_rules',
     'reader_settings',
@@ -247,7 +250,8 @@ export class AppDataBackupService {
     'reader_backgrounds',
     'theme_startups',
     'cover_albums',
-    'covers'
+    'covers',
+    'plugins'
   ];
 
   private static readonly PROGRESS_VARIABLE_KEYS: string[] = [
@@ -298,8 +302,9 @@ export class AppDataBackupService {
 
     if (selection.sources) {
       manifest.categories.push(AppDataBackupService.CATEGORY_SOURCES);
-      manifest.sources = (await db.getAllBookSources()).map((source: BookSource): BookSource =>
-        AppDataBackupService.sanitizeBookSource(source));
+      manifest.sources = (await db.getAllBookSources())
+        .filter((source: BookSource): boolean => !(source.bookSourceUrl || '').trim().toLowerCase().startsWith('plugin://'))
+        .map((source: BookSource): BookSource => AppDataBackupService.sanitizeBookSource(source));
       const addedTimes = await db.getBookSourceAddedTimes();
       addedTimes.forEach((time: number, url: string) => {
         if (time > 0) manifest.sourceAddedTimes[url] = time;
@@ -382,6 +387,15 @@ export class AppDataBackupService {
         const voices = MimoVoicePolicy.normalize(JSON.parse(await AppDataBackupService.readText(voicesPath)) as MimoVoiceLibrary, '白桦');
         await AppDataBackupService.ensureDir(assetsRoot);
         await AppDataBackupService.writeText(`${assetsRoot}/mimo_voices.json`, JSON.stringify(voices));
+      }
+      // 多角色朗读的音色方案与音色标签；分析接口的密钥在安全存储里，不进备份。
+      const castVoicesPath = `${context.filesDir}/mimo_private/cast_voices.json`;
+      if (AppDataBackupService.exists(castVoicesPath)) {
+        if ((await fs.stat(castVoicesPath)).size > 2 * 1024 * 1024) throw new Error('多角色朗读的音色方案过大，无法备份');
+        const castVoices = CastVoicePolicy.normalize(JSON.parse(await AppDataBackupService.readText(castVoicesPath)) as CastLibrary);
+        for (const endpoint of castVoices.analysis.endpoints) endpoint.verified = false;
+        await AppDataBackupService.ensureDir(assetsRoot);
+        await AppDataBackupService.writeText(`${assetsRoot}/cast_voices.json`, JSON.stringify(castVoices));
       }
       for (let index = 0; index < AppDataBackupService.ASSET_DIRS.length; index++) {
         const dirName = AppDataBackupService.ASSET_DIRS[index];
@@ -616,6 +630,7 @@ export class AppDataBackupService {
     if (selection.sources && has(AppDataBackupService.CATEGORY_SOURCES)) {
       for (let i = 0; i < sources.length; i++) {
         tracker.tick('书源', i + 1, sources.length);
+        if ((sources[i].bookSourceUrl || '').trim().toLowerCase().startsWith('plugin://')) continue;
         await db.restoreBookSource(sources[i]);
         result.sources++;
       }
@@ -720,6 +735,18 @@ export class AppDataBackupService {
         await AppDataBackupService.ensureDir(`${context.filesDir}/mimo_private`);
         await AppDataBackupService.writeText(`${context.filesDir}/mimo_private/voices.json`, JSON.stringify(voices));
         MimoStore.reloadVoices();
+        result.settings++;
+      }
+      const castVoicesPath = `${assetsRoot}/cast_voices.json`;
+      if (AppDataBackupService.exists(castVoicesPath)) {
+        if ((await fs.stat(castVoicesPath)).size > 2 * 1024 * 1024) throw new Error('备份中的多角色音色方案过大');
+        const castVoices = CastVoicePolicy.normalize(JSON.parse(await AppDataBackupService.readText(castVoicesPath)) as CastLibrary);
+        // 密钥不随备份走：自定义分析接口要在这台设备上重新填密钥并测试，开关先关上。
+        for (const endpoint of castVoices.analysis.endpoints) endpoint.verified = false;
+        if (castVoices.analysis.activeId) castVoices.enabled = false;
+        await AppDataBackupService.ensureDir(`${context.filesDir}/mimo_private`);
+        await AppDataBackupService.writeText(`${context.filesDir}/mimo_private/cast_voices.json`, JSON.stringify(castVoices));
+        CastVoiceStore.reload();
         result.settings++;
       }
       for (const dirName of assetDirs) {

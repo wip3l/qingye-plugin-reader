@@ -16,10 +16,7 @@ import {
   PasswordLoginResponse,
   IapCreditResponse,
   SessionRenewResponse,
-  ThemeCatalogResponse,
-  TtsCatalogResponse,
-  TtsPackageRedeemResponse,
-  TtsWalletSnapshot
+  ThemeCatalogResponse
 } from './AccountCommerceModels';
 import {
   CloudSyncDeviceListResponse,
@@ -42,7 +39,6 @@ export class MembershipPurchaseResponse {
 
 export class MembershipGiftResponse {
   membership: MembershipSnapshot = new MembershipSnapshot();
-  ttsWallet: TtsWalletSnapshot = new TtsWalletSnapshot();
 }
 
 class MimoSharedKeyResponse {
@@ -58,10 +54,6 @@ export class AccountCommerceApi {
   }
   static async cloudRequest(path: string, method: string, body: string, token: string): Promise<string> {
     return AccountCommerceApi.request(`/v1/cloud-files${path}`, method, body, token);
-  }
-  /** 安卓端充值接口（/v1/recharge/...），只由 platform/Payments 的安卓实现调用；鸿蒙端充值只走应用内支付。 */
-  static async rechargeRequest(path: string, method: string, body: string, token: string): Promise<string> {
-    return AccountCommerceApi.request(`/v1/recharge${path}`, method, body, token);
   }
   static async fetchMembershipCatalog(token: string = ''): Promise<MembershipCatalog> {
     if (token) {
@@ -146,6 +138,13 @@ export class AccountCommerceApi {
     const value = await AccountCommerceApi.request('/v1/account/password', 'POST', JSON.stringify({
       username: username, newPassword: newPassword, currentPassword: currentPassword
     }), sessionToken);
+    return AccountCommerceApi.normalizeCredentialResponse(JSON.parse(value) as AccountCredentialResponse);
+  }
+
+  static async changeUsername(username: string, currentPassword: string,
+    sessionToken: string): Promise<AccountCredentialResponse> {
+    const value = await AccountCommerceApi.request('/v1/account/username', 'POST',
+      JSON.stringify({ username: username, currentPassword: currentPassword }), sessionToken);
     return AccountCommerceApi.normalizeCredentialResponse(JSON.parse(value) as AccountCredentialResponse);
   }
 
@@ -238,36 +237,6 @@ export class AccountCommerceApi {
       JSON.stringify({ purchaseData: purchaseData }), sessionToken);
     const response = JSON.parse(value) as IapCreditResponse;
     response.account = AccountCommerceApi.normalizeAccount(response.account);
-    return response;
-  }
-
-  static async fetchTtsCatalog(): Promise<TtsCatalogResponse> {
-    const value = await AccountCommerceApi.request('/v1/tts/catalog', 'GET', '', '');
-    return JSON.parse(value) as TtsCatalogResponse;
-  }
-
-  static async fetchTtsWallet(sessionToken: string): Promise<TtsWalletSnapshot> {
-    const value = await AccountCommerceApi.request(
-      `/v1/tts/wallet?refresh=${Date.now()}`,
-      'GET',
-      '',
-      sessionToken
-    );
-    return AccountCommerceApi.parseTtsWalletText(value);
-  }
-
-  static async redeemTtsPackage(sku: string, requestId: string,
-    sessionToken: string): Promise<TtsPackageRedeemResponse> {
-    const value = await AccountCommerceApi.request(
-      `/v1/tts/packages/${encodeURIComponent(sku)}/redeem`,
-      'POST',
-      JSON.stringify({ requestId: requestId }),
-      sessionToken
-    );
-    const raw = JSON.parse(value) as TtsPackageRedeemResponse;
-    const response = new TtsPackageRedeemResponse();
-    response.account = AccountCommerceApi.normalizeAccount(raw.account);
-    response.ttsWallet = AccountCommerceApi.normalizeTtsWallet(raw.ttsWallet);
     return response;
   }
 
@@ -379,34 +348,6 @@ export class AccountCommerceApi {
     return JSON.stringify(result);
   }
 
-  private static parseTtsWalletText(value: string): TtsWalletSnapshot {
-    const standardChars = AccountCommerceApi.jsonInteger(value, 'standardChars');
-    const premiumChars = AccountCommerceApi.jsonInteger(value, 'premiumChars');
-    if (standardChars === null || premiumChars === null) {
-      throw new AccountApiError('在线朗读额度响应格式异常', 502, 'INVALID_TTS_WALLET_RESPONSE');
-    }
-    const result = new TtsWalletSnapshot();
-    result.standardChars = standardChars;
-    result.premiumChars = premiumChars;
-    result.standardNextExpiry = AccountCommerceApi.jsonInteger(value, 'standardNextExpiry');
-    result.premiumNextExpiry = AccountCommerceApi.jsonInteger(value, 'premiumNextExpiry');
-    return result;
-  }
-
-  private static jsonInteger(value: string, field: string): number | null {
-    const expression = new RegExp(`"${field}"\\s*:\\s*(?:\"([0-9]+)\"|([0-9]+)|null)`);
-    const match = value.match(expression);
-    if (!match) {
-      return null;
-    }
-    const raw = match[1] || match[2] || '';
-    if (!raw) {
-      return null;
-    }
-    const parsed = Number(raw);
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-  }
-
   private static parseError(value: string): ApiErrorBody {
     try {
       return JSON.parse(value) as ApiErrorBody;
@@ -442,6 +383,8 @@ export class AccountCommerceApi {
     result.recoveryCodesRemaining = Math.max(0, Math.floor(Number(raw?.recoveryCodesRemaining) || 0));
     const deletion = Number(raw?.deletionRequestedAt);
     result.deletionRequestedAt = Number.isFinite(deletion) && deletion > 0 ? deletion : null;
+    const nextChange = Number(raw?.usernameChangeAvailableAt);
+    result.usernameChangeAvailableAt = Number.isFinite(nextChange) && nextChange > 0 ? nextChange : 0;
     return result;
   }
 
@@ -449,19 +392,6 @@ export class AccountCommerceApi {
     const result = new AccountCredentialResponse();
     result.recoveryCodes = Array.isArray(raw?.recoveryCodes) ? raw.recoveryCodes : [];
     result.loginMethods = AccountCommerceApi.normalizeLoginMethods(raw?.loginMethods);
-    return result;
-  }
-
-  private static normalizeTtsWallet(wallet: TtsWalletSnapshot): TtsWalletSnapshot {
-    const result = new TtsWalletSnapshot();
-    const standardChars = wallet?.standardChars;
-    const premiumChars = wallet?.premiumChars;
-    const standardNextExpiry = wallet?.standardNextExpiry;
-    const premiumNextExpiry = wallet?.premiumNextExpiry;
-    result.standardChars = Math.max(0, Math.floor(Number(standardChars) || 0));
-    result.premiumChars = Math.max(0, Math.floor(Number(premiumChars) || 0));
-    result.standardNextExpiry = standardNextExpiry ? Number(standardNextExpiry) : null;
-    result.premiumNextExpiry = premiumNextExpiry ? Number(premiumNextExpiry) : null;
     return result;
   }
 }

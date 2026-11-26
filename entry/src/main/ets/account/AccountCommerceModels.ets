@@ -70,6 +70,8 @@ export class AccountLoginMethods {
   huaweiBound: boolean = false;
   recoveryCodesRemaining: number = 0;
   deletionRequestedAt: number | null = null;
+  /** 改过用户名、冷却期没过时为下次能改的时间（毫秒），现在就能改时为 0。 */
+  usernameChangeAvailableAt: number = 0;
 }
 
 export class AccountCredentialResponse {
@@ -112,47 +114,6 @@ export class RechargeProduct {
     this.points = points;
     this.expectedPriceYuan = expectedPriceYuan;
   }
-}
-
-export class TtsVoiceInfo {
-  id: string = '';
-  name: string = '';
-  tier: string = 'STANDARD';
-  description: string = '';
-  supportsPitch: boolean = false;
-  supportsWordTimestamps: boolean = false;
-}
-
-export class TtsPackageInfo {
-  sku: string = '';
-  tier: string = 'STANDARD';
-  chars: number = 0;
-  points: number = 0;
-  validDays: number = 365;
-}
-
-export class TtsTrialInfo {
-  standardChars: number = 0;
-  premiumChars: number = 0;
-  validDays: number = 0;
-}
-
-export class TtsCatalogResponse {
-  voices: TtsVoiceInfo[] = [];
-  packages: TtsPackageInfo[] = [];
-  trial: TtsTrialInfo = new TtsTrialInfo();
-}
-
-export class TtsWalletSnapshot {
-  standardChars: number = 0;
-  premiumChars: number = 0;
-  standardNextExpiry: number | null = null;
-  premiumNextExpiry: number | null = null;
-}
-
-export class TtsPackageRedeemResponse {
-  account: AccountSnapshot = new AccountSnapshot();
-  ttsWallet: TtsWalletSnapshot = new TtsWalletSnapshot();
 }
 
 export class AccountApiError extends Error {

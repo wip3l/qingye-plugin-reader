@@ -143,9 +143,11 @@ struct DataSyncPage {
 
       this.sectionTitle('同步内容')
       Column() {
-        this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
-        this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
-        this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
+        if (this.isSuperMember()) {
+          this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
+          this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
+          this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
+        }
         SettingSwitchRow({
           title: '阅读数据',
           description: this.webParseEnabled ? '书架、分组、进度、书签与统计；本地书只同步进度和统计' :
@@ -158,7 +160,7 @@ struct DataSyncPage {
         if (this.webParseEnabled) {
           SettingSwitchRow({
             title: '书源',
-            description: '配置、分组和启用状态；不含登录凭证，仅自己可见',
+            description: '配置、分组和启用状态；不含插件与登录凭证，仅自己可见',
             isOn: this.bookSourcesEnabled,
             onChange: (value: boolean) => {
               this.setBookSourcesEnabled(value);
@@ -257,7 +259,7 @@ struct DataSyncPage {
       .width('100%')
 
       if (!this.accountLoggedIn) {
-        Text('登录账号后，可跨设备同步书架、阅读进度和阅读设置；终身超级会员还可同步本地书籍和自定义字体。')
+        Text('登录账号后，可跨设备同步书架、阅读进度和阅读设置。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.subTextColor())
           .lineHeight(20)
@@ -334,15 +336,13 @@ struct DataSyncPage {
   }
 
   async promptSuperMembership(): Promise<void> {
-    const result = await ThemedDialog.showDialog(this.getUIContext(), {
-      title: '终身超级会员专享',
-      message: '本地书籍、自定义字体和自定义主题同步仅限终身超级会员，请开通或升级为终身超级会员。',
+    await ThemedDialog.showDialog(this.getUIContext(), {
+      title: '云文件同步',
+      message: '当前账号暂不支持本地书籍、自定义字体和自定义主题云端同步。',
       buttons: [
-        { text: '取消', color: this.subTextColor() },
-        { text: '开通或升级', color: this.accentColor() }
+        { text: '知道了', color: this.accentColor() }
       ]
     });
-    if (result.index === 1) router.pushUrl({ url: 'pages/AccountCenter' });
   }
 
   fileScopeEnabled(kind: string): boolean {

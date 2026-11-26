@@ -17,7 +17,7 @@ const disk = new Map();
 let nextGate;
 let failWrite = false;
 const context = vm.createContext({
-  console, getContext: () => ({}),
+  console, setTimeout: fn => fn(), getContext: () => ({}),
   AppStorage: { get: key => values.get(key), setOrCreate: (key, value) => values.set(key, value) },
   HdsFeedback: { showToast() {} },
   SymbolGlyphModifier: class { constructor(icon) { this.icon = icon; } },
@@ -34,11 +34,14 @@ const context = vm.createContext({
   TtsVoiceOption: class {
     id = 0; name = ''; online = 1; style = ''; language = 'zh-CN'; available = true; downloadable = false;
   },
-  TtsVoiceInfo: class {},
   SystemTtsReader: { parseCustomVoices: raw => JSON.parse(raw || '[]'),
     serializeCustomVoices: voices => JSON.stringify(voices), listAvailableVoices: async () => [] },
-  AccountCommerceApi: { fetchTtsCatalog: async () => ({ voices: [] }) }
+  LocalTtsSelection: { clear() {}, current: () => undefined },
+  LocalTtsModels: { selectableModels: () => [], voiceKey: m => `local:${m.id}` },
+  ListDissolve: { CLOSE_MS: 0 },
+  ThemedDialog: { showAlertDialog: (_ui, options) => dialogs.push(options) }
 });
+const dialogs = [];
 vm.runInContext(['utils/PlaybackSpeed.ts', 'utils/TtsVoiceAvailability.ts', 'utils/TtsVoiceCatalog.ets',
   'utils/TtsSettingsStore.ets']
   .map(name => compile(read(name))).join('\n'), context);
@@ -48,12 +51,12 @@ const store = vm.runInContext('TtsSettingsStore', context);
 const Settings = vm.runInContext('TtsSettings', context);
 const defaultVoice = catalog.defaultVoice();
 const systemVoice = { ...defaultVoice, id: 8, name: '系统女声', status: 'INSTALLED' };
-const cloudVoice = { id: 'xiaoyan', name: '温暖女声' };
 const systemKey = policy.systemKey(8, 1, 'zh_CN', 'a');
 assert.equal(systemKey, policy.systemKey(8, 1, 'zh-Hans', 'b'), 'known voices retain stable keys across metadata changes');
 assert.notEqual(systemKey, policy.systemKey(8, 0, 'zh-CN', ''), 'online and offline variants stay independent');
 assert.equal(policy.setEnabled('', policy.DEFAULT_KEY, false), '', 'default cannot be disabled');
 assert(catalog.systemEnabled(defaultVoice, `${policy.DEFAULT_KEY}\n${systemKey}`), 'imported settings cannot hide default');
+assert.equal(policy.normalize(`cloud:xiaoyan\n${systemKey}`), systemKey, 'legacy cloud keys are dropped on normalize');
 const disabled = policy.setEnabled('', systemKey, false);
 assert(!catalog.systemEnabled(systemVoice, disabled));
 assert(!catalog.systemEnabled({ ...systemVoice, name: '新名称' }, disabled), 'rename does not reset state');
@@ -70,11 +73,6 @@ assert.equal(values.get('ttsPerson'), 0, 'disabled selection falls back to defau
 assert.equal(values.get('ttsSpeed'), 1.5, 'fallback preserves speed');
 store.cachedSettings = null;
 assert.equal((await store.load({})).disabledVoiceKeys, systemKey, 'disabled state survives reload');
-const cloudSettings = store.fromStorage();
-cloudSettings.cloudVoiceId = cloudVoice.id;
-cloudSettings.disabledVoiceKeys = policy.setEnabled(disabled, policy.cloudKey(cloudVoice.id), false);
-await store.save({}, cloudSettings);
-assert.equal(values.get('ttsCloudVoiceId'), '', 'disabled cloud voice also falls back');
 const custom = store.fromStorage();
 custom.person = 8;
 custom.customVoiceId = '1';
@@ -109,17 +107,17 @@ const manager = vm.runInContext(compile(`class Manager { ${[
   'isVoiceSelected', 'setSelectionKey', 'toggleVoiceSelected', 'isAllSelected', 'toggleAllVoices',
   'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete'
 ].map(name => method(managerSource, name)).join('\n')} }; new Manager()`), context);
-Object.assign(manager, { ttsDisabledVoiceKeys: '', ttsCloudVoiceId: '', ttsCustomVoiceId: '',
+Object.assign(manager, { ttsDisabledVoiceKeys: '', ttsCustomVoiceId: '', ttsLocalVoiceId: '',
   ttsPerson: 8, ttsOnline: 1, ttsLanguage: 'zh-CN', ttsStyle: '', searchText: '',
-  systemVoices: [defaultVoice, systemVoice], cloudVoices: [cloudVoice], selectedVoiceIds: [],
-  downloadingVoiceKey: '', pageAlive: true, saveSettings() {} });
-const dialogs = [];
+  systemVoices: [defaultVoice, systemVoice], selectedVoiceIds: [],
+  downloadingVoiceKey: '', pageAlive: true, saveSettings() {}, batchLocalModels: () => [],
+  batchLocalRemovalTargets: () => [], removeLocalModels: () => 0,
+  dissolveVoices: async () => {}, commitVoiceRemoval: (_ids, fn) => fn() });
 manager.getUIContext = () => ({ showAlertDialog: options => dialogs.push(options) });
 manager.buttonColor = () => '#007DFF';
-const native = manager.nativeVoices(false);
+const native = manager.nativeVoices();
 assert.equal(manager.nativeSwipeActions(native[0]).icons.length, 0, 'default has no swipe actions');
 assert.equal(manager.nativeSwipeActions(native[1]).icons.length, 1, 'system only offers disable');
-assert.equal(manager.nativeSwipeActions(manager.nativeVoices(true)[0]).icons.length, 1, 'cloud only offers disable');
 manager.selectionMode = true;
 assert.equal(manager.nativeSwipeActions(native[1]).icons.length, 0, 'batch mode disables native swipe actions');
 assert.equal(manager.voiceSwipeActions({ id: 1, enabled: true }).icons.length, 0, 'batch mode disables custom swipe actions');
@@ -134,13 +132,8 @@ assert.equal(manager.ttsPerson, 0, 'disabled rows cannot be selected');
 manager.toggleNativeVoice(native[1]);
 await manager.selectNativeVoice(native[1]);
 assert.equal(manager.ttsPerson, 8, 're-enabled system voice can be selected again');
-manager.ttsCloudVoiceId = cloudVoice.id;
-manager.toggleNativeVoice(manager.nativeVoices(true)[0]);
-assert.equal(manager.ttsCloudVoiceId, '');
-assert.equal(manager.ttsPerson, 0);
-manager.searchText = '温暖';
-assert.equal(manager.nativeVoices(false).length, 0);
-assert.equal(manager.nativeVoices(true).length, 1, 'search includes disabled cloud voices');
+manager.searchText = '女声';
+assert.equal(manager.nativeVoices().length, 1);
 manager.voices = [{ id: 1, name: '自定义', enabled: true }, { id: 2, name: '备用', enabled: true }];
 manager.ttsCustomVoiceId = '1';
 manager.toggleVoiceEnabled(manager.voices[0], false);
@@ -153,12 +146,13 @@ assert.equal(manager.ttsCustomVoiceId, '2', 'pending confirmation preserves curr
 assert(dialogs.at(-1).message.includes('备用'));
 dialogs.at(-1).primaryButton.action();
 assert.equal(manager.voices.length, 2, 'cancel keeps the voice');
+const flushAsync = () => new Promise(resolve => setTimeout(resolve, 0));
 manager.deleteVoice(manager.voices[1]);
 dialogs.at(-1).secondaryButton.action();
+await flushAsync();
 assert.equal(manager.ttsCustomVoiceId, '');
 assert.equal(manager.voices.length, 1);
 assert.equal(manager.systemVoices.length, 2, 'custom deletion leaves systems intact');
-assert.equal(manager.cloudVoices.length, 1, 'custom deletion leaves cloud catalog intact');
 const customActions = manager.voiceSwipeActions(manager.voices[0]).icons;
 assert.equal(customActions.length, 2, 'custom offers enable/disable and delete');
 assert.equal(customActions[0].iconOptions.accessibilityText, '启用音色');
@@ -169,6 +163,7 @@ assert(!manager.nativeEnabled(native[1]), 'clicking native disable executes the 
 customActions[1].onAction();
 assert.equal(manager.voices.length, 1, 'swipe delete opens confirmation without deleting');
 dialogs.at(-1).secondaryButton.action();
+await flushAsync();
 assert.equal(manager.voices.length, 0, 'confirming swipe delete executes deletion');
 
 // Mixed-category selection, search, action restrictions and the actual result dialog.
@@ -178,54 +173,49 @@ manager.ttsDisabledVoiceKeys = '';
 manager.voices = [{ id: 'xiaoyan', name: '自定义女声', enabled: true }, { id: 2, name: '备用', enabled: false }];
 manager.selectedVoiceIds = [];
 manager.toggleAllVoices();
-assert.equal(manager.selectedVoiceIds.length, 5, 'select all includes every category and protected default');
+assert.equal(manager.selectedVoiceIds.length, 4, 'select all includes every category and protected default');
 assert(manager.isAllSelected());
 assert(manager.selectedVoiceIds.includes('custom:xiaoyan'));
-assert(manager.selectedVoiceIds.includes('cloud:xiaoyan'), 'identical IDs across categories stay independent');
 manager.searchText = '备用';
 manager.pruneSelectedVoices();
-assert.equal(manager.selectedVoiceIds.length, 5, 'search preserves selections from other categories');
+assert.equal(manager.selectedVoiceIds.length, 4, 'search preserves selections from other categories');
 manager.toggleAllVoices();
-assert.equal(manager.selectedVoiceIds.length, 4, 'filtered deselection only affects visible rows');
+assert.equal(manager.selectedVoiceIds.length, 3, 'filtered deselection only affects visible rows');
 manager.toggleAllVoices();
-assert.equal(manager.selectedVoiceIds.length, 5);
-manager.ttsCloudVoiceId = cloudVoice.id;
+assert.equal(manager.selectedVoiceIds.length, 4);
 manager.batchSetEnabled(false);
 assert(manager.nativeEnabled(native[0]));
 assert(!manager.nativeEnabled(native[1]));
-assert(!manager.nativeEnabled(manager.nativeVoices(true, false)[0]));
 assert(manager.voices.every(voice => !voice.enabled));
-assert.equal(manager.ttsCloudVoiceId, '', 'mixed disable falls back from cloud to default');
 assert.equal(manager.ttsPerson, 0);
 assert.equal(dialogs.at(-1).title, '批量禁用结果');
-assert(dialogs.at(-1).message.includes('已禁用 4 个音色'));
+assert(dialogs.at(-1).message.includes('已禁用 3 个音色'));
 assert(dialogs.at(-1).message.includes('系统默认音色（默认音色始终启用）'));
 manager.batchSetEnabled(true);
 assert(manager.nativeEnabled(native[1]));
-assert(manager.nativeEnabled(manager.nativeVoices(true, false)[0]));
 assert(manager.voices.every(voice => voice.enabled));
 manager.ttsCustomVoiceId = 'xiaoyan';
 manager.batchDelete();
 assert.equal(manager.voices.length, 2, 'batch deletion waits for confirmation');
 assert.equal(manager.ttsCustomVoiceId, 'xiaoyan');
 assert.equal(dialogs.at(-1).title, '批量删除音色');
-assert(dialogs.at(-1).message.includes('2 个自定义音色'));
+assert(dialogs.at(-1).message.includes('2 项'));
 assert(dialogs.at(-1).message.includes('自定义女声'));
 assert(dialogs.at(-1).message.includes('备用'));
-for (const title of ['系统默认音色', '系统女声', '温暖女声']) assert(dialogs.at(-1).message.includes(title));
-assert(dialogs.at(-1).message.includes('仅自定义音色可删除'));
+for (const title of ['系统默认音色', '系统女声']) assert(dialogs.at(-1).message.includes(title));
+assert(dialogs.at(-1).message.includes('仅自定义和离线音色可删除'));
 dialogs.at(-1).primaryButton.action();
 assert.equal(manager.voices.length, 2, 'cancel batch deletion preserves all voices');
-assert.equal(manager.selectedVoiceIds.length, 5, 'cancel preserves checkboxes');
+assert.equal(manager.selectedVoiceIds.length, 4, 'cancel preserves checkboxes');
 manager.batchDelete();
 dialogs.at(-1).secondaryButton.action();
+await flushAsync();
 assert.equal(manager.voices.length, 0, 'mixed deletion removes only selected custom voices');
 assert.equal(manager.ttsCustomVoiceId, '');
 assert.equal(manager.systemVoices.length, 2);
-assert.equal(manager.cloudVoices.length, 1);
-assert.equal(manager.selectedVoiceIds.length, 3, 'undeletable entries remain selected');
-for (const title of ['系统默认音色', '系统女声', '温暖女声']) assert(dialogs.at(-1).message.includes(title));
-assert(dialogs.at(-1).message.includes('仅自定义音色可删除'));
+assert.equal(manager.selectedVoiceIds.length, 2, 'undeletable entries remain selected');
+for (const title of ['系统默认音色', '系统女声']) assert(dialogs.at(-1).message.includes(title));
+assert(dialogs.at(-1).message.includes('仅自定义和离线音色可删除'));
 manager.batchDelete();
 assert.equal(dialogs.at(-1).title, '无法删除所选音色');
 assert(dialogs.at(-1).message.includes('未删除任何音色'), 'all-blocked selection clearly reports that nothing was deleted');
@@ -245,7 +235,8 @@ assert.equal(manager.ttsCustomVoiceId, '', 'batch disable falls back from curren
 manager.selectionMode = true;
 manager.batchDelete();
 dialogs.at(-1).secondaryButton.action();
-assert.equal(manager.selectionMode, false, 'deleting all selected custom voices exits selection');
+await flushAsync();
+assert.equal(manager.voices.length, 0);
 manager.searchText = '不存在';
 assert.equal(manager.isAllSelected(), false, 'empty filtered list never counts as all selected');
 
@@ -255,46 +246,44 @@ manager.selectedVoiceIds = ['custom:4'];
 manager.batchDelete();
 manager.selectedVoiceIds = ['custom:5'];
 dialogs.at(-1).secondaryButton.action();
+await flushAsync();
 assert.equal(manager.voices.length, 1);
 assert.equal(manager.voices[0].id, 5, 'confirmation only deletes the captured scope');
 manager.deleteVoice(manager.voices[0]);
 manager.pageAlive = false;
 dialogs.at(-1).secondaryButton.action();
+await flushAsync();
 assert.equal(manager.voices.length, 1, 'stale confirmation cannot delete after leaving the page');
 manager.pageAlive = true;
 
-// Run both actual loading paths with one disabled system and cloud voice.
+// Run both actual loading paths with one disabled system voice.
 context.SystemTtsReader.listAvailableVoices = async () => [systemVoice];
-context.AccountCommerceApi.fetchTtsCatalog = async () => ({ voices: [cloudVoice] });
-for (const [file, load, systemList, cloudList, loading, findCloud, findCustom, findSystem] of [
-  ['pages/TtsSettings.ets', 'loadVoices', 'voices', 'cloudVoices', 'isLoadingVoices', 'findCurrentCloudVoice', 'findCurrentCustomVoice', 'findCurrentVoice'],
-  ['pages/ReadBook.ets', 'loadTtsVoices', 'ttsVoices', 'ttsCloudVoices', 'ttsVoicesLoading', 'findCurrentCloudTtsVoice', 'findCurrentCustomTtsVoice', 'findCurrentTtsVoice']
+for (const [file, load, systemList, loading, findCustom, findLocal, findSystem] of [
+  ['pages/TtsSettings.ets', 'loadVoices', 'voices', 'isLoadingVoices', 'findCurrentCustomVoice', 'currentLocalVoice', 'findCurrentVoice'],
+  ['pages/ReadBook.ets', 'loadTtsVoices', 'ttsVoices', 'ttsVoicesLoading', 'findCurrentCustomTtsVoice', 'currentLocalTtsVoice', 'findCurrentTtsVoice']
 ]) {
   const Page = vm.runInContext(compile(`(class { ${method(read(file), load)} })`), context);
   const page = new Page();
-  Object.assign(page, { [loading]: false, ttsCloudVoiceId: '', ttsDisabledVoiceKeys: `${systemKey}\n${policy.cloudKey(cloudVoice.id)}`,
+  Object.assign(page, { [loading]: false, ttsDisabledVoiceKeys: systemKey,
     ttsInstalledVoiceKeys: '', applyInstalledOverrides: voices => voices,
-    [findCloud]: () => undefined, [findCustom]: () => undefined, [findSystem]: () => defaultVoice,
+    [findCustom]: () => undefined, [findLocal]: () => undefined, [findSystem]: () => defaultVoice,
     publishTtsFloatingVoices() {} });
   await page[load]();
   assert.equal(page[systemList].length, 1, `${file} hides disabled system`);
   assert(catalog.isDefault(page[systemList][0]));
-  assert.equal(page[cloudList].length, 0, `${file} hides disabled cloud`);
   page.ttsDisabledVoiceKeys = '';
   await page[load]();
   assert.equal(page[systemList].length, 2, `${file} restores enabled system`);
-  assert.equal(page[cloudList].length, 1, `${file} restores enabled cloud`);
   const change = file.includes('ReadBook') ? 'onTtsAvailabilityChanged' : 'onVoiceAvailabilityChanged';
   const ChangePage = vm.runInContext(compile(`(class { ${method(read(file), change)} })`), context);
   const immediate = new ChangePage();
   let refreshes = 0;
-  Object.assign(immediate, { [systemList]: [defaultVoice, systemVoice], [cloudList]: [cloudVoice],
-    ttsDisabledVoiceKeys: `${systemKey}\n${policy.cloudKey(cloudVoice.id)}`,
+  Object.assign(immediate, { [systemList]: [defaultVoice, systemVoice],
+    ttsDisabledVoiceKeys: systemKey,
     currentVoiceKey: () => 'default', currentTtsVoiceKey: () => 'default',
     publishTtsFloatingVoices() {}, loadTtsVoices() { refreshes++; } });
   immediate[change]();
   assert.equal(immediate[systemList].length, 1, `${file} removes disabled system before network completes`);
-  assert.equal(immediate[cloudList].length, 0, `${file} removes disabled cloud before network completes`);
   if (file.includes('ReadBook')) assert.equal(refreshes, 1);
 }
 console.log('TTS voice management checks passed: protection, persistence, write ordering, fallback, search, mixed batch actions, restriction dialogs, deletion and both selectors.');

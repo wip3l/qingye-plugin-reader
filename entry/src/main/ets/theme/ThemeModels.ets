@@ -3,27 +3,6 @@ import { ThemePackageChapterHead, ThemePackageCommentBubble } from './share/Them
 export class ThemeIds {
   static readonly CUSTOM: string = 'custom';
   static readonly PLAIN_DEFAULT: string = 'plain-default';
-  static readonly CLASSIC_BLUE: string = 'classic-blue';
-  static readonly WARM_PAPER: string = 'warm-paper';
-  static readonly FOREST_MIST: string = 'forest-mist';
-  static readonly INK_WASH: string = 'ink-wash';
-  static readonly NEON_NIGHT: string = 'neon-night';
-  static readonly STRAWBERRY_CREAM: string = 'strawberry-cream';
-  static readonly CRIMSON_ARCHIVE: string = 'crimson-archive';
-  static readonly PLUM_TEA: string = 'plum-tea';
-  static readonly ROSE_LETTER: string = 'rose-letter';
-  static readonly MOON_CRANE: string = 'moon-crane';
-  static readonly SWORD_FROST: string = 'sword-frost';
-  static readonly QINGLUAN_WATER: string = 'qingluan-water';
-  static readonly CAT_PIPI: string = 'cat-pipi';
-  static readonly AZURE_MECHA: string = 'azure-mecha';
-  static readonly STARWISH_MAGIC: string = 'starwish-magic';
-  static readonly LETTERPRESS_PAGE: string = 'letterpress-page';
-  static readonly OBSIDIAN_ARCHIVE: string = 'obsidian-archive';
-  static readonly NEON_HARBOR: string = 'neon-harbor';
-  static readonly CELESTIAL_VAULT: string = 'celestial-vault';
-  /** 晨雾：光晕背景与玻璃卡片，和默认主题一样免费。 */
-  static readonly MORNING_MIST: string = 'morning-mist';
   /**
    * 默认主题改成“素笺”之前的样子（灰白、无封面边框、无章首饰图），不在主题列表里出现。
    * 只给改版前做的自定义方案和主题包打底：它们没单独设置的部件原本取自旧默认主题。
@@ -49,12 +28,8 @@ export class DefaultBaseRevision {
   }
 }
 
-/**
- * 终身超级会员手动领取的专属主题：不进会员主题库，不能点数兑换或试用；
- * 授权同时要求终身超级会员身份和一年内的领取记录（服务端 theme_catalog.acquisition = SUPER_CLAIM）。
- */
 export class SuperExclusiveThemes {
-  static readonly IDS: string[] = [ThemeIds.OBSIDIAN_ARCHIVE, ThemeIds.CELESTIAL_VAULT];
+  static readonly IDS: string[] = [];
 
   static has(themeId: string): boolean {
     return SuperExclusiveThemes.IDS.indexOf((themeId || '').trim()) >= 0;
@@ -67,7 +42,6 @@ export class SuperExclusiveThemes {
     return SuperExclusiveThemes.IDS.filter((id: string) => baseThemeId === id || sources.includes(`"${id}"`));
   }
 
-  /** 主题配套的桌面图标选项 ID（AppIconManager / app.json5 的 alternateIcons）。 */
   static appIconId(themeId: string): string {
     return `theme_${themeId.replace(/-/g, '_')}`;
   }
@@ -105,25 +79,6 @@ export class ThemeBubbleStyles {
   static readonly CAPSULE: string = 'capsule';
   static readonly PAPER: string = 'paper';
   static readonly NEON: string = 'neon';
-  static readonly CLASSIC_GLASS: string = 'classic-glass';
-  static readonly WARM_SCROLL: string = 'warm-scroll';
-  static readonly FOREST_DEW: string = 'forest-dew';
-  static readonly INK_BRUSH: string = 'ink-brush';
-  static readonly NEON_PULSE: string = 'neon-pulse';
-  static readonly STRAWBERRY_RIBBON: string = 'strawberry-ribbon';
-  static readonly CRIMSON_STAMP: string = 'crimson-stamp';
-  static readonly CELADON_SLIP: string = 'celadon-slip';
-  static readonly ROSE_FRAME: string = 'rose-frame';
-  static readonly MOON_HALO: string = 'moon-halo';
-  static readonly SWORD_TALISMAN: string = 'sword-talisman';
-  static readonly QINGLUAN_JADE: string = 'qingluan-jade';
-  static readonly PIPI_SOFT_PAW: string = 'pipi-soft-paw';
-  static readonly MECHA_COMM: string = 'mecha-comm';
-  static readonly STARWISH_RIBBON: string = 'starwish-ribbon';
-  static readonly PENCIL_MARK: string = 'pencil-mark';
-  static readonly GILDED_ORBIT: string = 'gilded-orbit';
-  static readonly HARBOR_POSTCARD: string = 'harbor-postcard';
-  static readonly CELESTIAL_ORBIT: string = 'celestial-orbit';
 }
 
 /** 自定义方案对“完整配色”来源的逐项覆盖：空串表示跟随所选主题。 */
@@ -189,33 +144,11 @@ export class ThemeBubbleStyleLabels {
     if (id === 'capsule') return '圆角胶囊';
     if (id === 'paper') return '纸笺';
     if (id === 'neon') return '霓虹';
-    if (id === 'classic-glass') return '经典玻璃';
-    if (id === 'warm-scroll') return '暖纸卷轴';
-    if (id === 'forest-dew') return '林间露珠';
-    if (id === 'ink-brush') return '水墨笔触';
-    if (id === 'neon-pulse') return '霓虹脉冲';
-    if (id === 'strawberry-ribbon') return '草莓软框';
-    if (id === 'crimson-stamp') return '赤墨印章';
-    if (id === 'celadon-slip') return '青瓷纸笺';
-    if (id === 'rose-frame') return '玫瑰信框';
-    if (id === 'moon-halo') return '月光描边';
-    if (id === 'sword-talisman') return '剑符';
-    if (id === 'qingluan-jade') return '青鸾玉令';
-    if (id === 'pipi-soft-paw') return '皮皮软爪';
-    if (id === 'mecha-comm') return '通讯频道';
-    if (id === 'starwish-ribbon') return '星愿丝带';
-    if (id === 'pencil-mark') return '铅笔划线';
-    if (id === 'gilded-orbit') return '曜金藏签';
-    if (id === 'harbor-postcard') return '港湾邮笺';
-    if (id === 'celestial-orbit') return '星穹御签';
     return id;
   }
 
-  /** 通用气泡 + 内置主题专属气泡，按气泡 ID 列出；主题包的气泡由调用方按已安装包追加。 */
-  static readonly BUILTIN_IDS: string[] = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon', 'classic-glass',
-    'warm-scroll', 'forest-dew', 'ink-brush', 'neon-pulse', 'strawberry-ribbon', 'crimson-stamp', 'celadon-slip',
-    'rose-frame', 'moon-halo', 'sword-talisman', 'qingluan-jade', 'pipi-soft-paw', 'mecha-comm', 'starwish-ribbon',
-    'pencil-mark', 'gilded-orbit', 'harbor-postcard', 'celestial-orbit'];
+  /** 通用内置气泡，按气泡 ID 列出；主题包的气泡由调用方按已安装包追加。 */
+  static readonly BUILTIN_IDS: string[] = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon'];
 }
 
 export class ThemeColorTokens {
@@ -274,9 +207,9 @@ export class ThemeReaderLayoutTokens {
 }
 
 export class ThemeBookTokens {
-  coverAssetId: string = ThemeIds.CLASSIC_BLUE;
-  shelfFrameAssetId: string = ThemeIds.CLASSIC_BLUE;
-  shelfFolderAssetId: string = ThemeIds.CLASSIC_BLUE;
+  coverAssetId: string = ThemeIds.PLAIN_DEFAULT;
+  shelfFrameAssetId: string = ThemeIds.PLAIN_DEFAULT;
+  shelfFolderAssetId: string = ThemeIds.PLAIN_DEFAULT;
 }
 
 export class ThemeNavigationTokens {
@@ -284,7 +217,7 @@ export class ThemeNavigationTokens {
 }
 
 export class ThemeStartupTokens {
-  styleId: string = ThemeIds.CLASSIC_BLUE;
+  styleId: string = ThemeIds.PLAIN_DEFAULT;
 }
 
 export class ThemeRadiusTokens {
@@ -338,8 +271,8 @@ export class ThemeGlassTokens {
 
 export class ThemePack {
   schemaVersion: number = 3;
-  id: string = ThemeIds.CLASSIC_BLUE;
-  name: string = '经典蓝';
+  id: string = ThemeIds.PLAIN_DEFAULT;
+  name: string = '素笺';
   description: string = '';
   light: ThemeVariant = new ThemeVariant();
   dark: ThemeVariant = new ThemeVariant();

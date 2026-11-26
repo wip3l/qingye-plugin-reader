@@ -1,0 +1,33 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.pomodoro",
+  "name": "轻页番茄专注与读书随记",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "纯离线 HTML 沙箱微应用示例：提供阅读番茄钟倒计时、专注统计卡片与当前章节灵感速记。",
+  "runtime": "html",
+  "permissions": [
+    "storage",
+    "bookshelf.read",
+    "annotations.write"
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "pomodoro_main",
+        "title": "番茄阅读专注",
+        "panel": "assets/index.html"
+      }
+    ],
+    "readerActions": [
+      {
+        "id": "reader_pomodoro",
+        "title": "番茄专注计时",
+        "placement": "menu",
+        "bookTypes": ["text", "epub", "comic", "pdf"],
+        "panel": "assets/index.html"
+      }
+    ]
+  }
+}

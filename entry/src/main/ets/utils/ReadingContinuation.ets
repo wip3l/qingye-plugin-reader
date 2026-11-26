@@ -8,7 +8,7 @@ import { HdsFeedback } from './HdsFeedback';
 
 const PAYLOAD_KEY: string = 'qingyeContinueReading';
 export const QYBOOK_EXTENSION: string = '.qybook';
-export const QYBOOK_UTD: string = 'io.legado.read.qybook';
+export const QYBOOK_UTD: string = 'io.qingye.modular.qybook';
 const PAYLOAD_VERSION: number = 1;
 // 页码（durChapterPos）跟屏幕排版走，换设备后靠字符锚点恢复；这几项与数据备份保留的阅读进度一致。
 const PROGRESS_VARIABLE_KEYS: string[] = ['readStarted', 'lastReadTime', 'readProgressChapterIndex',

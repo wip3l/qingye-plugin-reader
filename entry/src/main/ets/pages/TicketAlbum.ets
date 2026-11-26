@@ -13,6 +13,7 @@ import { TicketAlbumStore } from '../utils/TicketAlbumStore';
 import { BookMarkStatus } from '../model/book/BookMark';
 import { ReadingTicket, ReadingTicketRules } from '../core/ticket/ReadingTicket';
 import { ReadingTicketLoader } from '../core/ticket/ReadingTicketLoader';
+import { PluginTicketStyleBridge, TicketStyleOption } from '../core/plugin/PluginTicketStyleBridge';
 
 /** 列表的一行：月份标题，或一行一到两张票。 */
 class AlbumRow {
@@ -34,7 +35,9 @@ struct TicketAlbumPage {
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('bookMarkRevision') @Watch('onRevisionChanged') bookMarkRevision: number = 0;
+  @StorageProp('pluginRegistryRevision') @Watch('onPluginsChanged') pluginRegistryRevision: number = 1;
   @State tickets: ReadingTicket[] = [];
+  @State styleOptions: TicketStyleOption[] = [];
   @State loaded: boolean = false;
   @State ticketStyle: string = TicketAlbumStore.STYLE_PAPER;
   @State singleColumn: boolean = false;
@@ -62,14 +65,26 @@ struct TicketAlbumPage {
     if (this.visible) this.load();
   }
 
+  onPluginsChanged(): void {
+    this.syncStyleOptions();
+  }
+
+  private syncStyleOptions(): void {
+    this.styleOptions = PluginTicketStyleBridge.listStyleOptions();
+    this.ticketStyle = PluginTicketStyleBridge.resolveActiveStyle(this.ticketStyle);
+  }
+
   async load(): Promise<void> {
     const generation = ++this.loadGeneration;
     try {
       const context = getContext(this);
       await TicketAlbumStore.load(context);
+      this.styleOptions = PluginTicketStyleBridge.listStyleOptions();
       if (!this.loaded) {
-        this.ticketStyle = TicketAlbumStore.currentStyle();
+        this.ticketStyle = PluginTicketStyleBridge.resolveActiveStyle(TicketAlbumStore.currentStyle());
         this.singleColumn = TicketAlbumStore.singleColumn();
+      } else {
+        this.ticketStyle = PluginTicketStyleBridge.resolveActiveStyle(this.ticketStyle);
       }
       this.issueAnimation = TicketAlbumStore.issueAnimation();
       const tickets = await ReadingTicketLoader.loadAll(context);
@@ -229,6 +244,27 @@ struct TicketAlbumPage {
       }
       .width('100%')
       .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text('更多票面样式')
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontColor(ThemeRuntime.primaryTextColor(this.darkMode))
+          Text('通过插件管理导入社区票样 (.qyplugin)')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.darkMode))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(14)
+          .fontColor([ThemeRuntime.subTextColor(this.darkMode)])
+      }
+      .width('100%')
+      .padding({ left: 12, right: 8, top: 8, bottom: 8 })
+      .onClick(() => {
+        this.showMoreMenu = false;
+        router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
+      })
     }
     .width(260)
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
@@ -297,7 +333,7 @@ struct TicketAlbumPage {
                   this.monthHeader(row)
                 }
               }
-            }, (row: AlbumRow) => row.tickets.length > 0 ? `${row.key}#${this.ticketStyle}` :
+            }, (row: AlbumRow) => row.tickets.length > 0 ? `${row.key}#${this.ticketStyle}#${this.pluginRegistryRevision}` :
               `${row.key}:${row.count}`)
           }
         }
@@ -316,14 +352,24 @@ struct TicketAlbumPage {
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.SM })
   }
 
-  /** 票面样式：沉浸光感切换条，与书架顶部的类型分类栏同款。 */
+  /** 票面样式：沉浸光感切换条，与书架顶部的类型分类栏同款（含已启用的社区票样插件）。 */
   @Builder
   styleTabs() {
     MaterialUnderlineTabs({
-      labels: TicketAlbumStore.STYLE_NAMES,
-      selectedIndex: Math.max(0, TicketAlbumStore.STYLES.indexOf(this.ticketStyle)),
+      labels: this.styleOptions.length > 0
+        ? this.styleOptions.map((item: TicketStyleOption): string => item.name)
+        : TicketAlbumStore.STYLE_NAMES,
+      selectedIndex: Math.max(0, this.styleOptions.length > 0
+        ? this.styleOptions.findIndex((item: TicketStyleOption): boolean => item.id === this.ticketStyle)
+        : TicketAlbumStore.STYLES.indexOf(this.ticketStyle)),
       onSelect: (index: number): void => {
-        this.selectStyle(TicketAlbumStore.STYLES[index]);
+        if (this.styleOptions.length > 0) {
+          if (index >= 0 && index < this.styleOptions.length) {
+            this.selectStyle(this.styleOptions[index].id);
+          }
+        } else {
+          this.selectStyle(TicketAlbumStore.STYLES[index]);
+        }
       }
     })
   }

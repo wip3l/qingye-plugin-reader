@@ -51,7 +51,9 @@ const context = vm.createContext({
   PAUSE_REFRESH_MS: 600000, XComponentController: class {},
   VideoAvSession: class {
     calls = [];
-    constructor(url, headers, speed, listener) { Object.assign(this, { url, headers, speed, listener }); }
+    constructor(url, headers, speed, listener, playlist, drm) {
+      Object.assign(this, { url, headers, speed, listener, playlist, drm });
+    }
     open() { this.calls.push('open'); }
     start() { this.calls.push('start'); }
     pause() { this.calls.push('pause'); }
@@ -60,7 +62,14 @@ const context = vm.createContext({
     release() { this.calls.push('release'); }
   },
 });
-vm.runInContext(stripTypeScriptTypes(support.replace(/^export /gm, '') + '\n' + attempts + '\n' + methods + '\n}', { mode: 'strip' }), context);
+vm.runInContext(
+  stripTypeScriptTypes(
+    support.replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\r?\n/gm, '').replace(/^export /gm, '') +
+      '\n' + attempts + '\n' + methods + '\n}',
+    { mode: 'strip' }
+  ),
+  context
+);
 const Page = vm.runInContext('VideoPlayerPage', context);
 const Support = vm.runInContext('VideoPlaybackSupport', context);
 const newPage = () => {

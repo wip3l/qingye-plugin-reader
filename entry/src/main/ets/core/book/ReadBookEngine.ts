@@ -5,6 +5,7 @@ import { Book, BookChapter, BookSource, SearchBook, ReaderActionMarker, BookUrlR
 import { AudioDownloadTask, AudioOfflineStore } from './AudioOfflineStore';
 import { AudioOfflinePolicy } from './AudioOfflinePolicy';
 import { AudioUrlResolver } from './AudioUrlResolver';
+import { MediaDrmRegistry, MediaDrmSpec } from './MediaDrmRegistry';
 import { appDb } from '../../model/data/AppDatabase';
 import { WebBookService } from './WebBookService';
 import { SearchCoordinator } from './SearchCoordinator';
@@ -962,6 +963,7 @@ export class ReadBookEngine {
         task.auto = this.audioAuto;
         task.url = address.url;
         task.headers = address.headers;
+        task.drm = address.drm;
         task.allowCellular = this.audioAllowCellular;
         task.shouldCancel = shouldCancel;
         task.onProgress = (received: number): void => {
@@ -1025,6 +1027,7 @@ export class ReadBookEngine {
       const address = new AudioAddress();
       address.url = url;
       address.headers = AudioUrlResolver.audioHeaders(url, this.source, content);
+      address.drm = MediaDrmRegistry.lookup(url);
       return address;
     } finally {
       release();
@@ -1301,4 +1304,5 @@ export class ReadBookEngine {
 class AudioAddress {
   url: string = '';
   headers: Record<string, string> = {};
+  drm: MediaDrmSpec | null = null;
 }

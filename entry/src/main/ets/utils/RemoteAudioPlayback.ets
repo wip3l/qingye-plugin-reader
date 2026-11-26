@@ -1,6 +1,8 @@
 import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
 import fs from '@ohos.file.fs';
+import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
+import { MediaCencCache } from './MediaCencCache';
 import { PlaybackLoudnessGain } from './PlaybackLoudnessGain';
 import { PlaybackSpeed } from './PlaybackSpeed';
 import { TtsAudioSession, TtsAudioSessionHintListener, TtsOutputLostListener } from './TtsAudioSession';
@@ -126,7 +128,8 @@ export class RemoteAudioPlayback {
   }
 
   async play(bookUrl: string, chapterIndex: number, url: string, headers: Record<string, string>,
-    startPositionMs: number, speed: number, startTiming: AudioStartTiming | null = null): Promise<void> {
+    startPositionMs: number, speed: number, startTiming: AudioStartTiming | null = null,
+    drm: MediaDrmSpec | null = null): Promise<void> {
     const generation = ++this.generation;
     this.loadingGeneration = generation;
     const timing = startTiming || new AudioStartTiming(chapterIndex);
@@ -199,13 +202,24 @@ export class RemoteAudioPlayback {
     });
 
     try {
-      if (url.startsWith('/')) {
-        // 离线下载的音频。要给出完整长度，只给 fd 会被当成直播流，倍速和拖动都会失效。
-        const file = fs.openSync(url, fs.OpenMode.READ_ONLY);
+      let playUrl = url;
+      if (drm && !playUrl.startsWith('/')) {
+        playUrl = await MediaCencCache.prepareFile(
+          playUrl,
+          headers,
+          drm,
+          this.movieUsage ? 'video' : 'audio',
+          (): boolean => generation !== this.generation
+        );
+        if (generation !== this.generation) return;
+      }
+      if (playUrl.startsWith('/')) {
+        // 离线下载或 CENC 解密缓存的本地音频。要给出完整长度，只给 fd 会被当成直播流，倍速和拖动都会失效。
+        const file = fs.openSync(playUrl, fs.OpenMode.READ_ONLY);
         this.localFile = file;
-        player.fdSrc = { fd: file.fd, offset: 0, length: fs.statSync(url).size };
+        player.fdSrc = { fd: file.fd, offset: 0, length: fs.statSync(playUrl).size };
       } else {
-        const mediaSource = media.createMediaSourceWithUrl(url, headers);
+        const mediaSource = media.createMediaSourceWithUrl(playUrl, headers);
         await player.setMediaSource(mediaSource);
       }
       timing.mark('set-media-source');

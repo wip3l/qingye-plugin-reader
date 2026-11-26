@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "backgroundColor": "#B9D8E6",
+  "backPaperColor": "#FBF8F1",
+  "backEnglish": false,
+  "shape": {
+    "corner": 10,
+    "notchFromBottom": 62,
+    "notchR": 9,
+    "scallopR": 0,
+    "scallopStep": 0
+  },
+  "root": {
+    "type": "stack",
+    "width": "full",
+    "align": "end",
+    "borderRadius": 10,
+    "clip": true,
+    "gradient": {
+      "angle": 135,
+      "colors": ["#CFE6EA", "#B9D8E6", "#C9DFF0"],
+      "stops": [0, 0.55, 1]
+    },
+    "children": [
+      {
+        "type": "column",
+        "width": "full",
+        "padding": [12, 16, 12, 16],
+        "gradient": {
+          "angle": 45,
+          "repeating": true,
+          "colors": ["#2EFFFFFF", "#2EFFFFFF", "#00FFFFFF", "#00FFFFFF"],
+          "stops": [0, 0.008, 0.008, 0.026]
+        },
+        "children": [
+          {
+            "type": "row",
+            "width": "full",
+            "justify": "between",
+            "align": "center",
+            "children": [
+              { "type": "text", "text": "{{trainNumber}}", "fontSize": 12, "fontWeight": "medium", "color": "@accent", "tnum": true },
+              { "type": "text", "text": "{{typeLabel}}专列", "fontSize": 11, "color": "#46606F", "maxLines": 1 }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "align": "center",
+            "margin": [8, 0, 0, 0],
+            "children": [
+              {
+                "type": "column",
+                "weight": 1,
+                "align": "center",
+                "children": [
+                  { "type": "text", "text": "开读", "fontSize": 22, "fontWeight": "bolder", "letterSpacing": 3, "color": "#13283A" },
+                  { "type": "text", "text": "出发", "fontSize": 10, "letterSpacing": 2, "color": "#46606F" }
+                ]
+              },
+              {
+                "type": "column",
+                "align": "center",
+                "space": 2,
+                "padding": [0, 6, 0, 6],
+                "children": [
+                  { "type": "text", "text": "{{trainTripText}}", "fontSize": 12, "fontWeight": "medium", "color": "#13283A", "tnum": true },
+                  {
+                    "type": "stack",
+                    "width": 62,
+                    "height": 10,
+                    "align": "center",
+                    "children": [
+                      { "type": "box", "width": 60, "height": 1.5, "backgroundColor": "#13283A" },
+                      { "type": "box", "width": 7, "height": 7, "posX": 53, "posY": 1.5, "borderTop": 1.5, "borderRight": 1.5, "borderColor": "#13283A", "rotate": 45 }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "column",
+                "weight": 1,
+                "align": "center",
+                "children": [
+                  { "type": "text", "text": "{{arrivalStation}}", "fontSize": 22, "fontWeight": "bolder", "letterSpacing": 3, "color": "#13283A" },
+                  { "type": "text", "text": "{{arrivalSub}}", "fontSize": 10, "letterSpacing": 2, "color": "#46606F" }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "margin": [2, 0, 0, 0],
+            "children": [
+              { "type": "text", "text": "{{startMonthDay}}", "fallback": "—", "fontSize": 13, "fontWeight": "medium", "color": "#13283A", "textAlign": "center", "tnum": true, "weight": 1 },
+              { "type": "text", "text": "{{endMonthDay}}", "fallback": "—", "fontSize": 13, "fontWeight": "medium", "color": "#13283A", "textAlign": "center", "tnum": true, "weight": 1 }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "space": 10,
+            "align": "center",
+            "margin": [12, 0, 0, 0],
+            "children": [
+              { "type": "cover", "width": 40, "height": 54, "borderRadius": 2 },
+              {
+                "type": "column",
+                "weight": 1,
+                "space": 2,
+                "children": [
+                  { "type": "text", "text": "{{bookName}}", "fontSize": 15, "fontWeight": "bold", "color": "@accent", "maxLines": 1 },
+                  { "type": "text", "text": "{{author}} · {{activeDays}} 天 · {{ratingText}}", "fontSize": 11, "color": "#3B5566", "maxLines": 1, "tnum": true }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "width": "full",
+            "height": 50,
+            "align": "end",
+            "justify": "between",
+            "margin": [10, 0, 0, 0],
+            "padding": [8, 0, 0, 0],
+            "borderTop": 1,
+            "borderStyle": "dashed",
+            "borderColor": "#5913283A",
+            "children": [
+              {
+                "type": "column",
+                "space": 1,
+                "children": [
+                  {
+                    "type": "row",
+                    "space": 2,
+                    "align": "end",
+                    "children": [
+                      { "type": "text", "text": "{{durationValue}}", "fontSize": 18, "fontWeight": "medium", "color": "#13283A", "tnum": true },
+                      { "type": "text", "text": "{{durationUnit}}", "fontSize": 11, "color": "#13283A" }
+                    ]
+                  },
+                  { "type": "text", "text": "{{setting.trainFootnote}}", "fallback": "仅供纪念 · 开源轻页", "fontSize": 9.5, "color": "#46606F" }
+                ]
+              },
+              {
+                "type": "qrcode",
+                "size": 42,
+                "cells": 9,
+                "color": "#13283A",
+                "bgColor": "#FFFFFF"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "box",
+        "margin": [0, 74, 14, 0],
+        "children": [
+          {
+            "type": "stamp",
+            "stampShape": "circle",
+            "size": 56,
+            "fontSize": 13,
+            "rotate": 12
+          }
+        ]
+      }
+    ]
+  }
+}

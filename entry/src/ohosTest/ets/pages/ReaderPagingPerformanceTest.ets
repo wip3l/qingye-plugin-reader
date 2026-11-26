@@ -263,7 +263,7 @@ struct ReaderPagingPerformanceTest {
     const styles: ReaderV2SpanStyleRange[] = [];
     for (const block of document.blocks) {
       const style = new ReaderV2SpanStyleRange(block.displayStart + 4, Math.min(block.displayEnd, block.displayStart + 16));
-      style.decorationEnabled = true; style.decorationStyleId = 'crimson-stamp'; style.decorationSizePx = 20;
+      style.decorationEnabled = false; style.decorationStyleId = 'capsule'; style.decorationSizePx = 0;
       style.backgroundColor = 0xFFFFE8D0; style.color = 0xFF202124;
       style.shadowEnabled = true; style.shadowRadiusPx = 3; style.shadowColor = 0x55000000;
       style.radiusTopLeftPx = 8; style.radiusTopRightPx = 8;

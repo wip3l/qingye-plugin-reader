@@ -22,10 +22,12 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 
+# 插件签名私钥（qyplugin keygen 生成），任何情况下都不要提交
+qyplugin-signing-key.pem
+
 # IDE
 .idea/
 *.iml
-.gradle/
 build/
 tmp/
 .agents/
@@ -38,6 +40,9 @@ tmp/
 /entry/.test/
 # 原生模块的 CMake 中间目录
 /entry/.cxx/
+/pluginengine/oh_modules/
+/pluginengine/.test/
+/pluginengine/.cxx/
 /entry/src/ohosTest/resources/rawfile/reader-font-fixture.ttf
 /.hvigor
 /.appanalyzer

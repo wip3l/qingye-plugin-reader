@@ -1,8 +1,8 @@
 {
   "modelVersion": "6.1.0",
-  "name": "qingye-reader",
-  "version": "4.6.042",
-  "description": "开源轻页",
+  "name": "qingye-plugin-reader",
+  "version": "1.0.1",
+  "description": "万象轻页",
   "main": "",
   "author": "李其健",
   "homepage": "https://github.com/wip3l/qingye-reader",

@@ -1,5 +1,5 @@
-// 系统分享面板、保存图片到相册的统一出口。安卓构建会用 android/overlay 里的同名文件替换本文件。
-import { common } from '@kit.AbilityKit';
+// 系统分享面板、保存图片到相册的统一出口。
+import { common, Want } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { systemShare } from '@kit.ShareKit';
@@ -29,6 +29,22 @@ export async function shareFiles(context: common.UIAbilityContext, files: ShareF
     previewMode: detailPreview ? systemShare.SharePreviewMode.DETAIL : systemShare.SharePreviewMode.DEFAULT,
     selectionMode: systemShare.SelectionMode.SINGLE
   });
+}
+
+export interface ReceivedShareFile {
+  uri: string;
+  utd: string;
+}
+
+/** 其他应用经系统分享面板拉起本应用时，取出第一个带文件的分享记录；没有时返回 null。 */
+export async function receivedShareFile(want: Want): Promise<ReceivedShareFile | null> {
+  const data = await systemShare.getSharedData(want);
+  const records = data.getRecords();
+  for (let index = 0; index < records.length; index++) {
+    const item = records[index];
+    if (item.uri) return { uri: item.uri, utd: item.utd || '' };
+  }
+  return null;
 }
 
 /** 经系统的创建对话框把图片存进相册；用户取消时返回 false。 */

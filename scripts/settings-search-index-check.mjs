@@ -18,7 +18,6 @@ const failures = [];
 /** 不进搜索的设置行：确认弹窗、一次性操作、只在特定状态出现的提示行。 */
 const IGNORED = new Map([
   ['Settings', ['恢复主题预设', '从其他主题复制排版', '眼动校准', '每页最多', '卡片行数']],
-  ['TtsSettings', ['兑换在线朗读字数']],
   ['LabSettings', ['后台脚本线程验证']],
   ['WebParseSettings', ['请确认使用须知', '使用须知']],
   ['OtherSettings', ['删除离线音频？', '删除离线内容？', '其他设置']],

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>轻页随身词典</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      padding: 16px;
+      background: var(--qy-page-bg);
+      color: var(--qy-text);
+      font-size: 15px;
+      line-height: 1.55;
+    }
+    .card {
+      background: var(--qy-card-bg);
+      border: 1px solid var(--qy-divider);
+      border-radius: var(--qy-radius, 14px);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .headword { font-size: 20px; font-weight: 700; color: var(--qy-accent); }
+    .meta { font-size: 13px; color: var(--qy-subtext); margin-top: 2px; }
+    .meaning { margin-top: 8px; font-size: 15px; }
+    .example { margin-top: 8px; font-size: 13px; color: var(--qy-subtext); font-style: italic; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    button {
+      border: 1px solid var(--qy-divider);
+      background: var(--qy-card-bg);
+      color: var(--qy-text);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--qy-accent);
+      border-color: var(--qy-accent);
+      color: #ffffff;
+    }
+    .vocab-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--qy-divider);
+    }
+    .vocab-item:last-child { border-bottom: none; }
+    .empty { color: var(--qy-subtext); font-size: 13px; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <div id="lookupBox"></div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong>生词本</strong>
+      <span id="vocabCount" class="meta">0 词</span>
+    </div>
+    <div id="vocabList"></div>
+  </div>
+
+  <script>
+    const state = Object.assign({ mode: 'vocab', entry: null, context: {}, vocab: [] }, window.qingye.initData || {});
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[ch]));
+    }
+
+    function render() {
+      const lookupBox = document.getElementById('lookupBox');
+      if (state.entry && state.entry.headword) {
+        const e = state.entry;
+        lookupBox.innerHTML = `
+          <div class="card">
+            <div class="headword">${escapeHtml(e.headword)}</div>
+            <div class="meta">${escapeHtml([e.pos, e.phonetic].filter(Boolean).join('  '))}</div>
+            <div class="meaning">${escapeHtml(e.zh)}</div>
+            ${e.example ? `<div class="example">${escapeHtml(e.example)}</div>` : ''}
+            <div class="actions">
+              <button class="primary" id="btnSaveVocab">加入生词本</button>
+              <button id="btnAddNote">写入书籍笔记</button>
+            </div>
+          </div>`;
+        document.getElementById('btnSaveVocab').onclick = async () => {
+          const res = await window.qingye.callPlugin('saveWord', {
+            word: e.headword,
+            zh: e.zh,
+            bookName: (state.context && state.context.bookName) || '',
+            chapterTitle: (state.context && state.context.chapterTitle) || ''
+          });
+          if (res && Array.isArray(res.vocab)) {
+            state.vocab = res.vocab;
+            render();
+            window.qingye.ui.toast('已加入生词本');
+          }
+        };
+        document.getElementById('btnAddNote').onclick = async () => {
+          const res = await window.qingye.callPlugin('saveAsAnnotation', { word: e.headword, zh: e.zh });
+          window.qingye.ui.toast(res && res.ok ? '已保存到当前书籍笔记' : '当前未打开书籍或保存失败');
+        };
+      } else {
+        lookupBox.innerHTML = '';
+      }
+
+      const list = Array.isArray(state.vocab) ? state.vocab : [];
+      document.getElementById('vocabCount').textContent = list.length + ' 词';
+      const vocabList = document.getElementById('vocabList');
+      if (list.length === 0) {
+        vocabList.innerHTML = '<div class="empty">暂无生词。在阅读页选中英文单词点击「轻页查词」即可收藏。</div>';
+        return;
+      }
+      vocabList.innerHTML = list.map((item, idx) => `
+        <div class="vocab-item">
+          <div>
+            <div><strong>${escapeHtml(item.word)}</strong></div>
+            <div class="meta">${escapeHtml(item.zh)}</div>
+          </div>
+          <button data-idx="${idx}">移除</button>
+        </div>
+      `).join('');
+      vocabList.querySelectorAll('button[data-idx]').forEach((btn) => {
+        btn.onclick = async () => {
+          const item = list[Number(btn.getAttribute('data-idx'))];
+          const res = await window.qingye.callPlugin('removeWord', { word: item.word });
+          if (res && Array.isArray(res.vocab)) {
+            state.vocab = res.vocab;
+            render();
+          }
+        };
+      });
+    }
+
+    async function bootstrap() {
+      if (!Array.isArray(state.vocab) || state.vocab.length === 0) {
+        try {
+          const res = await window.qingye.callPlugin('openVocabPanel', {});
+          if (res && Array.isArray(res.vocab)) state.vocab = res.vocab;
+        } catch (_) {}
+      }
+      render();
+    }
+    bootstrap();
+  </script>
+</body>
+</html>

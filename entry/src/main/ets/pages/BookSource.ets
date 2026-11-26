@@ -43,6 +43,9 @@ import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/D
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
+import { getManifestContentSources, PluginRegistry } from '@legado/pluginengine';
+import { PluginContentSourceBridge } from '../core/plugin/PluginContentSourceBridge';
+import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
 import { CollapsingHeader } from '../utils/CollapsingHeader';
 import { HeaderBackdrop } from '../components/common/HeaderBackdrop';
 import { PopupMenuAction, PopupMenuHeader } from '../components/common/PopupMenuAction';
@@ -988,6 +991,15 @@ struct BookSourcePage {
           this.showAddDialog = false;
           this.importFromFile();
         })
+        if (PluginOnlineReadingBridge.hasLegacyBackupImport()) {
+          this.popupActionItem($r('sys.symbol.arrow_counterclockwise'), '导入安卓阅读备份', this.primaryTextColor(), () => {
+            this.showAddDialog = false;
+            this.getUIContext().getRouter().pushUrl({
+              url: 'pages/DataBackup',
+              params: { mode: 'import', sourceFormat: 'legado-android' }
+            });
+          })
+        }
         Text('书源由你自行提供，请确认你有权访问对应的网页')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
@@ -1651,7 +1663,10 @@ struct BookSourcePage {
       Column() {
         this.contextActionItem($r('sys.symbol.magnifyingglass'), '搜索', this.primaryTextColor(),
           () => this.openActionSourceSearch())
-        if (this.actionSourceIsNative()) {
+        if (this.actionSourceIsPlugin()) {
+          this.contextActionItem($r('sys.symbol.gearshape'), '插件设置', this.primaryTextColor(),
+            () => this.openActionSourceSettings())
+        } else if (this.actionSourceIsNative()) {
           this.contextActionItem($r('sys.symbol.gearshape'), '书源设置', this.primaryTextColor(),
             () => this.openActionSourceSettings())
         }
@@ -5432,21 +5447,41 @@ struct BookSourcePage {
       return;
     }
     this.closeSourceActions();
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      const pluginId = PluginContentSourceBridge.pluginIdFromSource(source);
+      router.pushUrl({
+        url: 'pages/PluginSettings',
+        params: { pluginId: pluginId }
+      });
+      return;
+    }
     router.pushUrl({
       url: source.sourceFormat === 'native' ? 'pages/NativeSourceEdit' : 'pages/BookSourceEdit',
       params: { bookSourceUrl: source.bookSourceUrl }
     });
   }
 
+  actionSourceIsPlugin(): boolean {
+    const source = this.actionSource();
+    return !!source && PluginContentSourceBridge.isPluginSource(source);
+  }
+
   actionSourceIsNative(): boolean {
     const source = this.actionSource();
-    return !!source && source.sourceFormat === 'native';
+    return !!source && source.sourceFormat === 'native' && !PluginContentSourceBridge.isPluginSource(source);
   }
 
   openActionSourceSettings(): void {
     const source = this.actionSource();
     if (!source) return;
     this.closeSourceActions();
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      router.pushUrl({
+        url: 'pages/PluginSettings',
+        params: { pluginId: PluginContentSourceBridge.pluginIdFromSource(source) }
+      });
+      return;
+    }
     router.pushUrl({
       url: 'pages/NativeSourceSettings',
       params: { bookSourceUrl: source.bookSourceUrl }
@@ -5461,6 +5496,13 @@ struct BookSourcePage {
       return;
     }
     this.closeSourceActions();
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      router.pushUrl({
+        url: 'pages/PluginDebug',
+        params: { pluginId: PluginContentSourceBridge.pluginIdFromSource(source) }
+      });
+      return;
+    }
     router.pushUrl({
       url: 'pages/BookSourceDebug',
       params: { bookSourceUrl: source.bookSourceUrl }
@@ -5487,6 +5529,19 @@ struct BookSourcePage {
     const enabled = !source.enabled;
     source.enabled = enabled;
     await this.updateSource(source);
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      const pluginId = PluginContentSourceBridge.pluginIdFromSource(source);
+      if (pluginId) {
+        const reg = PluginRegistry.getInstance();
+        const rec = reg.getPlugin(pluginId);
+        const totalForms = rec ? getManifestContentSources(rec.manifest).length : 1;
+        if (totalForms <= 1) {
+          await reg.setPluginEnabled(pluginId, enabled);
+        } else if (enabled && rec && !rec.enabled) {
+          await reg.setPluginEnabled(pluginId, true);
+        }
+      }
+    }
     this.allSources = this.allSources.map((item: BookSource) =>
       item.bookSourceUrl === source.bookSourceUrl ? source : item);
     this.reapplySourceFiltersPreservingViewport();
@@ -6650,7 +6705,8 @@ struct BookSourcePage {
           failedFiles.push(`${name}（内容为空）`);
           continue;
         }
-        const result = this.parseImportSources(content);
+        const normalized = await PluginOnlineReadingBridge.preprocessSourceImportText(content);
+        const result = this.parseImportSources(normalized);
         if (result.nativeProblem) {
           nativeProblem = result.nativeProblem;
         }
@@ -7158,7 +7214,8 @@ struct BookSourcePage {
 
   async importSourcesFromJson(json: string) {
     try {
-      const result = this.parseImportSources(json);
+      const normalized = await PluginOnlineReadingBridge.preprocessSourceImportText(json);
+      const result = this.parseImportSources(normalized);
       if (result.nativeProblem) {
         HdsFeedback.showToast(`原生书源未导入，${result.nativeProblem}`);
         if (result.sources.length === 0) return;

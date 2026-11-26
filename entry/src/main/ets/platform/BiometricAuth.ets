@@ -1,4 +1,4 @@
-// 系统指纹/人脸认证的统一出口。安卓构建会用 android/overlay 里的同名文件替换本文件。
+// 系统指纹/人脸认证的统一出口。
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';

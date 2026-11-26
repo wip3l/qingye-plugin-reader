@@ -1,8 +1,5 @@
-// 选文件、存文件、复制文件的统一出口。安卓构建会用 android/overlay 里的同名文件替换本文件。
-//
-// 鸿蒙上选择器返回的地址可以直接交给 fs；安卓上选择器返回 content:// 地址，fs 打不开，
-// 安卓实现会先经原生桥复制进缓存目录，再返回沙箱路径。所以共用代码拿到的结果要按“地址或沙箱路径”对待：
-// 以 / 开头的是沙箱路径，其余是地址。两种都可以直接交给 copyFile。
+// 选文件、存文件、复制文件的统一出口。
+// 选择器返回的是地址；以 / 开头的是沙箱路径。两种都可以直接交给 copyFile。
 import fs from '@ohos.file.fs';
 import picker from '@ohos.file.picker';
 import util from '@ohos.util';
@@ -13,7 +10,7 @@ function toUri(uriOrPath: string): string {
   return uriOrPath.startsWith('/') ? fileUri.getUriFromPath(uriOrPath) : uriOrPath;
 }
 
-/** 选文档。fileSuffixFilters 照鸿蒙写法给（如 `'电子书|.txt,.epub'`），安卓实现会自己换算。 */
+/** 选文档。fileSuffixFilters 形如 `'电子书|.txt,.epub'`。 */
 export async function selectDocuments(context: Context, options: picker.DocumentSelectOptions): Promise<string[]> {
   const result = await new picker.DocumentViewPicker(context).select(options);
   return result || [];

@@ -11,10 +11,12 @@ export const ETS_ROOTS = [
   path.join(projectRoot, 'entry', 'src', 'main', 'ets'),
   path.join(projectRoot, 'harmony-book-source-engine', 'sourceengine', 'src', 'main', 'ets'),
   path.join(projectRoot, 'harmony-book-ai-engine', 'aiengine', 'src', 'main', 'ets'),
+  path.join(projectRoot, 'pluginengine', 'src', 'main', 'ets'),
 ];
 const PACKAGES = [
   { name: '@legado/sourceengine', root: ETS_ROOTS[1], indexes: ['Index.ts'] },
   { name: '@legado/aiengine', root: ETS_ROOTS[2], indexes: ['Index.ets'] },
+  { name: '@legado/pluginengine', root: ETS_ROOTS[3], indexes: ['Index.ts'] },
 ];
 
 /** 相对 ets 根的路径 → 实际文件路径。 */
@@ -59,7 +61,7 @@ export function toNodeModuleSource(text, relative) {
   const owners = packageExportOwners();
   const fromDir = path.posix.dirname(relative.split(path.sep).join('/'));
   return text
-    .replace(/^(import|export)\s*\{([^}]*)\}\s*from\s*'(@legado\/(?:sourceengine|aiengine))';?/gm, (all, keyword, list, packageName) => {
+    .replace(/^(import|export)\s*\{([^}]*)\}\s*from\s*'(@legado\/(?:sourceengine|aiengine|pluginengine))';?/gm, (all, keyword, list, packageName) => {
       const byFile = new Map();
       for (const part of list.split(',').map((item) => item.trim()).filter(Boolean)) {
         const name = part.split(/\s+as\s+/)[0].trim();

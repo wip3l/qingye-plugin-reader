@@ -796,7 +796,7 @@ export class CloudSyncCoordinator {
       const annotations = await db.getAllBookAnnotations();
       for (const annotation of annotations) {
         const orphanOnlineExcerpt = annotation.excerpt && !shelfBookUrls.has(annotation.bookUrl) &&
-          /^https?:\/\//i.test(annotation.bookUrl);
+          CloudSyncCoordinator.isSyncableOnlineUrl(annotation.bookUrl);
         if (!onlineBookUrls.has(annotation.bookUrl) && !orphanOnlineExcerpt) continue;
         const key = CloudSyncCoordinator.annotationKey(annotation.bookUrl, annotation.createTime);
         result.push(CloudSyncCoordinator.entity(
@@ -824,9 +824,13 @@ export class CloudSyncCoordinator {
     }
 
     // 网页解析关闭时书源不上传也不合并，和用户关掉“书源”同步范围一样处理；云端已有的数据保留。
+    // 内容源插件生成的 plugin:// 影子书源由本机插件注册表维护，不参与云同步，避免污染其他设备或原版客户端。
     if (settings.bookSourcesEnabled && WebParseSettingsStore.enabled()) {
       const bookSources = await db.getBookSourcesForCloudSync();
       for (const source of bookSources) {
+        if (CloudSyncCoordinator.isPluginShadowSourceUrl(source.bookSourceUrl)) {
+          continue;
+        }
         const payload = CloudSyncCoordinator.bookSourcePayload(source);
         result.push(CloudSyncCoordinator.entity(
           'book_source',
@@ -1421,7 +1425,7 @@ export class CloudSyncCoordinator {
           CloudSyncCoordinator.identity('source', source.bookSourceUrl) === entityId);
         bookSourceUrl = matched?.bookSourceUrl || '';
       }
-      if (bookSourceUrl) {
+      if (bookSourceUrl && !CloudSyncCoordinator.isPluginShadowSourceUrl(bookSourceUrl)) {
         await db.deleteBookSourceForSync(bookSourceUrl);
         CloudSyncCoordinator.notifyBookSourcesChanged();
       }
@@ -1530,13 +1534,30 @@ export class CloudSyncCoordinator {
       `${bookmark.startPos}\n${bookmark.createTime}`;
   }
 
+  private static isPluginShadowSourceUrl(url: string): boolean {
+    return (url || '').trim().toLowerCase().startsWith('plugin://');
+  }
+
+  private static isSyncableOnlineUrl(url: string): boolean {
+    return /^(?:https?|plugin):\/\//i.test((url || '').trim());
+  }
+
+  private static isSyncableMarkBookUrl(bookUrl: string, origin: string): boolean {
+    const url = (bookUrl || '').trim();
+    const source = (origin || '').trim();
+    if (!url || !source || source === 'local') return false;
+    if (/^https?:\/\//i.test(url)) return true;
+    if (!CloudSyncCoordinator.isPluginShadowSourceUrl(source)) return false;
+    return !/^(?:local|cloudbook|webdav|opds|file|content):\/\//i.test(url) && !url.startsWith('/');
+  }
+
   private static markPayload(mark: BookMark): BookMarkSyncPayload {
     const payload = new BookMarkSyncPayload();
     payload.workKey = mark.workKey;
     payload.bookName = mark.bookName;
     payload.author = mark.author;
-    // 本地书的地址是本机路径，换台设备没有意义；只带网络地址。
-    const online = /^https?:\/\//i.test(mark.bookUrl) && !!mark.origin && mark.origin !== 'local';
+    // 本地书的地址是本机路径，换台设备没有意义；只带网络地址和插件源标识。
+    const online = CloudSyncCoordinator.isSyncableMarkBookUrl(mark.bookUrl, mark.origin);
     payload.bookUrl = online ? mark.bookUrl : '';
     payload.origin = online ? mark.origin : '';
     payload.originName = online ? mark.originName : '';
@@ -1638,7 +1659,7 @@ export class CloudSyncCoordinator {
   private static async bookSourceFromPayload(db: AppDatabase,
     payload: BookSourceSyncPayload): Promise<BookSource | null> {
     const bookSourceUrl = (payload.bookSourceUrl || '').trim();
-    if (!bookSourceUrl) {
+    if (!bookSourceUrl || CloudSyncCoordinator.isPluginShadowSourceUrl(bookSourceUrl)) {
       return null;
     }
     const existing = await db.getBookSource(bookSourceUrl);

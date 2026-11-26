@@ -1,0 +1,376 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { projectRoot, readEtsModule } from './lib/ets-module-staging.mjs';
+import { validatePluginDirectory, packPluginDirectory } from '../tools/plugin-sdk/cli/qyplugin.mjs';
+
+const compile = (src) =>
+  stripTypeScriptTypes(src.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), { mode: 'strip' });
+
+const ctx = vm.createContext({ console });
+vm.runInContext(
+  compile(readEtsModule('spec/PluginManifest.ts')) +
+    '\nglobalThis.api = { validatePluginManifest, normalizeSafePluginRelPath, pluginReaderContextFields, buildPluginShadowSourceUrl, parsePluginShadowSourceUrl, getManifestContentSources, getManifestShadowSourceEntries, resolveManifestContentSource, requiresWebParseGate, buildPluginTicketStyleId, parsePluginTicketStyleId, isPluginTicketStyleId };',
+  ctx
+);
+const {
+  validatePluginManifest,
+  normalizeSafePluginRelPath,
+  pluginReaderContextFields,
+  buildPluginShadowSourceUrl,
+  parsePluginShadowSourceUrl,
+  getManifestContentSources,
+  getManifestShadowSourceEntries,
+  resolveManifestContentSource,
+  requiresWebParseGate,
+  buildPluginTicketStyleId,
+  parsePluginTicketStyleId,
+  isPluginTicketStyleId
+} = ctx.api;
+
+// 1. Safe relative paths
+assert.equal(normalizeSafePluginRelPath('src/index.js'), 'src/index.js');
+assert.equal(normalizeSafePluginRelPath('assets/panel.html'), 'assets/panel.html');
+assert.throws(() => normalizeSafePluginRelPath('../escape.js'));
+assert.throws(() => normalizeSafePluginRelPath('/etc/passwd'));
+assert.throws(() => normalizeSafePluginRelPath('C:/Windows/win.ini'));
+
+// 2. Valid JS manifest
+{
+  const m = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.alpha',
+    name: 'Alpha',
+    version: '1.2.3',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['network', 'storage'],
+    domains: ['api.example.com'],
+    contributes: {
+      translation: {
+        id: 'tr',
+        name: 'Translate',
+        handler: 'tr',
+        languagePairs: [{ from: 'en', to: 'zh' }]
+      }
+    }
+  });
+  assert.equal(m.id, 'io.qingye.test.alpha');
+}
+
+// 3. Reject network without domains
+assert.throws(
+  () =>
+    validatePluginManifest({
+      format: 'qyplugin',
+      formatVersion: 1,
+      id: 'io.qingye.test.badnet',
+      name: 'BadNet',
+      version: '1.0.0',
+      runtime: 'python',
+      main: 'main.py',
+      permissions: ['network'],
+      contributes: {
+        contentProcessor: { id: 'cp', title: 'CP', handler: 'run' }
+      }
+    }),
+  /domains/
+);
+
+// 4. Reject HTML runtime declaring background-only contributions
+assert.throws(
+  () =>
+    validatePluginManifest({
+      format: 'qyplugin',
+      formatVersion: 1,
+      id: 'io.qingye.test.badhtml',
+      name: 'BadHtml',
+      version: '1.0.0',
+      runtime: 'html',
+      permissions: ['storage'],
+      contributes: {
+        tts: {
+          id: 'tts',
+          name: 'TTS',
+          outputFormat: 'mp3',
+          handler: 'synth',
+          voices: [{ id: 'v1', name: 'V1', lang: 'zh-CN' }]
+        }
+      }
+    }),
+  /runtime="html"/
+);
+
+// 4b. 扩展点必须声明对应权限，应用内校验与 CLI 校验结论一致
+{
+  const base = {
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.perm',
+    name: 'Perm',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js'
+  };
+  const cases = [
+    [{ readerActions: [{ id: 'a', title: 'A', placement: 'selection', handler: 'h' }] }, 'reader.selection'],
+    [{ contentProcessor: { handler: 'h' } }, 'reader.content'],
+    [{ interaction: { fetchHandler: 'h' } }, 'reader.content'],
+    [{ tts: { handler: 'h', outputFormat: 'mp3', voices: [{ id: 'v', name: 'V' }] } }, 'tts'],
+    [{ formatImporters: [{ id: 'f', name: 'F', extensions: ['fb2'], bookType: 'text', handler: 'h' }] }, 'book.import'],
+    [{ catalogConnectors: [{ id: 'c', name: 'C', browseHandler: 'b', downloadHandler: 'd' }] }, 'book.import'],
+    [{ sourceManager: { id: 's' } }, 'source.manage']
+  ];
+  const tmpPerm = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-perm-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpPerm, 'src'));
+    fs.writeFileSync(path.join(tmpPerm, 'src', 'index.js'), 'export function h() {}\n');
+    for (const [contributes, perm] of cases) {
+      const without = { ...base, permissions: [], contributes };
+      assert.throws(() => validatePluginManifest(without), new RegExp(perm.replace('.', '\\.')));
+      fs.writeFileSync(path.join(tmpPerm, 'manifest.json'), JSON.stringify(without));
+      const cli = validatePluginDirectory(tmpPerm);
+      assert.equal(cli.valid, false, `CLI should reject ${perm}`);
+      assert.ok(cli.errors.some((e) => e.includes(perm)), `CLI error should name ${perm}`);
+
+      const withPerm = { ...base, permissions: [perm], contributes };
+      validatePluginManifest(withPerm);
+      fs.writeFileSync(path.join(tmpPerm, 'manifest.json'), JSON.stringify(withPerm));
+      const cliOk = validatePluginDirectory(tmpPerm);
+      assert.ok(!cliOk.errors.some((e) => e.includes('需要在 permissions')), `CLI should accept ${perm}`);
+    }
+  } finally {
+    fs.rmSync(tmpPerm, { recursive: true, force: true });
+  }
+
+  // 菜单动作不读选区，不要求 reader.selection
+  validatePluginManifest({
+    ...base,
+    permissions: [],
+    contributes: { readerActions: [{ id: 'm', title: 'M', placement: 'menu', handler: 'h' }] }
+  });
+
+  // 阅读上下文按权限裁剪，字段始终存在
+  const input = { bookUrl: 'u', bookName: 'n', author: 'a', chapterTitle: 'c', selectedText: 's' };
+  const bare = validatePluginManifest({
+    ...base,
+    permissions: [],
+    contributes: { readerActions: [{ id: 'm', title: 'M', placement: 'menu', handler: 'h' }] }
+  });
+  assert.deepEqual(
+    { ...pluginReaderContextFields(bare, input) },
+    { bookUrl: '', bookName: '', author: '', chapterTitle: '', selectedText: '' }
+  );
+  const full = validatePluginManifest({
+    ...base,
+    permissions: ['bookshelf.read', 'reader.selection'],
+    contributes: { readerActions: [{ id: 's', title: 'S', placement: 'selection', handler: 'h' }] }
+  });
+  assert.deepEqual({ ...pluginReaderContextFields(full, input) }, input);
+  const noSelection = pluginReaderContextFields(full, { ...input, selectedText: undefined });
+  assert.equal('selectedText' in noSelection, false);
+}
+
+// 4c. Single-plugin multi-form contributes.contentSources validation & shadow URL routing
+{
+  const multiManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.multiform',
+    name: 'MultiForm',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['network', 'storage'],
+    domains: ['api.example.com'],
+    contributes: {
+      contentSources: [
+        {
+          id: 'text',
+          name: '示例小说',
+          group: '示例',
+          mediaType: 'text',
+          hasExplore: true,
+          handlers: { search: 'search', exploreMenus: 'exploreMenus', explore: 'explore', detail: 'detail', toc: 'toc', content: 'content' }
+        },
+        {
+          id: 'comic',
+          name: '示例漫画',
+          group: '示例',
+          mediaType: 'comic',
+          hasExplore: true,
+          handlers: { search: 'search', exploreMenus: 'exploreMenus', explore: 'explore', detail: 'detail', toc: 'toc', content: 'content', decodeImage: 'decodeImage' }
+        },
+        {
+          name: '示例听书',
+          mediaType: 'audio',
+          handlers: { search: 'search', detail: 'detail', toc: 'toc', content: 'content' }
+        }
+      ]
+    }
+  });
+  assert.equal(requiresWebParseGate(multiManifest), true);
+  assert.equal(getManifestContentSources(multiManifest).length, 3);
+  const shadowEntries = getManifestShadowSourceEntries(multiManifest);
+  assert.deepEqual(
+    [...shadowEntries.map((e) => e.shadowUrl)],
+    [
+      'plugin://io.qingye.test.multiform/text',
+      'plugin://io.qingye.test.multiform/comic',
+      'plugin://io.qingye.test.multiform/audio'
+    ]
+  );
+  assert.deepEqual({ ...parsePluginShadowSourceUrl('plugin://io.qingye.test.multiform/comic') }, {
+    pluginId: 'io.qingye.test.multiform',
+    sourceId: 'comic'
+  });
+  assert.deepEqual({ ...parsePluginShadowSourceUrl('plugin://io.qingye.test.legacy') }, {
+    pluginId: 'io.qingye.test.legacy',
+    sourceId: ''
+  });
+  assert.equal(buildPluginShadowSourceUrl('io.qingye.test.multiform', 'comic'), 'plugin://io.qingye.test.multiform/comic');
+  assert.equal(buildPluginShadowSourceUrl('io.qingye.test.legacy'), 'plugin://io.qingye.test.legacy');
+  assert.equal(resolveManifestContentSource(multiManifest, 'comic')?.contribution.handlers.decodeImage, 'decodeImage');
+  assert.equal(resolveManifestContentSource(multiManifest, 'text')?.contribution.handlers.decodeImage, undefined);
+  assert.equal(resolveManifestContentSource(multiManifest, 'unknown'), null);
+
+  // Duplicate contentSources id must be rejected
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.dupcs',
+        name: 'DupCS',
+        version: '1.0.0',
+        runtime: 'js',
+        main: 'src/index.js',
+        permissions: ['network'],
+        domains: ['api.example.com'],
+        contributes: {
+          contentSources: [
+            { id: 'text', name: 'A', mediaType: 'text', handlers: { search: 's', detail: 'd', toc: 't', content: 'c' } },
+            { id: 'text', name: 'B', mediaType: 'text', handlers: { search: 's', detail: 'd', toc: 't', content: 'c' } }
+          ]
+        }
+      }),
+    /重复/
+  );
+
+  // HTML runtime must reject contributes.contentSources
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.htmlcs',
+        name: 'HtmlCS',
+        version: '1.0.0',
+        runtime: 'html',
+        permissions: ['network'],
+        domains: ['api.example.com'],
+        contributes: {
+          contentSources: [
+            { id: 'text', name: 'A', mediaType: 'text', handlers: { search: 's', detail: 'd', toc: 't', content: 'c' } }
+          ]
+        }
+      }),
+    /runtime="html"/
+  );
+}
+
+// 4d. Declarative ticketStyles validation & style ID helpers
+{
+  const m = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.tickets',
+    name: '票样集',
+    version: '1.0.0',
+    runtime: 'declarative',
+    permissions: [],
+    contributes: {
+      ticketStyles: [
+        { id: 'boarding', name: '登机牌', template: 'styles/boarding.json', aspectRatio: 1.85, coverWidth: 88 },
+        { id: 'polaroid', name: '拍立得', template: 'styles/polaroid.json', backTemplate: 'styles/polaroid-back.json' }
+      ]
+    }
+  });
+  assert.equal(requiresWebParseGate(m), false);
+  assert.equal(m.contributes.ticketStyles.length, 2);
+  const fullId = buildPluginTicketStyleId('io.qingye.test.tickets', 'boarding');
+  assert.equal(fullId, 'plugin:io.qingye.test.tickets:boarding');
+  assert.equal(isPluginTicketStyleId(fullId), true);
+  assert.equal(isPluginTicketStyleId('paper'), false);
+  assert.deepEqual({ ...parsePluginTicketStyleId(fullId) }, {
+    pluginId: 'io.qingye.test.tickets',
+    styleId: 'boarding'
+  });
+
+  // Duplicate style id rejected
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.dupticket',
+        name: 'Dup',
+        version: '1.0.0',
+        runtime: 'declarative',
+        permissions: [],
+        contributes: {
+          ticketStyles: [
+            { id: 'dup', name: 'A', template: 'a.json' },
+            { id: 'dup', name: 'B', template: 'b.json' }
+          ]
+        }
+      }),
+    /重复/
+  );
+
+  // declarative runtime must reject tools / script contributions
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.baddecl',
+        name: 'BadDecl',
+        version: '1.0.0',
+        runtime: 'declarative',
+        permissions: [],
+        contributes: {
+          tools: [{ id: 't', title: 'T', panel: 'assets/p.html' }]
+        }
+      }),
+    /runtime="declarative"/
+  );
+}
+
+// 5. Validate & pack all SDK sample plugins against both CLI and runtime validator
+const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-pack-test-'));
+try {
+  for (const sample of ['online-booksource', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding']) {
+    const dir = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', sample);
+    const v = validatePluginDirectory(dir);
+    assert.equal(v.valid, true, `${sample} CLI validation failed: ${v.errors.join('; ')}`);
+    const runtimeParsed = validatePluginManifest(v.manifest);
+    assert.equal(runtimeParsed.id, v.manifest.id);
+
+    const outFile = path.join(tmpOut, `${sample}.qyplugin`);
+    const packed = packPluginDirectory(dir, outFile);
+    assert.ok(packed.sizeBytes > 100);
+    assert.equal(packed.sha256.length, 64);
+    const bytes = fs.readFileSync(outFile);
+    assert.equal(bytes.readUInt32LE(0), 0x04034b50, `${sample} ZIP magic mismatch`);
+  }
+} finally {
+  fs.rmSync(tmpOut, { recursive: true, force: true });
+}
+
+console.log('plugin-manifest-check passed');

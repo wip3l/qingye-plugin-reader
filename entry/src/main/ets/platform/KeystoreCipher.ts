@@ -1,4 +1,4 @@
-// 系统密钥库里的 AES-256-CBC 加解密，密钥不出密钥库。安卓构建会用 android/overlay 里的同名文件替换本文件。
+// 系统密钥库里的 AES-256-CBC 加解密，密钥不出密钥库。
 // 鸿蒙实现用 HUKS；别名、算法参数与原先各凭据库里的写法相同，已保存的密文照常可读。
 import { huks } from '@kit.UniversalKeystoreKit';
 

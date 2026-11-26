@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "开源轻页手表端，给手机阅读页翻页"
+      "value": "万象轻页手表端，给手机阅读页翻页"
     },
     {
       "name": "ability_desc",
@@ -10,7 +10,7 @@
     },
     {
       "name": "ability_label",
-      "value": "开源轻页"
+      "value": "万象轻页"
     }
   ]
 }

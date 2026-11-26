@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { projectRoot, readEtsModule } from './lib/ets-module-staging.mjs';
+
+const compile = (src) =>
+  stripTypeScriptTypes(
+    src.replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\r?\n/gm, '').replace(/^export /gm, ''),
+    { mode: 'strip' }
+  );
+
+const ctx = vm.createContext({ console, URL, decodeURIComponent, encodeURIComponent });
+vm.runInContext(
+  compile(readEtsModule('spec/PluginManifest.ts')) +
+    '\n' +
+    compile(readEtsModule('core/plugin/PluginWebAssetPolicy.ts')) +
+    '\nglobalThis.api = { PluginWebAssetPolicy };',
+  ctx
+);
+const { PluginWebAssetPolicy } = ctx.api;
+
+// 1. Virtual URL builder
+const panelUrl = PluginWebAssetPolicy.buildPanelUrl('io.qingye.sample.jsdict', 'assets/card.html');
+assert.equal(panelUrl, 'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/card.html');
+
+// 2. Valid same-plugin asset resolution under assets/
+const okAsset = PluginWebAssetPolicy.resolveVirtualAsset(
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/style.css?v=1',
+  'io.qingye.sample.jsdict'
+);
+assert.ok(okAsset);
+assert.equal(okAsset.relPath, 'assets/style.css');
+assert.equal(okAsset.mimeType, 'text/css; charset=utf-8');
+
+// 3. Reject cross-plugin origin spoofing, non-HTTPS, external hosts, src/data/manifest leaks, and URL-encoded traversal
+for (const rejected of [
+  'https://plugin.qingye.local/io.other.plugin/assets/card.html',
+  'http://plugin.qingye.local/io.qingye.sample.jsdict/assets/card.html',
+  'https://evil.example.com/io.qingye.sample.jsdict/assets/card.html',
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/%2e%2e/%2e%2e/secrets.json',
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/src/index.js',
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/data/kv.json',
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/manifest.json',
+  'file:///data/storage/el2/base/files/plugins/io.qingye.sample.jsdict/manifest.json'
+]) {
+  assert.equal(
+    PluginWebAssetPolicy.resolveVirtualAsset(rejected, 'io.qingye.sample.jsdict'),
+    null,
+    `Expected null for ${rejected}`
+  );
+}
+
+// 4. Verify PluginSandboxWebView.ets enforces hard offline & file isolation
+const webViewSource = fs.readFileSync(
+  path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'components', 'plugin', 'PluginSandboxWebView.ets'),
+  'utf8'
+);
+assert.ok(webViewSource.includes('.fileAccess(false)'), 'PluginSandboxWebView must disable fileAccess');
+assert.ok(webViewSource.includes('.blockNetwork(true)'), 'PluginSandboxWebView must enable blockNetwork(true)');
+assert.ok(webViewSource.includes('RTCPeerConnection = undefined'), 'PluginSandboxWebView must disable WebRTC');
+assert.ok(webViewSource.includes('--qy-page-bg:'), 'PluginSandboxWebView must inject --qy-* theme variables');
+assert.ok(webViewSource.includes("connect-src 'none'"), 'PluginSandboxWebView must enforce CSP connect-src none');
+assert.match(
+  webViewSource,
+  /if\s*\(\s*!this\.attached\s*\|\|\s*!this\.blankReady/,
+  'PluginSandboxWebView must wait for initial about:blank before loading panel URL'
+);
+assert.match(
+  webViewSource,
+  /onPageEnd\([\s\S]*?this\.blankReady\s*=\s*true;\s*this\.navigateToPanel\(\)/,
+  'PluginSandboxWebView must trigger panel navigation once about:blank finishes'
+);
+
+console.log('plugin-web-policy-check passed');

@@ -210,11 +210,8 @@ export struct AudioSubtitleView {
     // 字幕区最少约 140vp，每种状态的内容都控制在这个高度以内。
     Column({ space: AppSpacing.SM }) {
       if (this.phase === AudioSubtitleService.MEMBER_REQUIRED) {
-        this.statusTitle('AI 字幕为会员专享')
-        this.statusText('在手机上把听到的内容转成文字，不上传音频')
-        this.primaryButton('了解会员', () => {
-          router.pushUrl({ url: 'pages/MemberBenefits' }).catch((error: Error) => console.warn('打开会员权益失败:', error));
-        })
+        this.statusTitle('AI 字幕暂不可用')
+        this.statusText('当前账号暂不支持本地 AI 字幕识别')
       } else if (this.phase === AudioSubtitleService.NEEDS_MODEL) {
         this.statusTitle('开启 AI 字幕')
         this.statusText(`本机识别，不上传音频 · 约 ${SubtitleModelStore.totalLabel()}`)

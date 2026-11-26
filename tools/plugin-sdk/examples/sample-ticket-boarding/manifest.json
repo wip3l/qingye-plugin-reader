@@ -1,0 +1,45 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.ticket.boarding",
+  "name": "登机牌与拍立得票样",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "为票夹新增「登机牌」与「拍立得」两套声明式票面样式，零权限运行，支持自定义抬头文字。",
+  "runtime": "declarative",
+  "permissions": [],
+  "settings": [
+    {
+      "key": "airlineName",
+      "type": "text",
+      "label": "登机牌抬头名称",
+      "description": "显示在登机牌顶栏左侧的航空公司或书房名称",
+      "default": "QINGYE AIRLINES"
+    },
+    {
+      "key": "polaroidCaption",
+      "type": "text",
+      "label": "拍立得底栏印字",
+      "description": "显示在拍立得相纸左下角的小字落款",
+      "default": "READING MOMENT"
+    }
+  ],
+  "contributes": {
+    "ticketStyles": [
+      {
+        "id": "boarding",
+        "name": "登机牌",
+        "aspectRatio": 1.88,
+        "coverWidth": 88,
+        "template": "styles/boarding.json"
+      },
+      {
+        "id": "polaroid",
+        "name": "拍立得",
+        "aspectRatio": 1.48,
+        "coverWidth": 268,
+        "template": "styles/polaroid.json"
+      }
+    ]
+  }
+}

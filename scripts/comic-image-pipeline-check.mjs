@@ -27,6 +27,10 @@ try {
     },
     NativeSourceSpec: mods.NativeSourceSpec,
     NativeImageScriptRunner: scriptRuntime.runner,
+    PluginContentSourceBridge: {
+      hasImageDecoder: () => false,
+      decodeImage: async () => null
+    },
     digestHashHex: (algorithm, text) => crypto.createHash(algorithm).update(text).digest('hex'),
     HttpClient: { CANCELLED_ERROR: '书源请求已取消' },
     AppStorage: { get: () => '/cache' },

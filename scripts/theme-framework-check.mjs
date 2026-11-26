@@ -85,13 +85,10 @@ const serverThemeCatalog = read('server/migrations/011_theme_catalog.sql') + '\n
 const pages = JSON.parse(read('entry/src/main/resources/base/profile/main_pages.json'));
 
 const expectedThemes = [
-  'classic-blue', 'warm-paper', 'forest-mist', 'ink-wash', 'neon-night', 'sword-frost',
-  'qingluan-water', 'cat-pipi', 'azure-mecha', 'starwish-magic', 'letterpress-page', 'obsidian-archive', 'neon-harbor',
-  'celestial-vault', 'morning-mist'
+  'plain-default'
 ];
-// 晨雾和默认主题（素笺）一样免费，不进服务端主题目录。
-assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.MORNING_MIST/.test(registry),
-  'Morning Mist must be a free builtin theme');
+assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.PLAIN_DEFAULT/.test(registry),
+  'Plain Default must be a free builtin theme');
 for (const themeId of expectedThemes) {
   assert(models.includes(`'${themeId}'`), `Theme id is missing from ThemeModels: ${themeId}`);
   assert(registry.includes(`ThemeIds.`), 'Builtin registry is not using stable ThemeIds');
@@ -110,19 +107,6 @@ assert((registry.match(/themes\.push\(/g) || []).length >= expectedThemes.length
   `Builtin registry must publish at least ${expectedThemes.length} themes`);
 assert(registry.includes('static register(theme: ThemePack)'), 'Compiled theme registration API is missing');
 
-const expectedBackgrounds = [
-  'paper-light', 'paper-dark', 'forest-light', 'forest-dark',
-  'ink-light', 'ink-dark', 'neon-light', 'neon-dark',
-  'sword-frost-light', 'sword-frost-dark', 'qingluan-water-light', 'qingluan-water-dark',
-  'cat-pipi-light', 'cat-pipi-dark', 'azure-mecha-light', 'azure-mecha-dark',
-  'starwish-magic-light', 'starwish-magic-dark', 'letterpress-page-light', 'letterpress-page-dark',
-  'neon-harbor-light', 'neon-harbor-dark', 'celestial-vault-light', 'celestial-vault-dark'
-];
-for (const assetId of expectedBackgrounds) {
-  assert(assets.includes(`'${assetId}'`), `Background asset id is not mapped: ${assetId}`);
-  assert(registry.includes(`'${assetId}'`), `No builtin theme uses background asset: ${assetId}`);
-}
-
 const resourceNames = [...assets.matchAll(/\$r\('app\.media\.([^']+)'\)/g)].map(match => match[1]);
 for (const resourceName of resourceNames) {
   const found = fs.readdirSync(mediaRoot).some(fileName => path.parse(fileName).name === resourceName);
@@ -130,49 +114,20 @@ for (const resourceName of resourceNames) {
 }
 
 const backgroundFiles = fs.readdirSync(mediaRoot).filter(fileName => /^reader_bg_.*\.svg$/.test(fileName));
-assert(backgroundFiles.length >= 8, 'At least eight light/dark reader background SVGs are required');
-for (const fileName of backgroundFiles) {
-  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
-  assert(/viewBox="0 0 1080 1920"/.test(source), `Invalid reader background viewBox: ${fileName}`);
-  assert(/width="1080"/.test(source) && /height="1920"/.test(source),
-    `Invalid reader background dimensions: ${fileName}`);
-  assert(!/(<script|<image|<use|href=|url\(|<filter)/i.test(source), `Unsafe SVG feature in ${fileName}`);
-}
+assert(backgroundFiles.length === 0, 'Non-default builtin reader background SVGs must be removed');
 
-const readerDecorationFiles = fs.readdirSync(mediaRoot).filter(fileName => /^reader_decor_.*\.svg$/.test(fileName));
-assert(readerDecorationFiles.length >= 18, 'Every light/dark builtin reader background needs a responsive ornament');
-for (const fileName of readerDecorationFiles) {
-  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
-  assert(/viewBox="0 0 480 480"/.test(source), `Invalid reader decoration viewBox: ${fileName}`);
-  assert(/width="480"/.test(source) && /height="480"/.test(source),
-    `Invalid reader decoration dimensions: ${fileName}`);
-  assert(!/(<script|<image|<use|href=|url\(|<filter)/i.test(source), `Unsafe SVG feature in ${fileName}`);
-}
+const readerDecorationFiles = fs.readdirSync(mediaRoot).filter(fileName => /^reader_decor_.*\.(svg|png)$/.test(fileName));
+assert(readerDecorationFiles.length === 0, 'Non-default builtin reader decorations must be removed');
 
-// Reader backgrounds pair the top-left ornament with a dedicated bottom-right drawing, not a mirror.
-const assetRegistrySource = read('entry/src/main/ets/theme/ThemeAssetRegistry.ets');
-for (const name of ['paper', 'forest', 'ink', 'neon', 'strawberry', 'crimson', 'plum_tea', 'rose_letter',
-  'moon_crane', 'sword_frost', 'qingluan_water', 'azure_mecha', 'starwish_magic', 'letterpress_page', 'neon_harbor']) {
-  for (const mode of ['light', 'dark']) {
-    const resourceName = `reader_decor_${name}_trailing_${mode}`;
-    assert(fs.existsSync(path.join(mediaRoot, `${resourceName}.svg`)),
-      `Reader trailing ornament is missing: ${resourceName}.svg`);
-    assert(assetRegistrySource.includes(`app.media.${resourceName}`),
-      `Reader trailing ornament is not mapped in ThemeAssetRegistry: ${resourceName}`);
-  }
-}
-
-// Every builtin theme ships its own TTS / audiobook panel artwork in both modes.
+// Builtin default and legacy-base themes ship their TTS / audiobook panel artwork in both modes.
 const ttsPanelThemeNames = [
-  'plain_default', 'classic_blue', 'warm_paper', 'forest_mist', 'ink_wash', 'neon_night', 'strawberry_cream',
-  'crimson_archive', 'plum_tea', 'rose_letter', 'moon_crane', 'sword_frost', 'qingluan_water', 'cat_pipi',
-  'azure_mecha', 'starwish_magic', 'letterpress_page', 'neon_harbor', 'morning_mist'
+  'plain_default', 'plain_base'
 ];
 const ttsPanelStyles = read('entry/src/main/ets/theme/TtsPanelThemeStyles.ets');
 for (const themeName of ttsPanelThemeNames) {
   for (const mode of ['light', 'dark']) {
     const resourceName = `tts_panel_${themeName}_${mode}`;
-    if (['neon_harbor', 'plain_default', 'morning_mist'].includes(themeName)) {
+    if (themeName === 'plain_default') {
       const dimensions = jpegDimensions(path.join(mediaRoot, `${resourceName}.jpg`));
       assert(dimensions.width === 720 && dimensions.height === 520, `Invalid TTS bitmap dimensions: ${resourceName}`);
       assert(ttsPanelStyles.includes(`app.media.${resourceName}`), `Unmapped TTS bitmap: ${resourceName}`);
@@ -193,19 +148,14 @@ assert(themePage.includes("this.detailSceneCard(entry, 'listen')") &&
   read('entry/src/main/ets/components/theme/ThemeDetailScene.ets').includes('TtsPanelThemeBackground({'),
   'Theme previews must include the TTS panel card');
 
-const themedIconFiles = fs.readdirSync(mediaRoot).filter(fileName => /^ic_theme_.*\.svg$/.test(fileName));
-assert(themedIconFiles.length >= 8, 'Rounded and ink icon packs must each contain four icons');
-for (const fileName of themedIconFiles) {
-  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
-  assert(/viewBox="0 0 24 24"/.test(source), `Invalid themed icon viewBox: ${fileName}`);
-  assert(!/(<script|<image|<use|href=|url\(|<filter)/i.test(source), `Unsafe SVG feature in ${fileName}`);
-  if (/^ic_theme_(obsidian_archive|neon_harbor)_/.test(fileName)) {
-    assert(!/stroke=|fill="none"/.test(source), `Exclusive tab icon needs filled outlines for tinting: ${fileName}`);
-  }
+const themedIconFiles = fs.readdirSync(mediaRoot).filter(fileName => /^ic_theme_.*\.(svg|png)$/.test(fileName));
+assert(themedIconFiles.length === 0, 'Non-default themed tab icon packs must be removed');
+for (const tab of ['bookshelf', 'explore', 'listen', 'footprint', 'mine']) {
+  assert(fs.existsSync(path.join(mediaRoot, `ic_tab_${tab}.svg`)), `Default tab icon is missing: ic_tab_${tab}.svg`);
 }
 
 const themeLogoFiles = fs.readdirSync(mediaRoot).filter(fileName => /^theme_logo_.*\.svg$/.test(fileName));
-assert(themeLogoFiles.length >= expectedThemes.length, 'Every builtin theme must provide a dedicated logo');
+assert(themeLogoFiles.length === 3, 'Only plain_default, plain_base and custom theme logos should remain');
 for (const fileName of themeLogoFiles) {
   const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
   assert(/viewBox="0 0 64 64"/.test(source), `Invalid theme logo viewBox: ${fileName}`);
@@ -213,123 +163,22 @@ for (const fileName of themeLogoFiles) {
 }
 assert(assets.includes('static themeLogo(themeId: string)'), 'Theme logo resolver is missing');
 
-const swordFrostJpegs = [
-  'theme_startup_sword_frost.jpg',
-  'theme_cover_sword_frost_01.jpg', 'theme_cover_sword_frost_02.jpg',
-  'theme_cover_sword_frost_03.jpg', 'theme_cover_sword_frost_04.jpg',
-  'theme_cover_sword_frost_05.jpg', 'theme_cover_sword_frost_06.jpg',
-  'theme_folder_art_sword_frost.jpg'
-];
-// 默认主题（素笺）与晨雾的即梦位图；默认主题走系统启动页，没有启动封面。
+// 默认主题（素笺）的位图资源；默认主题走系统启动页，没有启动封面。
 for (const [fileName, width, height] of [
-  ...['plain_default', 'morning_mist'].flatMap(name => [
-    ...Array.from({ length: 4 }, (_, i) => [`theme_cover_${name}_0${i + 1}.jpg`, 450, 660]),
-    [`theme_folder_art_${name}.jpg`, 450, 660]
-  ]),
-  ['theme_startup_morning_mist.jpg', 841, 1870],
-  ...['plain_default', 'morning_mist'].flatMap(name => [
-    [`home_bg_${name}_light.jpg`, 1080, 1350],
-    [`home_bg_${name}_dark.jpg`, 1080, 1350]
-  ])
+  ...Array.from({ length: 4 }, (_, i) => [`theme_cover_plain_default_0${i + 1}.jpg`, 450, 660]),
+  ['theme_folder_art_plain_default.jpg', 450, 660],
+  ['home_bg_plain_default_light.jpg', 1080, 1350],
+  ['home_bg_plain_default_dark.jpg', 1080, 1350]
 ]) {
   const dimensions = jpegDimensions(path.join(mediaRoot, fileName));
   assert(dimensions.width === width && dimensions.height === height, `Invalid theme artwork dimensions: ${fileName}`);
 }
-for (const fileName of ['theme_startup_neon_harbor.jpg', 'theme_folder_art_neon_harbor.jpg',
-  ...Array.from({ length: 6 }, (_, i) => `theme_cover_neon_harbor_0${i + 1}.jpg`)]) {
-  const dimensions = jpegDimensions(path.join(mediaRoot, fileName));
-  const expected = fileName.includes('startup') ? { width: 841, height: 1870 } : { width: 450, height: 660 };
-  assert(dimensions.width === expected.width && dimensions.height === expected.height,
-    `Invalid Neon Harbor artwork dimensions: ${fileName}`);
-}
-for (const fileName of ['theme_startup_obsidian_archive.jpg', 'theme_cover_obsidian_archive_01.jpg',
-  'theme_cover_obsidian_archive_02.jpg', 'theme_cover_obsidian_archive_03.jpg',
-  'theme_cover_obsidian_archive_04.jpg', 'theme_cover_obsidian_archive_05.jpg',
-  'theme_cover_obsidian_archive_06.jpg', 'theme_folder_art_obsidian_archive.jpg']) {
-  const dimensions = jpegDimensions(path.join(mediaRoot, fileName));
-  const expected = fileName.includes('startup') ? { width: 841, height: 1870 } : { width: 450, height: 660 };
-  assert(dimensions.width === expected.width && dimensions.height === expected.height,
-    `Invalid Obsidian artwork dimensions: ${fileName}`);
-}
-for (const fileName of swordFrostJpegs) {
-  const filePath = path.join(mediaRoot, fileName);
-  assert(fs.existsSync(filePath), `Sword Frost artwork is missing: ${fileName}`);
-  const dimensions = jpegDimensions(filePath);
-  const expected = fileName === 'theme_startup_sword_frost.jpg' ? { width: 841, height: 1870 } :
-    { width: 450, height: 660 };
-  assert(dimensions.width === expected.width && dimensions.height === expected.height,
-    `Invalid Sword Frost artwork dimensions: ${fileName}`);
-}
-const swordFrostSvgs = [
-  'theme_logo_sword_frost.svg', 'theme_frame_sword_frost.svg',
-  'reader_bg_sword_frost_light.svg', 'reader_bg_sword_frost_dark.svg',
-  'reader_decor_sword_frost_light.svg', 'reader_decor_sword_frost_dark.svg',
-  'ic_theme_sword_frost_bookshelf.svg', 'ic_theme_sword_frost_explore.svg',
-  'ic_theme_sword_frost_mine.svg',
-  'regex_frame_sword_talisman.svg', 'regex_cap_sword_talisman.svg'
-];
-for (const fileName of swordFrostSvgs) {
-  assert(fs.existsSync(path.join(mediaRoot, fileName)), `Sword Frost vector asset is missing: ${fileName}`);
-}
+assert(fs.existsSync(path.join(mediaRoot, 'theme_frame_plain_default.svg')), 'Default theme frame is missing');
+assert(fs.existsSync(path.join(mediaRoot, 'theme_chapter_head_plain_default_light.webp')) &&
+  fs.existsSync(path.join(mediaRoot, 'theme_chapter_head_plain_default_dark.webp')),
+  'Default theme chapter head artwork is missing');
 
-const qingluanWaterJpegs = [
-  'theme_startup_qingluan_water.jpg',
-  'theme_cover_qingluan_water_01.jpg', 'theme_cover_qingluan_water_02.jpg',
-  'theme_cover_qingluan_water_03.jpg', 'theme_cover_qingluan_water_04.jpg',
-  'theme_cover_qingluan_water_05.jpg', 'theme_cover_qingluan_water_06.jpg',
-  'theme_folder_art_qingluan_water.jpg'
-];
-for (const fileName of qingluanWaterJpegs) {
-  const filePath = path.join(mediaRoot, fileName);
-  assert(fs.existsSync(filePath), `Qingluan Water artwork is missing: ${fileName}`);
-  const dimensions = jpegDimensions(filePath);
-  const expected = fileName === 'theme_startup_qingluan_water.jpg' ? { width: 841, height: 1870 } :
-    { width: 450, height: 660 };
-  assert(dimensions.width === expected.width && dimensions.height === expected.height,
-    `Invalid Qingluan Water artwork dimensions: ${fileName}`);
-}
-const qingluanWaterSvgs = [
-  'theme_logo_qingluan_water.svg', 'theme_frame_qingluan_water.svg',
-  'reader_bg_qingluan_water_light.svg', 'reader_bg_qingluan_water_dark.svg',
-  'reader_decor_qingluan_water_light.svg', 'reader_decor_qingluan_water_dark.svg',
-  'ic_theme_qingluan_water_bookshelf.svg', 'ic_theme_qingluan_water_explore.svg',
-  'ic_theme_qingluan_water_mine.svg',
-  'regex_frame_qingluan_jade.svg', 'regex_cap_qingluan_jade.svg'
-];
-for (const fileName of qingluanWaterSvgs) {
-  assert(fs.existsSync(path.join(mediaRoot, fileName)), `Qingluan Water vector asset is missing: ${fileName}`);
-}
-
-const catPipiJpegs = [
-  'theme_startup_cat_pipi.jpg',
-  'theme_cover_cat_pipi_01.jpg', 'theme_cover_cat_pipi_02.jpg',
-  'theme_cover_cat_pipi_03.jpg', 'theme_cover_cat_pipi_04.jpg',
-  'theme_cover_cat_pipi_05.jpg', 'theme_cover_cat_pipi_06.jpg',
-  'theme_folder_art_cat_pipi.jpg'
-];
-for (const fileName of catPipiJpegs) {
-  const filePath = path.join(mediaRoot, fileName);
-  assert(fs.existsSync(filePath), `Cat Pipi artwork is missing: ${fileName}`);
-  const dimensions = jpegDimensions(filePath);
-  const expected = fileName === 'theme_startup_cat_pipi.jpg' ? { width: 841, height: 1870 } :
-    { width: 450, height: 660 };
-  assert(dimensions.width === expected.width && dimensions.height === expected.height,
-    `Invalid Cat Pipi artwork dimensions: ${fileName}`);
-}
-const catPipiSvgs = [
-  'theme_logo_cat_pipi.svg', 'theme_frame_cat_pipi.svg',
-  'reader_bg_cat_pipi_light.svg', 'reader_bg_cat_pipi_dark.svg',
-  'reader_decor_cat_pipi_light.svg', 'reader_decor_cat_pipi_dark.svg',
-  'ic_theme_cat_pipi_bookshelf.svg', 'ic_theme_cat_pipi_explore.svg',
-  'ic_theme_cat_pipi_mine.svg',
-  'regex_frame_pipi_soft_paw.svg', 'regex_cap_pipi_soft_paw.svg'
-];
-for (const fileName of catPipiSvgs) {
-  assert(fs.existsSync(path.join(mediaRoot, fileName)), `Cat Pipi vector asset is missing: ${fileName}`);
-}
-
-const bubbleStyles = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon', 'sword-talisman', 'qingluan-jade',
-  'pipi-soft-paw', 'mecha-comm', 'starwish-ribbon', 'pencil-mark', 'gilded-orbit', 'harbor-postcard'];
+const bubbleStyles = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon'];
 for (const styleId of bubbleStyles) {
   assert(models.includes(`'${styleId}'`), `Bubble style is missing from ThemeModels: ${styleId}`);
   assert(regexModel.includes(`'${styleId}'`), `Bubble resolver/codec is missing style: ${styleId}`);
@@ -371,18 +220,6 @@ assert(indexPage.includes('BottomTabBarStyle.of(this.navigationIcon(tabId, index
   indexPage.includes('Image(this.navigationIcon(tabId, index))') &&
   indexPage.includes('ThemeAssetRegistry.navigationIcon(iconPackId, tabId, selected, dark)'),
   'Tab bar builders do not resolve themed navigation icons');
-// 可选的第四个页签（听 / 足迹）：每个内置图标包都有自己的一套，主题包缺图标时回退到基底主题。
-for (const fileName of fs.readdirSync(mediaRoot).filter(name => /^ic_theme_[a-z_]+_mine\.(svg|png)$/.test(name))) {
-  for (const tab of ['listen', 'footprint']) {
-    const expected = fileName.replace('_mine.', `_${tab}.`);
-    assert(fs.existsSync(path.join(mediaRoot, expected)), `Icon pack is missing its ${tab} tab icon: ${expected}`);
-    assert(assets.includes(`app.media.${expected.replace(/\.(svg|png)$/, '')}'`),
-      `Icon is not routed by ThemeAssetRegistry: ${expected}`);
-  }
-}
-assert(fs.existsSync(path.join(mediaRoot, 'ic_theme_celestial_vault_listen_selected.png')) &&
-  fs.existsSync(path.join(mediaRoot, 'ic_theme_celestial_vault_footprint_selected.png')),
-  'Celestial vault needs selected icons for the extra tabs');
 assert(!indexPage.includes("$r('app.media.ic_tab_listen')"),
   'The extra tab icon must come from the active icon pack, not a fixed resource');
 // 搜索是发现页上的一层；发现页签只在网页解析开启时出现，可选页签插在“我的”前面。
@@ -627,20 +464,12 @@ assert(pages.src.includes('pages/ThemeSettings'), 'Theme settings page is not re
 assert(moduleConfig.includes('"orientation": "auto_rotation_restricted"'),
   'Entry ability orientation must respect the system rotation lock');
 
-const desktopThemeIcons = [
-  'classic_blue', 'warm_paper', 'forest_mist', 'ink_wash', 'neon_night'
-];
-for (const iconName of desktopThemeIcons) {
-  const fileName = `ic_app_theme_${iconName}.png`;
-  const filePath = path.join(root, 'AppScope/resources/base/media', fileName);
-  assert(fs.existsSync(filePath), `Theme desktop icon is missing: ${fileName}`);
-  const png = fs.readFileSync(filePath);
-  assert(png.length < 500 * 1024, `Theme desktop icon exceeds 500 KB: ${fileName}`);
-  assert(png.readUInt32BE(16) === 216 && png.readUInt32BE(20) === 216,
-    `Theme desktop icon must be 216x216: ${fileName}`);
-  assert(appIconManager.includes(`app.media.ic_app_theme_${iconName}`),
-    `Theme desktop icon is not available in app settings: ${fileName}`);
-}
+const appScopeMediaFiles = fs.readdirSync(path.join(root, 'AppScope/resources/base/media'));
+assert(!appScopeMediaFiles.some(name => name.startsWith('ic_app_')),
+  'Alternate desktop icon media files must be removed');
+assert(appIconManager.includes("AppIconManager.option('default'") &&
+  !appIconManager.includes('ic_app_'),
+  'AppIconManager must expose only the default desktop icon');
 
 const requiredFiles = [
   'theme/ThemeModels.ets', 'theme/BuiltinThemeRegistry.ets', 'theme/ThemeRuntime.ets',

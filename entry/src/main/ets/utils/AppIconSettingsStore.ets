@@ -37,12 +37,8 @@ export class AppIconSettingsStore {
     AppStorage.setOrCreate(AppIconSettingsStore.KEY_ICON_ID, normalized.iconId);
   }
 
-  static normalizeIconId(value: string): string {
-    const text = (value || '').trim();
-    if (!text) {
-      return AppIconSettingsStore.DEFAULT_ICON_ID;
-    }
-    return text;
+  static normalizeIconId(_value: string): string {
+    return AppIconSettingsStore.DEFAULT_ICON_ID;
   }
 
   private static async getString(

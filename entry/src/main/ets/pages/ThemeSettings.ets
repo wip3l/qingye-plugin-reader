@@ -99,8 +99,6 @@ const ROW_THUMB_WIDTH = 44;
 const ROW_THUMB_HEIGHT = 62;
 const CURRENT_HERO_HEIGHT = 188;
 const CURRENT_CARD_HERO_HEIGHT = 132;
-const STORE_TILE_WIDTH = 100;
-const STORE_TILE_HEIGHT = 168;
 const DETAIL_READER_FONT_SIZE = 17;
 const DETAIL_READER_LINE_HEIGHT = 31;
 // 实景预览卡的宽高比：接近一屏，比真机屏幕略矮，一屏里还能露出上下的小标题。
@@ -119,29 +117,6 @@ function detailShelfLayoutLabel(layout: string): string {
 }
 const DETAIL_SCRIM = '#59000000';
 const DETAIL_MODE_SWITCH_WIDTH: number = 128;
-
-/** 主题库的一个风格分组；没归进任何组的主题（如后加的内置主题包）落到“更多”。 */
-class ThemeStoreGroup {
-  title: string;
-  themeIds: string[];
-
-  constructor(title: string, themeIds: string[]) {
-    this.title = title;
-    this.themeIds = themeIds;
-  }
-}
-
-const THEME_STORE_GROUPS: ThemeStoreGroup[] = [
-  new ThemeStoreGroup('超级会员专属', [ThemeIds.CELESTIAL_VAULT, ThemeIds.OBSIDIAN_ARCHIVE]),
-  new ThemeStoreGroup('国风雅韵', [ThemeIds.QINGLUAN_WATER, ThemeIds.PLUM_TEA, ThemeIds.SWORD_FROST,
-    ThemeIds.MOON_CRANE, ThemeIds.INK_WASH]),
-  new ThemeStoreGroup('插画角色', [ThemeIds.CAT_PIPI, ThemeIds.STRAWBERRY_CREAM, ThemeIds.STARWISH_MAGIC,
-    ThemeIds.AZURE_MECHA, ThemeIds.NEON_HARBOR]),
-  new ThemeStoreGroup('纸本质感', [ThemeIds.LETTERPRESS_PAGE, ThemeIds.WARM_PAPER,
-    ThemeIds.ROSE_LETTER, ThemeIds.CRIMSON_ARCHIVE]),
-  new ThemeStoreGroup('清爽日常', [ThemeIds.PLAIN_DEFAULT, ThemeIds.MORNING_MIST,
-    ThemeIds.CLASSIC_BLUE, ThemeIds.FOREST_MIST, ThemeIds.NEON_NIGHT])
-];
 
 /** 方案详情“方案组成”的一行：部件名和它取自哪套主题。 */
 class SchemePartRow {
@@ -214,10 +189,6 @@ class ThemeApplyChoice {
 }
 
 /** One theme the user can apply right away; customSchemeId is set for custom schemes. */
-class ThemeSettingsRouteParams {
-  themeId: string = '';
-}
-
 class ThemeListEntry {
   theme: ThemePack;
   customSchemeId: string;
@@ -310,7 +281,6 @@ struct ThemeSettingsPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @State applyingThemeId: string = '';
-  @State homeSegment: string = 'mine';
   @State ownedListOpen: boolean = false;
   @State ownedSort: string = 'recent';
   @State recentThemeIds: string[] = [];
@@ -418,10 +388,6 @@ struct ThemeSettingsPage {
     this.refreshThemeCatalog();
     this.loadRecentThemes();
     this.syncBars();
-    const params = router.getParams() as ThemeSettingsRouteParams;
-    if (params?.themeId && SuperExclusiveThemes.has(params.themeId)) {
-      this.openDetail([`theme:${params.themeId}`], 0, '主题库');
-    }
     this.onPendingThemeImport();
   }
 
@@ -496,17 +462,13 @@ struct ThemeSettingsPage {
     if (ThemePackageService.isAvailable()) {
       return true;
     }
-    const result = await ThemedDialog.showDialog(this.getUIContext(), {
-      title: '主题分享 Beta · 会员专享',
-      message: '开通任一档会员后，可以把自定义主题导出为 .qytheme 主题包分享给好友，也可以导入别人分享的主题包。',
+    await ThemedDialog.showDialog(this.getUIContext(), {
+      title: '主题分享 Beta',
+      message: '当前账号暂不支持导出或导入 .qytheme 主题包。',
       buttons: [
-        { text: '取消', color: this.subTextColor() },
-        { text: '了解会员', color: this.accentColor() }
+        { text: '知道了', color: this.accentColor() }
       ]
     });
-    if (result.index === 1) {
-      router.pushUrl({ url: 'pages/AccountCenter' });
-    }
     return false;
   }
 
@@ -759,16 +721,6 @@ struct ThemeSettingsPage {
           this.requestThemeImport('');
         }
       })
-      if (this.accountLoggedIn) {
-        ImmersiveHeaderAction({
-          label: `${this.accountPoints} 点`,
-          tint: this.accentColor(),
-          accessibilityLabel: `当前 ${this.accountPoints} 点，打开账号中心`,
-          onTap: () => {
-            router.pushUrl({ url: 'pages/AccountCenter' });
-          }
-        })
-      }
     }
     .margin({ right: AppSpacing.XL })
   }
@@ -944,47 +896,14 @@ struct ThemeSettingsPage {
       .onClick(action)
   }
 
-  /** 首页：顶部“我的 / 主题库”切换，下面是对应的内容。 */
+  /** 首页：当前主题、内置默认主题、自定义方案与桌面图标入口。 */
   @Builder
   homeContent() {
     Column({ space: AppSpacing.MD }) {
-      this.segmentControl()
-      if (this.homeSegment === 'store') {
-        this.storeContent()
-      } else {
-        this.mineContent()
-      }
+      this.mineContent()
     }
     .width('100%')
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS })
-  }
-
-  @Builder
-  segmentControl() {
-    Row() {
-      ForEach(['mine', 'store'], (segment: string) => {
-        Text(segment === 'store' ? '主题库' : '我的')
-          .fontSize(AppFontSize.BODY)
-          .fontWeight(this.homeSegment === segment ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.homeSegment === segment ? this.primaryTextColor() : this.subTextColor())
-          .textAlign(TextAlign.Center)
-          .layoutWeight(1)
-          .height('100%')
-          .borderRadius(16)
-          .backgroundColor(this.homeSegment === segment ? this.cardColor() : Color.Transparent)
-          .shadow(this.homeSegment === segment ? { radius: 4, color: '#1F000000', offsetY: 1 } :
-            { radius: 0, color: Color.Transparent })
-          .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick(() => {
-            this.homeSegment = segment;
-          })
-      }, (segment: string) => `segment_${segment}`)
-    }
-    .width('100%')
-    .height(40)
-    .padding(4)
-    .borderRadius(20)
-    .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
   }
 
   /** 我的：当前主题一张卡（大图、快捷操作、封面开关），已拥有是横向图块（其余进“全部”），方案列表紧跟在后面。 */
@@ -1294,7 +1213,7 @@ struct ThemeSettingsPage {
           .flexShrink(1)
       }
       .margin({ top: AppSpacing.XS })
-      Text(this.storeTileTag(entry))
+      Text(this.isSelected(entry.theme) ? '使用中' : this.themeAccessLabel(entry.theme.id))
         .fontSize(AppFontSize.MICRO)
         .fontColor(this.subTextColor())
         .maxLines(1)
@@ -1581,117 +1500,6 @@ struct ThemeSettingsPage {
     .accessibilityText(label)
     .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(action)
-  }
-
-  /** 主题库：推荐横幅加按风格分组的横排货架，点任一主题进竖向详情。 */
-  @Builder
-  storeContent() {
-    Column({ space: AppSpacing.SM }) {
-      ForEach(this.storeFeaturedEntries(), (entry: ThemeListEntry) => {
-        this.storeBanner(entry)
-      }, (entry: ThemeListEntry) => `store_featured_${this.themeEntryKey(entry)}`)
-      ForEach(this.storeGroups(), (group: ThemeStoreGroup) => {
-        Column({ space: AppSpacing.SM }) {
-          Row() {
-            Text(group.title)
-              .fontSize(AppFontSize.SUBTITLE)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.primaryTextColor())
-              .layoutWeight(1)
-            Text(`共 ${group.themeIds.length} 款`)
-              .fontSize(AppFontSize.CAPTION)
-              .fontColor(this.subTextColor())
-          }
-          .width('100%')
-          .padding({ left: AppSpacing.XXS, top: AppSpacing.MD })
-          Scroll() {
-            Row({ space: AppSpacing.MD }) {
-              ForEach(this.groupEntries(group), (entry: ThemeListEntry) => {
-                this.storeTile(entry, group.title)
-              }, (entry: ThemeListEntry) => `store_${group.title}_${this.themeEntryKey(entry)}`)
-            }
-            .alignItems(VerticalAlign.Top)
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-          .width('100%')
-          .align(Alignment.TopStart)
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-      }, (group: ThemeStoreGroup) => `store_group_${group.title}_${group.themeIds.length}`)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  storeBanner(entry: ThemeListEntry) {
-    Stack({ alignContent: Alignment.BottomStart }) {
-      this.swatchArt(entry)
-      Column()
-        .width('100%')
-        .height('100%')
-        .linearGradient({ direction: GradientDirection.Right, colors: [['#C7000000', 0.3], ['#00000000', 0.85]] })
-      Column({ space: AppSpacing.SM }) {
-        Text(this.storeBannerTag(entry))
-          .fontSize(AppFontSize.MICRO)
-          .fontColor('#FFFFFF')
-          .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 2, bottom: 2 })
-          .borderRadius(10)
-          .border({ width: 1, color: '#B3FFFFFF' })
-        Text(entry.theme.name)
-          .fontSize(26)
-          .fontWeight(FontWeight.Bold)
-          .fontFamily(entry.theme.typography.appFontFamily)
-          .fontColor('#FFFFFF')
-        Text(entry.theme.description)
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor('#E6FFFFFF')
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('62%')
-      }
-      .padding(AppSpacing.LG)
-      .alignItems(HorizontalAlign.Start)
-    }
-    .width('100%')
-    .height(CURRENT_HERO_HEIGHT)
-    .borderRadius(ThemeRuntime.cardRadius())
-    .clip(true)
-    .accessibilityText(`查看「${entry.theme.name}」详情`)
-    .onClick(() => this.openDetailFor(entry, 'store', '主题库'))
-  }
-
-  @Builder
-  storeTile(entry: ThemeListEntry, groupTitle: string) {
-    Column({ space: AppSpacing.XXS }) {
-      Stack() {
-        this.swatchArt(entry)
-      }
-      .width(STORE_TILE_WIDTH)
-      .height(STORE_TILE_HEIGHT)
-      .borderRadius(12)
-      .clip(true)
-      .border({ width: this.isSelected(entry.theme) ? 2 : 0, color: this.accentColor() })
-      Text(entry.theme.name)
-        .fontSize(AppFontSize.CAPTION)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.primaryTextColor())
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .margin({ top: AppSpacing.XS })
-      Text(this.storeTileTag(entry))
-        .fontSize(AppFontSize.MICRO)
-        .fontColor(this.isSelected(entry.theme) ? this.accentColor() : this.subTextColor())
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width(STORE_TILE_WIDTH)
-    .alignItems(HorizontalAlign.Start)
-    .accessibilityText(`查看「${entry.theme.name}」详情`)
-    .onClick(() => this.openDetailFor(entry, `group:${groupTitle}`, groupTitle))
   }
 
   @Builder
@@ -2950,6 +2758,9 @@ struct ThemeSettingsPage {
     this.applyDialogHasCover = this.themeHasBookCover(theme);
     this.applyDialogHasFrame = this.themeHasShelfFrame(theme);
     this.applyDialogFirstUse = firstUse;
+    if (!firstUse && !this.applyDialogHasCover && !this.applyDialogHasFrame && AppIconManager.OPTIONS.length <= 1) {
+      return Promise.resolve(ThemeApplyChoice.preserve());
+    }
     if (firstUse) {
       const preset = theme.readerLayout;
       this.applyDialogLayoutOnHint = `第一次使用这套主题，排版换成主题预设：${this.layoutSummary(preset.fontSize,
@@ -3030,7 +2841,7 @@ struct ThemeSettingsPage {
     if (!this.accountLoggedIn) {
       const loginDialog = await ThemedDialog.showDialog(this.getUIContext(), {
         title: '登录后获取主题',
-        message: `该主题需要 ${pricePoints} 点，获取后有效 ${validDays} 天。首次登录免费送 300 点。`,
+        message: '请先登录账号后再获取主题。',
         buttons: [
           { text: '取消', color: this.subTextColor() },
           { text: '去登录', color: this.accentColor() }
@@ -3063,17 +2874,13 @@ struct ThemeSettingsPage {
         await this.refreshThemeCatalog();
         HdsFeedback.showToast('主题价格或有效期已更新，请重新确认');
       } else if (error.errorCode === 'INSUFFICIENT_POINTS') {
-        const recharge = await ThemedDialog.showDialog(this.getUIContext(), {
-          title: '点数不足',
-          message: `当前有 ${this.accountPoints} 点，获取该主题需要 ${pricePoints} 点。`,
+        await ThemedDialog.showDialog(this.getUIContext(), {
+          title: '余额不足',
+          message: '当前账号可用额度不足，暂时无法获取该主题。',
           buttons: [
-            { text: '取消', color: this.subTextColor() },
-            { text: '去充值', color: this.accentColor() }
+            { text: '知道了', color: this.accentColor() }
           ]
         });
-        if (recharge.index === 1) {
-          router.pushUrl({ url: 'pages/AccountCenter' });
-        }
       } else {
         HdsFeedback.showToast(error.message || '获取主题失败，请稍后重试');
       }
@@ -3102,8 +2909,7 @@ struct ThemeSettingsPage {
     try {
       await HuaweiAccountService.refresh(getContext(this));
       if (AccountSessionStore.activeMembershipSku() !== 'SUPER_LIFETIME') {
-        HdsFeedback.showToast(`「${name}」仅供终身超级会员领取，不支持点数购买`);
-        router.pushUrl({ url: 'pages/AccountCenter' });
+        HdsFeedback.showToast(`「${name}」当前账号暂不可领取`);
         return false;
       }
       if (AccountSessionStore.hasOwnedEntitlement(themeId)) return true;
@@ -3777,65 +3583,12 @@ struct ThemeSettingsPage {
       this.canEditStartupText(BuiltinThemeRegistry.findById(this.appThemeId));
   }
 
-  /** 主题库分组：只留实际存在的主题，没归组的放进“更多”。 */
-  storeGroups(): ThemeStoreGroup[] {
-    const grouped: string[] = [];
-    const groups: ThemeStoreGroup[] = [];
-    for (const group of THEME_STORE_GROUPS) {
-      const ids = group.themeIds.filter((id: string): boolean => BuiltinThemeRegistry.has(id));
-      grouped.push(...ids);
-      if (ids.length > 0) groups.push(new ThemeStoreGroup(group.title, ids));
-    }
-    const rest: string[] = [];
-    for (const theme of BuiltinThemeRegistry.all()) {
-      if (grouped.indexOf(theme.id) < 0) rest.push(theme.id);
-    }
-    if (rest.length > 0) groups.push(new ThemeStoreGroup('更多', rest));
-    return groups;
-  }
-
-  groupEntries(group: ThemeStoreGroup): ThemeListEntry[] {
-    return group.themeIds.map((id: string): ThemeListEntry => new ThemeListEntry(BuiltinThemeRegistry.findById(id)));
-  }
-
-  /** 推荐横幅：第一套还没拥有的主题；全都拥有时推最后加入的那套。 */
-  storeFeaturedEntries(): ThemeListEntry[] {
-    const more = this.moreThemes();
-    if (more.length > 0) return [new ThemeListEntry(more[0])];
-    const all = BuiltinThemeRegistry.all();
-    return all.length > 0 ? [new ThemeListEntry(all[all.length - 1])] : [];
-  }
-
-  storeBannerTag(entry: ThemeListEntry): string {
-    if (this.isSelected(entry.theme)) return '正在使用';
-    if (this.hasThemeAccess(entry.theme.id)) return '已拥有';
-    return this.storeThemePriceLabel(entry.theme.id);
-  }
-
-  storeTileTag(entry: ThemeListEntry): string {
-    if (this.isTrialTheme(entry.theme.id)) return '试用中';
-    if (this.isSelected(entry.theme)) return '使用中';
-    return this.themeAccessLabel(entry.theme.id);
-  }
-
   detailContextEntries(context: string): ThemeListEntry[] {
     if (context === 'owned') return this.sortedOwnedEntries('recent');
     if (context === 'owned-list') return this.sortedOwnedEntries(this.ownedSort);
     if (context === 'schemes') return this.schemeEntries();
     if (context === 'scheme-list') return this.schemeEntriesOf(this.sortedSchemes(true));
-    const groups = this.storeGroups();
-    if (context.startsWith('group:')) {
-      const title = context.substring('group:'.length);
-      for (const group of groups) {
-        if (group.title === title) return this.groupEntries(group);
-      }
-      return [];
-    }
-    const entries: ThemeListEntry[] = [];
-    for (const group of groups) {
-      entries.push(...this.groupEntries(group));
-    }
-    return entries;
+    return this.sortedOwnedEntries('recent');
   }
 
   /** 打开竖向详情，左右滑动在 context 指的那组主题里切换；不在组里时只看这一项。 */
@@ -4399,7 +4152,9 @@ struct ThemeSettingsPage {
       if (this.applyDialogHasFrame) {
         this.themeApplyToggleRow('frame')
       }
-      this.themeApplyToggleRow('icon')
+      if (AppIconManager.OPTIONS.length > 1) {
+        this.themeApplyToggleRow('icon')
+      }
       Row({ space: AppSpacing.LG }) {
         Button('取消', { type: ButtonType.Normal })
           .layoutWeight(1)

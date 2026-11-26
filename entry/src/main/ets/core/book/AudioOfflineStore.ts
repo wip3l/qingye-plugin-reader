@@ -5,6 +5,8 @@ import { connection } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { AppDatabase, appDb, AudioOfflineFile, AudioOfflineUsage } from '../../model/data/AppDatabase';
 import { AudioOfflineEntry, AudioOfflinePolicy, AudioPartialMeta, HlsPlaylist, HlsSegment } from './AudioOfflinePolicy';
+import { MediaDrmSpec } from './MediaDrmRegistry';
+import { Mp4CencDecryptor } from './Mp4CencDecryptor';
 import { streamReadTimeout } from '../../platform/HttpTimeouts';
 
 /** 一次下载的参数。 */
@@ -18,6 +20,8 @@ export class AudioDownloadTask {
   auto: boolean = false;
   url: string = '';
   headers: Record<string, string> = {};
+  /** CENC 加密音轨的解密参数；下载完成后原位解密为明文再入库。 */
+  drm: MediaDrmSpec | null = null;
   /** 用户同意过用移动网络下载。为 false 时离开 Wi-Fi 就暂停，等网络恢复。 */
   allowCellular: boolean = false;
   shouldCancel: (() => boolean) | null = null;
@@ -299,6 +303,23 @@ export class AudioOfflineStore {
       } else {
         extension = direct.extension;
         bytes = direct.bytes;
+      }
+    }
+    if (task.drm && task.drm.algorithm === 'cenc') {
+      const partPath = `${base}.part`;
+      const stat = fs.statSync(partPath);
+      const fd = await fs.open(partPath, fs.OpenMode.READ_WRITE);
+      try {
+        const rawBuf = new ArrayBuffer(stat.size);
+        await fs.read(fd.fd, rawBuf);
+        const view = new Uint8Array(rawBuf);
+        const decRes = Mp4CencDecryptor.decryptInPlace(view, task.drm.keyHex);
+        if (decRes.decrypted) {
+          await fs.write(fd.fd, rawBuf, { offset: 0 });
+          if (!extension || extension === 'bin') extension = 'm4a';
+        }
+      } finally {
+        await fs.close(fd);
       }
     }
     const finalPath = `${base}_${Date.now()}.${extension}`;

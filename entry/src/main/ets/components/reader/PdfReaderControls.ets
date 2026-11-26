@@ -19,6 +19,7 @@ import { AppFontSize } from '../../theme/AppFontSize';
 import { PdfPagePosition } from '../../core/book/pdf/PdfModels';
 import { ReaderComicSuperResolutionAccess } from '@legado/aiengine';
 import { AiAccessPolicy } from '../../account/AiAccessPolicy';
+import { AccountSessionStore } from '../../account/AccountSessionStore';
 
 const PANEL_HEADER_HEIGHT: number = 56;
 const BOTTOM_BAR_ACTIONS_HEIGHT: number = 56;
@@ -295,7 +296,7 @@ export struct PdfReaderControls {
     ReaderBrightnessControl({
       value: this.brightnessValue, lastManualValue: this.lastManualBrightness,
       panelHeight: this.brightnessHeight(), ready: this.brightnessReady,
-      dark: this.darkMode, panelColor: this.solidPanelColor(),
+      dark: this.darkMode, onLeft: this.holdingHandSide < 0, panelColor: this.solidPanelColor(),
       textColor: ThemeRuntime.primaryTextColor(this.darkMode),
       accentColor: ThemeRuntime.accentColor(this.darkMode), trackColor: ThemeRuntime.dividerColor(this.darkMode),
       thumbColor: this.solidPanelColor(),
@@ -476,8 +477,10 @@ export struct PdfReaderControls {
     } else {
       ReaderSettingActionRow({ title: 'AI超分', minimumMembership: AiAccessPolicy.trialOpen() ? '' : 'MONTHLY',
         description: this.superResolutionAccess === ReaderComicSuperResolutionAccess.UNSUPPORTED ?
-          '需要 API 26 及以上且支持图片超分的设备' : AiAccessPolicy.blockedMessage(),
-        actionText: this.superResolutionAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED ? AiAccessPolicy.actionText() : '',
+          '需要 API 26 及以上且支持图片超分的设备' :
+          (AiAccessPolicy.trialOpen() ? AiAccessPolicy.blockedMessage() : '当前账号暂不支持此功能'),
+        actionText: this.superResolutionAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED &&
+          AiAccessPolicy.trialOpen() && !AccountSessionStore.isLoggedIn() ? '登录后免费试用' : '',
         textColor: ThemeRuntime.primaryTextColor(this.darkMode), subTextColor: ThemeRuntime.subTextColor(this.darkMode),
         buttonColor: ThemeRuntime.accentColor(this.darkMode), buttonTextColor: ThemeRuntime.onAccentColor(),
         onAction: this.onOpenMembership })

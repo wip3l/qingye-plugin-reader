@@ -243,12 +243,8 @@ struct ComicSettingsPage {
       SettingNavRow({
         title: 'AI超分',
         minimumMembership: 'MONTHLY',
-        description: this.settings.superResolution ? '会员已到期，续费后自动恢复' :
-          '借助AI把低清图片放大变清晰',
-        value: '开通会员',
-        onTap: () => {
-          router.pushUrl({ url: 'pages/AccountCenter' });
-        }
+        description: '当前账号暂不支持此功能',
+        value: ''
       })
     } else {
       SettingSwitchRow({
@@ -292,11 +288,8 @@ struct ComicSettingsPage {
       SettingNavRow({
         title: 'AI着色',
         minimumMembership: 'MONTHLY',
-        description: this.settings.colorDefault ? '会员已到期，续费后自动恢复' : '借助AI为黑白漫画着色',
-        value: '开通会员',
-        onTap: () => {
-          router.pushUrl({ url: 'pages/AccountCenter' });
-        }
+        description: '当前账号暂不支持此功能',
+        value: ''
       })
     } else {
       SettingSwitchRow({
@@ -369,12 +362,9 @@ struct ComicSettingsPage {
       SettingNavRow({
         title: 'AI翻译',
         minimumMembership: 'MONTHLY',
-        description: this.settings.textConvertDefault ? '会员已到期，续费后自动恢复' : '借助AI识别并转换漫画对白',
-        value: '开通会员',
-        showDivider: false,
-        onTap: () => {
-          router.pushUrl({ url: 'pages/AccountCenter' });
-        }
+        description: '当前账号暂不支持此功能',
+        value: '',
+        showDivider: false
       })
     } else {
       SettingNavRow({
