@@ -10,6 +10,8 @@ export class VideoPlaybackSource {
   playlist: VideoPlaylistMode | null = null;
   /** CENC 加密媒体流描述符（如 AES-128-CTR），仅停留在内存会话中。 */
   drm: MediaDrmSpec | null = null;
+  /** 播放地址过期时间戳（毫秒），0 表示未指定；到期前恢复播放时自动重新取地址。 */
+  expiresAt: number = 0;
 }
 
 export class VideoPlaylistMode {

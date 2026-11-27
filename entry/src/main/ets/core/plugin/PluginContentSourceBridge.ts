@@ -25,6 +25,12 @@ export interface PluginContentResult {
   videoPage?: string;
   mediaHeaders?: Record<string, string>;
   drm?: MediaDrmSpec;
+  expiresAt?: number;
+}
+
+export interface PluginBookExtraEntry {
+  key: string;
+  value: string;
 }
 
 export class PluginContentSourceBridge {
@@ -83,6 +89,65 @@ export class PluginContentSourceBridge {
     return BookTypeSupport.CATEGORY_NOVEL;
   }
 
+  private static normalizeExpiresAt(raw: unknown): number | undefined {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    // 同时兼容 Unix 秒级与毫秒级时间戳
+    return n < 1_000_000_000_000 ? Math.floor(n * 1000) : Math.floor(n);
+  }
+
+  private static sanitizeExtra(raw: unknown): Record<string, string> | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const rawKey of Object.keys(obj)) {
+      if (count >= 12) break;
+      const key = String(rawKey || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 24);
+      const valRaw = obj[rawKey];
+      if (!key || valRaw === null || valRaw === undefined) continue;
+      const val = String(valRaw).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
+      if (!val) continue;
+      out[key] = val;
+      count++;
+    }
+    return count > 0 ? out : null;
+  }
+
+  private static sanitizeCoverHeaders(raw: unknown): Record<string, string> | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const rawKey of Object.keys(obj)) {
+      if (count >= 8) break;
+      const key = String(rawKey || '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
+      const val = String(obj[rawKey] ?? '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
+      if (!key || !val) continue;
+      out[key] = val;
+      count++;
+    }
+    return count > 0 ? out : null;
+  }
+
+  static parseBookExtra(variableJson: string): PluginBookExtraEntry[] {
+    if (!variableJson) return [];
+    const rawExtra = BookUrlResolver.getVariableJson(variableJson, 'pluginExtra');
+    if (!rawExtra) return [];
+    try {
+      const parsed = JSON.parse(rawExtra) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+      const entries: PluginBookExtraEntry[] = [];
+      for (const key of Object.keys(parsed)) {
+        const val = String(parsed[key] ?? '').trim();
+        if (key && val) entries.push({ key, value: val });
+      }
+      return entries;
+    } catch (_) {
+      return [];
+    }
+  }
+
   private static mapSearchBook(
     raw: Record<string, unknown>,
     source: BookSource,
@@ -109,7 +174,16 @@ export class PluginContentSourceBridge {
       ? JSON.stringify(raw['variables'])
       : '';
     // 视频书没有独立 BookTypeSupport 位，宿主各处（发现/搜索/详情/书架/播放器）通过变量 tab="video" 识别。
-    sb.variable = BookUrlResolver.setVariableJson(baseVar, 'tab', mediaType);
+    let nextVar = BookUrlResolver.setVariableJson(baseVar, 'tab', mediaType);
+    const extra = PluginContentSourceBridge.sanitizeExtra(raw['extra']);
+    if (extra) {
+      nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginExtra', JSON.stringify(extra));
+    }
+    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(raw['coverHeaders']);
+    if (coverHeaders) {
+      nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginCoverHeaders', JSON.stringify(coverHeaders));
+    }
+    sb.variable = nextVar;
     return sb;
   }
 
@@ -143,7 +217,7 @@ export class PluginContentSourceBridge {
         record.manifest.id,
         cs.handlers.search,
         { keyword, page, sourceId, mediaType: cs.mediaType },
-        { cpuTimeoutMs: 5000, wallTimeoutMs: 45000 }
+        { cpuTimeoutMs: 5000, wallTimeoutMs: 45000, interactive: false }
       );
       const list = Array.isArray(res.data)
         ? res.data
@@ -175,7 +249,7 @@ export class PluginContentSourceBridge {
       record.manifest.id,
       cs.handlers.exploreMenus,
       { sourceId, mediaType: cs.mediaType },
-      { cpuTimeoutMs: 3000, wallTimeoutMs: 25000 }
+      { cpuTimeoutMs: 3000, wallTimeoutMs: 25000, interactive: false }
     );
     const items = Array.isArray(res.data) ? res.data : [];
     const entries: ExploreEntry[] = [];
@@ -208,7 +282,7 @@ export class PluginContentSourceBridge {
       record.manifest.id,
       cs.handlers.explore,
       { url: categoryUrl, page, sourceId, mediaType: cs.mediaType },
-      { cpuTimeoutMs: 5000, wallTimeoutMs: 45000 }
+      { cpuTimeoutMs: 5000, wallTimeoutMs: 45000, interactive: false }
     );
     const list = Array.isArray(res.data) ? res.data : [];
     return list
@@ -230,7 +304,7 @@ export class PluginContentSourceBridge {
         sourceId,
         mediaType: cs.mediaType
       },
-      { cpuTimeoutMs: 4000, wallTimeoutMs: 30000 }
+      { cpuTimeoutMs: 4000, wallTimeoutMs: 30000, interactive: false }
     );
     const d = res.data || {};
     if (d['name']) book.name = BookFieldSanitizer.clean(String(d['name']));
@@ -243,7 +317,16 @@ export class PluginContentSourceBridge {
     if (d['wordCount']) book.wordCount = String(d['wordCount']);
     const mediaType = PluginContentSourceBridge.normalizeMediaType(d['mediaType'], cs.mediaType);
     book.type = PluginContentSourceBridge.bookTypeBitsOf(mediaType);
-    book.variable = BookUrlResolver.setVariableJson(book.variable || '', 'tab', mediaType);
+    let nextVar = BookUrlResolver.setVariableJson(book.variable || '', 'tab', mediaType);
+    const extra = PluginContentSourceBridge.sanitizeExtra(d['extra']);
+    if (extra) {
+      nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginExtra', JSON.stringify(extra));
+    }
+    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(d['coverHeaders']);
+    if (coverHeaders) {
+      nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginCoverHeaders', JSON.stringify(coverHeaders));
+    }
+    book.variable = nextVar;
     return book;
   }
 
@@ -260,7 +343,7 @@ export class PluginContentSourceBridge {
         sourceId,
         mediaType: cs.mediaType
       },
-      { cpuTimeoutMs: 8000, wallTimeoutMs: 60000 }
+      { cpuTimeoutMs: 8000, wallTimeoutMs: 60000, interactive: false }
     );
     const rawList = Array.isArray(res.data) ? res.data : [];
     const chapters: BookChapter[] = [];
@@ -306,7 +389,7 @@ export class PluginContentSourceBridge {
         sourceId,
         mediaType: cs.mediaType
       },
-      { cpuTimeoutMs: 6000, wallTimeoutMs: 45000 }
+      { cpuTimeoutMs: 6000, wallTimeoutMs: 45000, interactive: false }
     );
 
     if (typeof res.data === 'string') {
@@ -332,6 +415,7 @@ export class PluginContentSourceBridge {
       const mediaUrl = String(obj['audioUrl'] || obj['videoUrl'] || obj['url'] || '');
       if (cs.mediaType === 'audio' || cs.mediaType === 'video' || mediaUrl) {
         const drm = MediaDrmRegistry.parse(obj['drm'] as Object | null | undefined) || undefined;
+        const expiresAt = PluginContentSourceBridge.normalizeExpiresAt(obj['expiresAt']);
         return {
           kind: cs.mediaType === 'audio' ? 'audio' : (cs.mediaType === 'video' ? 'video' : 'text'),
           text: mediaUrl || String(obj['text'] || ''),
@@ -340,7 +424,8 @@ export class PluginContentSourceBridge {
           mediaHeaders: (obj['headers'] && typeof obj['headers'] === 'object')
             ? (obj['headers'] as Record<string, string>)
             : undefined,
-          drm
+          drm,
+          expiresAt
         };
       }
       return {
@@ -373,7 +458,7 @@ export class PluginContentSourceBridge {
       record.manifest.id,
       cs.handlers.decodeImage,
       { url: imageUrl, index: imageIndex, sourceId, mediaType: cs.mediaType },
-      { bytes: inputBytes, cpuTimeoutMs: 4000, wallTimeoutMs: 15000 }
+      { bytes: inputBytes, cpuTimeoutMs: 4000, wallTimeoutMs: 15000, interactive: false }
     );
     return res.bytes && res.bytes.byteLength > 0 ? res.bytes : inputBytes;
   }

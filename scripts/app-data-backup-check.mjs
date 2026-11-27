@@ -566,6 +566,48 @@ test('Android text character positions restore through Harmony anchors; audio po
   assert.equal(audio.getVariable('readProgressCharOffsetV2'), '');
 });
 
+test('plugin KV backup respects backup policy, redacts secrets, and never touches qingye_plugin_secrets_v1', async t => {
+  const h = harness(t);
+  const regState = {
+    version: 1,
+    plugins: [
+      {
+        manifest: { id: 'com.example.allowed', version: '1.0.0', backup: { includeKv: true, kvKeys: ['prefs'] } },
+        installDir: `${h.source.filesDir}/plugins/com.example.allowed/v1`,
+        enabled: true,
+        settings: { mode: 'fast' }
+      },
+      {
+        manifest: { id: 'com.example.excluded', version: '1.0.0', backup: { includeKv: false } },
+        installDir: `${h.source.filesDir}/plugins/com.example.excluded/v1`,
+        enabled: true,
+        settings: {}
+      }
+    ]
+  };
+  h.from.prefs.set('qingye_plugin_registry_v1', { registry_state: JSON.stringify(regState) });
+  h.from.prefs.set('qingye_plugin_kv_com_example_allowed', { kv_blob: JSON.stringify({ prefs: { theme: 'ink' }, temp: 'skip-me' }) });
+  h.from.prefs.set('qingye_plugin_kv_com_example_excluded', { kv_blob: JSON.stringify({ cache: 'must-not-export' }) });
+  h.from.prefs.set('qingye_plugin_secrets_v1', { 'com.example.allowed:token': 'super-secret' });
+  h.to.prefs.set('qingye_plugin_secrets_v1', { 'com.example.allowed:token': 'target-secret' });
+
+  const backup = await h.service.createBackup(h.source, h.selection('settings'), '');
+  assert.ok(backup.manifest.pluginKvStores);
+  assert.ok(backup.manifest.pluginKvStores['qingye_plugin_kv_com_example_allowed']);
+  assert.equal(backup.manifest.pluginKvStores['qingye_plugin_kv_com_example_excluded'], undefined);
+  assert.equal(backup.manifest.preferenceStores['qingye_plugin_secrets_v1'], undefined);
+
+  const session = await h.service.prepareImport(h.target, backup.archivePath, '');
+  await h.service.importBackup(h.target, session, h.selection('settings'));
+
+  const restoredKv = JSON.parse(h.to.prefs.get('qingye_plugin_kv_com_example_allowed').kv_blob);
+  assert.deepEqual(restoredKv, { prefs: { theme: 'ink' } });
+  assert.equal(h.to.prefs.has('qingye_plugin_kv_com_example_excluded'), false);
+  assert.equal(h.to.prefs.get('qingye_plugin_secrets_v1')['com.example.allowed:token'], 'target-secret');
+  const restoredReg = JSON.parse(h.to.prefs.get('qingye_plugin_registry_v1').registry_state);
+  assert.equal(restoredReg.plugins[0].installDir, `${h.target.filesDir}/plugins/com.example.allowed/v1`);
+});
+
 test('provided Android ZIP imports its actual books, sources and exactly 49809ms of reading time', {
   skip: !process.env.ANDROID_BACKUP_ZIP
 }, async t => {

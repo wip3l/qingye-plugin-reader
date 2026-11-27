@@ -32,7 +32,7 @@ class CompositePluginInteractionProvider implements ReaderInteractionProvider {
         bookId,
         chapterId
       },
-      { cpuTimeoutMs: 3000, wallTimeoutMs: 20000 }
+      { cpuTimeoutMs: 3000, wallTimeoutMs: 20000, interactive: false }
     );
     if (!res.data || typeof res.data !== 'object') return null;
     const rawActions = Array.isArray(res.data['actions']) ? (res.data['actions'] as Record<string, unknown>[]) : [];
@@ -149,7 +149,7 @@ export class PluginContentBridge {
               author: bookFields['author'],
               chapterIndex
             },
-            { cpuTimeoutMs: 2500, wallTimeoutMs: 10000 }
+            { cpuTimeoutMs: 2500, wallTimeoutMs: 10000, interactive: false }
           );
           if (typeof res.data === 'string') return res.data;
           if (res.data && typeof res.data === 'object') {

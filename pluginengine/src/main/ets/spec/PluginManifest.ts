@@ -12,6 +12,8 @@ export type PluginPermission =
   | 'annotations.write'
   | 'tts'
   | 'book.import'
+  | 'file.export'
+  | 'clipboard.write'
   | 'webview.verify'
   | 'source.manage';
 
@@ -27,6 +29,8 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'annotations.write',
   'tts',
   'book.import',
+  'file.export',
+  'clipboard.write',
   'webview.verify',
   'source.manage'
 ]);
@@ -193,6 +197,33 @@ export interface PluginTicketStyleContribution {
   fonts?: PluginTicketStyleFontSpec[];
 }
 
+export interface PluginExporterContribution {
+  id: string;
+  name: string;
+  extensions: string[];
+  includeAnnotations?: boolean;
+  handler: string;
+}
+
+export type PluginReaderEventName = 'bookOpen' | 'chapterChange' | 'bookClose';
+
+export interface PluginReaderEventsContribution {
+  events: PluginReaderEventName[];
+  handler: string;
+}
+
+export interface PluginSubtitleContribution {
+  id: string;
+  name: string;
+  langs: string[];
+  fetchHandler: string;
+}
+
+export interface PluginBackupPolicy {
+  includeKv?: boolean;
+  kvKeys?: string[];
+}
+
 export interface ParsedPluginTicketStyleId {
   pluginId: string;
   styleId: string;
@@ -211,6 +242,9 @@ export interface PluginContributes {
   sourceManager?: PluginSourceManagerContribution;
   tools?: PluginToolContribution[];
   ticketStyles?: PluginTicketStyleContribution[];
+  exporters?: PluginExporterContribution[];
+  readerEvents?: PluginReaderEventsContribution;
+  subtitle?: PluginSubtitleContribution;
 }
 
 export interface PluginAssetHash {
@@ -237,6 +271,7 @@ export interface PluginManifest {
   actions: PluginSettingAction[];
   contributes: PluginContributes;
   assets: PluginAssetHash[];
+  backup?: PluginBackupPolicy;
 }
 
 /** 每项权限给用户看的说明，安装预览逐条展示。 */
@@ -252,6 +287,8 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['annotations.write', '在当前书籍中创建划线或笔记'],
   ['tts', '提供朗读音色，接收待朗读的正文'],
   ['book.import', '导入书籍到书架'],
+  ['file.export', '通过系统保存面板或系统分享导出文件'],
+  ['clipboard.write', '将文本复制到系统剪贴板'],
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
   ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计']
 ]);
@@ -281,6 +318,16 @@ const CONTRIBUTION_PERMISSION_RULES: ContributionPermissionRule[] = [
     label: 'catalogConnectors',
     permission: 'book.import',
     applies: (c) => (c.catalogConnectors || []).length > 0
+  },
+  {
+    label: 'exporters',
+    permission: 'file.export',
+    applies: (c) => (c.exporters || []).length > 0
+  },
+  {
+    label: 'readerEvents',
+    permission: 'bookshelf.read',
+    applies: (c) => c.readerEvents !== undefined
   },
   { label: 'sourceManager', permission: 'source.manage', applies: (c) => c.sourceManager !== undefined }
 ];
@@ -431,6 +478,7 @@ export function validatePluginManifest(input: unknown): PluginManifest {
     throw new Error(`扩展点需要声明对应权限：${missing.join('；')}`);
   }
   const assets = parseAssets(input['assets']);
+  const backup = parseBackupPolicy(input['backup']);
 
   return {
     format: 'qyplugin',
@@ -449,8 +497,26 @@ export function validatePluginManifest(input: unknown): PluginManifest {
     settings,
     actions,
     contributes,
-    assets
+    assets,
+    backup
   };
+}
+
+function parseBackupPolicy(raw: unknown): PluginBackupPolicy | undefined {
+  if (!isRecord(raw)) return undefined;
+  const policy: PluginBackupPolicy = {};
+  if (typeof raw['includeKv'] === 'boolean') {
+    policy.includeKv = raw['includeKv'];
+  }
+  if (Array.isArray(raw['kvKeys'])) {
+    const keys: string[] = [];
+    for (const k of raw['kvKeys'].slice(0, 64)) {
+      const clean = asTrimmedString(k, 80);
+      if (clean && !keys.includes(clean)) keys.push(clean);
+    }
+    if (keys.length > 0) policy.kvKeys = keys;
+  }
+  return (policy.includeKv !== undefined || policy.kvKeys !== undefined) ? policy : undefined;
 }
 
 function parseSettings(raw: unknown): PluginSettingField[] {
@@ -535,7 +601,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
   if (runtime === 'html') {
     const forbidden = [
       'translation', 'contentProcessor', 'interaction',
-      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources'
+      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources', 'exporters', 'readerEvents', 'subtitle'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -546,7 +612,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     const forbidden = [
       'translation', 'readerActions', 'contentProcessor', 'interaction',
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
-      'sourceManager', 'tools'
+      'sourceManager', 'tools', 'exporters', 'readerEvents', 'subtitle'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -878,6 +944,81 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       styles.push({ id, name, template, backTemplate, aspectRatio, coverWidth, fonts });
     }
     if (styles.length > 0) result.ticketStyles = styles;
+  }
+
+  if (Array.isArray(raw['exporters'])) {
+    const exporters: PluginExporterContribution[] = [];
+    const seenIds: Set<string> = new Set();
+    for (let i = 0; i < raw['exporters'].length; i++) {
+      const item = raw['exporters'][i];
+      if (!isRecord(item)) {
+        throw new Error(`contributes.exporters[${i}] 必须是对象`);
+      }
+      const id = asTrimmedString(item['id'], 48);
+      const name = asTrimmedString(item['name'], 40);
+      const handler = asTrimmedString(item['handler'], 64);
+      const exts = (Array.isArray(item['extensions']) ? item['extensions'] : [])
+        .map((e) => asTrimmedString(e, 16).toLowerCase().replace(/^\./, ''))
+        .filter((e) => /^[a-z0-9]{1,12}$/.test(e));
+      if (!id || !/^[a-z0-9][a-z0-9._-]{0,47}$/i.test(id)) {
+        throw new Error(`contributes.exporters[${i}] 的 id "${id}" 格式无效`);
+      }
+      if (seenIds.has(id)) {
+        throw new Error(`contributes.exporters 中存在重复的导出器标识 "${id}"`);
+      }
+      if (!name || !handler || exts.length === 0) {
+        throw new Error(`contributes.exporters[${i}] 必须包含 name、handler 与至少一个合法 extensions`);
+      }
+      seenIds.add(id);
+      exporters.push({
+        id,
+        name,
+        extensions: exts,
+        includeAnnotations: item['includeAnnotations'] === true ? true : undefined,
+        handler
+      });
+    }
+    if (exporters.length > 0) result.exporters = exporters;
+  }
+
+  if (isRecord(raw['readerEvents'])) {
+    const re = raw['readerEvents'];
+    const handler = asTrimmedString(re['handler'], 64);
+    const rawEvents = Array.isArray(re['events']) ? re['events'] : [];
+    const events: PluginReaderEventName[] = [];
+    for (const item of rawEvents) {
+      const ev = asTrimmedString(item, 24);
+      if (ev === 'bookOpen' || ev === 'chapterChange' || ev === 'bookClose') {
+        if (!events.includes(ev)) events.push(ev);
+      } else if (ev) {
+        throw new Error(`contributes.readerEvents 不支持的事件名 "${ev}"（仅支持 bookOpen / chapterChange / bookClose）`);
+      }
+    }
+    if (!handler || events.length === 0) {
+      throw new Error('contributes.readerEvents 必须提供 handler 与至少一个合法 events');
+    }
+    result.readerEvents = { events, handler };
+  }
+
+  if (isRecord(raw['subtitle'])) {
+    const sub = raw['subtitle'];
+    const fetchHandler = asTrimmedString(sub['fetchHandler'], 64);
+    if (!fetchHandler) {
+      throw new Error('contributes.subtitle 必须提供 fetchHandler');
+    }
+    const rawLangs = Array.isArray(sub['langs']) ? sub['langs'] : ['*'];
+    const langs: string[] = [];
+    for (const item of rawLangs.slice(0, 16)) {
+      const lang = asTrimmedString(item, 24);
+      if (lang && !langs.includes(lang)) langs.push(lang);
+    }
+    if (langs.length === 0) langs.push('*');
+    result.subtitle = {
+      id: asTrimmedString(sub['id'], 48) || 'default',
+      name: asTrimmedString(sub['name'], 40) || '插件字幕源',
+      langs,
+      fetchHandler
+    };
   }
 
   return result;

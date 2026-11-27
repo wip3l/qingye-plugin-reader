@@ -66,6 +66,8 @@ export class AppDataBackupManifest {
   localFiles: Record<string, string> = {};
   skippedLocalBooks: string[] = [];
   preferenceStores: Record<string, string> = {};
+  /** 非敏感插件 KV 数据（不含 HUKS secrets，按插件 backup 策略裁剪，单插件 ≤ 512 KiB）。 */
+  pluginKvStores?: Record<string, string>;
   sourceGroupPreferences: string = '';
   searchKeywords: SearchKeyword[] = [];
   bookshelfSortMode: string = 'recentRead';
@@ -378,6 +380,11 @@ export class AppDataBackupService {
       for (const storeName of AppDataBackupService.SETTINGS_STORES) {
         manifest.preferenceStores[storeName] = AppDataBackupService.sanitizeStructuredText(
           await AppDataBackupService.readPreferenceStore(context, storeName));
+      }
+      const pluginKvStores = await AppDataBackupService.exportPluginKvStores(
+        context, manifest.preferenceStores['qingye_plugin_registry_v1'] || '{}');
+      if (Object.keys(pluginKvStores).length > 0) {
+        manifest.pluginKvStores = pluginKvStores;
       }
       const assetsRoot = `${payloadRoot}/assets`;
       const voicesPath = `${context.filesDir}/mimo_private/voices.json`;
@@ -761,6 +768,9 @@ export class AppDataBackupService {
         // Paths have already been rebased together with the font IDs above.
         await AppDataBackupService.restorePreferenceStore(context, storeName, stores[storeName], '');
         result.settings++;
+      }
+      if (manifest.pluginKvStores && typeof manifest.pluginKvStores === 'object') {
+        await AppDataBackupService.restorePluginKvStores(context, manifest.pluginKvStores);
       }
     }
 
@@ -1646,6 +1656,85 @@ export class AppDataBackupService {
       await store.put(key, values[key]);
     }
     await store.flush();
+  }
+
+  private static pluginKvStoreName(pluginId: string): string {
+    const safe = pluginId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    return `qingye_plugin_kv_${safe}`;
+  }
+
+  private static async exportPluginKvStores(
+    context: Context,
+    registryStoreRaw: string
+  ): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    const MAX_KV_BACKUP_BYTES = 512 * 1024;
+    let parsedStore: Record<string, Object> = {};
+    try {
+      parsedStore = JSON.parse(registryStoreRaw || '{}') as Record<string, Object>;
+    } catch (_) {
+      return out;
+    }
+    const stateRaw = typeof parsedStore['registry_state'] === 'string' ? String(parsedStore['registry_state']) : '';
+    if (!stateRaw) return out;
+    let stateObj: Record<string, Object> = {};
+    try {
+      stateObj = JSON.parse(stateRaw) as Record<string, Object>;
+    } catch (_) {
+      return out;
+    }
+    const plugins = Array.isArray(stateObj['plugins']) ? (stateObj['plugins'] as Record<string, Object>[]) : [];
+    for (const item of plugins) {
+      const manifest = (item && typeof item['manifest'] === 'object' && item['manifest'] !== null)
+        ? (item['manifest'] as Record<string, Object>) : null;
+      if (!manifest) continue;
+      const pluginId = typeof manifest['id'] === 'string' ? String(manifest['id']).trim() : '';
+      if (!pluginId) continue;
+      const backupPolicy = (manifest['backup'] && typeof manifest['backup'] === 'object')
+        ? (manifest['backup'] as Record<string, Object>) : null;
+      if (backupPolicy && backupPolicy['includeKv'] === false) continue;
+      const kvKeys = (backupPolicy && Array.isArray(backupPolicy['kvKeys']))
+        ? (backupPolicy['kvKeys'] as Object[]).map((k: Object) => String(k)) : null;
+
+      const storeName = AppDataBackupService.pluginKvStoreName(pluginId);
+      const kvPrefRaw = await AppDataBackupService.readPreferenceStore(context, storeName);
+      let kvPrefObj: Record<string, Object> = {};
+      try {
+        kvPrefObj = JSON.parse(kvPrefRaw || '{}') as Record<string, Object>;
+      } catch (_) {
+        continue;
+      }
+      const blobRaw = typeof kvPrefObj['kv_blob'] === 'string' ? String(kvPrefObj['kv_blob']) : '';
+      if (!blobRaw || blobRaw.length > MAX_KV_BACKUP_BYTES) continue;
+      let blobJson = blobRaw;
+      if (kvKeys && kvKeys.length > 0) {
+        try {
+          const parsedBlob = JSON.parse(blobRaw) as Record<string, Object>;
+          const filtered: Record<string, Object> = {};
+          for (const key of kvKeys) {
+            if (parsedBlob[key] !== undefined) filtered[key] = parsedBlob[key];
+          }
+          blobJson = JSON.stringify(filtered);
+        } catch (_) {
+          continue;
+        }
+      }
+      if (blobJson === '{}' || blobJson.length > MAX_KV_BACKUP_BYTES) continue;
+      out[storeName] = AppDataBackupService.sanitizeStructuredText(JSON.stringify({ kv_blob: blobJson }));
+    }
+    return out;
+  }
+
+  private static async restorePluginKvStores(
+    context: Context,
+    kvStores: Record<string, string>
+  ): Promise<void> {
+    for (const storeName of Object.keys(kvStores)) {
+      if (!/^qingye_plugin_kv_[a-zA-Z0-9_-]{1,48}$/.test(storeName)) continue;
+      const raw = kvStores[storeName];
+      if (typeof raw !== 'string' || raw.length > 1024 * 1024) continue;
+      await AppDataBackupService.restorePreferenceStore(context, storeName, raw, '');
+    }
   }
 
   // Font family IDs contain a hash of the full path. Rebase both files and all

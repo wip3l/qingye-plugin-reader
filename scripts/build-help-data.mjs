@@ -13,11 +13,13 @@ const OUTPUT = resolve(root, 'entry/src/main/resources/rawfile/manual/help.json'
 // action 是专题页顶部的跳转按钮，url 为应用内页面，home: N 表示回首页并切到第 N 个页签，search: true 再打开发现页的搜索层。
 const GROUPS = [
   [
-    { id: 'layout', title: '界面总览', icon: 'square_grid_2x2', summary: '底部页签、“我的”入口、桌面卡片', parts: ['layout'] },
+    { id: 'layout', title: '界面总览', icon: 'list_bullet', summary: '底部页签、“我的”入口、桌面卡片', parts: ['layout'] },
     { id: 'import', title: '导入、OPDS 与浏览器看书', icon: 'download', summary: '本地导入、ZIP、书库、WebDAV', parts: ['import', 'lan'],
       action: { label: '打开书籍导入', url: 'pages/BookImport' } },
-    { id: 'online', title: '在线阅读', icon: 'worldclock', summary: '网页解析开关、书源、发现与搜索、换源', parts: ['online'],
-      action: { label: '打开在线阅读', url: 'pages/WebParseSettings' } },
+    { id: 'plugins', title: '插件管理', icon: 'square_grid_2x2', summary: '安装 .qyplugin、权限审阅、配置与调试', parts: ['plugins'],
+      action: { label: '打开插件管理', url: 'pages/PluginManager' } },
+    { id: 'online', title: '在线阅读', icon: 'worldclock', summary: '在线扩展插件、书源、发现与搜索、换源', parts: ['online'],
+      action: { label: '打开插件管理', url: 'pages/PluginManager' } },
     { id: 'shelf', title: '书架', icon: 'bookshelf', summary: '筛选、分组、多选、隐私书架、封面', parts: ['shelf', 'shelfset'],
       action: { label: '打开书架设置', url: 'pages/BookshelfSettings' } },
   ],
@@ -36,7 +38,7 @@ const GROUPS = [
       action: { label: '打开数据同步', url: 'pages/DataSync' } },
     { id: 'look', title: '主题与外观', icon: 'paintpalette', summary: '主题、自定义方案、字体与图标', parts: ['look'],
       action: { label: '打开主题', url: 'pages/ThemeSettings' } },
-    { id: 'account', title: '账号、点数与统计', icon: 'person', summary: '登录、点数规则、阅读统计', parts: ['account', 'misc'],
+    { id: 'account', title: '账号、统计与票夹', icon: 'person', summary: '注册登录、账号安全、阅读统计与票夹', parts: ['account', 'misc'],
       action: { label: '打开账号', url: 'pages/AccountCenter' } },
   ],
 ];
@@ -49,20 +51,23 @@ const EXTRA_TOPICS = [
 
 // 首页“新手上手”卡片：说明书里的步骤偏长，卡片用短句，详细步骤点标题进“快速上手”专题看。
 const QUICK_START = [
-  { title: '导入本地书', desc: 'TXT、EPUB、MOBI、PDF 或 ZIP，可多选', action: { label: '去书籍导入', url: 'pages/BookImport' } },
+  { title: '导入本地书', desc: 'TXT、EPUB、MOBI、PDF、CBZ 或 ZIP', action: { label: '去书籍导入', url: 'pages/BookImport' } },
   { title: '开始阅读', desc: '点封面打开，点屏幕中央呼出菜单', action: { label: '去书架', home: 0 } },
   { title: '调整排版', desc: '字号、行距、翻页方式与背景', action: { label: '去阅读设置', url: 'pages/Settings' } },
-  { title: '备份与同步', desc: '换设备时进度和书都能带走', action: { label: '去数据同步', url: 'pages/DataSync' } },
+  { title: '安装插件', desc: '导入 .qyplugin 扩展翻译、格式与在线能力', action: { label: '去插件管理', url: 'pages/PluginManager' } },
+  { title: '备份与同步', desc: '换设备时进度、书和插件都能带走', action: { label: '去数据同步', url: 'pages/DataSync' } },
 ];
 
 // 首页直接展示的常见问题（按问题原文匹配），以及个别答案下的跳转按钮。
-const FEATURED_FAQ = ['导入失败或提示格式不支持', 'TXT 章节分得不对', '换了手机，数据怎么搬过去'];
+const FEATURED_FAQ = ['导入失败或提示格式不支持', '插件安装失败或无法启用', '换了手机，数据怎么搬过去'];
 const FAQ_ACTIONS = {
   '导入失败或提示格式不支持': { label: '打开书籍导入', url: 'pages/BookImport' },
   'TXT 章节分得不对': { label: '打开 TXT 目录规则', url: 'pages/TxtTocRules' },
   '换了手机，数据怎么搬过去': { label: '打开数据备份', url: 'pages/DataBackup' },
   '正文里有水印或乱七八糟的文字': { label: '管理替换规则', url: 'pages/ReaderReplaceRules' },
   'OPDS 书库连不上': { label: '打开 OPDS 书库', url: 'pages/OpdsServers' },
+  '插件安装失败或无法启用': { label: '打开插件管理', url: 'pages/PluginManager' },
+  '发现页签和书架上的在线书不见了': { label: '打开插件管理', url: 'pages/PluginManager' },
 };
 
 // ───────────── 极简 HTML 解析：说明书是手写的规整 HTML，够用即可 ─────────────

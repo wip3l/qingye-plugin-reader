@@ -215,6 +215,7 @@ my-plugin.qyplugin (ZIP)
 | `actions` | `object[]` | 否 | 设置页底部动作按钮，点击后调用后台导出函数（仅 `js`/`python`） |
 | `contributes` | `object` | 是 | 扩展点声明对象，至少包含一个有效扩展点 |
 | `assets` | `object[]` | 否 | 可选额外素材完整性清单：`[{ path, sha256?, size? }]`，安装时校验存在性、字节数与 SHA-256 |
+| `backup` | `object` | 否 | 数据备份策略：`{ includeKv?: boolean, kvKeys?: string[] }`（默认随应用备份保存 ≤ 512 KiB 的非敏感 KV，绝不备份 HUKS `secrets`） |
 
 ### 3.2 声明式设置表单（`settings`）
 
@@ -265,6 +266,8 @@ my-plugin.qyplugin (ZIP)
 | `annotations.write` | 调用 `qingye.reader.addAnnotation()` 为当前书籍创建划线与笔记 |
 | `tts` | 注册自定义朗读音色并接收待合成正文 |
 | `book.import` | 通过 `formatImporters` 或 `catalogConnectors` 将书籍导入书架 |
+| `file.export` | 通过系统保存面板或系统分享导出文件（`qingye.ui.saveFile`、`qingye.ui.share`、`contributes.exporters`） |
+| `clipboard.write` | 通过 `qingye.ui.copyText` 将文本复制到系统剪贴板（只写不读） |
 | `webview.verify` | 调用 `qingye.ui.verifyWeb()` 打开受控人机验证网页窗口 |
 | `source.manage` | 挂载 `sourceManager`、调用 `qingye.source.getSummary()` 与 `qingye.source.openRoute()` |
 
@@ -280,6 +283,8 @@ my-plugin.qyplugin (ZIP)
 | `tts` | `tts` |
 | `formatImporters` | `book.import` |
 | `catalogConnectors` | `book.import` |
+| `exporters` | `file.export` |
+| `readerEvents` | `bookshelf.read` |
 | `sourceManager` | `source.manage` |
 
 #### 阅读上下文按权限裁剪
@@ -464,6 +469,9 @@ my-plugin.qyplugin (ZIP)
 | `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null` |
 | `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt }[]` |
 | `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt? }`，返回 `boolean` |
+| `qingye.reader.deleteAnnotation(id)` | `annotations.write` | 删除当前书籍中指定 `id` 的划线/笔记，返回 `boolean` |
+| `qingye.reader.getBookmarks()` | `annotations.read` | 读取当前书籍的书签列表 `{ id, chapterIndex, chapterTitle, pageIndex, startPos, endPos, content, createdAt }[]` |
+| `qingye.reader.addBookmark(spec)` | `annotations.write` | 为当前书籍创建书签：`{ chapterIndex?, chapterTitle?, pageIndex?, startPos?, endPos?, content? }`，返回 `boolean` |
 | `qingye.source.getSummary()` | `source.manage` | 返回 `{ totalSources, enabledSources, nativeSources, compatSources, pluginSources, groupCount, onlineBooks }` |
 | `qingye.source.openRoute(target)` | `source.manage` | 受控打开宿主页面，`target` 仅限 `"BookSource"` \| `"SearchExploreSettings"` \| `"LegadoBackupImport"` \| `"WebParseNotice"` |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
@@ -471,6 +479,9 @@ my-plugin.qyplugin (ZIP)
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
+| `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
+| `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |
+| `qingye.ui.copyText(text)` | `clipboard.write` | 将文本写入系统剪贴板（只写不读，上限 `1 MiB` 字符） |
 | `qingye.log.info / warn / error(...args)` | 无 | 写入插件调试台日志（单插件保留最近 200 条、单条上限 2000 字，自动脱敏 `bearer`/`token=`/`password=`/`apikey=`/`secret=`） |
 | `qingye.rawCall(method, meta?, bytes?)` | 视方法而定 | 底层宿主调用接口（Python 为 `qingye.raw_call`） |
 
@@ -677,7 +688,10 @@ my-plugin.qyplugin (ZIP)
   }
   ```
 - **`searchHandler`**（可选）入参：`{ connectorId, keyword, path }`，返回 `CatalogItem[]` 或 `{ items: CatalogItem[] }`。
-- **`downloadHandler`** 入参（CPU `8s` / 墙钟 `120s`）：`{ connectorId, id, path, title, format }`，返回 `{ format: "epub", __bytes: fileBytes }`（或直接返回二进制，此时扩展名回退取 `item.format || "epub"`）。
+- **`downloadHandler`** 入参（CPU `8s` / 墙钟 `120s`）：`{ connectorId, id, path, title, format }`，支持三种返回形式：
+  1. 直接返回小文件二进制（≤ `32 MiB`）：`{ format: "epub", __bytes: fileBytes }`（或直接返回二进制，此时扩展名回退取 `item.format || "epub"`）；
+  2. **大文件直链下载**（突破 `32 MiB` 传参上限，需 `network` + `domains` 校验）：`{ format: "pdf", downloadUrl: "https://...", headers?: { ... }, fileName?: "xxx.pdf" }`，由宿主带隔离 Cookie 原生下载并导入；
+  3. **沙箱文件零拷贝导入**（需 `storage` 权限）：插件先将解密/拼装后的大文件写入 `data/...`，返回 `{ format: "epub", dataPath: "data/downloads/book.epub", fileName?: "xxx.epub", cleanup?: true }`。
 
 ### 6.8 `contentSource` / `contentSources`（在线内容源）
 
@@ -727,9 +741,9 @@ my-plugin.qyplugin (ZIP)
 | `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ books: [...] }`；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
 | `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题 | `3s` / `25s` |
 | `explore` | `hasExplore: true` 时必填 | `{ url, page }` | 书籍数组（字段同 `search`） | `5s` / `45s` |
-| `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType? }` | `4s` / `30s` |
+| `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 12 项，详情页统一渲染） | `4s` / `30s` |
 | `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `[{ title, url, isVip?, variable? }]` | `8s` / `60s` |
-| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]` 或 `{ images: string[] }`<br>• 有声：`string` 或 `{ audioUrl (或 url), headers? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex } }` | `6s` / `45s` |
+| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]` 或 `{ images: string[] }`<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新） | `6s` / `45s` |
 | `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
 
 ### 6.9 `sourceManager`（书源管理与在线阅读模块）
@@ -771,6 +785,64 @@ my-plugin.qyplugin (ZIP)
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 
 为「票夹」新增声明式自定义票面，零权限运行，自动复用封面 AI 超分、动态取色（`@accent`）、3D 翻面与高清透明底存图。详细字段与模板节点语法请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
+
+### 6.12 `exporters`（受控单书导出器）
+
+在阅读页「更多操作」菜单中提供单书导出项：仅当用户主动点击导出时，宿主将当前书籍的**已缓存正文**（以及可选的划线笔记）交给插件格式化，再由宿主弹出系统保存面板写入用户选定目录。
+
+```json
+"permissions": ["file.export"],
+"contributes": {
+  "exporters": [
+    {
+      "id": "export_txt",
+      "name": "导出为精排 TXT",
+      "extensions": ["txt"],
+      "includeAnnotations": false,
+      "handler": "exportBook"
+    }
+  ]
+}
+```
+
+- **必需权限**：`file.export`（若 `includeAnnotations: true` 且需附带划线笔记，另需 `annotations.read`；若返回 `dataPath` 另需 `storage`）。
+- **入参**（CPU `12s` / 墙钟 `180s`）：`{ exporterId, book: { bookUrl, name, author, origin, intro, kind, chapterCount }, chapters: [{ index, title, text, cached }], cachedCount, skippedCount, totalCount, truncated, annotations? }`。
+- **返回值**：`string`、`Uint8Array`/`bytes`，或 `{ fileName?, text?, content?, __bytes?, dataPath? }`。
+
+### 6.13 `readerEvents`（低频阅读生命周期事件）
+
+异步订阅阅读页低频事件（`bookOpen`、`chapterChange`（300ms 去抖）、`bookClose`；为保障翻页帧率，不推送逐页 `pageChange`）。
+
+```json
+"permissions": ["bookshelf.read"],
+"contributes": {
+  "readerEvents": {
+    "events": ["bookOpen", "chapterChange", "bookClose"],
+    "handler": "onReaderEvent"
+  }
+}
+```
+
+- **必需权限**：`bookshelf.read`（CPU `1s` / 墙钟 `5s`，后台异步调用，禁止弹出保存/分享框）。
+- **入参**：`{ event, bookUrl, bookName, author, chapterIndex, chapterTitle, timestamp }`。
+
+### 6.14 `subtitle`（外挂字幕数据源）
+
+为听书/音频播放面板提供外部时间轴字幕（命中后无需加载本机 ASR 模型，未命中或失败时自动回退本地字幕识别）。
+
+```json
+"contributes": {
+  "subtitle": {
+    "id": "my_sub",
+    "name": "外挂字幕源",
+    "langs": ["zh", "en", "*"],
+    "fetchHandler": "fetchSubtitle"
+  }
+}
+```
+
+- **入参**（CPU `4s` / 墙钟 `20s`）：`{ subtitleId, bookUrl, bookName, author, chapterIndex, chapterTitle, mediaUrl, lang, durationMs }`（`bookUrl`/`bookName`/`author`/`chapterTitle` 按 `bookshelf.read` 权限裁剪）。
+- **返回值**：`{ cues: [{ startMs, endMs, text, speaker? }] }` 或直接返回数组。
 
 ---
 

@@ -161,6 +161,7 @@ export default class EntryAbility extends UIAbility {
     AiAccessPolicy.initialize();
     AppAiHost.install();
     AppPluginHost.install(this.context);
+    AppPluginHost.setUiAbilityContext(this.context);
     PluginTranslationBridge.install();
     PluginContentBridge.install();
     PluginTtsBridge.install();
@@ -496,6 +497,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    AppPluginHost.setUiAbilityContext(null);
     AiAccessPolicy.stop();
     if (this.membershipThemeTimer >= 0) clearInterval(this.membershipThemeTimer);
     lanReaderServer.stop().catch(() => undefined);

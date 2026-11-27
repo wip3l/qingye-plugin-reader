@@ -124,6 +124,8 @@ assert.throws(
     [{ tts: { handler: 'h', outputFormat: 'mp3', voices: [{ id: 'v', name: 'V' }] } }, 'tts'],
     [{ formatImporters: [{ id: 'f', name: 'F', extensions: ['fb2'], bookType: 'text', handler: 'h' }] }, 'book.import'],
     [{ catalogConnectors: [{ id: 'c', name: 'C', browseHandler: 'b', downloadHandler: 'd' }] }, 'book.import'],
+    [{ exporters: [{ id: 'e', name: '导出 TXT', extensions: ['txt'], handler: 'h' }] }, 'file.export'],
+    [{ readerEvents: { events: ['bookOpen', 'chapterChange'], handler: 'h' } }, 'bookshelf.read'],
     [{ sourceManager: { id: 's' } }, 'source.manage']
   ];
   const tmpPerm = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-perm-test-'));
@@ -349,6 +351,50 @@ assert.throws(
         }
       }),
     /runtime="declarative"/
+  );
+}
+
+// 4e. Phase 1/2/3 extensions: exporters, readerEvents (forbids pageChange), subtitle, backup policy
+{
+  const m = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.ext',
+    name: 'Ext Suite',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['file.export', 'clipboard.write', 'bookshelf.read', 'storage'],
+    backup: { includeKv: true, kvKeys: ['prefs', 'history'] },
+    contributes: {
+      exporters: [{ id: 'txt', name: '导出 TXT', extensions: ['.TXT'], includeAnnotations: true, handler: 'exportTxt' }],
+      readerEvents: { events: ['bookOpen', 'chapterChange', 'bookClose'], handler: 'onEvent' },
+      subtitle: { id: 'sub', name: '外挂字幕', langs: ['zh', 'en'], fetchHandler: 'fetchSub' }
+    }
+  });
+  assert.equal(m.contributes.exporters[0].extensions[0], 'txt');
+  assert.equal(m.contributes.exporters[0].includeAnnotations, true);
+  assert.deepEqual([...m.contributes.readerEvents.events], ['bookOpen', 'chapterChange', 'bookClose']);
+  assert.equal(m.contributes.subtitle.fetchHandler, 'fetchSub');
+  assert.deepEqual([...m.backup.kvKeys], ['prefs', 'history']);
+
+  // High-frequency pageChange must be rejected
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.badev',
+        name: 'BadEv',
+        version: '1.0.0',
+        runtime: 'js',
+        main: 'src/index.js',
+        permissions: ['bookshelf.read'],
+        contributes: {
+          readerEvents: { events: ['pageChange'], handler: 'onEv' }
+        }
+      }),
+    /pageChange/
   );
 }
 

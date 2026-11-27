@@ -47,8 +47,8 @@ struct AboutPage {
         .borderRadius(23)
         .objectFit(ImageFit.Contain)
         .shadow(ThemeRuntime.floatingControlShadow(this.appDarkMode))
-        .accessibilityText('开源轻页图标')
-      Text('开源轻页')
+        .accessibilityText('万象轻页图标')
+      Text('万象轻页')
         .fontSize(AppFontSize.DISPLAY)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.primaryTextColor())
@@ -74,7 +74,7 @@ struct AboutPage {
   @Builder
   introductionCard() {
     Column({ space: AppSpacing.MD }) {
-      Text('OPEN SOURCE · OPEN PAGES')
+      Text('MODULAR · OPEN PAGES')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.accentColor())
         .letterSpacing(1)
@@ -172,7 +172,7 @@ struct AboutPage {
               .fontSize(AppFontSize.BODY)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.primaryTextColor())
-            Text('新图标设计 · 让轻页有了新的模样')
+            Text('图标设计 · 让轻页有了新的模样')
               .fontSize(AppFontSize.CAPTION)
               .fontColor(this.subTextColor())
           }
@@ -281,13 +281,13 @@ struct AboutPage {
       this.hero()
       this.introductionCard()
       Row({ space: AppSpacing.LG }) {
-        this.actionCard($r('sys.symbol.message'), '交流与反馈', '一起让轻页更好', 'feedback')
+        this.actionCard($r('sys.symbol.message'), '交流与反馈', '一起让万象轻页更好', 'feedback')
         this.actionCard($r('sys.symbol.code_slash'), '开源与许可', 'GPL-3.0', 'licence')
       }
       .width('100%')
       .margin({ top: AppSpacing.LG, bottom: AppSpacing.XXXL })
       Row() {
-        Text('与轻页同行')
+        Text('与万象轻页同行')
           .fontSize(AppFontSize.BODY_LARGE)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -301,13 +301,9 @@ struct AboutPage {
       this.thanksCard()
       this.notices()
       Column({ space: AppSpacing.MD }) {
-        Text('开源相伴，阅读自由')
+        Text('轻页相伴，阅读自由')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
-        Text('蜀ICP备2023018793号-2A')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.subTextColor())
-          .accessibilityText('APP 备案编号：蜀ICP备2023018793号-2A')
       }
       .padding({ top: AppSpacing.XL, bottom: 32 })
     }
@@ -375,7 +371,7 @@ struct AboutPage {
         .lineHeight(27)
         .width('100%')
         .margin({ top: AppSpacing.MD })
-      Text('—— 开源轻页')
+      Text('—— 万象轻页')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.accentColor())
         .width('100%')
@@ -432,7 +428,7 @@ struct AboutPage {
   informationContent() {
     Column({ space: AppSpacing.LG }) {
       Row() {
-        Text(this.dialogKind === 'feedback' ? '和轻页聊一聊' : '开放，因分享而生')
+        Text(this.dialogKind === 'feedback' ? '和万象轻页聊一聊' : '开放，因分享而生')
           .fontSize(AppFontSize.SUBTITLE)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -465,12 +461,12 @@ struct AboutPage {
         Text('GPL-3.0')
           .fontSize(AppFontSize.BODY_LARGE)
           .fontColor(this.accentColor())
-        Text('开源轻页采用 GPL-3.0 许可证，并包含适用 MIT、Apache-2.0 许可证的第三方组件。')
+        Text('万象轻页采用 GPL-3.0 许可证，并包含适用 MIT、Apache-2.0 等许可证的第三方组件。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.subTextColor())
           .lineHeight(24)
           .width('100%')
-        this.contactRow($r('sys.symbol.doc_text'), '开源许可详情', '源码信息、版权声明和完整许可文本', () => {
+        this.contactRow($r('sys.symbol.doc_text'), '开源许可详情', '版权声明、许可说明与第三方组件文本', () => {
           this.closeDialog();
           this.getUIContext().getRouter().pushUrl({ url: 'pages/OpenSourceLicenses' }).catch((error: Error) => {
             console.warn('打开开源许可失败:', error);

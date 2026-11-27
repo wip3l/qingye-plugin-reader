@@ -1,10 +1,17 @@
 import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
-import { Book } from '@legado/sourceengine';
+import { Book, HttpClient } from '@legado/sourceengine';
 import {
+  assertPluginUrlPermitted,
   BoundPluginContribution,
+  isIpLiteralHost,
+  isPrivateIpAddress,
+  normalizeSafePluginRelPath,
   PluginCatalogConnectorContribution,
-  PluginRegistry
+  PluginEngineHost,
+  PluginRegistry,
+  sanitizeExportFileName,
+  splitHostPort
 } from '@legado/pluginengine';
 import { LocalBookFile, LocalBookService } from '../book/LocalBookService';
 import { fileUri } from '../../platform/FileUri';
@@ -76,6 +83,34 @@ export class PluginCatalogBridge {
     return Array.isArray(res.data?.items) ? res.data.items : [];
   }
 
+  private static async assertDownloadUrlSafe(
+    conn: BoundPluginContribution<PluginCatalogConnectorContribution>,
+    rawUrl: string
+  ): Promise<void> {
+    if (!conn.plugin.manifest.permissions.includes('network')) {
+      throw new Error('通过 downloadUrl 下载书籍需要声明 "network" 权限');
+    }
+    assertPluginUrlPermitted(conn.plugin.manifest, rawUrl);
+    if (!conn.plugin.manifest.permissions.includes('network.lan') && PluginEngineHost.isInstalled()) {
+      const resolver = PluginEngineHost.port().resolveHostAddresses;
+      if (resolver) {
+        const match = /^https?:\/\/([^/?#]+)/i.exec(rawUrl.trim());
+        const host = match ? splitHostPort(match[1]).host : '';
+        if (host && !isIpLiteralHost(host)) {
+          try {
+            const addrs = await resolver(host);
+            const blocked = addrs.find((a: string) => isPrivateIpAddress(a));
+            if (blocked) {
+              throw new Error(`目标主机 "${host}" 解析到内网地址 ${blocked}（需声明 network.lan 权限）`);
+            }
+          } catch (err) {
+            if (err instanceof Error && err.message.includes('network.lan')) throw err;
+          }
+        }
+      }
+    }
+  }
+
   static async downloadAndImport(
     context: Context,
     pluginId: string,
@@ -98,25 +133,92 @@ export class PluginCatalogBridge {
       { cpuTimeoutMs: 8000, wallTimeoutMs: 120000 }
     );
 
-    const bytes = res.bytes;
-    if (!bytes || bytes.byteLength === 0) {
-      throw new Error('插件未返回有效的书籍文件字节流');
-    }
+    const emptyData: Record<string, Object | null> = {};
+    const dataObj: Record<string, Object | null> = (res.data && typeof res.data === 'object') ? res.data : emptyData;
+    const ext = String(dataObj['format'] || item.format || 'epub').toLowerCase().replace(/^\./, '');
+    const customName = typeof dataObj['fileName'] === 'string' && String(dataObj['fileName']).trim().length > 0
+      ? sanitizeExportFileName(String(dataObj['fileName']), `${item.title}.${ext}`)
+      : `${item.title}.${ext}`;
 
-    const ext = String(res.data?.['format'] || item.format || 'epub').toLowerCase().replace(/^\./, '');
-    const tempFile = `${context.cacheDir}/plugin_cat_${Date.now()}.${ext}`;
-    const fd = await fs.open(tempFile, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-    try {
-      const slice = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      await fs.write(fd.fd, slice);
-    } finally {
-      await fs.close(fd);
+    let importSourcePath = '';
+    let cleanupPath = '';
+
+    const dataPathRaw = typeof dataObj['dataPath'] === 'string' ? String(dataObj['dataPath']).trim() : '';
+    const downloadUrlRaw = typeof dataObj['downloadUrl'] === 'string' ? String(dataObj['downloadUrl']).trim() : '';
+
+    if (dataPathRaw) {
+      if (!conn.plugin.manifest.permissions.includes('storage')) {
+        throw new Error('通过 dataPath 导入大文件需要声明 "storage" 权限');
+      }
+      const rel = normalizeSafePluginRelPath(dataPathRaw);
+      if (!rel.startsWith('data/') || rel === 'data') {
+        throw new Error('catalogConnectors 的 dataPath 仅限插件私有 data/ 目录');
+      }
+      const absPath = `${conn.plugin.installDir}/${rel}`;
+      if (!fs.accessSync(absPath)) {
+        throw new Error('插件指定的本地书籍文件不存在');
+      }
+      importSourcePath = absPath;
+      if (dataObj['cleanup'] === true) {
+        cleanupPath = absPath;
+      }
+    } else if (downloadUrlRaw) {
+      await PluginCatalogBridge.assertDownloadUrlSafe(conn, downloadUrlRaw);
+      const reqHeaders: Record<string, string> = {};
+      if (dataObj['headers'] && typeof dataObj['headers'] === 'object') {
+        const rawHeaders = dataObj['headers'] as Record<string, Object | null>;
+        for (const k of Object.keys(rawHeaders)) {
+          if (rawHeaders[k] !== null && rawHeaders[k] !== undefined) {
+            reqHeaders[k] = String(rawHeaders[k]);
+          }
+        }
+      }
+      const client = new HttpClient(60000);
+      const binResp = await client.executeBinary({
+        url: downloadUrlRaw,
+        method: 'GET',
+        headers: reqHeaders,
+        connectTimeout: 20000,
+        readTimeout: 60000,
+        cookieSource: `plugin://${pluginId}`
+      });
+      if (!binResp.success || !binResp.data || binResp.data.byteLength === 0) {
+        throw new Error(binResp.error || `下载远程书籍失败 (HTTP ${binResp.statusCode})`);
+      }
+      if (binResp.finalUrl && binResp.finalUrl !== downloadUrlRaw) {
+        await PluginCatalogBridge.assertDownloadUrlSafe(conn, binResp.finalUrl);
+      }
+      const tempFile = `${context.cacheDir}/plugin_cat_${Date.now()}.${ext}`;
+      const fd = await fs.open(tempFile, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const slice = binResp.data.buffer.slice(binResp.data.byteOffset, binResp.data.byteOffset + binResp.data.byteLength);
+        await fs.write(fd.fd, slice);
+      } finally {
+        await fs.close(fd);
+      }
+      importSourcePath = tempFile;
+      cleanupPath = tempFile;
+    } else {
+      const bytes = res.bytes;
+      if (!bytes || bytes.byteLength === 0) {
+        throw new Error('插件未返回有效的书籍文件字节流、downloadUrl 或 dataPath');
+      }
+      const tempFile = `${context.cacheDir}/plugin_cat_${Date.now()}.${ext}`;
+      const fd = await fs.open(tempFile, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const slice = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        await fs.write(fd.fd, slice);
+      } finally {
+        await fs.close(fd);
+      }
+      importSourcePath = tempFile;
+      cleanupPath = tempFile;
     }
 
     try {
       const fileItem = new LocalBookFile();
-      fileItem.uri = fileUri.getUriFromPath(tempFile);
-      fileItem.name = `${item.title}.${ext}`;
+      fileItem.uri = fileUri.getUriFromPath(importSourcePath);
+      fileItem.name = customName;
       fileItem.addedAt = Date.now();
       const scanRes = await LocalBookService.importSelectedFiles(context, [fileItem]);
       if (scanRes.failed > 0 && scanRes.imported === 0 && scanRes.duplicates.length === 0) {
@@ -127,9 +229,11 @@ export class PluginCatalogBridge {
       book.author = item.author || '';
       return book;
     } finally {
-      try {
-        if (fs.accessSync(tempFile)) fs.unlinkSync(tempFile);
-      } catch (_) {}
+      if (cleanupPath) {
+        try {
+          if (fs.accessSync(cleanupPath)) fs.unlinkSync(cleanupPath);
+        } catch (_) {}
+      }
     }
   }
 }

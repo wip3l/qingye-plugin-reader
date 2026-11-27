@@ -87,7 +87,7 @@ export class PluginTtsBridge {
         text,
         speed
       },
-      { cpuTimeoutMs: 6000, wallTimeoutMs: 45000 }
+      { cpuTimeoutMs: 6000, wallTimeoutMs: 45000, interactive: false }
     );
 
     const audioBytes = res.bytes;

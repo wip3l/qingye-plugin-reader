@@ -44,9 +44,21 @@ assert.ok(entryAbility.includes('PluginRegistry.getInstance().onMemoryPressure')
 const readBook = readProjectFile('entry/src/main/ets/pages/ReadBook.ets');
 assert.ok(readBook.includes('PluginReaderActionBridge.getSelectionActions'));
 assert.ok(readBook.includes('PluginReaderActionBridge.getOverflowMenuActions'));
+assert.ok(readBook.includes('PluginExporterBridge.listExporters'));
+assert.ok(readBook.includes('PluginReaderEventBridge.emit'));
 assert.ok(readBook.includes('PluginContentBridge.applyContentProcessors'));
 assert.ok(readBook.includes('PluginContentBridge.isPluginInteractionUrl'));
 assert.ok(readBook.includes('PluginSandboxWebView'));
+
+const audioSubtitle = readProjectFile('entry/src/main/ets/utils/subtitle/AudioSubtitleService.ets');
+assert.ok(audioSubtitle.includes('PluginSubtitleBridge.hasProviders'));
+assert.ok(audioSubtitle.includes('PluginSubtitleBridge.fetchCues'));
+
+const bookDetail = readProjectFile('entry/src/main/ets/pages/SearchBookDetail.ets');
+assert.ok(bookDetail.includes('PluginContentSourceBridge.parseBookExtra'));
+
+const videoPlayer = readProjectFile('entry/src/main/ets/pages/VideoPlayer.ets');
+assert.ok(videoPlayer.includes('videoExpiresAt'));
 
 const httpTts = readProjectFile('entry/src/main/ets/utils/HttpTtsReader.ets');
 assert.ok(httpTts.includes('PluginTtsBridge.isPluginVoice'));
@@ -110,7 +122,10 @@ assert.ok(bookSourcePage.includes('PluginOnlineReadingBridge.preprocessSourceImp
             return { data: [{ name: '测试作品', bookUrl: 'https://example.com/item/1', variables: { bookId: '1' } }] };
           }
           if (handler === 'd') {
-            return { data: { name: '测试作品', intro: '简介' } };
+            return { data: { name: '测试作品', intro: '简介', extra: { 导演: '张三', 评分: '8.9' }, coverHeaders: { Referer: 'https://example.com' } } };
+          }
+          if (handler === 'c') {
+            return { data: { videoUrl: 'https://cdn.example.com/1.m3u8', expiresAt: 1800000000 } };
           }
           return { data: [] };
         }
@@ -146,6 +161,14 @@ assert.ok(bookSourcePage.includes('PluginOnlineReadingBridge.preprocessSourceImp
   await PluginContentSourceBridge.getBookInfo(videoSrc, detailBook);
   assert.equal(BookTypeSupport.isVideo(detailBook), true);
   assert.equal(BookTypeSupport.mediaCategoryOf(detailBook), 'video');
+  const extras = PluginContentSourceBridge.parseBookExtra(detailBook.variable);
+  assert.equal(extras.length, 2);
+  assert.equal(extras[0].key, '导演');
+  assert.equal(extras[0].value, '张三');
+
+  const contentRes = await PluginContentSourceBridge.getContent(videoSrc, detailBook, { index: 0, url: 'https://example.com/ep/1', title: '第1集', variable: '' });
+  assert.equal(contentRes.kind, 'video');
+  assert.equal(contentRes.expiresAt, 1800000000000);
 }
 
 console.log('plugin-bridges-check passed');

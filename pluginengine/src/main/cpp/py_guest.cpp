@@ -188,6 +188,15 @@ class _ReaderNamespace:
     def add_annotation(self, spec):
         return _raw_call('reader.addAnnotation', spec or {})
     addAnnotation = add_annotation
+    def delete_annotation(self, ann_id):
+        return _raw_call('reader.deleteAnnotation', {'id': str(ann_id or '')})
+    deleteAnnotation = delete_annotation
+    def get_bookmarks(self):
+        return _raw_call('reader.getBookmarks', {})
+    getBookmarks = get_bookmarks
+    def add_bookmark(self, spec):
+        return _raw_call('reader.addBookmark', spec or {})
+    addBookmark = add_bookmark
 
 class _SourceNamespace:
     def get_summary(self):
@@ -212,6 +221,14 @@ class _UiNamespace:
     def verify_web(self, spec):
         return _raw_call('ui.verifyWeb', spec or {})
     verifyWeb = verify_web
+    def save_file(self, spec, data=None):
+        return _raw_call('ui.saveFile', spec or {}, data)
+    saveFile = save_file
+    def share(self, spec, data=None):
+        return _raw_call('ui.share', spec or {}, data)
+    def copy_text(self, text):
+        return _raw_call('ui.copyText', {'text': str(text or '')})
+    copyText = copy_text
 
 class _LogNamespace:
     def info(self, *args):

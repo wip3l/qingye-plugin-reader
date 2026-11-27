@@ -34,6 +34,10 @@ const context = vm.createContext({
   TtsVoiceOption: class {
     id = 0; name = ''; online = 1; style = ''; language = 'zh-CN'; available = true; downloadable = false;
   },
+  TtsCustomVoices: {
+    isPluginVoice: voice => !!voice && String(voice.url || '').startsWith('plugin-tts://'),
+    withoutPluginVoices: list => (list || []).filter(voice => !voice || !String(voice.url || '').startsWith('plugin-tts://'))
+  },
   SystemTtsReader: { parseCustomVoices: raw => JSON.parse(raw || '[]'),
     serializeCustomVoices: voices => JSON.stringify(voices), listAvailableVoices: async () => [] },
   LocalTtsSelection: { clear() {}, current: () => undefined },
@@ -102,7 +106,7 @@ vm.runInContext(compile(managerSource.slice(managerSource.indexOf('class Managed
   managerSource.indexOf('class VoiceEditFormDraft'))), context);
 const manager = vm.runInContext(compile(`class Manager { ${[
   'nativeVoices', 'nativeEnabled', 'nativeSelected', 'toggleNativeVoice', 'clearCustomVoiceSelection',
-  'toggleVoiceEnabled', 'toggleVoiceState', 'deleteVoice', 'isCurrentVoice', 'selectNativeVoice',
+  'pluginVoiceBlocked', 'toggleVoiceEnabled', 'toggleVoiceState', 'deleteVoice', 'isCurrentVoice', 'selectNativeVoice',
   'nativeSwipeActions', 'voiceSwipeActions', 'customSelectionKey', 'batchVoices', 'filteredVoices',
   'isVoiceSelected', 'setSelectionKey', 'toggleVoiceSelected', 'isAllSelected', 'toggleAllVoices',
   'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete'

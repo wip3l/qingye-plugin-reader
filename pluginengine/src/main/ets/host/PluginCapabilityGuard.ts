@@ -37,6 +37,11 @@ export interface HostCallResult {
   bytes?: Uint8Array;
 }
 
+export interface HostDispatchOptions {
+  /** 是否处于用户前台交互上下文；后台管道传 false 时禁止弹出系统保存/分享框。 */
+  interactive?: boolean;
+}
+
 const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Map<string, PluginPermission>([
   ['secrets.get', 'secrets'],
   ['secrets.set', 'secrets'],
@@ -51,10 +56,28 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['reader.getBookContext', 'bookshelf.read'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
+  ['reader.deleteAnnotation', 'annotations.write'],
+  ['reader.getBookmarks', 'annotations.read'],
+  ['reader.addBookmark', 'annotations.write'],
   ['ui.verifyWeb', 'webview.verify'],
+  ['ui.saveFile', 'file.export'],
+  ['ui.share', 'file.export'],
+  ['ui.copyText', 'clipboard.write'],
   ['source.getSummary', 'source.manage'],
   ['source.openRoute', 'source.manage']
 ]);
+
+const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
+
+export function sanitizeExportFileName(raw: string, fallback: string = 'export.txt'): string {
+  const cleaned = (raw || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
+}
 
 interface ParsedPluginUrl {
   scheme: string;
@@ -160,7 +183,8 @@ export function assertPluginCallPermitted(
   manifest: PluginManifest,
   method: string,
   meta: Record<string, unknown>,
-  webParseEnabled: boolean
+  webParseEnabled: boolean,
+  options?: HostDispatchOptions
 ): void {
   if (requiresWebParseGate(manifest) && !webParseEnabled) {
     throw new Error('该插件涉及在线网页内容解析，请先在插件管理中确认使用须知并启用对应插件');
@@ -192,6 +216,29 @@ export function assertPluginCallPermitted(
 
   if (method === 'http.request' || method === 'ui.verifyWeb') {
     assertPluginUrlPermitted(manifest, String(meta['url'] || ''));
+  }
+
+  if (method === 'ui.saveFile' || method === 'ui.share') {
+    if (options && options.interactive === false) {
+      throw new Error(`${method} 仅允许在用户前台交互中调用`);
+    }
+    const dataPathRaw = typeof meta['dataPath'] === 'string' ? meta['dataPath'].trim() : '';
+    if (dataPathRaw) {
+      const rel = normalizeSafePluginRelPath(dataPathRaw);
+      if (!rel.startsWith('data/') || rel === 'data') {
+        throw new Error('导出文件路径仅限于插件私有 data/ 目录');
+      }
+      if (!manifest.permissions.includes('storage')) {
+        throw new Error('从 data/ 目录导出文件需要声明 "storage" 权限');
+      }
+    }
+  }
+
+  if (method === 'ui.copyText') {
+    const text = String(meta['text'] ?? '');
+    if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
+      throw new Error('剪贴板写入文本超过 1 MiB 字符上限');
+    }
   }
 }
 
@@ -245,6 +292,7 @@ export class PluginHostDispatcher {
   private readonly logs: Map<string, PluginLogEntry[]> = new Map();
   private readonly traces: Map<string, PluginNetworkTrace[]> = new Map();
   private readonly dnsVerdicts: Map<string, DnsVerdict> = new Map();
+  private interactiveDialogActive: boolean = false;
 
   private static readonly MAX_REDIRECTS: number = 5;
   private static readonly DNS_VERDICT_TTL_MS: number = 60000;
@@ -443,10 +491,11 @@ export class PluginHostDispatcher {
     pluginDir: string,
     method: string,
     metaJson: string,
-    bytes?: Uint8Array
+    bytes?: Uint8Array,
+    options?: HostDispatchOptions
   ): Promise<HostCallResult> {
     const meta: Record<string, unknown> = metaJson ? (JSON.parse(metaJson) as Record<string, unknown>) : {};
-    assertPluginCallPermitted(manifest, method, meta, this.port.isWebParseEnabled());
+    assertPluginCallPermitted(manifest, method, meta, this.port.isWebParseEnabled(), options);
 
     switch (method) {
       case 'env.info':
@@ -670,6 +719,30 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(added) };
       }
 
+      case 'reader.deleteAnnotation': {
+        if (!this.port.deleteBookAnnotation) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.deleteBookAnnotation(String(meta['id'] || ''));
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'reader.getBookmarks': {
+        if (!this.port.getBookBookmarks) {
+          return { metaJson: '[]' };
+        }
+        const list = await this.port.getBookBookmarks();
+        return { metaJson: JSON.stringify(list) };
+      }
+
+      case 'reader.addBookmark': {
+        if (!this.port.addBookBookmark) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.addBookBookmark(meta);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
       case 'ui.toast': {
         this.port.showToast(manifest.name, String(meta['message'] || ''));
         return { metaJson: 'true' };
@@ -713,6 +786,75 @@ export class PluginHostDispatcher {
           callbackUrlPrefix: rawPrefix || undefined
         });
         return { metaJson: JSON.stringify(body) };
+      }
+
+      case 'ui.saveFile': {
+        if (!this.port.saveExportFile) {
+          throw new Error('当前环境不支持保存导出文件');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有系统导出或分享弹窗正在打开，请稍后再试');
+        }
+        const dataPathRaw = typeof meta['dataPath'] === 'string' ? meta['dataPath'].trim() : '';
+        const sourceAbsPath = dataPathRaw ? this.resolvePluginPath(pluginDir, dataPathRaw) : undefined;
+        const text = typeof meta['text'] === 'string' ? meta['text'] : undefined;
+        if (!sourceAbsPath && text === undefined && (!bytes || bytes.byteLength === 0)) {
+          throw new Error('ui.saveFile 必须提供 text、bytes 或 dataPath 之一');
+        }
+        const fileName = sanitizeExportFileName(String(meta['fileName'] || ''), 'export.txt');
+        const mimeType = typeof meta['mimeType'] === 'string' ? meta['mimeType'].trim() : undefined;
+        this.interactiveDialogActive = true;
+        try {
+          const saved = await this.port.saveExportFile(manifest.id, {
+            fileName,
+            text,
+            sourceAbsPath,
+            mimeType: mimeType || undefined
+          }, bytes);
+          return { metaJson: JSON.stringify(Boolean(saved)) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+      }
+
+      case 'ui.share': {
+        if (!this.port.shareContent) {
+          throw new Error('当前环境不支持系统分享');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有系统导出或分享弹窗正在打开，请稍后再试');
+        }
+        const dataPathRaw = typeof meta['dataPath'] === 'string' ? meta['dataPath'].trim() : '';
+        const sourceAbsPath = dataPathRaw ? this.resolvePluginPath(pluginDir, dataPathRaw) : undefined;
+        const text = typeof meta['text'] === 'string' ? meta['text'] : undefined;
+        if (!sourceAbsPath && !text && (!bytes || bytes.byteLength === 0)) {
+          throw new Error('ui.share 必须提供 text、bytes 或 dataPath 之一');
+        }
+        const rawFileName = typeof meta['fileName'] === 'string' ? meta['fileName'].trim() : '';
+        const fileName = rawFileName ? sanitizeExportFileName(rawFileName, 'share.txt') : undefined;
+        const title = typeof meta['title'] === 'string' ? meta['title'].trim().slice(0, 80) : undefined;
+        const utd = typeof meta['utd'] === 'string' ? meta['utd'].trim() : undefined;
+        this.interactiveDialogActive = true;
+        try {
+          const ok = await this.port.shareContent(manifest.id, {
+            title: title || undefined,
+            text,
+            fileName,
+            sourceAbsPath,
+            utd: utd || undefined
+          }, bytes);
+          return { metaJson: JSON.stringify(Boolean(ok)) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+      }
+
+      case 'ui.copyText': {
+        if (!this.port.copyToClipboard) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.copyToClipboard(String(meta['text'] ?? ''));
+        return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 
       case 'log.write': {

@@ -274,7 +274,10 @@ const char* kJsPrelude = R"JS(
     reader: Object.freeze({
       getBookContext: () => call('reader.getBookContext', {}),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
-      addAnnotation: (spec) => call('reader.addAnnotation', spec || {})
+      addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
+      deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),
+      getBookmarks: () => call('reader.getBookmarks', {}),
+      addBookmark: (spec) => call('reader.addBookmark', spec || {})
     }),
     source: Object.freeze({
       getSummary: () => call('source.getSummary', {}),
@@ -285,7 +288,10 @@ const char* kJsPrelude = R"JS(
       openPanel: (spec) => call('ui.openPanel', spec || {}),
       postPanelMessage: (data) => call('ui.postPanelMessage', { data }),
       emitSearch: (items) => call('ui.emitSearch', { items: Array.isArray(items) ? items : [] }),
-      verifyWeb: (spec) => call('ui.verifyWeb', spec || {})
+      verifyWeb: (spec) => call('ui.verifyWeb', spec || {}),
+      saveFile: (spec, bytes) => call('ui.saveFile', spec || {}, bytes),
+      share: (spec, bytes) => call('ui.share', spec || {}, bytes),
+      copyText: (text) => call('ui.copyText', { text: String(text ?? '') })
     }),
     log: Object.freeze({
       info: (...args) => call('log.write', { level: 'info', message: args.map(String).join(' ') }),

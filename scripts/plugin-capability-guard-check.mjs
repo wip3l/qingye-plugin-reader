@@ -391,4 +391,102 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   }
 }
 
+// 7. Phase 1/2: ui.saveFile, ui.share, ui.copyText, and reader bookmark/deleteAnnotation guards
+{
+  let savedSpec = null;
+  let sharedSpec = null;
+  let copiedText = '';
+  let deletedAnnId = '';
+  let addedBookmark = null;
+  const exportManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.export',
+    name: 'Export Guard',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['file.export', 'clipboard.write', 'storage', 'annotations.read', 'annotations.write'],
+    contributes: {
+      exporters: [{ id: 'txt', name: 'TXT', extensions: ['txt'], handler: 'exportTxt' }]
+    }
+  });
+  const noStorageExportManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.export.nostorage',
+    name: 'Export NoStorage',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['file.export'],
+    contributes: {
+      exporters: [{ id: 'txt', name: 'TXT', extensions: ['txt'], handler: 'exportTxt' }]
+    }
+  });
+  const mockPort = {
+    isWebParseEnabled: () => true,
+    saveExportFile: async (_id, spec) => { savedSpec = spec; return true; },
+    shareContent: async (_id, spec) => { sharedSpec = spec; return true; },
+    copyToClipboard: async (text) => { copiedText = text; return true; },
+    deleteBookAnnotation: async (id) => { deletedAnnId = id; return true; },
+    getBookBookmarks: async () => [{ id: '1', chapterIndex: 2, chapterTitle: '第二章', pageIndex: 0, startPos: 0, endPos: 0, content: '摘录', createdAt: 100 }],
+    addBookBookmark: async (spec) => { addedBookmark = spec; return true; }
+  };
+  const dispatcher = new PluginHostDispatcher(mockPort, () => ({}), async () => {});
+
+  // Background pipeline cannot invoke ui.saveFile / ui.share
+  await assert.rejects(
+    () => dispatcher.dispatch(exportManifest, '/tmp/p', 'ui.saveFile', JSON.stringify({ fileName: 'a.txt', text: 'hi' }), undefined, { interactive: false }),
+    /前台交互/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(exportManifest, '/tmp/p', 'ui.share', JSON.stringify({ text: 'hi' }), undefined, { interactive: false }),
+    /前台交互/
+  );
+
+  // Foreground ui.saveFile sanitizes fileName and resolves dataPath
+  const saveRes = await dispatcher.dispatch(
+    exportManifest,
+    '/tmp/p',
+    'ui.saveFile',
+    JSON.stringify({ fileName: '../bad:name?.txt', dataPath: 'data/out/book.txt' }),
+    undefined,
+    { interactive: true }
+  );
+  assert.equal(JSON.parse(saveRes.metaJson), true);
+  assert.equal(savedSpec.fileName, '_bad_name_.txt');
+  assert.equal(savedSpec.sourceAbsPath, '/tmp/p/data/out/book.txt');
+
+  // dataPath outside data/ or without storage permission must fail
+  await assert.rejects(
+    () => dispatcher.dispatch(exportManifest, '/tmp/p', 'ui.saveFile', JSON.stringify({ fileName: 'a.txt', dataPath: 'assets/secret.txt' })),
+    /data\//
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(noStorageExportManifest, '/tmp/p', 'ui.saveFile', JSON.stringify({ fileName: 'a.txt', dataPath: 'data/a.txt' })),
+    /storage/
+  );
+
+  // ui.share & ui.copyText
+  const shareRes = await dispatcher.dispatch(exportManifest, '/tmp/p', 'ui.share', JSON.stringify({ title: '书摘', text: 'hello' }));
+  assert.equal(JSON.parse(shareRes.metaJson), true);
+  assert.equal(sharedSpec.title, '书摘');
+  const copyRes = await dispatcher.dispatch(exportManifest, '/tmp/p', 'ui.copyText', JSON.stringify({ text: 'copied!' }));
+  assert.equal(JSON.parse(copyRes.metaJson), true);
+  assert.equal(copiedText, 'copied!');
+  await assert.rejects(
+    () => dispatcher.dispatch(noStorageExportManifest, '/tmp/p', 'ui.copyText', JSON.stringify({ text: 'no perm' })),
+    /clipboard\.write/
+  );
+
+  // Bookmarks & deleteAnnotation
+  const bmList = JSON.parse((await dispatcher.dispatch(exportManifest, '/tmp/p', 'reader.getBookmarks', '{}')).metaJson);
+  assert.equal(bmList.length, 1);
+  assert.equal(JSON.parse((await dispatcher.dispatch(exportManifest, '/tmp/p', 'reader.addBookmark', JSON.stringify({ chapterIndex: 3, content: '标记' }))).metaJson), true);
+  assert.equal(addedBookmark.chapterIndex, 3);
+  assert.equal(JSON.parse((await dispatcher.dispatch(exportManifest, '/tmp/p', 'reader.deleteAnnotation', JSON.stringify({ id: '42' }))).metaJson), true);
+  assert.equal(deletedAnnId, '42');
+}
+
 console.log('plugin-capability-guard-check passed');

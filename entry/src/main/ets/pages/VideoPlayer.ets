@@ -159,6 +159,8 @@ struct VideoPlayerPage {
   private videoPlaylist: VideoPlaylistMode | null = null;
   /** 当前这集的 CENC 解密信息（仅停留在内存会话中）。 */
   private videoDrm: MediaDrmSpec | null = null;
+  /** 当前这集播放地址的过期时间戳（毫秒），0 表示未声明。 */
+  private videoExpiresAt: number = 0;
   /** Video 组件播直播失败后改用 AVPlayer 的那一集；换到别的集时清掉。 */
   private liveAvEpisode: number = -1;
   @State @Watch('syncKeepScreenOn') playbackFailed: boolean = false;
@@ -557,6 +559,7 @@ struct VideoPlayerPage {
     // 先于 videoUrl 赋值：“听”按钮看它决定显不显示。
     this.videoPlaylist = result.playlist;
     this.videoDrm = result.drm;
+    this.videoExpiresAt = result.expiresAt || 0;
     this.videoUrl = result.url;
     const headers = result.headers || {};
     this.videoHeaders = headers;
@@ -1220,8 +1223,9 @@ struct VideoPlayerPage {
       this.playIntent = false;
       this.saveProgress(true);
       this.nativePause();
-    } else if (this.pausedAt > 0 && Date.now() - this.pausedAt > PAUSE_REFRESH_MS) {
-      // 暂停太久，带时效的播放地址多半已过期，继续播会卡住：重新取地址从原位置接着播。
+    } else if ((this.pausedAt > 0 && Date.now() - this.pausedAt > PAUSE_REFRESH_MS) ||
+      (this.videoExpiresAt > 0 && Date.now() >= this.videoExpiresAt - 15000)) {
+      // 暂停太久或插件声明的播放地址即将/已经过期：重新取地址从原位置接着播。
       this.playEpisode(this.episodeIndex, this.durablePositionSec(), false, true);
       return;
     } else {

@@ -1,13 +1,16 @@
 import { router } from '@kit.ArkUI';
 import fs from '@ohos.file.fs';
+import picker from '@ohos.file.picker';
 import { HttpClient } from '@legado/sourceengine';
 import {
   InstalledPluginRecord,
   PluginLogEntry,
   PluginNetworkTrace,
   PluginRegistry,
-  PluginRuntimeMetrics
+  PluginRuntimeMetrics,
+  sanitizeExportFileName
 } from '@legado/pluginengine';
+import { saveDocuments, writeTextFile } from '../platform/Files';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -166,6 +169,45 @@ struct PluginDebugPage {
     }
   }
 
+  private async exportDiagnosticsLogs(): Promise<void> {
+    if (!this.selectedPluginId) {
+      HdsFeedback.showToast('请先选择要导出日志的插件');
+      return;
+    }
+    const lines: string[] = [];
+    lines.push(`# 万象轻页插件调试日志 (${this.selectedPluginId})`);
+    lines.push(`导出时间: ${new Date().toISOString()}`);
+    if (this.metrics) {
+      lines.push(`调用次数: ${this.metrics.totalInvocations}, 上次 CPU: ${this.metrics.lastCpuMs.toFixed(1)} ms, 宿主等待: ${this.metrics.lastHostWaitMs.toFixed(1)} ms, 堆内存: ${(this.metrics.lastMemoryBytes / 1024).toFixed(1)} KiB`);
+      if (this.metrics.lastError) lines.push(`上次错误: ${this.metrics.lastError}`);
+    }
+    lines.push('');
+    lines.push(`## 控制台日志 (${this.logs.length})`);
+    for (const entry of this.logs) {
+      lines.push(`[${new Date(entry.timestamp).toISOString()}] [${entry.level.toUpperCase()}] ${entry.message}`);
+    }
+    lines.push('');
+    lines.push(`## 网络请求轨迹 (${this.traces.length})`);
+    for (const t of this.traces) {
+      lines.push(`[${new Date(t.timestamp).toISOString()}] ${t.method} ${t.url} -> ${t.error ? t.error : `HTTP ${t.status}`} (${t.durationMs}ms)`);
+    }
+    const content = lines.join('\n') + '\n';
+    const fileName = sanitizeExportFileName(`plugin_debug_${this.selectedPluginId}_${Date.now()}.log`, 'plugin_debug.log');
+    try {
+      const opts = new picker.DocumentSaveOptions();
+      opts.newFileNames = [fileName];
+      const uris = await saveDocuments(getContext(this), opts);
+      if (!uris || uris.length === 0 || !uris[0]) {
+        HdsFeedback.showToast('已取消导出日志');
+        return;
+      }
+      await writeTextFile(getContext(this), uris[0], content);
+      HdsFeedback.showToast(`已导出日志：${fileName}`);
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '导出日志失败');
+    }
+  }
+
   @Builder
   pageContent() {
     Column({ space: AppSpacing.MD }) {
@@ -250,6 +292,13 @@ struct PluginDebugPage {
               .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
               .onClick(() => {
                 this.runHandlerTest();
+              })
+            Button('导出日志')
+              .height(38)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+              .onClick(() => {
+                this.exportDiagnosticsLogs();
               })
             Button('清空日志')
               .height(38)

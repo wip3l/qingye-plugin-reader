@@ -73,6 +73,44 @@ export interface QingyeAddAnnotationSpec {
   excerpt?: boolean;
 }
 
+export interface QingyeBookmarkItem {
+  id: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  pageIndex: number;
+  startPos: number;
+  endPos: number;
+  content: string;
+  createdAt: number;
+}
+
+export interface QingyeAddBookmarkSpec {
+  chapterIndex?: number;
+  chapterTitle?: string;
+  pageIndex?: number;
+  startPos?: number;
+  endPos?: number;
+  content?: string;
+  bookText?: string;
+}
+
+export interface QingyeSaveFileSpec {
+  fileName: string;
+  text?: string;
+  /** 仅限插件私有 data/ 目录下的相对路径（需同时声明 storage 权限） */
+  dataPath?: string;
+  mimeType?: string;
+}
+
+export interface QingyeShareSpec {
+  title?: string;
+  text?: string;
+  fileName?: string;
+  /** 仅限插件私有 data/ 目录下的相对路径（需同时声明 storage 权限） */
+  dataPath?: string;
+  utd?: string;
+}
+
 export interface QingyePanelOpenSpec {
   title?: string;
   panel: string;
@@ -100,6 +138,10 @@ export interface QingyeSearchBookItem {
   /** 单插件多形态 contentSources 增量 emitSearch 时用于区分目标子源。 */
   sourceId?: string;
   mediaType?: 'text' | 'comic' | 'audio' | 'video';
+  /** 扩展元数据键值（如导演/主演/评分/地区），详情页统一展示（最多 12 项） */
+  extra?: Record<string, string>;
+  /** 封面防盗链请求头 */
+  coverHeaders?: Record<string, string>;
 }
 
 export interface ContentSourceContextFields {
@@ -174,6 +216,8 @@ export interface ContentSourceContentResponse {
   headers?: Record<string, string>;
   /** 宿主播放器支持的 ISO/IEC 23001-7 CENC (AES-128-CTR) 媒体流解密参数 */
   drm?: ContentSourceMediaDrm;
+  /** 媒体播放地址过期时间戳（毫秒或秒）；到期前恢复播放时宿主自动重新调用 content 刷新 */
+  expiresAt?: number;
 }
 
 export type QingyeSourceRouteTarget =
@@ -251,6 +295,9 @@ export interface QingyeHostNamespace {
     getBookContext(): QingyeBookContext | null;
     getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
     addAnnotation(spec: QingyeAddAnnotationSpec): boolean;
+    deleteAnnotation(id: string): boolean;
+    getBookmarks(): QingyeBookmarkItem[];
+    addBookmark(spec: QingyeAddBookmarkSpec): boolean;
   };
   readonly source: {
     getSummary(): QingyeSourceSummary;
@@ -262,6 +309,9 @@ export interface QingyeHostNamespace {
     postPanelMessage(data: unknown): boolean;
     emitSearch(items: QingyeSearchBookItem[]): boolean;
     verifyWeb(spec: QingyeVerifyWebSpec): string;
+    saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
+    share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
+    copyText(text: string): boolean;
   };
   readonly log: {
     info(...args: unknown[]): void;
@@ -296,6 +346,9 @@ export interface QingyeWebPanelBridge {
     getBookContext(): Promise<QingyeBookContext | null>;
     getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
     addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
+    deleteAnnotation(id: string): Promise<boolean>;
+    getBookmarks(): Promise<QingyeBookmarkItem[]>;
+    addBookmark(spec: QingyeAddBookmarkSpec): Promise<boolean>;
   };
   readonly source: {
     getSummary(): Promise<QingyeSourceSummary>;
@@ -303,6 +356,9 @@ export interface QingyeWebPanelBridge {
   };
   readonly ui: {
     toast(message: string): Promise<boolean>;
+    saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
+    share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
+    copyText(text: string): Promise<boolean>;
   };
 }
 
@@ -441,6 +497,76 @@ export interface CatalogBrowseHandlerResponse {
   title?: string;
   items: CatalogItem[];
 }
+
+export type CatalogDownloadHandlerResponse =
+  | Uint8Array
+  | { format?: string; fileName?: string; __bytes: Uint8Array }
+  | { format?: string; fileName?: string; downloadUrl: string; headers?: Record<string, string> }
+  | { format?: string; fileName?: string; dataPath: string; cleanup?: boolean };
+
+export interface ExporterChapterItem {
+  index: number;
+  title: string;
+  text: string;
+  cached: boolean;
+}
+
+export interface ExporterHandlerRequest {
+  exporterId: string;
+  book: {
+    bookUrl: string;
+    name: string;
+    author: string;
+    origin: string;
+    intro: string;
+    kind: string;
+    chapterCount: number;
+  };
+  chapters: ExporterChapterItem[];
+  cachedCount: number;
+  skippedCount: number;
+  totalCount: number;
+  truncated: boolean;
+  annotations?: QingyeAnnotationItem[];
+}
+
+export type ExporterHandlerResponse =
+  | string
+  | Uint8Array
+  | { fileName?: string; text?: string; content?: string; __bytes?: Uint8Array; dataPath?: string };
+
+export interface ReaderEventHandlerRequest {
+  event: 'bookOpen' | 'chapterChange' | 'bookClose';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  timestamp: number;
+}
+
+export interface SubtitleCueItem {
+  startMs: number;
+  endMs: number;
+  text: string;
+  speaker?: string;
+}
+
+export interface SubtitleFetchHandlerRequest {
+  subtitleId: string;
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  mediaUrl: string;
+  lang: string;
+  durationMs: number;
+}
+
+export type SubtitleFetchHandlerResponse =
+  | SubtitleCueItem[]
+  | { cues: SubtitleCueItem[] };
 
 export interface SourceManagerPreprocessImportRequest {
   text: string;

@@ -13,6 +13,7 @@ import { AudioBookSettingsStore } from '../AudioBookSettingsStore';
 import { SubtitleModelStore } from './SubtitleModelStore';
 import { CrashContextTrail } from '../CrashContextTrail';
 import { AccountSessionStore } from '../../account/AccountSessionStore';
+import { PluginSubtitleBridge } from '../../core/plugin/PluginSubtitleBridge';
 
 /** 每段识别 16 秒，前后各多解 1 秒给边界的字补上下文。 */
 const CHUNK_MS = 16000;
@@ -130,6 +131,11 @@ export class AudioSubtitleService {
   private audioCancelled: boolean = false;
   private loadConfirmed: boolean = false;
   private backgroundSince: number = 0;
+  /** 外挂字幕插件命中的章节键与字幕列表；命中后无需下载或调用本机 ASR 模型。 */
+  private pluginSubtitleKey: string = '';
+  private pluginSubtitleCues: SubtitleCue[] = [];
+  private pluginSubtitleProbedKey: string = '';
+  private pluginSubtitleProbingKey: string = '';
 
   /** AI 字幕与 AI 超分、着色一样，任一档有效会员都能用。以账号快照按服务端时间推算为准。 */
   static memberAllowed(): boolean {
@@ -168,15 +174,23 @@ export class AudioSubtitleService {
 
   /** 当前章节的字幕，已按时间排好。不是正在播放的章节时为空。 */
   cues(): SubtitleCue[] {
+    const key = this.playingKey();
+    if (key && this.pluginSubtitleKey === key && this.pluginSubtitleCues.length > 0) {
+      return this.pluginSubtitleCues;
+    }
     const job = this.job;
-    if (!job || job.key !== this.playingKey()) return [];
+    if (!job || job.key !== key) return [];
     return this.merged;
   }
 
   /** 播放位置所在的那段已经识别完（没有字也算）。 */
   readyAt(positionMs: number): boolean {
+    const key = this.playingKey();
+    if (key && this.pluginSubtitleKey === key && this.pluginSubtitleCues.length > 0) {
+      return true;
+    }
     const job = this.job;
-    if (!job || job.key !== this.playingKey()) return false;
+    if (!job || job.key !== key) return false;
     const index = Math.floor(Math.max(0, positionMs) / CHUNK_MS);
     return job.chunks.has(index) || (job.failures.get(index) || 0) >= 2 ||
       (job.durationMs > 0 && positionMs >= job.durationMs);
@@ -192,6 +206,9 @@ export class AudioSubtitleService {
   /** 失败后重试本章。 */
   retry(): void {
     this.failedKey = '';
+    this.pluginSubtitleKey = '';
+    this.pluginSubtitleCues = [];
+    this.pluginSubtitleProbedKey = '';
     if (this.job) this.job.failures.clear();
     this.publish(AudioSubtitleService.LOADING, '');
     this.tick();
@@ -268,6 +285,18 @@ export class AudioSubtitleService {
       this.publish(AudioSubtitleService.IDLE, '');
       return;
     }
+    if (PluginSubtitleBridge.hasProviders()) {
+      if (this.pluginSubtitleKey === key && this.pluginSubtitleCues.length > 0) {
+        this.publish(AudioSubtitleService.READY, '');
+        return;
+      }
+      if (this.pluginSubtitleProbedKey !== key) {
+        if (this.pluginSubtitleProbingKey !== key) {
+          this.probePluginSubtitle(key);
+        }
+        return;
+      }
+    }
     if (!AudioSubtitleService.memberAllowed()) {
       // 会员到期时停下识别、释放模型；已识别的缓存保留，续费后直接显示。
       if (this.job) this.switchAway();
@@ -301,9 +330,55 @@ export class AudioSubtitleService {
     this.saveCache(this.nextJob, true);
     this.job = null;
     this.merged = [];
+    this.pluginSubtitleKey = '';
+    this.pluginSubtitleCues = [];
     this.audioCancelled = true;
     this.engine?.cancelPendingRequests();
     this.bumpRevision();
+  }
+
+  private probePluginSubtitle(key: string): void {
+    this.pluginSubtitleProbingKey = key;
+    const playback = this.playback();
+    const bookUrl = playback.bookUrl;
+    const chapterIndex = playback.chapterIndex;
+    const mediaUrl = playback.mediaUrl;
+    const durationMs = playback.durationMs;
+    this.publish(AudioSubtitleService.LOADING, '');
+    (async (): Promise<void> => {
+      try {
+        const db = AppDatabase.getInstance();
+        const book = await db.getBook(bookUrl);
+        const chapter = await AudioSubtitleService.chapterOf(bookUrl, chapterIndex);
+        if (this.playingKey() !== key) return;
+        const cues = await PluginSubtitleBridge.fetchCues({
+          bookUrl,
+          bookName: book?.name || '',
+          author: book?.author || '',
+          chapterIndex,
+          chapterTitle: chapter?.title || '',
+          mediaUrl,
+          lang: 'zh-CN',
+          durationMs
+        });
+        if (this.playingKey() !== key) return;
+        this.pluginSubtitleProbedKey = key;
+        if (cues.length > 0) {
+          this.pluginSubtitleKey = key;
+          this.pluginSubtitleCues = cues;
+          this.publish(AudioSubtitleService.READY, '');
+          this.bumpRevision();
+          return;
+        }
+      } catch (_) {
+        this.pluginSubtitleProbedKey = key;
+      } finally {
+        if (this.pluginSubtitleProbingKey === key) {
+          this.pluginSubtitleProbingKey = '';
+        }
+      }
+      this.tick();
+    })();
   }
 
   private async prepare(key: string): Promise<void> {

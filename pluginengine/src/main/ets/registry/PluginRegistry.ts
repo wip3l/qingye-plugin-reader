@@ -21,11 +21,15 @@ import {
   normalizePluginSettings,
   PluginCatalogConnectorContribution,
   PluginContentProcessorContribution,
+  PluginExporterContribution,
   PluginFormatImporterContribution,
   PluginInteractionContribution,
   PluginManifest,
   PluginReaderActionContribution,
+  PluginReaderEventName,
+  PluginReaderEventsContribution,
   PluginSourceManagerContribution,
+  PluginSubtitleContribution,
   PluginTicketStyleContribution,
   PluginToolContribution,
   PluginTranslationContribution,
@@ -128,6 +132,17 @@ export class PluginRegistry {
       this.initPromise = null;
     });
     return this.initPromise;
+  }
+
+  /** 数据备份恢复后重新从持久化存储加载已安装插件清单与设置。 */
+  async reloadFromPersistence(): Promise<void> {
+    if (this.pool) {
+      for (const id of this.records.keys()) {
+        this.pool.releasePlugin(id);
+      }
+    }
+    this.initialized = false;
+    await this.ensureInitialized();
   }
 
   private async loadFromPersistence(): Promise<void> {
@@ -361,12 +376,15 @@ export class PluginRegistry {
         ? (parsed['payload'] as Record<string, unknown>)
         : {};
       if (!handler) throw new Error('plugin.call 缺少 handler 函数名');
-      const wallTimeoutMs = rec.manifest.permissions.includes('webview.verify') ? 300000 : undefined;
-      const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs });
+      const needsInteractiveTimeout =
+        rec.manifest.permissions.includes('webview.verify') ||
+        rec.manifest.permissions.includes('file.export');
+      const wallTimeoutMs = needsInteractiveTimeout ? 300000 : undefined;
+      const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs, interactive: true });
       return { metaJson: JSON.stringify(res.data), bytes: res.bytes };
     }
     const { dispatcher } = this.ensureRuntime();
-    return dispatcher.dispatch(rec.manifest, rec.installDir, method, metaJson, bytes);
+    return dispatcher.dispatch(rec.manifest, rec.installDir, method, metaJson, bytes, { interactive: true });
   }
 
   getLogs(pluginId: string): PluginLogEntry[] {
@@ -527,5 +545,28 @@ export class PluginRegistry {
       }
     }
     return out;
+  }
+
+  getExporters(): BoundPluginContribution<PluginExporterContribution>[] {
+    const out: BoundPluginContribution<PluginExporterContribution>[] = [];
+    for (const rec of this.listEnabled()) {
+      for (const exp of rec.manifest.contributes.exporters || []) {
+        out.push({ plugin: rec, contribution: exp });
+      }
+    }
+    return out;
+  }
+
+  getReaderEventListeners(event: PluginReaderEventName): BoundPluginContribution<PluginReaderEventsContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.readerEvents !== undefined &&
+        r.manifest.contributes.readerEvents.events.includes(event))
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.readerEvents! }));
+  }
+
+  getSubtitleProviders(): BoundPluginContribution<PluginSubtitleContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.subtitle !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.subtitle! }));
   }
 }

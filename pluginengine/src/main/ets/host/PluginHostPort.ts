@@ -53,6 +53,17 @@ export interface PluginAnnotationItem {
   createdAt: number;
 }
 
+export interface PluginBookmarkItem {
+  id: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  pageIndex: number;
+  startPos: number;
+  endPos: number;
+  content: string;
+  createdAt: number;
+}
+
 export interface PluginPanelOpenSpec {
   pluginId: string;
   title: string;
@@ -82,6 +93,21 @@ export interface PluginSourceSummary {
   pluginSources: number;
   groupCount: number;
   onlineBooks: number;
+}
+
+export interface PluginSaveFileSpec {
+  fileName: string;
+  text?: string;
+  sourceAbsPath?: string;
+  mimeType?: string;
+}
+
+export interface PluginShareSpec {
+  title?: string;
+  text?: string;
+  fileName?: string;
+  sourceAbsPath?: string;
+  utd?: string;
 }
 
 export interface PluginEngineHostPort {
@@ -135,6 +161,9 @@ export interface PluginEngineHostPort {
   getActiveBookContext(): Promise<PluginBookContext | null>;
   getBookAnnotations(chapterIndex: number): Promise<PluginAnnotationItem[]>;
   addBookAnnotation(spec: Record<string, Object | null>): Promise<boolean>;
+  deleteBookAnnotation?(id: string): Promise<boolean>;
+  getBookBookmarks?(): Promise<PluginBookmarkItem[]>;
+  addBookBookmark?(spec: Record<string, Object | null>): Promise<boolean>;
   showToast(pluginName: string, message: string): void;
   openPluginPanel(spec: PluginPanelOpenSpec): Promise<void>;
   postMessageToOpenPanel(pluginId: string, data: Object | null): void;
@@ -149,6 +178,11 @@ export interface PluginEngineHostPort {
   // Online reading & book source manager bridge hooks (optional for test mocks)
   getSourceSummary?(): Promise<PluginSourceSummary>;
   openSourceRoute?(target: PluginSourceRouteTarget): Promise<boolean>;
+
+  // Controlled system export, share & write-only clipboard hooks (optional for test mocks)
+  saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;
+  shareContent?(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean>;
+  copyToClipboard?(text: string): Promise<boolean>;
 }
 
 export class PluginEngineHost {

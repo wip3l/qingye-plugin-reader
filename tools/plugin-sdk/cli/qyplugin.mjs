@@ -34,6 +34,8 @@ const VALID_PERMISSIONS = new Set([
   'annotations.write',
   'tts',
   'book.import',
+  'file.export',
+  'clipboard.write',
   'webview.verify',
   'source.manage'
 ]);
@@ -258,7 +260,10 @@ export function validatePluginDirectory(pluginDir) {
       'contentSources',
       'sourceManager',
       'tools',
-      'ticketStyles'
+      'ticketStyles',
+      'exporters',
+      'readerEvents',
+      'subtitle'
     ]) {
       if (Array.isArray(contributes[key])) count += contributes[key].length;
       else if (contributes[key] && typeof contributes[key] === 'object') count += 1;
@@ -275,6 +280,8 @@ export function validatePluginDirectory(pluginDir) {
       ['tts', 'tts', !!contributes.tts],
       ['formatImporters', 'book.import', Array.isArray(contributes.formatImporters) && contributes.formatImporters.length > 0],
       ['catalogConnectors', 'book.import', Array.isArray(contributes.catalogConnectors) && contributes.catalogConnectors.length > 0],
+      ['exporters', 'file.export', Array.isArray(contributes.exporters) && contributes.exporters.length > 0],
+      ['readerEvents', 'bookshelf.read', !!contributes.readerEvents],
       ['sourceManager', 'source.manage', !!contributes.sourceManager]
     ];
     for (const [label, perm, applies] of contributionRules) {
@@ -291,7 +298,10 @@ export function validatePluginDirectory(pluginDir) {
         'formatImporters',
         'catalogConnectors',
         'contentSource',
-        'contentSources'
+        'contentSources',
+        'exporters',
+        'readerEvents',
+        'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles），禁止声明 ${disallowed}`);
@@ -309,7 +319,10 @@ export function validatePluginDirectory(pluginDir) {
         'contentSource',
         'contentSources',
         'sourceManager',
-        'tools'
+        'tools',
+        'exporters',
+        'readerEvents',
+        'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 ${disallowed}`);

@@ -38,7 +38,7 @@ struct OpenSourceLicensesPage {
   pageContent() {
     Column() {
       Column() {
-        Text('开源轻页采用 GPL-3.0 许可证，并包含 ohos_quickjs、QuickJS、acorn、OpenCC 简繁字典、Manga-Colorizer 着色模型和部分 OpenHarmony/Huawei N-API 封装代码。以下源码信息、版权声明与完整许可文本随 HAP 一同分发。')
+        Text('万象轻页采用 GPL-3.0 许可证，并包含 ohos_quickjs、QuickJS、PocketPy、acorn、OpenCC 简繁字典、Manga-Colorizer 着色模型和部分 OpenHarmony/Huawei N-API 封装代码。以下项目声明与第三方组件完整许可文本随应用一同分发。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.secondaryTextColor())
           .lineHeight(22)
@@ -77,12 +77,12 @@ struct OpenSourceLicensesPage {
       const thirdPartyBytes = await context.resourceManager
         .getRawFileContent('licenses/THIRD_PARTY_LICENSES.txt');
       const projectNotice = 'OPEN SOURCE PROJECT INFORMATION\n' +
-        '开源项目信息\n\n' +
-        'Project / 项目：开源轻页 / qingye-reader\n' +
+        '项目与许可信息\n\n' +
+        'Project / 项目：万象轻页（io.qingye.modular）\n' +
         'Copyright (c) 2026 李其健\n' +
-        'Source / 源码：https://github.com/wip3l/qingye-reader\n' +
         'License / 许可证：GNU General Public License version 3 (GPL-3.0)，附 GPL-3.0 第 7 条附加许可' +
-        '（Harmony Book AI Engine 链接例外，见 GPL 全文之后）\n\n';
+        '（Harmony Book AI Engine 链接例外，见 GPL 全文之后）\n' +
+        'Source / 源码：源码仓库暂未公开，如需了解或依许可证申请对应版本源码，请通过“关于 › 交流与反馈”邮箱联系开发者。\n\n';
       const gplText = util.TextDecoder.create('utf-8').decodeWithStream(gplBytes, { stream: false });
       const permissionBytes = await context.resourceManager
         .getRawFileContent('licenses/GPL-3.0-ADDITIONAL-PERMISSION.txt');

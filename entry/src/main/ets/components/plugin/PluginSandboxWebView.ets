@@ -105,6 +105,16 @@ export struct PluginSandboxWebView {
     const reqId = Number(parsed['id'] || 0);
     const method = String(parsed['method'] || '');
     const metaJson = JSON.stringify(parsed['payload'] ?? {});
+    const reqBytesB64 = typeof parsed['bytesBase64'] === 'string' ? String(parsed['bytesBase64']) : '';
+    let reqBytes: Uint8Array | undefined;
+    if (reqBytesB64) {
+      try {
+        reqBytes = new util.Base64Helper().decodeSync(reqBytesB64);
+      } catch (_) {
+        this.replyRpc(reqId, false, '无效的二进制载荷 Base64', undefined);
+        return;
+      }
+    }
 
     if (method === 'ui.closePanel') {
       this.onCloseRequest();
@@ -113,7 +123,7 @@ export struct PluginSandboxWebView {
     }
 
     PluginRegistry.getInstance()
-      .dispatchPanelHostCall(this.pluginId, method, metaJson)
+      .dispatchPanelHostCall(this.pluginId, method, metaJson, reqBytes)
       .then((res) => {
         const b64 = res.bytes ? new util.Base64Helper().encodeToStringSync(res.bytes) : undefined;
         this.replyRpc(reqId, true, res.metaJson, b64);
@@ -220,11 +230,29 @@ body {
     }
   });
 
-  function invoke(method, payload) {
+  function encodeBase64(data) {
+    if (data == null) return '';
+    let u8;
+    if (data instanceof Uint8Array) u8 = data;
+    else if (data instanceof ArrayBuffer) u8 = new Uint8Array(data);
+    else if (ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    else return '';
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, Array.prototype.slice.call(u8, i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function invoke(method, payload, bytes) {
     return new Promise(function(resolve, reject) {
       const id = nextId++;
       pending.set(id, { resolve: resolve, reject: reject });
-      const wire = JSON.stringify({ id: id, method: method, payload: payload || {} });
+      const packet = { id: id, method: method, payload: payload || {} };
+      const b64 = encodeBase64(bytes);
+      if (b64) packet.bytesBase64 = b64;
+      const wire = JSON.stringify(packet);
       if (port) port.postMessage(wire);
       else queue.push(wire);
     });
@@ -254,14 +282,20 @@ body {
     reader: Object.freeze({
       getBookContext: function() { return invoke('reader.getBookContext', {}); },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
-      addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); }
+      addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
+      deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
+      getBookmarks: function() { return invoke('reader.getBookmarks', {}); },
+      addBookmark: function(spec) { return invoke('reader.addBookmark', spec || {}); }
     }),
     source: Object.freeze({
       getSummary: function() { return invoke('source.getSummary', {}); },
       openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); }
     }),
     ui: Object.freeze({
-      toast: function(message) { return invoke('ui.toast', { message: message }); }
+      toast: function(message) { return invoke('ui.toast', { message: message }); },
+      saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },
+      share: function(spec, bytes) { return invoke('ui.share', spec || {}, bytes); },
+      copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); }
     })
   });
 })();

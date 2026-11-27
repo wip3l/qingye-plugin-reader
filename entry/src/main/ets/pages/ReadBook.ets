@@ -196,10 +196,12 @@ import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../components/reader/ReaderAutoScrollControls';
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
-import { BoundPluginContribution, PluginPanelOpenSpec, PluginReaderActionContribution } from '@legado/pluginengine';
+import { BoundPluginContribution, PluginExporterContribution, PluginPanelOpenSpec, PluginReaderActionContribution } from '@legado/pluginengine';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
+import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import {
@@ -1949,6 +1951,12 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    PluginReaderEventBridge.emit(
+      'bookClose',
+      this.book,
+      this.currentChapterIndex,
+      this.chapters[this.currentChapterIndex]?.title || ''
+    );
     this.releasePluginPanelSubscription?.();
     this.releasePluginPanelSubscription = null;
     KnockShare.detach(this.ttsFloatingSessionOwnerId);
@@ -2424,6 +2432,12 @@ struct ReadBookPage {
       const activeTtsChapterIndex = this.activeMirroredTtsChapterIndex();
       const savedChapterIndex = activeTtsChapterIndex >= 0 ? activeTtsChapterIndex : engine.curIdx;
       this.currentChapterIndex = this.clampChapterIndex(savedChapterIndex);
+      PluginReaderEventBridge.emit(
+        'bookOpen',
+        this.book,
+        this.currentChapterIndex,
+        this.chapters[this.currentChapterIndex]?.title || ''
+      );
       const savedPosition = this.currentChapterIndex === savedChapterIndex ? Math.max(0, engine.curPos) : 0;
       const savedOffset = activeTtsChapterIndex < 0 ?
         this.savedReaderProgressOffset(this.book, this.currentChapterIndex) : -1;
@@ -2717,7 +2731,15 @@ struct ReadBookPage {
       // while it still owns the previous chapter's content.
       const chapterChanged = this.currentChapterIndex !== chapterIndex;
       this.currentChapterIndex = chapterIndex;
-      if (chapterChanged) this.readerContinuousReachedEnd = false;
+      if (chapterChanged) {
+        this.readerContinuousReachedEnd = false;
+        PluginReaderEventBridge.emit(
+          'chapterChange',
+          this.book,
+          chapterIndex,
+          this.chapters[chapterIndex]?.title || ''
+        );
+      }
       this.closeReaderCommentPanel();
       if (usableContent) {
         this.content = loadedContent;
@@ -5858,7 +5880,8 @@ struct ReadBookPage {
           '替换净化配置',
           () => this.openCurrentReaderReplaceRules(),
           true,
-          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length > 0
+          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length > 0 ||
+            PluginExporterBridge.listExporters().length > 0
         )
         ForEach(
           PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()),
@@ -5868,11 +5891,26 @@ struct ReadBookPage {
               bound.contribution.title,
               () => this.runReaderPluginAction(bound.plugin.manifest.id, bound.contribution.id, ''),
               true,
-              idx + 1 < PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length
+              idx + 1 < PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length ||
+                PluginExporterBridge.listExporters().length > 0
             )
           },
           (bound: BoundPluginContribution<PluginReaderActionContribution>) =>
             `${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}`
+        )
+        ForEach(
+          PluginExporterBridge.listExporters(),
+          (bound: BoundPluginContribution<PluginExporterContribution>, idx: number) => {
+            this.readerActionMenuItem(
+              $r('sys.symbol.share'),
+              bound.contribution.name,
+              () => this.runReaderPluginExport(bound.plugin.manifest.id, bound.contribution.id),
+              this.book !== null,
+              idx + 1 < PluginExporterBridge.listExporters().length
+            )
+          },
+          (bound: BoundPluginContribution<PluginExporterContribution>) =>
+            `exp:${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}`
         )
 
       }
@@ -13249,8 +13287,17 @@ struct ReadBookPage {
       this.readerPaginationWorkSerial++;
       this.closeReaderCommentPanel();
       this.clearQueuedReaderPageTurns();
+      const prevChapter = this.currentChapterIndex;
       this.content = content;
       this.currentChapterIndex = targetChapter;
+      if (prevChapter !== targetChapter) {
+        PluginReaderEventBridge.emit(
+          'chapterChange',
+          this.book,
+          targetChapter,
+          this.chapters[targetChapter]?.title || ''
+        );
+      }
       this.currentPageIndex = page;
       this.pendingRestorePageIndex = -1;
       this.readerTypographyRestoreOffset = -1;
@@ -20796,6 +20843,31 @@ ${leading}` : leading;
     }).catch((error: Error): void => {
       HdsFeedback.showToast(`插件执行失败：${error.message || '未知错误'}`);
     });
+  }
+
+  runReaderPluginExport(pluginId: string, exporterId: string): void {
+    if (!this.book) {
+      HdsFeedback.showToast('当前没有正在阅读的书籍');
+      return;
+    }
+    const uiCtx = AppPluginHost.getUiAbilityContext();
+    if (!uiCtx) {
+      HdsFeedback.showToast('当前页面不可弹出保存面板');
+      return;
+    }
+    HdsFeedback.showToast('正在准备导出内容…');
+    PluginExporterBridge.exportBook(uiCtx, pluginId, exporterId, this.book)
+      .then((res: PluginExportBookResult): void => {
+        if (!res.saved) {
+          HdsFeedback.showToast('已取消导出');
+          return;
+        }
+        const skipNote = res.skippedChapters > 0 ? `（跳过未缓存 ${res.skippedChapters} 章）` : '';
+        HdsFeedback.showToast(`已导出 ${res.fileName}，共 ${res.exportedChapters} 章${skipNote}`);
+      })
+      .catch((error: Error): void => {
+        HdsFeedback.showToast(`插件导出失败：${error.message || '未知错误'}`);
+      });
   }
 
   runReaderPluginTranslateSelection(selectedText: string): void {

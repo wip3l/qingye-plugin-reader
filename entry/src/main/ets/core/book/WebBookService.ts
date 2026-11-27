@@ -138,6 +138,7 @@ export class WebBookService {
         video.pageUrl = VideoPlaybackSupport.httpUrl(pRes.videoPage || '');
         video.headers = pRes.mediaHeaders || {};
         video.drm = pRes.drm || null;
+        video.expiresAt = pRes.expiresAt || 0;
         if (video.url && video.drm) MediaDrmRegistry.remember(video.url, video.drm);
       } else if (NativeSourceService.isNative(source)) {
         const result = await NativeSourceService.getVideoContent(source, this.http, book, chapter, cancelled,

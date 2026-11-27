@@ -1,12 +1,17 @@
-import { Context } from '@kit.AbilityKit';
+import { common, Context } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
+import picker from '@ohos.file.picker';
 import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
+import { copyFile, saveDocuments } from '../../platform/Files';
+import { shareFiles } from '../../platform/Share';
 import {
   AnalyzeRule,
+  Bookmark,
   BookSource,
   BudgetedRegexReplace,
   digestHashHex,
@@ -22,6 +27,7 @@ import {
   PluginAesOptions,
   PluginAnnotationItem,
   PluginBookContext,
+  PluginBookmarkItem,
   PluginEngineHost,
   PluginEngineHostPort,
   PluginHttpRequest,
@@ -29,6 +35,8 @@ import {
   PluginManifest,
   PluginPanelOpenSpec,
   PluginRegistry,
+  PluginSaveFileSpec,
+  PluginShareSpec,
   PluginSourceRouteTarget,
   PluginSourceSummary,
   PluginVerifyWebSpec
@@ -53,9 +61,18 @@ const SECRET_KEY_ALIAS: string = 'qingye_plugin_secret_master_v1';
 
 export class AppPluginHost implements PluginEngineHostPort {
   private static installedInstance: AppPluginHost | null = null;
+  private static uiAbilityContext: common.UIAbilityContext | null = null;
   private static panelOpenListeners: Set<PanelOpenListener> = new Set();
   private static panelMsgListeners: Map<string, Set<PanelMessageListener>> = new Map();
   private static searchEmitListeners: Map<string, Set<SearchEmitListener>> = new Map();
+
+  static setUiAbilityContext(context: common.UIAbilityContext | null): void {
+    AppPluginHost.uiAbilityContext = context;
+  }
+
+  static getUiAbilityContext(): common.UIAbilityContext | null {
+    return AppPluginHost.uiAbilityContext;
+  }
 
   private readonly context: Context;
   private readonly secretStore: HuksSecretStore = new HuksSecretStore(SECRET_STORE_NAME, SECRET_KEY_ALIAS);
@@ -599,6 +616,64 @@ export class AppPluginHost implements PluginEngineHostPort {
     return true;
   }
 
+  async deleteBookAnnotation(id: string): Promise<boolean> {
+    const book = ReadBookEngine.get().book;
+    if (!book) return false;
+    const numericId = Number(id);
+    if (!Number.isFinite(numericId) || numericId <= 0) return false;
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const existing = await db.getBookAnnotations(book.bookUrl);
+    if (!existing.some((a: BookAnnotation) => a.id === numericId)) {
+      return false;
+    }
+    await db.deleteBookAnnotationsById([numericId]);
+    return true;
+  }
+
+  async getBookBookmarks(): Promise<PluginBookmarkItem[]> {
+    const book = ReadBookEngine.get().book;
+    if (!book) return [];
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const rows = await db.getBookmarks(book.bookUrl);
+    return rows.map((b: Bookmark): PluginBookmarkItem => ({
+      id: `${b.id}`,
+      chapterIndex: b.chapterIndex,
+      chapterTitle: b.chapterName,
+      pageIndex: b.pageIndex,
+      startPos: b.startPos,
+      endPos: b.endPos,
+      content: b.content,
+      createdAt: b.createTime
+    }));
+  }
+
+  async addBookBookmark(spec: Record<string, Object | null>): Promise<boolean> {
+    const engine = ReadBookEngine.get();
+    const book = engine.book;
+    if (!book) return false;
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const bm = new Bookmark();
+    bm.bookUrl = book.bookUrl;
+    bm.bookName = book.name;
+    bm.bookAuthor = book.author;
+    const rawChapterIdx = spec['chapterIndex'];
+    bm.chapterIndex = typeof rawChapterIdx === 'number' ? rawChapterIdx : engine.curIdx;
+    bm.chapterName = String(spec['chapterTitle'] || engine.chapters[bm.chapterIndex]?.title || '');
+    const rawPageIdx = spec['pageIndex'];
+    bm.pageIndex = typeof rawPageIdx === 'number' ? rawPageIdx : engine.curPos;
+    const rawStart = spec['startPos'];
+    const rawEnd = spec['endPos'];
+    bm.startPos = typeof rawStart === 'number' ? rawStart : 0;
+    bm.endPos = typeof rawEnd === 'number' ? rawEnd : bm.startPos;
+    bm.content = String(spec['content'] || spec['bookText'] || bm.chapterName || '');
+    bm.createTime = Date.now();
+    await db.insertBookmark(bm);
+    return true;
+  }
+
   showToast(pluginName: string, message: string): void {
     const clean = message.trim();
     if (!clean) return;
@@ -715,5 +790,107 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async openSourceRoute(target: PluginSourceRouteTarget): Promise<boolean> {
     return PluginOnlineReadingBridge.openSourceRoute(target);
+  }
+
+  private static inferUtdFromFileName(fileName: string, explicitUtd?: string): string {
+    if (explicitUtd && explicitUtd.trim().length > 0) return explicitUtd.trim();
+    const dot = fileName.lastIndexOf('.');
+    const ext = dot >= 0 ? fileName.slice(dot + 1).toLowerCase() : '';
+    if (ext === 'txt' || ext === 'md' || ext === 'csv' || ext === 'log') return 'general.plain-text';
+    if (ext === 'json') return 'general.json';
+    if (ext === 'html' || ext === 'htm') return 'general.html';
+    if (ext === 'pdf') return 'com.adobe.pdf';
+    if (ext === 'epub') return 'org.idpf.epub-container';
+    if (ext === 'png') return 'general.png';
+    if (ext === 'jpg' || ext === 'jpeg') return 'general.jpeg';
+    if (ext === 'webp') return 'org.webmproject.webp';
+    if (ext === 'zip') return 'com.pkware.zip-archive';
+    return 'general.file';
+  }
+
+  async saveExportFile(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可弹出系统保存面板');
+    }
+    let sourcePath = spec.sourceAbsPath || '';
+    let tempFile = '';
+    try {
+      if (sourcePath) {
+        if (!(await this.exists(sourcePath))) {
+          throw new Error('待导出的插件文件不存在');
+        }
+      } else {
+        await this.mkdirs(this.tempRootDir());
+        const safePlugin = pluginId.replace(/[^a-zA-Z0-9._-]/g, '_');
+        tempFile = `${this.tempRootDir()}/export_${safePlugin}_${Date.now()}_${spec.fileName}`;
+        if (bytes && bytes.byteLength > 0) {
+          await this.writeFileBytes(tempFile, bytes);
+        } else {
+          await this.writeFileText(tempFile, spec.text ?? '');
+        }
+        sourcePath = tempFile;
+      }
+
+      const opts = new picker.DocumentSaveOptions();
+      opts.newFileNames = [spec.fileName];
+      const uris = await saveDocuments(uiCtx, opts);
+      if (!uris || uris.length === 0 || !uris[0]) {
+        return false;
+      }
+      await copyFile(sourcePath, uris[0]);
+      return true;
+    } finally {
+      if (tempFile) {
+        try {
+          await this.removePath(tempFile);
+        } catch (_) {}
+      }
+    }
+  }
+
+  async shareContent(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可拉起系统分享面板');
+    }
+    let sourcePath = spec.sourceAbsPath || '';
+    let tempFile = '';
+    const fileName = spec.fileName || (sourcePath ? (sourcePath.split('/').pop() || 'share.txt') : 'share.txt');
+    if (sourcePath) {
+      if (!(await this.exists(sourcePath))) {
+        throw new Error('待分享的插件文件不存在');
+      }
+    } else {
+      await this.mkdirs(this.tempRootDir());
+      const safePlugin = pluginId.replace(/[^a-zA-Z0-9._-]/g, '_');
+      tempFile = `${this.tempRootDir()}/share_${safePlugin}_${Date.now()}_${fileName}`;
+      if (bytes && bytes.byteLength > 0) {
+        await this.writeFileBytes(tempFile, bytes);
+      } else {
+        await this.writeFileText(tempFile, spec.text ?? '');
+      }
+      sourcePath = tempFile;
+    }
+
+    const utd = AppPluginHost.inferUtdFromFileName(fileName, spec.utd);
+    const detailPreview = utd === 'general.plain-text' || utd === 'general.png' || utd === 'general.jpeg';
+    try {
+      await shareFiles(uiCtx, [{ path: sourcePath, utd, title: spec.title || fileName }], detailPreview);
+      return true;
+    } finally {
+      if (tempFile) {
+        const toClean = tempFile;
+        setTimeout(() => {
+          this.removePath(toClean).catch(() => {});
+        }, 60000);
+      }
+    }
+  }
+
+  async copyToClipboard(text: string): Promise<boolean> {
+    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+    await pasteboard.getSystemPasteboard().setData(data);
+    return true;
   }
 }

@@ -54,6 +54,7 @@ import { BookReadStatsLoader, BookReadStatsSnapshot } from '../core/stats/BookRe
 import { NewBookGroup } from '../utils/NewBookGroup';
 import { NewBookGroupStore } from '../utils/NewBookGroupStore';
 import { DialogStyle } from '../theme/DialogStyle';
+import { PluginBookExtraEntry, PluginContentSourceBridge } from '../core/plugin/PluginContentSourceBridge';
 
 @Entry
 @Component
@@ -115,6 +116,7 @@ struct SearchBookDetailPage {
   @State updateTime: string = '';
   @State bookType: number = 0;
   private bookVariable: string = '';
+  @State pluginExtraEntries: PluginBookExtraEntry[] = [];
   private autoStartRead: boolean = false;
   private autoStartReadTriggered: boolean = false;
   private readerBookUrl: string = '';
@@ -232,6 +234,7 @@ struct SearchBookDetailPage {
       this.updateTime = params['updateTime'] || '';
       this.bookType = Number(params['type'] || 0) || 0;
       this.bookVariable = params['variable'] || '';
+      this.pluginExtraEntries = PluginContentSourceBridge.parseBookExtra(this.bookVariable);
       this.promptAddToShelfOnBackFromResult = params['promptAddToShelfOnBack'] === 'true';
       this.autoStartRead = params['autoStartRead'] === 'true';
       this.readerBookUrl = params['readerBookUrl'] || '';
@@ -1422,6 +1425,31 @@ struct SearchBookDetailPage {
         .copyOption(CopyOptions.LocalDevice)
         .width('100%')
         .id(`book_detail_intro_${this.bookInfoRenderVersion}`)
+
+      if (this.pluginExtraEntries.length > 0) {
+        Column({ space: 6 }) {
+          ForEach(this.pluginExtraEntries, (entry: PluginBookExtraEntry) => {
+            Row({ space: AppSpacing.SM }) {
+              Text(entry.key)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+                .width(64)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(entry.value)
+                .fontSize(AppFontSize.BODY)
+                .fontColor(this.primaryTextColor())
+                .layoutWeight(1)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          }, (entry: PluginBookExtraEntry) => `${entry.key}:${entry.value}`)
+        }
+        .width('100%')
+        .padding({ top: AppSpacing.SM })
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -2654,6 +2682,7 @@ struct SearchBookDetailPage {
     this.updateTime = book.updateTime || this.updateTime;
     this.bookType = book.type || this.bookType;
     this.bookVariable = book.variable || this.bookVariable;
+    this.pluginExtraEntries = PluginContentSourceBridge.parseBookExtra(this.bookVariable);
     this.refreshNativeAuthorHome();
     if (shelfRecord) {
       this.shelfGroupId = book.group > 0 ? book.group : 0;

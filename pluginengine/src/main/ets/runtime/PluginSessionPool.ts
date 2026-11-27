@@ -58,6 +58,8 @@ export interface PluginInvokeOptions {
   cpuTimeoutMs?: number;
   wallTimeoutMs?: number;
   bytes?: Uint8Array;
+  /** 是否处于用户前台交互触发上下文；后台管道传 false 以禁用系统保存/分享弹窗。默认 true。 */
+  interactive?: boolean;
 }
 
 export interface PluginInvokeResult<T = unknown> {
@@ -77,6 +79,7 @@ interface ManagedSession {
   entryLoaded: boolean;
   lastUsedAt: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  currentInteractive: boolean;
 }
 
 export class PluginSessionPool {
@@ -178,9 +181,20 @@ export class PluginSessionPool {
     const driver = this.requireDriver();
     const key = this.sessionKey(manifest);
     let sessionId = 0;
-    const hostTimeoutMs = manifest.permissions.includes('webview.verify')
-      ? PluginSessionPool.INTERACTIVE_WEB_HOST_TIMEOUT_MS
-      : PluginSessionPool.DEFAULT_HOST_TIMEOUT_MS;
+    const hostTimeoutMs =
+      manifest.permissions.includes('webview.verify') || manifest.permissions.includes('file.export')
+        ? PluginSessionPool.INTERACTIVE_WEB_HOST_TIMEOUT_MS
+        : PluginSessionPool.DEFAULT_HOST_TIMEOUT_MS;
+    const managed: ManagedSession = {
+      sessionId: 0,
+      key,
+      pluginId: manifest.id,
+      busy: false,
+      entryLoaded: false,
+      lastUsedAt: Date.now(),
+      idleTimer: null,
+      currentInteractive: true
+    };
     sessionId = driver.sessionCreate(
       manifest.runtime,
       pluginDir,
@@ -189,7 +203,9 @@ export class PluginSessionPool {
       hostTimeoutMs,
       (callId: number, method: string, metaJson: string, bytes?: ArrayBuffer) => {
         const u8 = bytes ? new Uint8Array(bytes) : undefined;
-        this.dispatcher.dispatch(manifest, pluginDir, method, metaJson, u8)
+        this.dispatcher.dispatch(manifest, pluginDir, method, metaJson, u8, {
+          interactive: managed.currentInteractive
+        })
           .then((res) => {
             driver.sessionResolve(sessionId, callId, true, res.metaJson, res.bytes);
           })
@@ -199,15 +215,7 @@ export class PluginSessionPool {
           });
       }
     );
-    const managed: ManagedSession = {
-      sessionId,
-      key,
-      pluginId: manifest.id,
-      busy: false,
-      entryLoaded: false,
-      lastUsedAt: Date.now(),
-      idleTimer: null
-    };
+    managed.sessionId = sessionId;
     return managed;
   }
 
@@ -237,6 +245,7 @@ export class PluginSessionPool {
       managed.idleTimer = null;
     }
     managed.busy = true;
+    managed.currentInteractive = options.interactive !== false;
     managed.lastUsedAt = Date.now();
 
     const cpuTimeout = options.cpuTimeoutMs ?? PluginSessionPool.DEFAULT_CPU_TIMEOUT_MS;
