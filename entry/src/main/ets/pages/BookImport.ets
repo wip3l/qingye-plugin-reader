@@ -69,7 +69,7 @@ struct BookImportPage {
           router.pushUrl({ url: 'pages/OpdsServers' });
         })
       this.menuRow($r('sys.symbol.externaldrive'), 'WebDAV 服务',
-        '浏览远程 TXT / EPUB / MOBI / PDF 书库', true, () => {
+        '浏览远程 TXT / EPUB / MOBI / AZW3 / FB2 / PDF 书库', true, () => {
           router.pushUrl({ url: 'pages/WebDav' });
         })
       ForEach(PluginCatalogBridge.listConnectors(), (conn: BoundPluginContribution<PluginCatalogConnectorContribution>) => {
@@ -86,14 +86,14 @@ struct BookImportPage {
           })
       }, (conn: BoundPluginContribution<PluginCatalogConnectorContribution>) => `${conn.plugin.manifest.id}:${conn.contribution.id}`)
       this.menuRow($r('sys.symbol.book'), '本地导入',
-        '选择并导入本地电子书文件或 ZIP 压缩包', false, () => {
+        '选择并导入 TXT / EPUB / MOBI / AZW3 / FB2 / PDF 文件或 ZIP 压缩包', false, () => {
           this.addBooks();
         })
-      Text('支持 TXT / EPUB / MOBI / PDF' +
+      Text('支持 TXT / EPUB / MOBI / AZW3 / FB2 / PDF' +
         (PluginFormatImporterBridge.supportedExtensions().length > 0
           ? ` / ${PluginFormatImporterBridge.supportedExtensions().map((e: string) => e.toUpperCase()).join(' / ')}`
           : '') +
-        ' 格式，也可以选装着这些文件的 ZIP 压缩包（不支持加密包）。MOBI 需未加密且不是 KF8（AZW3），PDF 暂不支持打开密码')
+        ' 格式，也可以选装着这些文件的 ZIP 压缩包（不支持加密包）。MOBI / AZW3 需未加密，PDF 暂不支持打开密码')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .width('100%')

@@ -23,6 +23,22 @@
       "MIMETypes": ["application/vnd.qingye.qyplugin"],
       "Description": "Wanxiang Qingye extension plugin package",
       "ReferenceURL": ""
+    },
+    {
+      "TypeId": "io.qingye.modular.fb2",
+      "BelongingToTypes": ["general.ebook"],
+      "FilenameExtensions": [".fb2"],
+      "MIMETypes": ["application/x-fictionbook+xml"],
+      "Description": "FictionBook e-book",
+      "ReferenceURL": ""
+    },
+    {
+      "TypeId": "io.qingye.modular.fbz",
+      "BelongingToTypes": ["general.ebook"],
+      "FilenameExtensions": [".fbz"],
+      "MIMETypes": ["application/x-zip-compressed-fb2"],
+      "Description": "Zipped FictionBook e-book",
+      "ReferenceURL": ""
     }
   ]
 }

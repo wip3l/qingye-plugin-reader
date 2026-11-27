@@ -145,6 +145,26 @@
               },
               {
                 "scheme": "file",
+                "type": "com.amazon.azw3",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "com.amazon.azw",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.fb2",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.fbz",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
                 "type": "io.qingye.modular.qytheme",
                 "linkFeature": "FileOpen"
               },
