@@ -291,6 +291,16 @@ body {
       getSummary: function() { return invoke('source.getSummary', {}); },
       openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); }
     }),
+    sync: Object.freeze({
+      getSummary: function() { return invoke('sync.getSummary', {}); },
+      openRoute: function(target) { return invoke('sync.openRoute', { target: String(target || '') }); },
+      syncNow: function() { return invoke('sync.syncNow', {}); }
+    }),
+    account: Object.freeze({
+      getSummary: function() { return invoke('account.getSummary', {}); },
+      openRoute: function(target) { return invoke('account.openRoute', { target: String(target || '') }); },
+      logout: function() { return invoke('account.logout', {}); }
+    }),
     ui: Object.freeze({
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },

@@ -54,6 +54,7 @@ class BenefitCompareRow {
 @Component
 struct AccountCenterPage {
   @StorageLink('accountMembershipSku') membershipSku: string = '';
+  @StorageProp('fileSyncManagerEnabled') fileSyncManagerEnabled: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
@@ -117,6 +118,11 @@ struct AccountCenterPage {
   private shownLoggedIn: boolean = false;
 
   aboutToAppear(): void {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+      router.back();
+      return;
+    }
     this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
     this.shownLoggedIn = AccountSessionStore.isLoggedIn();
     this.initialize();
@@ -1692,8 +1698,8 @@ struct AccountCenterPage {
   @Builder
   serviceList() {
     Column() {
-      // 云空间是终身超级会员权益，有空间时在这里直达，不必再绕到我的权益页。
-      if (this.isSuperMember()) {
+      // 云空间是终身超级会员权益，有空间且已启用官方云同步插件时在这里直达。
+      if (this.isSuperMember() && this.fileSyncManagerEnabled) {
         this.serviceRow($r('sys.symbol.folder'), '我的云空间', '书籍、字体与自定义主题的云端存储', true, () => {
           router.pushUrl({ url: 'pages/CloudFiles' });
         })

@@ -1,0 +1,49 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.account",
+  "name": "账号登录",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载官方账号登录、注册、会话续签与账号中心入口；停用后应用保持纯离线本地模式并保留已有登录凭证。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "account.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_account_center",
+      "label": "打开账号中心",
+      "handler": "openAccountCenterAction"
+    },
+    {
+      "id": "open_password_login",
+      "label": "用户名登录 / 注册",
+      "handler": "openPasswordLoginAction"
+    },
+    {
+      "id": "open_account_security",
+      "label": "登录与账号安全",
+      "handler": "openAccountSecurityAction"
+    }
+  ],
+  "contributes": {
+    "accountManager": {
+      "id": "official",
+      "title": "账号登录",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "account_hub",
+        "title": "账号中心工作台",
+        "description": "查看当前登录状态与权益概览，快速进入账号中心、登录注册与安全设置",
+        "panel": "assets/dashboard.html",
+        "handler": "getAccountOverview"
+      }
+    ]
+  }
+}

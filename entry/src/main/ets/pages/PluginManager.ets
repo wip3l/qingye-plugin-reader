@@ -18,6 +18,8 @@ import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
+import { PluginAccountBridge } from '../core/plugin/PluginAccountBridge';
+import { PluginCloudSyncBridge } from '../core/plugin/PluginCloudSyncBridge';
 import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
 import { copyFile, selectDocuments } from '../platform/Files';
 import { fileUri } from '../platform/FileUri';
@@ -68,6 +70,8 @@ struct PluginManagerPage {
 
   private unsubscribePanel: (() => void) | null = null;
   private unsubscribePanelClose: (() => void) | null = null;
+  private unsubscribeSyncPanelClose: (() => void) | null = null;
+  private unsubscribeAccountPanelClose: (() => void) | null = null;
 
   aboutToAppear(): void {
     this.syncBars();
@@ -79,6 +83,12 @@ struct PluginManagerPage {
       this.showToolPanelSheet = true;
     });
     this.unsubscribePanelClose = PluginOnlineReadingBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeSyncPanelClose = PluginCloudSyncBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeAccountPanelClose = PluginAccountBridge.subscribePanelClose(() => {
       this.showToolPanelSheet = false;
     });
     this.reloadList();
@@ -93,6 +103,14 @@ struct PluginManagerPage {
     if (this.unsubscribePanelClose) {
       this.unsubscribePanelClose();
       this.unsubscribePanelClose = null;
+    }
+    if (this.unsubscribeSyncPanelClose) {
+      this.unsubscribeSyncPanelClose();
+      this.unsubscribeSyncPanelClose = null;
+    }
+    if (this.unsubscribeAccountPanelClose) {
+      this.unsubscribeAccountPanelClose();
+      this.unsubscribeAccountPanelClose = null;
     }
   }
 
@@ -137,6 +155,8 @@ struct PluginManagerPage {
     if (category === 'tts') return !!c.tts;
     if (category === 'import') return !!c.formatImporters || !!c.catalogConnectors;
     if (category === 'source') return getManifestContentSources(m).length > 0 || !!c.sourceManager;
+    if (category === 'sync') return !!c.syncManager;
+    if (category === 'account') return !!c.accountManager;
     if (category === 'tool') return !!c.tools;
     if (category === 'ticket') return !!c.ticketStyles && c.ticketStyles.length > 0;
     return true;
@@ -870,6 +890,8 @@ struct PluginManagerPage {
           this.categoryChip('tts', '朗读音色')
           this.categoryChip('import', '格式与书库')
           this.categoryChip('source', '在线与书源')
+          this.categoryChip('sync', '数据同步')
+          this.categoryChip('account', '账号登录')
           this.categoryChip('ticket', '票夹样式')
           this.categoryChip('tool', '独立工具')
         }

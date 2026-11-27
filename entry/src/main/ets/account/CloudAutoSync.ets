@@ -97,6 +97,9 @@ export class CloudAutoSync {
 
   /** 合并短时间内的多次触发；正在运行时安排一次补跑。 */
   static schedule(context: Context, delayMs: number = 2000): void {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
+      return;
+    }
     if (!CloudAutoSync.listeningThemes) {
       CloudAutoSync.listeningThemes = true;
       // 编辑主题时会连着改好几次，稍等一会儿再对账。
@@ -135,6 +138,7 @@ export class CloudAutoSync {
 
   /** 字体管理页删除字体前调用：记下云端要删除的文件，文件指纹要在删除本地文件前算好。 */
   static async onFontDeleted(context: Context, filePath: string): Promise<void> {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) return;
     const userId = AccountSessionStore.account().userId;
     if (!userId || !filePath) return;
     await CloudAutoSync.loadSettings(context, userId);
@@ -156,6 +160,7 @@ export class CloudAutoSync {
 
   /** 书架移出本地书籍时调用：云端文件随之删除，其他设备也会移除。 */
   static async onBookRemoved(context: Context, book: Book): Promise<void> {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) return;
     const userId = AccountSessionStore.account().userId;
     if (!userId || !LocalBookService.isLocalBook(book) || book.getVariable('storageKind')) return;
     await CloudAutoSync.loadSettings(context, userId);
@@ -174,6 +179,9 @@ export class CloudAutoSync {
   static async ensureFontDownloaded(context: Context, font: CloudRemoteFont,
     progress: (done: number, total: number) => void = (): void => {},
     onWait?: (seconds: number) => void): Promise<string> {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+    }
     const item = new CloudFileItem();
     item.id = font.id;
     item.name = font.name;
@@ -218,6 +226,9 @@ export class CloudAutoSync {
     progress: (done: number, total: number) => void = (): void => {},
     onWait?: (seconds: number) => void): Promise<Book> {
     if (!CloudAutoSync.isPlaceholder(book)) return book;
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+    }
     const item = new CloudFileItem();
     item.id = book.getVariable(CloudAutoSync.CLOUD_FILE_ID_KEY);
     item.kind = 'BOOK';
@@ -276,6 +287,11 @@ export class CloudAutoSync {
   }
 
   private static async run(context: Context): Promise<void> {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
+      CloudAutoSync.publishRemoteFonts([]);
+      CloudThemeSync.clearRemote();
+      return;
+    }
     const userId = AccountSessionStore.account().userId;
     if (!userId || !AccountSessionStore.isLoggedIn() || AccountSessionStore.activeMembershipSku() !== 'SUPER_LIFETIME') {
       CloudAutoSync.publishRemoteFonts([]);

@@ -37,7 +37,9 @@ const VALID_PERMISSIONS = new Set([
   'file.export',
   'clipboard.write',
   'webview.verify',
-  'source.manage'
+  'source.manage',
+  'sync.manage',
+  'account.manage'
 ]);
 
 // 与 pluginengine/src/main/ets/package/PluginSignature.ts 保持一致。
@@ -259,6 +261,8 @@ export function validatePluginDirectory(pluginDir) {
       'contentSource',
       'contentSources',
       'sourceManager',
+      'syncManager',
+      'accountManager',
       'tools',
       'ticketStyles',
       'exporters',
@@ -282,7 +286,9 @@ export function validatePluginDirectory(pluginDir) {
       ['catalogConnectors', 'book.import', Array.isArray(contributes.catalogConnectors) && contributes.catalogConnectors.length > 0],
       ['exporters', 'file.export', Array.isArray(contributes.exporters) && contributes.exporters.length > 0],
       ['readerEvents', 'bookshelf.read', !!contributes.readerEvents],
-      ['sourceManager', 'source.manage', !!contributes.sourceManager]
+      ['sourceManager', 'source.manage', !!contributes.sourceManager],
+      ['syncManager', 'sync.manage', !!contributes.syncManager],
+      ['accountManager', 'account.manage', !!contributes.accountManager]
     ];
     for (const [label, perm, applies] of contributionRules) {
       if (applies && !perms.has(perm)) {
@@ -319,6 +325,8 @@ export function validatePluginDirectory(pluginDir) {
         'contentSource',
         'contentSources',
         'sourceManager',
+        'syncManager',
+        'accountManager',
         'tools',
         'exporters',
         'readerEvents',
@@ -392,6 +400,18 @@ export function validatePluginDirectory(pluginDir) {
       }
       if (sm.panel && (!isSafeRelPath(sm.panel) || !fs.existsSync(path.join(absRoot, sm.panel)))) {
         errors.push(`sourceManager 面板文件不存在: ${sm.panel}`);
+      }
+    }
+    if (contributes.syncManager && typeof contributes.syncManager === 'object') {
+      const sy = contributes.syncManager;
+      if (sy.panel && (!isSafeRelPath(sy.panel) || !fs.existsSync(path.join(absRoot, sy.panel)))) {
+        errors.push(`syncManager 面板文件不存在: ${sy.panel}`);
+      }
+    }
+    if (contributes.accountManager && typeof contributes.accountManager === 'object') {
+      const am = contributes.accountManager;
+      if (am.panel && (!isSafeRelPath(am.panel) || !fs.existsSync(path.join(absRoot, am.panel)))) {
+        errors.push(`accountManager 面板文件不存在: ${am.panel}`);
       }
     }
     if (contributes.ticketStyles !== undefined) {

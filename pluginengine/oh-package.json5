@@ -1,8 +1,9 @@
 {
   "name": "@legado/pluginengine",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "万象轻页多语言插件引擎（QuickJS / PocketPy / 受控宿主协议）",
   "main": "Index.ts",
+  "author": "夏雨卉",
   "license": "GPL-3.0",
   "dependencies": {
     "libplugin_runtime.so": "file:./src/main/cpp/types/libplugin_runtime"

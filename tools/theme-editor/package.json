@@ -2,7 +2,8 @@
   "name": "qingye-theme-editor",
   "productName": "轻页主题编辑器",
   "version": "0.1.26",
-  "description": "制作与编辑开源轻页 .qytheme 主题包的桌面程序",
+  "description": "制作与编辑万象轻页 .qytheme 主题包的桌面程序",
+  "author": "夏雨卉",
   "private": true,
   "main": "electron/main.cjs",
   "type": "module",
@@ -23,7 +24,7 @@
     "fflate": "0.8.2"
   },
   "build": {
-    "appId": "io.github.qingye.themeeditor",
+    "appId": "io.qingye.themeeditor",
     "productName": "轻页主题编辑器",
     "directories": {
       "output": "release"

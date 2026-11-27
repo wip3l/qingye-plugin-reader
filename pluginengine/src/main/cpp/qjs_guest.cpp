@@ -283,6 +283,16 @@ const char* kJsPrelude = R"JS(
       getSummary: () => call('source.getSummary', {}),
       openRoute: (target) => call('source.openRoute', { target: String(target ?? '') })
     }),
+    sync: Object.freeze({
+      getSummary: () => call('sync.getSummary', {}),
+      openRoute: (target) => call('sync.openRoute', { target: String(target ?? '') }),
+      syncNow: () => call('sync.syncNow', {})
+    }),
+    account: Object.freeze({
+      getSummary: () => call('account.getSummary', {}),
+      openRoute: (target) => call('account.openRoute', { target: String(target ?? '') }),
+      logout: () => call('account.logout', {})
+    }),
     ui: Object.freeze({
       toast: (message) => call('ui.toast', { message: String(message ?? '') }),
       openPanel: (spec) => call('ui.openPanel', spec || {}),

@@ -331,6 +331,9 @@ export class CloudSyncCoordinator {
   }
 
   static async needsInitialConflictChoice(context: Context): Promise<boolean> {
+    if (!CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      return false;
+    }
     await AccountSessionStore.load(context);
     if (!AccountSessionStore.isLoggedIn()) {
       return false;
@@ -408,6 +411,9 @@ export class CloudSyncCoordinator {
 
   static async syncAutomatically(context: Context,
     trigger: string = CloudSyncCoordinator.TRIGGER_FOREGROUND): Promise<void> {
+    if (!CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      return;
+    }
     const localChangeTrigger = trigger === CloudSyncCoordinator.TRIGGER_CHANGE;
     const backgroundTrigger = trigger === CloudSyncCoordinator.TRIGGER_BACKGROUND;
     let hasLocalChanges = CloudSyncChangeTracker.hasUnsyncedChanges();
@@ -476,6 +482,9 @@ export class CloudSyncCoordinator {
 
   private static async run(context: Context, conflictPolicy: string,
     automatic: boolean = false): Promise<CloudSyncRunResult> {
+    if (!CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+    }
     await AccountSessionStore.load(context);
     if (!AccountSessionStore.isLoggedIn()) {
       throw new Error('请先登录账号');

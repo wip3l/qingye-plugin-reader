@@ -16,7 +16,7 @@ function load(file, globals, names) {
 
 function harness() {
   let now = 10000000, pending = 1, user = 'alice', token = 'token-a', device = 'phone';
-  let full = 0, stats = 0, flushes = 0, statsHook = async () => {}, wifi = true;
+  let full = 0, stats = 0, flushes = 0, statsHook = async () => {}, wifi = true, syncPluginEnabled = true;
   const forceRefreshes = [], timers = [], storage = new Map();
   const settings = { enabled: true, autoSyncEnabled: true, foregroundSyncEnabled: true,
     readingDataEnabled: true, wifiOnly: false, pendingCount: 0, status: 'synced', lastSuccessAt: 0 };
@@ -33,7 +33,7 @@ function harness() {
     AccountSessionStore: { load: async () => {}, isLoggedIn: () => true,
       account: () => ({ userId: user }), token: () => token },
     CloudSyncSettingsStore: { STATUS_SYNCING: 'syncing', STATUS_SYNCED: 'synced', STATUS_ERROR: 'error',
-      STORAGE_RUNTIME_ACTIVE: 'active', load: async () => settings,
+      STORAGE_RUNTIME_ACTIVE: 'active', isSyncPluginEnabled: () => syncPluginEnabled, load: async () => settings,
       saveRuntimeState: async (_, owner, status, lastSuccessAt, pendingCount, errorMessage) => {
         Object.assign(settings, { status, lastSuccessAt, pendingCount, errorMessage });
       } },
@@ -45,7 +45,8 @@ function harness() {
         stats++; forceRefreshes.push(force); await statsHook(); pending = 0;
         return { uploaded: 1, downloaded: 1 };
       }
-    }, CloudSyncIssueStore: { create: () => ({}) }
+    }, CloudSyncIssueStore: { create: () => ({}) },
+    SyncPreferenceBaseline: { load: async () => ({}) }
   }, 'CloudSyncCoordinator');
   sync.buildLocalEntities = async () => [];
   sync.buildOperations = () => [];
@@ -61,6 +62,7 @@ function harness() {
     advance: (ms = 60000) => { now += ms; }, pending: value => { pending = value; },
     session: (u, tok = u) => { user = u; token = tok; }, device: value => { device = value; },
     wifi: value => { wifi = value; }, hook: value => { statsHook = value; },
+    syncPlugin: value => { syncPluginEnabled = value; },
     auto: (trigger = sync.TRIGGER_CHANGE) => sync.syncAutomatically({}, trigger) };
 }
 
@@ -154,4 +156,12 @@ test('short-interval lifecycle requests are merged by the existing throttle', as
   h.advance(15000); await h.timers[0].fn();
   for (let i = 0; i < 40; i++) await Promise.resolve();
   assert.equal(h.counters().stats, 2); assert.equal(h.counters().full, 1);
+});
+
+test('disabled cloud sync plugin blocks automatic and manual sync', async () => {
+  const h = harness(); h.syncPlugin(false);
+  await h.auto();
+  assert.equal(h.counters().full, 0);
+  assert.equal(h.counters().stats, 0);
+  await assert.rejects(() => h.sync.syncNow({}), /官方云同步插件/);
 });

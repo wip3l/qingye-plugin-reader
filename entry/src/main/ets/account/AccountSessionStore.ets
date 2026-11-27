@@ -17,6 +17,8 @@ export class AccountSessionStore {
   static readonly STORAGE_PAID_POINTS: string = 'accountPaidPoints';
   static readonly STORAGE_PROMO_POINTS: string = 'accountPromoPoints';
   static readonly STORAGE_ENTITLEMENTS_REVISION: string = 'accountEntitlementsRevision';
+  /** 账号登录可选插件（contributes.accountManager）是否已启用。 */
+  static readonly STORAGE_ACCOUNT_MANAGER_ENABLED: string = 'accountManagerEnabled';
 
   private static readonly STORE_NAME: string = 'account_commerce_session';
   private static readonly KEY_SESSION_TOKEN: string = 'session_token';
@@ -91,7 +93,20 @@ export class AccountSessionStore {
     AccountSessionStore.applyToStorage();
   }
 
+  /** 是否已安装并启用账号登录插件（contributes.accountManager）。 */
+  static isAccountPluginEnabled(): boolean {
+    return AppStorage.get<boolean>(AccountSessionStore.STORAGE_ACCOUNT_MANAGER_ENABLED) === true;
+  }
+
+  /** 插件启停切换时刷新对外生效的登录态与展示字段，不改动磁盘上的会话凭证。 */
+  static refreshEffectiveStorage(): void {
+    AccountSessionStore.applyToStorage();
+  }
+
   static isLoggedIn(): boolean {
+    if (AppStorage.get<boolean>(AccountSessionStore.STORAGE_ACCOUNT_MANAGER_ENABLED) === false) {
+      return false;
+    }
     return AccountSessionStore.sessionToken.length > 0 &&
       AccountSessionStore.snapshot.userId.length > 0;
   }

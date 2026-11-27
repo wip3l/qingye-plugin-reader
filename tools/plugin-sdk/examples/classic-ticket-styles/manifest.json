@@ -14,14 +14,14 @@
       "type": "text",
       "label": "藏书卡顶部印字",
       "description": "显示在藏书卡标题上方的书房或应用名",
-      "default": "开源轻页"
+      "default": "万象轻页"
     },
     {
       "key": "trainFootnote",
       "type": "text",
       "label": "车票左下角注记",
       "description": "显示在车票底栏时长下方的小字",
-      "default": "仅供纪念 · 开源轻页"
+      "default": "仅供纪念 · 万象轻页"
     }
   ],
   "contributes": {

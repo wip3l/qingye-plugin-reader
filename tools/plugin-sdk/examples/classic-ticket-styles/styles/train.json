@@ -141,7 +141,7 @@
                       { "type": "text", "text": "{{durationUnit}}", "fontSize": 11, "color": "#13283A" }
                     ]
                   },
-                  { "type": "text", "text": "{{setting.trainFootnote}}", "fallback": "仅供纪念 · 开源轻页", "fontSize": 9.5, "color": "#46606F" }
+                  { "type": "text", "text": "{{setting.trainFootnote}}", "fallback": "仅供纪念 · 万象轻页", "fontSize": 9.5, "color": "#46606F" }
                 ]
               },
               {

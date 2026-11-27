@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { HdsFeedback } from './HdsFeedback';
 
 export class CommunityGroup {
-  static readonly QQ_GROUP_NUMBER: string = '345769197';
+  static readonly QQ_GROUP_NUMBER: string = '162563825';
 
   static async open(context: common.UIAbilityContext): Promise<void> {
     try {

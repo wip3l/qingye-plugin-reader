@@ -2,6 +2,7 @@ import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AccountCredentialService } from '../account/AccountCredentialService';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 import { AccountApiError, AccountLoginMethods } from '../account/AccountCommerceModels';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -44,6 +45,11 @@ struct AccountSecurityPage {
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
 
   aboutToAppear(): void {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+      router.back();
+      return;
+    }
     this.load();
   }
 

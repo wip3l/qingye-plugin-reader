@@ -7,6 +7,7 @@ import { PageScaffold } from '../components/common/PageScaffold';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { CloudFileClient } from '../account/CloudFileClient';
 import { CloudAutoSync } from '../account/CloudAutoSync';
+import { CloudSyncSettingsStore } from '../account/CloudSyncSettingsStore';
 import { CloudThemeSync } from '../account/CloudThemeSync';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
 import { CustomThemeSchemeStore } from '../utils/CustomThemeSchemeStore';
@@ -54,6 +55,11 @@ struct CloudFilesPage {
   @State themeCount: number = 0;
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   aboutToAppear(): void {
+    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+      router.back();
+      return;
+    }
     syncSystemBars(this.context, this.dark, ThemeRuntime.pageColor(this.dark)); this.refresh();
   }
   aboutToDisappear(): void { CloudFileClient.pause(); }

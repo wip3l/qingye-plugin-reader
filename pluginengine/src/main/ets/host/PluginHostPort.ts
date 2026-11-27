@@ -95,6 +95,50 @@ export interface PluginSourceSummary {
   onlineBooks: number;
 }
 
+export type PluginSyncRouteTarget =
+  | 'DataSync'
+  | 'CloudFiles'
+  | 'SyncDevices'
+  | 'SyncIssues'
+  | 'SyncSettingsHistory'
+  | 'AccountCenter';
+
+export interface PluginSyncSummary {
+  loggedIn: boolean;
+  enabled: boolean;
+  fileSyncEnabled: boolean;
+  isSuperMember: boolean;
+  status: string;
+  statusText: string;
+  lastSuccessAt: number;
+  pendingCount: number;
+  issueCount: number;
+  autoSyncEnabled: boolean;
+  wifiOnly: boolean;
+  foregroundSyncEnabled: boolean;
+}
+
+export interface PluginSyncRunResult {
+  uploaded: number;
+  downloaded: number;
+  conflicts: number;
+  skipped: number;
+  warning: string;
+}
+
+export type PluginAccountRouteTarget =
+  | 'AccountCenter'
+  | 'AccountPasswordLogin'
+  | 'AccountSecurity';
+
+export interface PluginAccountSummary {
+  loggedIn: boolean;
+  displayName: string;
+  membershipSku: string;
+  points: number;
+  serverConfigured: boolean;
+}
+
 export interface PluginSaveFileSpec {
   fileName: string;
   text?: string;
@@ -178,6 +222,16 @@ export interface PluginEngineHostPort {
   // Online reading & book source manager bridge hooks (optional for test mocks)
   getSourceSummary?(): Promise<PluginSourceSummary>;
   openSourceRoute?(target: PluginSourceRouteTarget): Promise<boolean>;
+
+  // Official cloud sync manager bridge hooks (optional for test mocks)
+  getSyncSummary?(): Promise<PluginSyncSummary>;
+  openSyncRoute?(target: PluginSyncRouteTarget): Promise<boolean>;
+  triggerSyncNow?(): Promise<PluginSyncRunResult>;
+
+  // Account login manager bridge hooks (optional for test mocks)
+  getAccountSummary?(): Promise<PluginAccountSummary>;
+  openAccountRoute?(target: PluginAccountRouteTarget): Promise<boolean>;
+  logoutAccount?(): Promise<boolean>;
 
   // Controlled system export, share & write-only clipboard hooks (optional for test mocks)
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;

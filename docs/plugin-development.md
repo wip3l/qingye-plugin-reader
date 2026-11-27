@@ -270,6 +270,8 @@ my-plugin.qyplugin (ZIP)
 | `clipboard.write` | 通过 `qingye.ui.copyText` 将文本复制到系统剪贴板（只写不读） |
 | `webview.verify` | 调用 `qingye.ui.verifyWeb()` 打开受控人机验证网页窗口 |
 | `source.manage` | 挂载 `sourceManager`、调用 `qingye.source.getSummary()` 与 `qingye.source.openRoute()` |
+| `sync.manage` | 挂载 `syncManager`、调用 `qingye.sync.getSummary()`、`qingye.sync.openRoute()` 与 `qingye.sync.syncNow()` |
+| `account.manage` | 挂载 `accountManager`、调用 `qingye.account.getSummary()`、`qingye.account.openRoute()` 与 `qingye.account.logout()` |
 
 #### 扩展点必需权限表
 
@@ -286,6 +288,8 @@ my-plugin.qyplugin (ZIP)
 | `exporters` | `file.export` |
 | `readerEvents` | `bookshelf.read` |
 | `sourceManager` | `source.manage` |
+| `syncManager` | `sync.manage` |
+| `accountManager` | `account.manage` |
 
 #### 阅读上下文按权限裁剪
 
@@ -764,6 +768,38 @@ my-plugin.qyplugin (ZIP)
 - **必需权限**：`source.manage`。
 - **`preprocessImportHandler`**（可选，仅 `js`/`python`；CPU `3s` / 墙钟 `8s`）：用户粘贴或导入书源文本前调用，入参 `{ text: rawText }`，返回清洗后的 `string` 或 `{ text: normalizedText }`；抛错或超时时自动回退原始文本。
 
+### 6.9.1 `syncManager`（官方云同步模块）
+
+按需挂载宿主的官方多设备数据同步（「我的 › 数据同步」、后台自动同步、设置搜索条目与终身超级会员云空间文件同步），未安装或停用时应用保持纯离线本地模式且保留已有同步配置。
+
+```json
+"syncManager": {
+  "id": "official",
+  "title": "官方云同步",
+  "enableFileSync": true,
+  "panel": "assets/dashboard.html"
+}
+```
+
+- **必需权限**：`sync.manage`（不触发《在线内容扩展使用须知》）。
+- **`enableFileSync`**（可选，默认 `true`）：是否同时挂载本地书籍、自定义字体与自定义主题的云文件同步及「我的云空间」入口。
+- **配套宿主 API**：`qingye.sync.getSummary()`、`qingye.sync.openRoute(target)`（`DataSync` / `CloudFiles` / `SyncDevices` / `SyncIssues` / `SyncSettingsHistory` / `AccountCenter`）、`qingye.sync.syncNow()`。
+
+### 6.9.2 `accountManager`（账号登录模块）
+
+按需挂载宿主的官方账号登录、注册、后台会话续签与账号中心入口（「我的」顶部账号卡片、`AccountCenter`、`AccountPasswordLogin`、`AccountSecurity`），未安装或停用时应用保持纯离线本地模式，且已保存的本地会话安全保留、重新启用即恢复。
+
+```json
+"accountManager": {
+  "id": "official",
+  "title": "账号登录",
+  "panel": "assets/dashboard.html"
+}
+```
+
+- **必需权限**：`account.manage`（不触发《在线内容扩展使用须知》）。
+- **配套宿主 API**：`qingye.account.getSummary()`（仅返回展示摘要，绝不暴露会话令牌与密码）、`qingye.account.openRoute(target)`（`AccountCenter` / `AccountPasswordLogin` / `AccountSecurity`）、`qingye.account.logout()`。
+
 ### 6.10 `tools`（独立工具面板）
 
 在「我的 › 插件管理」卡片上提供一键打开的独立 HTML 工具面板入口。
@@ -903,6 +939,8 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | 示例目录 | `runtime` | 演示能力与扩展点 |
 | --- | --- | --- |
 | [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |
+| [official-cloud-sync](../tools/plugin-sdk/examples/official-cloud-sync) | `js` | 官方云同步可选插件（`io.qingye.cloudsync`）：`syncManager`、`actions`、`tools` 云同步工作台面板、`qingye.sync.*` |
+| [official-account-login](../tools/plugin-sdk/examples/official-account-login) | `js` | 官方账号登录可选插件（`io.qingye.account`）：`accountManager`、`actions`、`tools` 账号中心工作台面板、`qingye.account.*` |
 | [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`kv` 与 `annotations.write` |
 | [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
 | [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |

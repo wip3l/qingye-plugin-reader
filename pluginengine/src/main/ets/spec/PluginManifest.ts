@@ -15,7 +15,9 @@ export type PluginPermission =
   | 'file.export'
   | 'clipboard.write'
   | 'webview.verify'
-  | 'source.manage';
+  | 'source.manage'
+  | 'sync.manage'
+  | 'account.manage';
 
 export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'storage',
@@ -32,7 +34,9 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'file.export',
   'clipboard.write',
   'webview.verify',
-  'source.manage'
+  'source.manage',
+  'sync.manage',
+  'account.manage'
 ]);
 
 export type PluginSettingType = 'text' | 'secret' | 'boolean' | 'number' | 'select' | 'textarea';
@@ -182,6 +186,19 @@ export interface PluginSourceManagerContribution {
   panel?: string;
 }
 
+export interface PluginSyncManagerContribution {
+  id: string;
+  title: string;
+  enableFileSync?: boolean;
+  panel?: string;
+}
+
+export interface PluginAccountManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
 export interface PluginTicketStyleFontSpec {
   family: string;
   src: string;
@@ -240,6 +257,8 @@ export interface PluginContributes {
   contentSource?: PluginContentSourceContribution;
   contentSources?: PluginContentSourceContribution[];
   sourceManager?: PluginSourceManagerContribution;
+  syncManager?: PluginSyncManagerContribution;
+  accountManager?: PluginAccountManagerContribution;
   tools?: PluginToolContribution[];
   ticketStyles?: PluginTicketStyleContribution[];
   exporters?: PluginExporterContribution[];
@@ -290,7 +309,9 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['file.export', '通过系统保存面板或系统分享导出文件'],
   ['clipboard.write', '将文本复制到系统剪贴板'],
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
-  ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计']
+  ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计'],
+  ['sync.manage', '启用官方云同步管理，读取同步状态、触发同步与打开同步管理页面'],
+  ['account.manage', '启用账号登录与账号中心，读取登录状态与打开账号管理页面']
 ]);
 
 interface ContributionPermissionRule {
@@ -329,7 +350,9 @@ const CONTRIBUTION_PERMISSION_RULES: ContributionPermissionRule[] = [
     permission: 'bookshelf.read',
     applies: (c) => c.readerEvents !== undefined
   },
-  { label: 'sourceManager', permission: 'source.manage', applies: (c) => c.sourceManager !== undefined }
+  { label: 'sourceManager', permission: 'source.manage', applies: (c) => c.sourceManager !== undefined },
+  { label: 'syncManager', permission: 'sync.manage', applies: (c) => c.syncManager !== undefined },
+  { label: 'accountManager', permission: 'account.manage', applies: (c) => c.accountManager !== undefined }
 ];
 
 export function missingContributionPermissions(
@@ -612,7 +635,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     const forbidden = [
       'translation', 'readerActions', 'contentProcessor', 'interaction',
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
-      'sourceManager', 'tools', 'exporters', 'readerEvents', 'subtitle'
+      'sourceManager', 'syncManager', 'accountManager', 'tools', 'exporters', 'readerEvents', 'subtitle'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -890,6 +913,33 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       enableExplore: sm['enableExplore'] === undefined ? true : Boolean(sm['enableExplore']),
       enableLegacyBackupImport: sm['enableLegacyBackupImport'] === undefined ? true : Boolean(sm['enableLegacyBackupImport']),
       preprocessImportHandler,
+      panel
+    };
+  }
+
+  if (isRecord(raw['syncManager'])) {
+    const sy = raw['syncManager'];
+    const id = asTrimmedString(sy['id'], 48) || 'official';
+    const title = asTrimmedString(sy['title'], 40) || '官方云同步';
+    const panelRaw = asTrimmedString(sy['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.syncManager = {
+      id,
+      title,
+      enableFileSync: sy['enableFileSync'] === undefined ? true : Boolean(sy['enableFileSync']),
+      panel
+    };
+  }
+
+  if (isRecord(raw['accountManager'])) {
+    const am = raw['accountManager'];
+    const id = asTrimmedString(am['id'], 48) || 'official';
+    const title = asTrimmedString(am['title'], 40) || '账号登录';
+    const panelRaw = asTrimmedString(am['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.accountManager = {
+      id,
+      title,
       panel
     };
   }

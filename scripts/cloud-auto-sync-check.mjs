@@ -21,8 +21,10 @@ const HASH = { a: 'a'.repeat(64), b: 'b'.repeat(64), c: 'c'.repeat(64), d: 'd'.r
 
 function fixture(settings = {}) {
   const storage = new Map();
+  storage.set('syncManagerEnabled', true);
+  storage.set('fileSyncManagerEnabled', true);
   const prefs = new Map();
-  prefs.set('settings_u1', JSON.stringify(settings));
+  prefs.set('settings_u1', JSON.stringify({ enabled: true, ...settings }));
   const files = new Map(); // path -> { mtime (seconds), size, hash }
   const books = [];
   const cloud = { files: [], tombstones: [] };
@@ -142,7 +144,8 @@ function fixture(settings = {}) {
     },
     ReaderFontHelper: { fileNameFromPath: path => path.split('/').pop(), resolveDisplayName: name => name },
     ReaderFontBootstrap: { applyApplicationFont: (_ctx, reason) => { log.appliedFonts.push(reason); } },
-    ReaderSettingsStore: { FONT_MODE_DEVICE: 'device', saveFontSettings: async () => { log.fontSaves++; } }
+    ReaderSettingsStore: { FONT_MODE_DEVICE: 'device', saveFontSettings: async () => { log.fontSaves++; } },
+    CrashContextTrail: { mark: () => {} }
   });
   vm.runInContext(settingsCompiled, sandbox);
   vm.runInContext(bookTypesCompiled, sandbox);
@@ -567,4 +570,21 @@ test('uploading an existing local font reuses its path without a duplicate cloud
   assert.equal(await f.sync.importFontFile(f.context, f.cloud.files[0], '/staged.upload'), '/data/files/reader_fonts/local.ttf');
   assert.equal(f.log.copies.length, 0);
   assert.equal(f.fontPaths().length, 1);
+});
+
+test('disabled cloud sync plugin skips file reconcile and removal queues', async () => {
+  const f = fixture();
+  f.storage.set('syncManagerEnabled', false);
+  f.storage.set('fileSyncManagerEnabled', false);
+  const book = f.addBook('local://aaaa', '本地书', HASH.a, NOW);
+  f.addFont('/data/files/reader_fonts/a.ttf', '本地字体', HASH.b, NOW);
+  f.cloudFile('remote-book', 'BOOK', 'm', { title: '云端书', contentHash: HASH.c, format: 'txt' });
+  f.cloudFile('remote-font', 'FONT', HASH.d);
+  await f.sync.reconcile(f.context);
+  assert.equal(f.log.staged.length, 0);
+  assert.equal(f.log.inserted.length, 0);
+  assert.equal(f.sync.remoteFonts().length, 0);
+  await f.sync.onBookRemoved(f.context, book);
+  await f.sync.onFontDeleted(f.context, '/data/files/reader_fonts/a.ttf');
+  assert.equal(f.log.removed.length, 0);
 });

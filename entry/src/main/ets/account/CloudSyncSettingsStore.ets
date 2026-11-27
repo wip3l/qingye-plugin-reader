@@ -39,6 +39,10 @@ export class CloudSyncSettingsStore {
   static readonly STORAGE_ERROR_MESSAGE: string = 'cloudSyncErrorMessage';
   static readonly STORAGE_REVISION: string = 'cloudSyncSettingsRevision';
   static readonly STORAGE_RUNTIME_ACTIVE: string = 'cloudSyncRuntimeActive';
+  /** 官方云同步可选插件（contributes.syncManager）是否已启用。 */
+  static readonly STORAGE_SYNC_MANAGER_ENABLED: string = 'syncManagerEnabled';
+  /** 官方云同步插件是否启用云文件同步（本地书籍 / 字体 / 主题）。 */
+  static readonly STORAGE_FILE_SYNC_MANAGER_ENABLED: string = 'fileSyncManagerEnabled';
 
   static readonly STATUS_DISABLED: string = 'disabled';
   static readonly STATUS_NOT_STARTED: string = 'not_started';
@@ -73,6 +77,23 @@ export class CloudSyncSettingsStore {
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_ERROR_MESSAGE, '');
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_REVISION, 0);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_RUNTIME_ACTIVE, false);
+    if (AppStorage.get<boolean>(CloudSyncSettingsStore.STORAGE_SYNC_MANAGER_ENABLED) === undefined) {
+      AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_SYNC_MANAGER_ENABLED, false);
+    }
+    if (AppStorage.get<boolean>(CloudSyncSettingsStore.STORAGE_FILE_SYNC_MANAGER_ENABLED) === undefined) {
+      AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_FILE_SYNC_MANAGER_ENABLED, false);
+    }
+  }
+
+  /** 是否已安装并启用官方云同步插件（contributes.syncManager）。 */
+  static isSyncPluginEnabled(): boolean {
+    return AppStorage.get<boolean>(CloudSyncSettingsStore.STORAGE_SYNC_MANAGER_ENABLED) === true;
+  }
+
+  /** 是否已安装并启用支持云文件同步的官方云同步插件。 */
+  static isFileSyncPluginEnabled(): boolean {
+    return AppStorage.get<boolean>(CloudSyncSettingsStore.STORAGE_SYNC_MANAGER_ENABLED) === true &&
+      AppStorage.get<boolean>(CloudSyncSettingsStore.STORAGE_FILE_SYNC_MANAGER_ENABLED) === true;
   }
 
   static async load(context: Context, userId: string): Promise<CloudSyncSettings> {

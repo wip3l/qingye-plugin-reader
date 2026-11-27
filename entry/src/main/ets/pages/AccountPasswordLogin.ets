@@ -1,5 +1,6 @@
 import { router } from '@kit.ArkUI';
 import { AccountCredentialService } from '../account/AccountCredentialService';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 import { AccountApiError, PasswordLoginResponse } from '../account/AccountCommerceModels';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -34,6 +35,11 @@ struct AccountPasswordLoginPage {
   @State recoveryCodes: string[] = [];
 
   aboutToAppear(): void {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as Record<string, string>;
     if (params && params['mode'] === MODE_REGISTER) {
       this.mode = MODE_REGISTER;

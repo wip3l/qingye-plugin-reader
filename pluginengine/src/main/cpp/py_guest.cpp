@@ -206,6 +206,27 @@ class _SourceNamespace:
         return _raw_call('source.openRoute', {'target': str(target or '')})
     openRoute = open_route
 
+class _SyncNamespace:
+    def get_summary(self):
+        return _raw_call('sync.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('sync.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+    def sync_now(self):
+        return _raw_call('sync.syncNow', {})
+    syncNow = sync_now
+
+class _AccountNamespace:
+    def get_summary(self):
+        return _raw_call('account.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('account.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+    def logout(self):
+        return _raw_call('account.logout', {})
+
 class _UiNamespace:
     def toast(self, message):
         return _raw_call('ui.toast', {'message': str(message or '')})
@@ -250,6 +271,8 @@ class _QingyeModule:
     crypto = _CryptoNamespace()
     reader = _ReaderNamespace()
     source = _SourceNamespace()
+    sync = _SyncNamespace()
+    account = _AccountNamespace()
     ui = _UiNamespace()
     log = _LogNamespace()
 

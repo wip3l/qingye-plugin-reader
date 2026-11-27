@@ -19,6 +19,8 @@ import { ThemedDialog } from '../utils/ThemedDialog';
 @Component
 struct DataSyncPage {
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('fileSyncManagerEnabled') fileSyncManagerEnabled: boolean = false;
+  @StorageProp('accountManagerEnabled') accountManagerEnabled: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
@@ -45,6 +47,11 @@ struct DataSyncPage {
   private loadedUserId: string = '__not_loaded__';
 
   aboutToAppear(): void {
+    if (!CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+      router.back();
+      return;
+    }
     this.loadSettings();
     this.syncBars();
   }
@@ -143,7 +150,7 @@ struct DataSyncPage {
 
       this.sectionTitle('同步内容')
       Column() {
-        if (this.isSuperMember()) {
+        if (this.isSuperMember() && this.fileSyncManagerEnabled) {
           this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
           this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
           this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
@@ -262,17 +269,19 @@ struct DataSyncPage {
       .width('100%')
 
       if (!this.accountLoggedIn) {
-        Text('登录账号后，可跨设备同步书架、阅读进度和阅读设置。')
+        Text(this.accountManagerEnabled
+          ? '登录账号后，可跨设备同步书架、阅读进度和阅读设置。'
+          : '官方云同步需配合「账号登录」插件使用，请先在插件管理中安装并启用。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.subTextColor())
           .lineHeight(20)
           .width('100%')
-        Button('登录并开启同步')
+        Button(this.accountManagerEnabled ? '登录并开启同步' : '前往插件管理')
           .width('100%')
           .height(42)
           .backgroundColor(this.accentColor())
           .onClick(() => {
-            router.pushUrl({ url: 'pages/AccountCenter' });
+            this.openAccountEntry();
           })
       } else {
         Text(this.lastSyncDescription())
@@ -379,10 +388,19 @@ struct DataSyncPage {
     SettingNavRow({ title: title, description: desc, showDivider: showDivider, onTap: onClick })
   }
 
+  openAccountEntry(): void {
+    if (!this.accountManagerEnabled) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+      router.pushUrl({ url: 'pages/PluginManager' });
+      return;
+    }
+    router.pushUrl({ url: 'pages/AccountCenter' });
+  }
+
   async setCloudSyncEnabled(value: boolean): Promise<void> {
     if (value && !this.accountLoggedIn) {
-      HdsFeedback.showToast('请先登录账号');
-      router.pushUrl({ url: 'pages/AccountCenter' });
+      HdsFeedback.showToast(this.accountManagerEnabled ? '请先登录账号' : '请先安装并启用账号登录插件');
+      this.openAccountEntry();
       return;
     }
     this.cloudSyncEnabled = value;
@@ -493,7 +511,7 @@ struct DataSyncPage {
 
   async syncNow(conflictPolicy: string = 'cloud'): Promise<void> {
     if (!this.accountLoggedIn) {
-      router.pushUrl({ url: 'pages/AccountCenter' });
+      this.openAccountEntry();
       return;
     }
     if (!this.cloudSyncEnabled) {

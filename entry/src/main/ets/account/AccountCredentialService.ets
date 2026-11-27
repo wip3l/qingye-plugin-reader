@@ -37,12 +37,18 @@ export class AccountCredentialService {
   }
 
   static async register(context: Context, username: string, password: string): Promise<PasswordLoginResponse> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+    }
     const response = await AccountCommerceApi.registerWithPassword(username.trim(), password);
     await AccountCredentialService.saveLogin(context, response);
     return response;
   }
 
   static async login(context: Context, username: string, password: string): Promise<PasswordLoginResponse> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+    }
     const response = await AccountCommerceApi.loginWithPassword(username.trim(), password);
     await AccountCredentialService.saveLogin(context, response);
     return response;
@@ -50,6 +56,9 @@ export class AccountCredentialService {
 
   static async recover(context: Context, username: string, recoveryCode: string,
     newPassword: string): Promise<PasswordLoginResponse> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+    }
     const response = await AccountCommerceApi.recoverWithCode(username.trim(), recoveryCode.trim(), newPassword);
     await AccountCredentialService.saveLogin(context, response);
     return response;

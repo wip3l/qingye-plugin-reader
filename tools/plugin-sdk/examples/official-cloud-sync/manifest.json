@@ -1,0 +1,59 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.cloudsync",
+  "name": "官方云同步",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载官方多设备数据同步与云空间管理（书架、进度、书签、划线、偏好、统计及本地书籍/字体/主题云同步）。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "storage",
+    "sync.manage"
+  ],
+  "domains": [],
+  "settings": [
+    {
+      "key": "recordSyncCount",
+      "type": "boolean",
+      "label": "记录手动同步次数",
+      "description": "在插件工作台展示通过本插件触发的同步次数统计",
+      "default": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "sync_now",
+      "label": "立即同步",
+      "handler": "syncNowAction"
+    },
+    {
+      "id": "open_data_sync",
+      "label": "打开数据同步设置",
+      "handler": "openDataSyncAction"
+    },
+    {
+      "id": "open_cloud_files",
+      "label": "打开我的云空间",
+      "handler": "openCloudFilesAction"
+    }
+  ],
+  "contributes": {
+    "syncManager": {
+      "id": "official",
+      "title": "官方云同步",
+      "enableFileSync": true,
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "cloud_sync_hub",
+        "title": "云同步工作台",
+        "description": "查看同步状态与待同步项，一键立即同步或进入数据同步与云空间管理",
+        "panel": "assets/dashboard.html",
+        "handler": "getSyncOverview"
+      }
+    ]
+  }
+}

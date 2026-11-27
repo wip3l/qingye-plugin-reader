@@ -24,6 +24,8 @@ import {
   buildPluginShadowSourceUrl,
   getManifestShadowSourceEntries,
   parsePluginShadowSourceUrl,
+  PluginAccountRouteTarget,
+  PluginAccountSummary,
   PluginAesOptions,
   PluginAnnotationItem,
   PluginBookContext,
@@ -39,6 +41,9 @@ import {
   PluginShareSpec,
   PluginSourceRouteTarget,
   PluginSourceSummary,
+  PluginSyncRouteTarget,
+  PluginSyncRunResult,
+  PluginSyncSummary,
   PluginVerifyWebSpec
 } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
@@ -47,6 +52,8 @@ import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
+import { PluginAccountBridge } from './PluginAccountBridge';
+import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginOnlineReadingBridge } from './PluginOnlineReadingBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 
@@ -92,6 +99,8 @@ export class AppPluginHost implements PluginEngineHostPort {
       AppStorage.setOrCreate('pluginRegistryRevision', rev);
     });
     PluginOnlineReadingBridge.install();
+    PluginAccountBridge.install();
+    PluginCloudSyncBridge.install();
     PluginTicketStyleBridge.install();
     PluginRegistry.getInstance().ensureInitialized().catch((err: Object) => {
       console.warn('[PluginHost] 初始化已安装插件失败:', err instanceof Error ? err.message : String(err));
@@ -790,6 +799,30 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async openSourceRoute(target: PluginSourceRouteTarget): Promise<boolean> {
     return PluginOnlineReadingBridge.openSourceRoute(target);
+  }
+
+  async getSyncSummary(): Promise<PluginSyncSummary> {
+    return PluginCloudSyncBridge.getSyncSummary(this.context);
+  }
+
+  async openSyncRoute(target: PluginSyncRouteTarget): Promise<boolean> {
+    return PluginCloudSyncBridge.openSyncRoute(target);
+  }
+
+  async triggerSyncNow(): Promise<PluginSyncRunResult> {
+    return PluginCloudSyncBridge.triggerSyncNow(this.context);
+  }
+
+  async getAccountSummary(): Promise<PluginAccountSummary> {
+    return PluginAccountBridge.getAccountSummary(this.context);
+  }
+
+  async openAccountRoute(target: PluginAccountRouteTarget): Promise<boolean> {
+    return PluginAccountBridge.openAccountRoute(target);
+  }
+
+  async logoutAccount(): Promise<boolean> {
+    return PluginAccountBridge.logout(this.context);
   }
 
   private static inferUtdFromFileName(fileName: string, explicitUtd?: string): string {

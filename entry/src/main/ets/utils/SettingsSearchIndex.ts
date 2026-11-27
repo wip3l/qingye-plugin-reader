@@ -18,6 +18,8 @@ export interface SettingsSearchPage {
   requiresWebParse?: boolean;
   /** 只有启用书源管理插件（contributes.sourceManager）后才能进入。 */
   requiresSourceManager?: boolean;
+  /** 只有启用官方云同步插件（contributes.syncManager）后才能进入。 */
+  requiresSyncManager?: boolean;
 }
 
 export interface SettingsSearchEntry {
@@ -31,6 +33,7 @@ export interface SettingsSearchEntry {
   focus: string;
   requiresWebParse: boolean;
   requiresSourceManager: boolean;
+  requiresSyncManager: boolean;
 }
 
 const MINE: SettingsSearchPage = { key: 'Mine', path: '我的', url: '' };
@@ -54,7 +57,7 @@ const OTHER: SettingsSearchPage = { key: 'OtherSettings', path: '其他设置', 
 const LAB: SettingsSearchPage = { key: 'LabSettings', path: '实验室', url: 'pages/LabSettings' };
 const SEARCH: SettingsSearchPage = { key: 'SearchExploreSettings', path: '搜索与发现',
   url: 'pages/SearchExploreSettings', requiresWebParse: true };
-const SYNC: SettingsSearchPage = { key: 'DataSync', path: '数据同步', url: 'pages/DataSync' };
+const SYNC: SettingsSearchPage = { key: 'DataSync', path: '数据同步', url: 'pages/DataSync', requiresSyncManager: true };
 
 /** 小说排版面板里滑杆的标题，与 ReaderTypographyField.LABELS 一致；滑杆不是设置行，只打开面板。 */
 const TYPOGRAPHY_SLIDERS: string[][] = [
@@ -237,11 +240,11 @@ const ROWS: Row[] = [
   [SYNC, '同步内容', '应用偏好', '显示模式、书架布局、搜索显示', '']
 ];
 
-/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读, 需书源管理插件]。 */
-type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean, boolean?];
+/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读, 需书源管理插件, 需云同步插件]。 */
+type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean, boolean?, boolean?];
 
 const NAVS: Nav[] = [
-  ['我的', '数据同步', '多设备同步书架、进度和设置', '云端 备份 多设备', 'pages/DataSync', undefined, false],
+  ['我的', '数据同步', '多设备同步书架、进度和设置', '云端 备份 多设备', 'pages/DataSync', undefined, false, false, true],
   ['我的', '阅读统计', '按日、周、月查看阅读时长和书籍排行', '时长 统计 排行', 'pages/ReadingStats', undefined, false],
   ['我的', '我的标记', '打分、状态、标签与短评', '评分 短评 想读 弃读', 'pages/BookMarkList', undefined, false],
   ['我的', '票夹', '读过、在读、弃读的书各一张票，可存图分享', '票根 藏书卡 电影票 读完 出票', 'pages/TicketAlbum', undefined, false],
@@ -281,23 +284,25 @@ function splitAliases(text: string): string[] {
 function buildEntries(): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
   const push = (page: SettingsSearchPage, section: string, title: string, description: string, aliases: string,
-    focus: string, requiresWebParse: boolean, requiresSourceManager: boolean = false): void => {
+    focus: string, requiresWebParse: boolean, requiresSourceManager: boolean = false,
+    requiresSyncManager: boolean = false): void => {
     entries.push({ id: entries.length, page: page, section: section, title: title, description: description,
       aliases: splitAliases(aliases), focus: focus, requiresWebParse: requiresWebParse,
-      requiresSourceManager: requiresSourceManager });
+      requiresSourceManager: requiresSourceManager, requiresSyncManager: requiresSyncManager });
   };
   NAVS.forEach((nav: Nav) => {
     const reqSourceMgr = nav[7] === true;
+    const reqSyncMgr = nav[8] === true;
     const page: SettingsSearchPage = { key: 'Mine', path: nav[0], url: nav[4], params: nav[5],
-      requiresWebParse: nav[6], requiresSourceManager: reqSourceMgr };
-    push(page, '', nav[1], nav[2], nav[3], '', nav[6], reqSourceMgr);
+      requiresWebParse: nav[6], requiresSourceManager: reqSourceMgr, requiresSyncManager: reqSyncMgr };
+    push(page, '', nav[1], nav[2], nav[3], '', nav[6], reqSourceMgr, reqSyncMgr);
   });
   TYPOGRAPHY_SLIDERS.forEach((item: string[]) => {
     push(NOVEL_TYPO, '排版', item[0], item[1], item[2], '', false);
   });
   ROWS.forEach((row: Row) => {
     push(row[0], row[1], row[2], row[3], row[4], row[2], row[0].requiresWebParse === true || row[5] === true,
-      row[0].requiresSourceManager === true);
+      row[0].requiresSourceManager === true, row[0].requiresSyncManager === true);
   });
   // 页眉页脚、阅读背景面板里的项目不是设置行，搜到后打开对应面板。
   push(NOVEL_INFO, '页眉页脚', '页眉内容', '书名、章节名、时间等', '标题栏', '', false);

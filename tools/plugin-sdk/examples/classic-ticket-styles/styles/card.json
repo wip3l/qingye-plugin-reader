@@ -41,7 +41,7 @@
                   {
                     "type": "text",
                     "text": "{{setting.cardBrand}}",
-                    "fallback": "开源轻页",
+                    "fallback": "万象轻页",
                     "fontSize": 12,
                     "fontWeight": "bold",
                     "letterSpacing": 4,

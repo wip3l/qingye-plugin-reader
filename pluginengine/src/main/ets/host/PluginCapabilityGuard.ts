@@ -10,11 +10,13 @@ import {
   requiresWebParseGate
 } from '../spec/PluginManifest';
 import {
+  PluginAccountRouteTarget,
   PluginAesOptions,
   PluginEngineHostPort,
   PluginHttpRequest,
   PluginHttpResponse,
-  PluginSourceRouteTarget
+  PluginSourceRouteTarget,
+  PluginSyncRouteTarget
 } from './PluginHostPort';
 
 export interface PluginLogEntry {
@@ -64,7 +66,13 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['ui.share', 'file.export'],
   ['ui.copyText', 'clipboard.write'],
   ['source.getSummary', 'source.manage'],
-  ['source.openRoute', 'source.manage']
+  ['source.openRoute', 'source.manage'],
+  ['sync.getSummary', 'sync.manage'],
+  ['sync.openRoute', 'sync.manage'],
+  ['sync.syncNow', 'sync.manage'],
+  ['account.getSummary', 'account.manage'],
+  ['account.openRoute', 'account.manage'],
+  ['account.logout', 'account.manage']
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
@@ -897,6 +905,96 @@ export class PluginHostDispatcher {
           return { metaJson: 'false' };
         }
         const ok = await this.port.openSourceRoute(targetRaw as PluginSourceRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'sync.getSummary': {
+        if (!this.port.getSyncSummary) {
+          return {
+            metaJson: JSON.stringify({
+              loggedIn: false,
+              enabled: false,
+              fileSyncEnabled: false,
+              isSuperMember: false,
+              status: 'disabled',
+              statusText: '未开启',
+              lastSuccessAt: 0,
+              pendingCount: 0,
+              issueCount: 0,
+              autoSyncEnabled: true,
+              wifiOnly: false,
+              foregroundSyncEnabled: false
+            })
+          };
+        }
+        const summary = await this.port.getSyncSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'sync.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (
+          targetRaw !== 'DataSync' &&
+          targetRaw !== 'CloudFiles' &&
+          targetRaw !== 'SyncDevices' &&
+          targetRaw !== 'SyncIssues' &&
+          targetRaw !== 'SyncSettingsHistory' &&
+          targetRaw !== 'AccountCenter'
+        ) {
+          throw new Error(`不支持的云同步目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openSyncRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openSyncRoute(targetRaw as PluginSyncRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'sync.syncNow': {
+        if (!this.port.triggerSyncNow) {
+          throw new Error('当前环境不支持执行官方云同步');
+        }
+        const res = await this.port.triggerSyncNow();
+        return { metaJson: JSON.stringify(res) };
+      }
+
+      case 'account.getSummary': {
+        if (!this.port.getAccountSummary) {
+          return {
+            metaJson: JSON.stringify({
+              loggedIn: false,
+              displayName: '',
+              membershipSku: '',
+              points: 0,
+              serverConfigured: false
+            })
+          };
+        }
+        const summary = await this.port.getAccountSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'account.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (
+          targetRaw !== 'AccountCenter' &&
+          targetRaw !== 'AccountPasswordLogin' &&
+          targetRaw !== 'AccountSecurity'
+        ) {
+          throw new Error(`不支持的账号管理目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openAccountRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openAccountRoute(targetRaw as PluginAccountRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'account.logout': {
+        if (!this.port.logoutAccount) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.logoutAccount();
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 

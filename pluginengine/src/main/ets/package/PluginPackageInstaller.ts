@@ -48,6 +48,8 @@ function summarizeContributions(manifest: PluginManifest): string[] {
     labels.push(`远程书库（${c.catalogConnectors.map((x) => x.name).join('、')}）`);
   }
   if (c.sourceManager) labels.push(`书源管理与在线阅读（${c.sourceManager.title}）`);
+  if (c.syncManager) labels.push(`官方云同步（${c.syncManager.title}）`);
+  if (c.accountManager) labels.push(`账号登录（${c.accountManager.title}）`);
   const contentSources = getManifestContentSources(manifest);
   if (contentSources.length > 0) {
     labels.push(`在线内容源（${contentSources.map((s) => s.name).join(' / ')}）`);
@@ -70,6 +72,8 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'network.lan',
   'webview.verify',
   'source.manage',
+  'sync.manage',
+  'account.manage',
   'book.import',
   'tts'
 ];
@@ -198,6 +202,12 @@ export class PluginPackageInstaller {
     }
     if (manifest.contributes.sourceManager?.panel) {
       panels.push(manifest.contributes.sourceManager.panel);
+    }
+    if (manifest.contributes.syncManager?.panel) {
+      panels.push(manifest.contributes.syncManager.panel);
+    }
+    if (manifest.contributes.accountManager?.panel) {
+      panels.push(manifest.contributes.accountManager.panel);
     }
     if (manifest.contributes.tools) {
       for (const tool of manifest.contributes.tools) {

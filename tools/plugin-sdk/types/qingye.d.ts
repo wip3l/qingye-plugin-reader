@@ -236,6 +236,50 @@ export interface QingyeSourceSummary {
   onlineBooks: number;
 }
 
+export type QingyeSyncRouteTarget =
+  | 'DataSync'
+  | 'CloudFiles'
+  | 'SyncDevices'
+  | 'SyncIssues'
+  | 'SyncSettingsHistory'
+  | 'AccountCenter';
+
+export interface QingyeSyncSummary {
+  loggedIn: boolean;
+  enabled: boolean;
+  fileSyncEnabled: boolean;
+  isSuperMember: boolean;
+  status: string;
+  statusText: string;
+  lastSuccessAt: number;
+  pendingCount: number;
+  issueCount: number;
+  autoSyncEnabled: boolean;
+  wifiOnly: boolean;
+  foregroundSyncEnabled: boolean;
+}
+
+export interface QingyeSyncRunResult {
+  uploaded: number;
+  downloaded: number;
+  conflicts: number;
+  skipped: number;
+  warning: string;
+}
+
+export type QingyeAccountRouteTarget =
+  | 'AccountCenter'
+  | 'AccountPasswordLogin'
+  | 'AccountSecurity';
+
+export interface QingyeAccountSummary {
+  loggedIn: boolean;
+  displayName: string;
+  membershipSku: string;
+  points: number;
+  serverConfigured: boolean;
+}
+
 export interface QingyeHostNamespace {
   rawCall(method: string, meta?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): unknown;
   readonly env: {
@@ -303,6 +347,16 @@ export interface QingyeHostNamespace {
     getSummary(): QingyeSourceSummary;
     openRoute(target: QingyeSourceRouteTarget): boolean;
   };
+  readonly sync: {
+    getSummary(): QingyeSyncSummary;
+    openRoute(target: QingyeSyncRouteTarget): boolean;
+    syncNow(): QingyeSyncRunResult;
+  };
+  readonly account: {
+    getSummary(): QingyeAccountSummary;
+    openRoute(target: QingyeAccountRouteTarget): boolean;
+    logout(): boolean;
+  };
   readonly ui: {
     toast(message: string): boolean;
     openPanel(spec: QingyePanelOpenSpec): boolean;
@@ -353,6 +407,16 @@ export interface QingyeWebPanelBridge {
   readonly source: {
     getSummary(): Promise<QingyeSourceSummary>;
     openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
+  };
+  readonly sync: {
+    getSummary(): Promise<QingyeSyncSummary>;
+    openRoute(target: QingyeSyncRouteTarget): Promise<boolean>;
+    syncNow(): Promise<QingyeSyncRunResult>;
+  };
+  readonly account: {
+    getSummary(): Promise<QingyeAccountSummary>;
+    openRoute(target: QingyeAccountRouteTarget): Promise<boolean>;
+    logout(): Promise<boolean>;
   };
   readonly ui: {
     toast(message: string): Promise<boolean>;

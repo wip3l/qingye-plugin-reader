@@ -34,6 +34,9 @@ export class HuaweiAccountService {
   }
 
   static async login(context: common.UIAbilityContext): Promise<AccountSnapshot> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      throw new Error('请先在“我的 › 插件管理”中安装并启用账号登录插件');
+    }
     const authorization = await HuaweiAccountService.authorize(context);
     const loginResponse: HuaweiLoginResponse = await AccountCommerceApi.login(authorization.authorizationCode);
     if (!loginResponse.sessionToken || !loginResponse.account?.userId) {
@@ -154,6 +157,9 @@ export class HuaweiAccountService {
   }
 
   static async refresh(context: Context): Promise<AccountSnapshot> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      return new AccountSnapshot();
+    }
     await AccountSessionStore.load(context);
     if (!AccountSessionStore.isLoggedIn()) {
       return AccountSessionStore.account();
@@ -179,6 +185,9 @@ export class HuaweiAccountService {
   }
 
   private static async doRenewSession(context: Context): Promise<void> {
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      return;
+    }
     await AccountSessionStore.load(context);
     if (!AccountSessionStore.isLoggedIn()) {
       return;

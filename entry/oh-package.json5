@@ -1,11 +1,9 @@
 {
   "name": "entry",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "万象轻页主模块",
   "main": "Index.ets",
-  "author": "李其健",
-  "homepage": "https://github.com/wip3l/qingye-reader",
-  "repository": "https://github.com/wip3l/qingye-reader.git",
+  "author": "夏雨卉",
   "license": "GPL-3.0",
   "dependencies": {
     "@devzeng/quickjs": "file:../harmony-book-source-engine/quickjs",

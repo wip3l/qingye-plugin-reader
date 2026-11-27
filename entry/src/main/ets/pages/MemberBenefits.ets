@@ -25,6 +25,7 @@ struct MemberBenefitsPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   /** 配置同步的额度只对开启了网页解析的用户有意义。 */
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('fileSyncManagerEnabled') fileSyncManagerEnabled: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountEntitlementsRevision') entitlementsRevision: number = 0;
   @State membership: MembershipSnapshot = new MembershipSnapshot();
@@ -357,7 +358,7 @@ struct MemberBenefitsPage {
         this.benefitRow($r('sys.symbol.paintpalette'), '自定义主题云同步', '素材与启动封面自动上传，换机自动恢复', true, undefined)
         this.benefitRow($r('sys.symbol.arrow_down'), '每月下载额度', '每月 1GB · 云空间下载', true, undefined)
       }
-      if (this.isSuperMember()) {
+      if (this.isSuperMember() && this.fileSyncManagerEnabled) {
         this.benefitRow($r('sys.symbol.folder'), '我的云空间', this.cloudSpaceText(), false, () => {
           router.pushUrl({ url: 'pages/CloudFiles' });
         })

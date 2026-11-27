@@ -52,6 +52,7 @@ export struct SettingsSearchLayer {
   @StorageLink('mineSearchActive') mineSearchActive: boolean = false;
   @StorageProp('webParseEnabled') @Watch('onOnlineStateChanged') webParseEnabled: boolean = false;
   @StorageProp('sourceManagerEnabled') @Watch('onOnlineStateChanged') sourceManagerEnabled: boolean = false;
+  @StorageProp('syncManagerEnabled') @Watch('onOnlineStateChanged') syncManagerEnabled: boolean = false;
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @State keyword: string = '';
@@ -169,6 +170,7 @@ export struct SettingsSearchLayer {
   }
 
   isBlocked(entry: SettingsSearchEntry): boolean {
+    if (entry.requiresSyncManager && !this.syncManagerEnabled) return true;
     if (entry.requiresSourceManager && !this.sourceManagerEnabled) return true;
     if (entry.requiresWebParse && !this.webParseEnabled) return true;
     return false;
@@ -242,7 +244,7 @@ export struct SettingsSearchLayer {
               Column() {
                 ForEach(this.results, (entry: SettingsSearchEntry, index: number) => {
                   this.settingRow(entry, index < this.results.length - 1)
-                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}:${this.sourceManagerEnabled}`)
+                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}:${this.sourceManagerEnabled}:${this.syncManagerEnabled}`)
               }
               .width('100%')
               .borderRadius(ThemeRuntime.largeRadius())

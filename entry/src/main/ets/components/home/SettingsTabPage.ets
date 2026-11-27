@@ -35,6 +35,8 @@ export struct SettingsPage {
   @StorageProp('readStatsRecording') readStatsRecording: boolean = true;
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('sourceManagerEnabled') sourceManagerEnabled: boolean = false;
+  @StorageProp('syncManagerEnabled') syncManagerEnabled: boolean = false;
+  @StorageProp('accountManagerEnabled') accountManagerEnabled: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
   @StorageLink('accountDisplayName') accountDisplayName: string = '';
@@ -75,10 +77,14 @@ export struct SettingsPage {
             this.searchEntry()
           }
 
-          this.accountSummaryCard()
+          if (this.accountManagerEnabled) {
+            this.accountSummaryCard()
+          }
 
           Column() {
-            this.syncMenuItem()
+            if (this.syncManagerEnabled) {
+              this.syncMenuItem()
+            }
             this.menuItem($r('sys.symbol.timer'), '阅读统计', true, () => {
               router.pushUrl({ url: 'pages/ReadingStats' });
             }, this.readStatsRecording ? '' : '已暂停')
@@ -436,7 +442,9 @@ export struct SettingsPage {
   }
 
   accountSubtitle(): string {
-    if (!this.accountLoggedIn) return '登录账号，跨设备同步阅读数据';
+    if (!this.accountLoggedIn) {
+      return this.syncManagerEnabled ? '登录账号，跨设备同步阅读数据' : '登录账号，管理主题与会员权益';
+    }
     return '已登录';
   }
 

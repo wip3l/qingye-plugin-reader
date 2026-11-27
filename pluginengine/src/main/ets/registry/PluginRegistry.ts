@@ -19,6 +19,7 @@ import {
 import {
   getManifestContentSources,
   normalizePluginSettings,
+  PluginAccountManagerContribution,
   PluginCatalogConnectorContribution,
   PluginContentProcessorContribution,
   PluginExporterContribution,
@@ -29,6 +30,7 @@ import {
   PluginReaderEventName,
   PluginReaderEventsContribution,
   PluginSourceManagerContribution,
+  PluginSyncManagerContribution,
   PluginSubtitleContribution,
   PluginTicketStyleContribution,
   PluginToolContribution,
@@ -535,6 +537,49 @@ export class PluginRegistry {
     return this.listEnabled()
       .filter((r) => r.manifest.contributes.sourceManager !== undefined)
       .map((r) => ({ plugin: r, contribution: r.manifest.contributes.sourceManager! }));
+  }
+
+  hasActiveSyncManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.syncManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasActiveFileSyncManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      const sm = rec.manifest.contributes.syncManager;
+      if (sm !== undefined && sm.enableFileSync !== false) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getSyncManagers(): BoundPluginContribution<PluginSyncManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.syncManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.syncManager! }));
+  }
+
+  hasActiveAccountManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.accountManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAccountManagers(): BoundPluginContribution<PluginAccountManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.accountManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.accountManager! }));
   }
 
   getTicketStyles(): BoundPluginContribution<PluginTicketStyleContribution>[] {
