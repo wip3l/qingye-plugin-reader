@@ -1,7 +1,7 @@
         ADDITIONAL PERMISSION UNDER GNU GPL VERSION 3 SECTION 7
              (Harmony Book AI Engine Linking Exception 1.0)
 
-  Copyright (c) 2026 李其健
+  Copyright (c) 2026 源码所有者
 
   This additional permission applies to 开源轻页 / qingye-reader and is made under
 section 7 of the GNU General Public License version 3 printed above.

@@ -38,7 +38,7 @@ struct OpenSourceLicensesPage {
   pageContent() {
     Column() {
       Column() {
-        Text('万象轻页采用 GPL-3.0 许可证，并包含 ohos_quickjs、QuickJS、PocketPy、acorn、OpenCC 简繁字典、Manga-Colorizer 着色模型和部分 OpenHarmony/Huawei N-API 封装代码。以下项目声明与第三方组件完整许可文本随应用一同分发。')
+        Text('万象轻页采用 GPL-3.0 许可证，并包含 ohos_quickjs、QuickJS、PocketPy、acorn、OpenCC 简繁字典、Manga-Colorizer 着色模型、MediaPipe 人脸关键点模型和部分 OpenHarmony/Huawei N-API 封装代码。以下项目声明与第三方组件完整许可文本随应用一同分发。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.secondaryTextColor())
           .lineHeight(22)
@@ -79,7 +79,7 @@ struct OpenSourceLicensesPage {
       const projectNotice = 'OPEN SOURCE PROJECT INFORMATION\n' +
         '项目与许可信息\n\n' +
         'Project / 项目：万象轻页（io.qingye.modular）\n' +
-        'Copyright (c) 2026 李其健\n' +
+        'Copyright (c) 2026 源码所有者\n' +
         'License / 许可证：GNU General Public License version 3 (GPL-3.0)，附 GPL-3.0 第 7 条附加许可' +
         '（Harmony Book AI Engine 链接例外，见 GPL 全文之后）\n' +
         'Source / 源码：源码仓库暂未公开，如需了解或依许可证申请对应版本源码，请通过“关于 › 交流与反馈”邮箱联系开发者。\n\n';
@@ -94,6 +94,15 @@ struct OpenSourceLicensesPage {
       const openccText = util.TextDecoder.create('utf-8').decodeWithStream(openccBytes, { stream: false });
       const colorBytes = await context.resourceManager.getRawFileContent('comic-colorizer/LICENSE');
       const colorText = util.TextDecoder.create('utf-8').decodeWithStream(colorBytes, { stream: false });
+      let faceLandmarkSection = '';
+      try {
+        const faceBytes = await context.resourceManager.getRawFileContent('face-landmarks/LICENSE');
+        const faceText = util.TextDecoder.create('utf-8').decodeWithStream(faceBytes, { stream: false });
+        faceLandmarkSection = '\n\nMediaPipe Face Landmarker v1 — Eye-turn gaze estimation\n' +
+          'Authors: The MediaPipe Authors\n' + faceText;
+      } catch (_faceErr) {
+        faceLandmarkSection = '';
+      }
       this.licenseText = projectNotice + gplText + '\n\n' + permissionText + '\n\n' + thirdPartyText +
         '\n\nOpenCC ver.1.1.9 — TSCharacters / TSPhrases / STCharacters / STPhrases / TWVariants\n' +
         'Authors: BYVoid and OpenCC contributors\n' +
@@ -101,7 +110,8 @@ struct OpenSourceLicensesPage {
         '\n\nManga-Colorizer — AlacGAN mobile preview\n' +
         'https://github.com/BinitDOX/Manga-Colorizer\n' +
         'Converted from latest_net_G_A.pth at commit 623f5a2a9dc3bb4fc0c8edbfa2d22de43f8f6ea7.\n' +
-        'Modified: adaptive input up to 512px short / 768px long edge, FP16 weight storage, ink-detail compositing.\n' + colorText;
+        'Modified: adaptive input up to 512px short / 768px long edge, FP16 weight storage, ink-detail compositing.\n' +
+        colorText + faceLandmarkSection;
     } catch (error) {
       console.error('加载开源许可失败:', error);
       this.licenseText = '开源许可文本加载失败，请查看项目根目录 LICENSE、NOTICE 和 THIRD_PARTY_NOTICES.md。';

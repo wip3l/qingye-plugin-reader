@@ -1,4 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { syncSystemBars } from '../utils/SystemBars';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -6,8 +7,9 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { CommunityGroup } from '../utils/CommunityGroup';
+import { CrashReportStore } from '../utils/CrashReportStore';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
-import { AboutContent, AboutContributor } from '../model/AboutContent';
+import { AboutContent } from '../model/AboutContent';
 
 @Entry
 @Component
@@ -15,19 +17,23 @@ struct AboutPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @State appVersionName: string = '';
+  @State appVersionCode: number = 0;
+  @State bundleName: string = AboutContent.BUNDLE_NAME;
+  @State crashReportCount: number = 0;
   @State noticesExpanded: boolean = false;
-  @State selectedContributor: AboutContributor = AboutContent.ICON_DESIGNER;
-  @State dialogKind: string = 'gratitude';
+  @State dialogKind: string = 'feedback';
   @State viewportHeight: number = 640;
   private aboutDialog: SystemDialogSession = new SystemDialogSession();
 
   aboutToAppear(): void {
     this.syncBars();
     this.loadAppVersion();
+    this.refreshCrashReportCount();
   }
 
   onPageShow(): void {
     this.syncBars();
+    this.refreshCrashReportCount();
   }
 
   onPageHide(): void {
@@ -48,45 +54,51 @@ struct AboutPage {
         .objectFit(ImageFit.Contain)
         .shadow(ThemeRuntime.floatingControlShadow(this.appDarkMode))
         .accessibilityText('万象轻页图标')
-      Text('万象轻页')
+      Text(AboutContent.APP_NAME)
         .fontSize(AppFontSize.DISPLAY)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.primaryTextColor())
         .letterSpacing(3)
         .margin({ top: 18 })
-      Text('让阅读，回到文字本身')
+      Text(AboutContent.TAGLINE)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .letterSpacing(1)
         .margin({ top: AppSpacing.SM })
-      Text(`VERSION  ${this.appVersionName || '-'}`)
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-        .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.XS })
-        .backgroundColor(this.accentSurfaceColor())
-        .borderRadius(20)
-        .margin({ top: AppSpacing.XL })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: AppSpacing.SM }) {
+          Text(this.versionBadgeText())
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+          SymbolGlyph($r('sys.symbol.rectangle_on_rectangle'))
+            .fontSize(12)
+            .fontColor([this.accentColor()])
+        }
+      }
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS + 2, bottom: AppSpacing.XS + 2 })
+      .backgroundColor(this.accentSurfaceColor())
+      .borderRadius(20)
+      .margin({ top: AppSpacing.XL })
+      .accessibilityText(`${this.versionBadgeText()}，点按复制版本信息`)
+      .onClick(() => {
+        this.copyVersionInfo();
+      })
     }
     .width('100%')
-    .padding({ top: AppSpacing.XXXL, bottom: 28 })
+    .padding({ top: AppSpacing.XXXL, bottom: 26 })
   }
 
   @Builder
-  introductionCard() {
+  introCard() {
     Column({ space: AppSpacing.MD }) {
-      Text('MODULAR · OPEN PAGES')
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.accentColor())
-        .letterSpacing(1)
-      Text('轻轻翻开，自在阅读。')
-        .fontSize(AppFontSize.SUBTITLE)
+      Text(AboutContent.INTRO_TITLE)
+        .fontSize(AppFontSize.BODY_LARGE)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.primaryTextColor())
-      Text(AboutContent.INTRODUCTION)
+      Text(AboutContent.INTRO_BODY)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .lineHeight(22)
-        .textAlign(TextAlign.End)
         .width('100%')
     }
     .width('100%')
@@ -111,6 +123,8 @@ struct AboutPage {
           Text(subtitle)
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
@@ -123,94 +137,6 @@ struct AboutPage {
     .backgroundColor(this.cardColor())
     .borderRadius(this.cardRadius())
     .onClick(() => this.openDialog(kind))
-  }
-
-  @Builder
-  contributorButton(contributor: AboutContributor) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: AppSpacing.XS }) {
-        Text(contributor.name)
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.primaryTextColor())
-          .wordBreak(WordBreak.BREAK_ALL)
-          .layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(11)
-          .fontColor([this.accentColor()])
-      }
-      .width('100%')
-    }
-    .id(`about-contributor-${contributor.id}`)
-    .width('48.5%')
-    .constraintSize({ minHeight: 44 })
-    .padding(AppSpacing.MD)
-    .backgroundColor(this.pageColor())
-    .borderRadius(ThemeRuntime.mediumRadius())
-    .margin({ bottom: AppSpacing.MD })
-    .accessibilityText(`${contributor.name}，查看专属致谢`)
-    .onClick(() => this.showContributor(contributor))
-  }
-
-  @Builder
-  thanksCard() {
-    Column() {
-      Text('每一页，都有你的参与')
-        .fontSize(AppFontSize.BODY_LARGE)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.primaryTextColor())
-      Text('每一份心意，都值得被记住。')
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-        .margin({ top: AppSpacing.SM })
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: AppSpacing.LG }) {
-          SymbolGlyph($r('sys.symbol.doc_text'))
-            .fontSize(22)
-            .fontColor([this.accentColor()])
-          Column({ space: AppSpacing.XXS }) {
-            Text(AboutContent.ICON_DESIGNER.name)
-              .fontSize(AppFontSize.BODY)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.primaryTextColor())
-            Text('图标设计 · 让轻页有了新的模样')
-              .fontSize(AppFontSize.CAPTION)
-              .fontColor(this.subTextColor())
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(12)
-            .fontColor([this.accentColor()])
-        }
-        .width('100%')
-      }
-      .id('about-contributor-kuaixingxing')
-      .width('100%')
-      .constraintSize({ minHeight: 72 })
-      .padding(AppSpacing.LG)
-      .backgroundColor(this.accentSurfaceColor())
-      .borderRadius(ThemeRuntime.largeRadius())
-      .margin({ top: AppSpacing.XL, bottom: AppSpacing.LG })
-      .accessibilityText('@快醒醒，新图标设计，查看专属致谢')
-      .onClick(() => this.showContributor(AboutContent.ICON_DESIGNER))
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-        ForEach(AboutContent.CONTRIBUTORS, (contributor: AboutContributor) => {
-          this.contributorButton(contributor)
-        }, (contributor: AboutContributor): string => contributor.id)
-      }
-      .width('100%')
-      Text('点击昵称，读一份专属感谢')
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor())
-        .textAlign(TextAlign.Center)
-        .width('100%')
-        .margin({ top: AppSpacing.XS })
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(AppSpacing.XXL)
-    .backgroundColor(this.cardColor())
-    .borderRadius(this.cardRadius())
   }
 
   @Builder
@@ -240,7 +166,7 @@ struct AboutPage {
           SymbolGlyph($r('sys.symbol.security_shield'))
             .fontSize(16)
             .fontColor([this.subTextColor()])
-          Text('项目与使用说明')
+          Text('合规与使用说明')
             .fontSize(AppFontSize.BODY)
             .fontColor(this.primaryTextColor())
           Blank()
@@ -254,15 +180,15 @@ struct AboutPage {
       .constraintSize({ minHeight: 56 })
       .padding({ left: AppSpacing.XXS, right: AppSpacing.XXS, top: AppSpacing.LG, bottom: AppSpacing.LG })
       .backgroundColor(Color.Transparent)
-      .accessibilityText(`项目与使用说明，${this.noticesExpanded ? '已展开' : '已收起'}`)
+      .accessibilityText(`合规与使用说明，${this.noticesExpanded ? '已展开' : '已收起'}`)
       .onClick(() => { this.noticesExpanded = !this.noticesExpanded; })
       if (this.noticesExpanded) {
         Column({ space: AppSpacing.XL }) {
-          this.noticeText('项目说明', AboutContent.PROJECT_DESCRIPTION)
-          this.noticeText('合规说明', AboutContent.COMPLIANCE_NOTICE)
+          this.noticeText('应用说明', AboutContent.PROJECT_DESCRIPTION)
+          this.noticeText('内容与合规声明', AboutContent.COMPLIANCE_NOTICE)
           this.noticeText('使用提醒', AboutContent.USAGE_NOTICE)
           this.noticeText('版权与投诉', AboutContent.COMPLAINT_NOTICE)
-          Text('请仅使用自有、授权或明确允许访问的内容与规则。')
+          Text('请仅使用自有、已获授权或明确允许访问的内容。')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
             .width('100%')
@@ -279,31 +205,27 @@ struct AboutPage {
   pageContent() {
     Column() {
       this.hero()
-      this.introductionCard()
+      this.introCard()
       Row({ space: AppSpacing.LG }) {
-        this.actionCard($r('sys.symbol.message'), '交流与反馈', '一起让万象轻页更好', 'feedback')
-        this.actionCard($r('sys.symbol.code_slash'), '开源与许可', 'GPL-3.0', 'licence')
+        this.actionCard(
+          $r('sys.symbol.message'),
+          '交流与反馈',
+          this.crashReportCount > 0 ? `邮箱、QQ 群 · ${this.crashReportCount} 条崩溃记录` : '邮箱、QQ 群与崩溃记录',
+          'feedback'
+        )
+        this.actionCard($r('sys.symbol.code_slash'), '开源与许可', 'GPL-3.0 · 第三方声明', 'licence')
       }
       .width('100%')
-      .margin({ top: AppSpacing.LG, bottom: AppSpacing.XXXL })
-      Row() {
-        Text('与万象轻页同行')
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor())
-        Blank()
-        SymbolGlyph($r('sys.symbol.heart'))
-          .fontSize(16)
-          .fontColor([this.accentColor()])
-      }
-      .width('100%')
-      .margin({ bottom: AppSpacing.LG })
-      this.thanksCard()
+      .margin({ top: AppSpacing.LG })
       this.notices()
-      Column({ space: AppSpacing.MD }) {
-        Text('轻页相伴，阅读自由')
+      Column({ space: AppSpacing.XS }) {
+        Text(AboutContent.FOOTER_TEXT)
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
+        Text(this.bundleName)
+          .fontSize(AppFontSize.MICRO + 1)
+          .fontColor(this.subTextColor())
+          .opacity(0.68)
       }
       .padding({ top: AppSpacing.XL, bottom: 32 })
     }
@@ -324,71 +246,6 @@ struct AboutPage {
     .backgroundColor(ThemeRuntime.softFillColor(this.appDarkMode))
     .accessibilityText('关闭')
     .onClick(() => this.closeDialog())
-  }
-
-  @Builder
-  gratitudeContent() {
-    Column() {
-      Row() {
-        Text('一份特别的感谢')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.accentColor())
-          .letterSpacing(1)
-        Blank()
-        this.closeDialogButton()
-      }
-      .width('100%')
-      SymbolGlyph(this.contributorIcon())
-        .fontSize(24)
-        .fontColor([this.accentColor()])
-        .padding(AppSpacing.LG)
-        .backgroundColor(this.accentSurfaceColor())
-        .borderRadius(ThemeRuntime.largeRadius())
-        .margin({ top: AppSpacing.LG, bottom: AppSpacing.XL })
-      Text(this.selectedContributor.name)
-        .fontSize(AppFontSize.TITLE)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.primaryTextColor())
-        .wordBreak(WordBreak.BREAK_ALL)
-        .width('100%')
-      Text(this.selectedContributor.role)
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.accentColor())
-        .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
-        .backgroundColor(this.accentSurfaceColor())
-        .borderRadius(ThemeRuntime.smallRadius())
-        .margin({ top: AppSpacing.MD })
-      Text(this.selectedContributor.heading)
-        .fontSize(AppFontSize.BODY_LARGE)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.primaryTextColor())
-        .lineHeight(26)
-        .width('100%')
-        .margin({ top: AppSpacing.XXXL })
-      Text(this.selectedContributor.message)
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.subTextColor())
-        .lineHeight(27)
-        .width('100%')
-        .margin({ top: AppSpacing.MD })
-      Text('—— 万象轻页')
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.accentColor())
-        .width('100%')
-        .textAlign(TextAlign.End)
-        .margin({ top: AppSpacing.XXL, bottom: AppSpacing.XXXL })
-      Button('返回致谢名单')
-        .width('100%')
-        .constraintSize({ minHeight: 44 })
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.accentColor())
-        .backgroundColor(this.accentSurfaceColor())
-        .borderRadius(ThemeRuntime.buttonRadius())
-        .onClick(() => this.closeDialog())
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(AppSpacing.XXXL)
   }
 
   @Builder
@@ -428,7 +285,7 @@ struct AboutPage {
   informationContent() {
     Column({ space: AppSpacing.LG }) {
       Row() {
-        Text(this.dialogKind === 'feedback' ? '和万象轻页聊一聊' : '开放，因分享而生')
+        Text(this.dialogKind === 'feedback' ? '交流与反馈' : '开源与许可')
           .fontSize(AppFontSize.SUBTITLE)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -437,41 +294,52 @@ struct AboutPage {
       }
       .width('100%')
       if (this.dialogKind === 'feedback') {
-        Text('遇到问题，或有一个新想法？\n欢迎把它告诉我们。')
+        Text('遇到问题或有改进建议，欢迎通过以下方式联系我们。')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.subTextColor())
           .lineHeight(24)
           .width('100%')
-        this.contactRow($r('sys.symbol.envelope'), '邮箱反馈', 'i@icynol.com', () => {
+        this.contactRow($r('sys.symbol.envelope'), '邮箱反馈', AboutContent.FEEDBACK_EMAIL, () => {
           this.closeDialog();
-          this.openUri('mailto:i@icynol.com', '未找到可用的邮件应用');
+          this.openFeedbackEmail();
         })
         this.contactRow($r('sys.symbol.person_2'), 'QQ 交流群', CommunityGroup.QQ_GROUP_NUMBER, () => {
           this.closeDialog();
           CommunityGroup.open(this.getUIContext().getHostContext() as common.UIAbilityContext);
         })
-        this.contactRow($r('sys.symbol.doc_text'), '崩溃记录', '闪退、卡死后留下的记录，可分享给开发者', () => {
-          this.closeDialog();
-          this.getUIContext().getRouter().pushUrl({ url: 'pages/CrashReports' }).catch((error: Error) => {
-            console.warn('打开崩溃记录失败:', error);
-            HdsFeedback.showToast('暂时无法打开崩溃记录');
-          });
-        })
+        this.contactRow(
+          $r('sys.symbol.stethoscope'),
+          '崩溃记录',
+          this.crashReportCount > 0 ?
+            `本机已保存 ${this.crashReportCount} 条记录，可查看并分享排查` :
+            '闪退或卡死后留下的本机记录，可分享给开发者',
+          () => {
+            this.closeDialog();
+            this.pushPage('pages/CrashReports', '暂时无法打开崩溃记录');
+          }
+        )
+        this.contactRow(
+          $r('sys.symbol.rectangle_on_rectangle'),
+          '复制版本信息',
+          `${this.versionBadgeText()} · API ${deviceInfo.sdkApiVersion}`,
+          () => {
+            this.closeDialog();
+            this.copyVersionInfo();
+          }
+        )
       } else {
         Text('GPL-3.0')
           .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.accentColor())
-        Text('万象轻页采用 GPL-3.0 许可证，并包含适用 MIT、Apache-2.0 等许可证的第三方组件。')
+        Text(AboutContent.LICENSE_SUMMARY)
           .fontSize(AppFontSize.BODY)
           .fontColor(this.subTextColor())
           .lineHeight(24)
           .width('100%')
-        this.contactRow($r('sys.symbol.doc_text'), '开源许可详情', '版权声明、许可说明与第三方组件文本', () => {
+        this.contactRow($r('sys.symbol.doc_text'), '开源许可详情', '版权声明、许可说明与第三方组件完整文本', () => {
           this.closeDialog();
-          this.getUIContext().getRouter().pushUrl({ url: 'pages/OpenSourceLicenses' }).catch((error: Error) => {
-            console.warn('打开开源许可失败:', error);
-            HdsFeedback.showToast('暂时无法打开开源许可');
-          });
+          this.pushPage('pages/OpenSourceLicenses', '暂时无法打开开源许可');
         })
       }
     }
@@ -484,11 +352,7 @@ struct AboutPage {
   dialogContent() {
     Scroll() {
       Column() {
-        if (this.dialogKind === 'gratitude') {
-          this.gratitudeContent()
-        } else {
-          this.informationContent()
-        }
+        this.informationContent()
       }
       .width('100%')
     }
@@ -513,12 +377,6 @@ struct AboutPage {
     })
   }
 
-  showContributor(contributor: AboutContributor): void {
-    if (this.aboutDialog.isOpen()) return;
-    this.selectedContributor = contributor;
-    this.openDialog('gratitude');
-  }
-
   openDialog(kind: string): void {
     if (this.aboutDialog.isOpen()) return;
     this.dialogKind = kind;
@@ -537,14 +395,62 @@ struct AboutPage {
     this.aboutDialog.close(this.getUIContext());
   }
 
-  contributorIcon(): Resource {
-    if (this.selectedContributor.id === 'nanpo') return $r('sys.symbol.flag');
-    if (this.selectedContributor.id === 'xiangsi' || this.selectedContributor.id === 'bensi') {
-      return $r('sys.symbol.person_2');
+  versionBadgeText(): string {
+    const version = this.appVersionName || '-';
+    if (this.appVersionCode > 0) {
+      return `v${version} (${this.appVersionCode})`;
     }
-    if (this.selectedContributor.id === 'yicheng') return $r('sys.symbol.lightbulb');
-    if (this.selectedContributor.id === 'kuaixingxing') return $r('sys.symbol.doc_text');
-    return $r('sys.symbol.heart');
+    return `v${version}`;
+  }
+
+  refreshCrashReportCount(): void {
+    try {
+      this.crashReportCount = CrashReportStore.list().length;
+    } catch (_error) {
+      this.crashReportCount = 0;
+    }
+  }
+
+  pushPage(url: string, fallbackMessage: string): void {
+    this.getUIContext().getRouter().pushUrl({ url: url }).catch((error: Error) => {
+      console.warn(`打开页面失败(${url}):`, error);
+      HdsFeedback.showToast(fallbackMessage);
+    });
+  }
+
+  copyVersionInfo(): void {
+    const lines: string[] = [
+      `${AboutContent.APP_NAME} ${this.versionBadgeText()}`,
+      `包名：${this.bundleName}`,
+      `系统：${deviceInfo.displayVersion || 'HarmonyOS'} · API ${deviceInfo.sdkApiVersion}`
+    ];
+    this.copyText(lines.join('\n'), '已复制版本信息');
+  }
+
+  openFeedbackEmail(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    context.startAbility({
+      action: 'ohos.want.action.viewData',
+      uri: `mailto:${AboutContent.FEEDBACK_EMAIL}`
+    }).catch((error: Error) => {
+      console.warn('打开邮件应用失败:', error);
+      this.copyText(AboutContent.FEEDBACK_EMAIL, `未找到邮件应用，已复制邮箱 ${AboutContent.FEEDBACK_EMAIL}`);
+    });
+  }
+
+  copyText(text: string, successToast: string): void {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        HdsFeedback.showToast(successToast);
+      }).catch((error: Error) => {
+        console.warn('写入剪贴板失败:', error);
+        HdsFeedback.showToast('复制失败，请稍后重试');
+      });
+    } catch (error) {
+      console.warn('写入剪贴板失败:', error);
+      HdsFeedback.showToast('复制失败，请稍后重试');
+    }
   }
 
   pageColor(): string { return ThemeRuntime.pageColor(this.appDarkMode); }
@@ -555,25 +461,20 @@ struct AboutPage {
   accentSurfaceColor(): string { return ThemeRuntime.accentSurfaceColor(this.appDarkMode); }
   cardRadius(): number { return Math.max(22, ThemeRuntime.cardRadius()); }
 
-  openUri(uri: string, fallbackMessage: string): void {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    context.startAbility({ action: 'ohos.want.action.viewData', uri: uri }).catch((error: Error) => {
-      console.warn('打开外部应用失败:', error);
-      HdsFeedback.showToast(fallbackMessage);
-    });
-  }
-
   syncBars(): void {
     syncSystemBars(this.getUIContext().getHostContext() as common.UIAbilityContext, this.appDarkMode, this.pageColor());
   }
 
   loadAppVersion(): void {
     try {
-      this.appVersionName = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
-        .versionName || '';
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.appVersionName = info.versionName || '';
+      this.appVersionCode = info.versionCode || 0;
+      this.bundleName = info.name || AboutContent.BUNDLE_NAME;
     } catch (error) {
       console.warn('获取应用版本信息失败:', error);
       this.appVersionName = '';
+      this.appVersionCode = 0;
     }
   }
 }
