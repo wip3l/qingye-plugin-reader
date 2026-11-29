@@ -113,8 +113,9 @@ export struct ReadingTicketCard {
   /** 缩略图用小一点的封面解码尺寸。 */
   @Prop thumbnail: boolean = false;
   @State measuredHeight: number = 0;
-  /** 封面超分开关（票根页右上角），所有票共用；会员可用且开着时自动超分。 */
+  /** 封面超分开关（票根页右上角），所有票共用；AI 超分插件启用且会员可用时自动超分。 */
   @StorageProp('ticketCoverSuperResolution') @Watch('onCoverSrSwitch') coverSrEnabled: boolean = true;
+  @StorageProp('aiSuperResManagerEnabled') @Watch('onCoverSrSwitch') aiSuperResManagerEnabled: boolean = false;
   /** 用书籍原始封面（书源给的封面地址），不走书架的自定义封面、主题封面等规则。 */
   @StorageProp('ticketOriginalCover') originalCover: boolean = false;
   /** 封面的超分结果（file://），没有时显示原图。 */
@@ -167,7 +168,7 @@ export struct ReadingTicketCard {
   }
 
   onCoverSrSwitch(): void {
-    if (this.coverSrEnabled) {
+    if (this.aiSuperResManagerEnabled && this.coverSrEnabled) {
       this.runCoverSr();
     } else {
       this.srSerial++;
@@ -176,11 +177,11 @@ export struct ReadingTicketCard {
   }
 
   private runCoverSr(): void {
-    if (!this.alive || !this.coverSrEnabled || !this.readyCover || this.srCover) return;
+    if (!this.alive || !this.aiSuperResManagerEnabled || !this.coverSrEnabled || !this.readyCover || this.srCover) return;
     if (ReaderComicSuperResolution.access() !== ReaderComicSuperResolutionAccess.READY) return;
     const token = ++this.srSerial;
     const source = this.readyCover;
-    const active = (): boolean => this.alive && token === this.srSerial && this.coverSrEnabled;
+    const active = (): boolean => this.alive && token === this.srSerial && this.aiSuperResManagerEnabled && this.coverSrEnabled;
     ReaderComicSuperResolution.enhance(source, this.coverDecodeWidth(), active, active)
       .then((uri: string): void => {
         if (uri && active()) this.srCover = uri;

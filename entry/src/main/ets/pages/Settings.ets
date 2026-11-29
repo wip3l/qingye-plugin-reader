@@ -151,6 +151,13 @@ struct SettingsPage {
   @StorageProp('audioMixWithOthers') audioMixWithOthers: boolean = false;
   /** 有声书、段评、预缓存只对网页解析的内容有意义，开关关闭时不显示。 */
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('mimoReadingManagerEnabled') mimoReadingManagerEnabled: boolean = false;
+  @StorageProp('castReadingManagerEnabled') castReadingManagerEnabled: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') aiSuperResManagerEnabled: boolean = false;
+  @StorageProp('aiColorManagerEnabled') aiColorManagerEnabled: boolean = false;
+  @StorageProp('aiTranslateManagerEnabled') aiTranslateManagerEnabled: boolean = false;
+  @StorageProp('aiSubtitleManagerEnabled') aiSubtitleManagerEnabled: boolean = false;
+  @StorageProp('eyeTurnManagerEnabled') eyeTurnManagerEnabled: boolean = false;
   @StorageProp('ttsSpeed') ttsSpeed: number = 1;
   @StorageLink('readerLongPressSelectText') readerLongPressSelectText: boolean = true;
   @StorageLink('readerCommentCard') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
@@ -540,6 +547,18 @@ struct SettingsPage {
     .border({ width: { bottom: 0.5 }, color: this.settingsDividerColor() })
   }
 
+  private hasAnyVisualAiPlugin(): boolean {
+    return this.aiSuperResManagerEnabled || this.aiColorManagerEnabled || this.aiTranslateManagerEnabled;
+  }
+
+  private comicEntryDescription(): string {
+    const aiParts: string[] = [];
+    if (this.aiSuperResManagerEnabled) aiParts.push('超分');
+    if (this.aiColorManagerEnabled) aiParts.push('着色');
+    if (this.aiTranslateManagerEnabled) aiParts.push('翻译');
+    return aiParts.length > 0 ? `阅读方式、画面、AI ${aiParts.join('/')}` : '阅读方式、画面';
+  }
+
   /** 第一层「阅读与收听」：小说、漫画、PDF、有声书、朗读各自的入口，以及阅读器通用的操作和其他设置。 */
   @Builder
   pageContent() {
@@ -555,7 +574,7 @@ struct SettingsPage {
       })
       SettingNavRow({
         title: '漫画',
-        description: '阅读方式、画面、AI 超分/着色/翻译',
+        description: this.comicEntryDescription(),
         icon: $r('sys.symbol.picture'),
         onTap: () => {
           router.pushUrl({ url: 'pages/ComicSettings' });
@@ -563,7 +582,7 @@ struct SettingsPage {
       })
       SettingNavRow({
         title: 'PDF',
-        description: '连续滚动、单双页、页面适配、AI 超分',
+        description: this.aiSuperResManagerEnabled ? '连续滚动、单双页、页面适配、AI 超分' : '连续滚动、单双页、页面适配',
         icon: $r('sys.symbol.doc_text'),
         onTap: () => {
           router.pushUrl({ url: 'pages/PdfSettings' });
@@ -572,7 +591,7 @@ struct SettingsPage {
       if (this.webParseEnabled) {
         SettingNavRow({
           title: '有声书',
-          description: '自动播放、边听边下、离线下载',
+          description: this.aiSubtitleManagerEnabled ? '自动播放、边听边下、离线下载、AI 字幕' : '自动播放、边听边下、离线下载',
           value: this.audioBookAutoPlay ? '自动播放' : '手动播放',
           icon: $r('sys.symbol.earphone'),
           onTap: () => {
@@ -582,7 +601,9 @@ struct SettingsPage {
       }
       SettingNavRow({
         title: '朗读',
-        description: '音色、倍速、MiMo 朗读',
+        description: this.mimoReadingManagerEnabled && this.castReadingManagerEnabled ? '音色、倍速、多角色与 MiMo 朗读'
+          : (this.castReadingManagerEnabled ? '音色、倍速、多角色朗读'
+            : (this.mimoReadingManagerEnabled ? '音色、倍速、MiMo 朗读' : '音色、倍速')),
         value: `${PlaybackSpeed.label(this.ttsSpeed)}×`,
         icon: $r('sys.symbol.speaker_wave_3'),
         showDivider: false,
@@ -715,24 +736,29 @@ struct SettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    this.sectionTitle(this.webParseEnabled ? '缓存与提示' : '提示')
-    Column() {
-      SettingSwitchRow({
-        title: 'AI处理标识',
-        description: '显示插图、漫画和 PDF 的 AI 处理与超分提示',
-        isOn: this.readerAiProcessingIndicatorEnabled,
-        showDivider: this.webParseEnabled,
-        onChange: (enabled: boolean): void => this.setReaderAiProcessingIndicatorEnabled(enabled)
-      })
-      if (this.webParseEnabled) {
-        this.preloadSettingPanel()
+    if (this.hasAnyVisualAiPlugin() || this.webParseEnabled) {
+      this.sectionTitle(this.hasAnyVisualAiPlugin() && this.webParseEnabled ? '缓存与提示' :
+        (this.webParseEnabled ? '缓存' : '提示'))
+      Column() {
+        if (this.hasAnyVisualAiPlugin()) {
+          SettingSwitchRow({
+            title: 'AI处理标识',
+            description: '显示插图、漫画和 PDF 的 AI 处理与超分提示',
+            isOn: this.readerAiProcessingIndicatorEnabled,
+            showDivider: this.webParseEnabled,
+            onChange: (enabled: boolean): void => this.setReaderAiProcessingIndicatorEnabled(enabled)
+          })
+        }
+        if (this.webParseEnabled) {
+          this.preloadSettingPanel()
+        }
       }
+      .width('calc(100% - 24vp)')
+      .margin({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: AppSpacing.XXL })
+      .borderRadius(ThemeRuntime.cardRadius())
+      .clip(true)
+      .backgroundColor(this.cardColor())
     }
-    .width('calc(100% - 24vp)')
-    .margin({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: AppSpacing.XXL })
-    .borderRadius(ThemeRuntime.cardRadius())
-    .clip(true)
-    .backgroundColor(this.cardColor())
   }
 
   /** 与阅读外观无关的设置仍使用原页面及原保存逻辑。 */
@@ -888,30 +914,33 @@ struct SettingsPage {
         title: '快速添加书签',
         description: '下拉正文添加或删除当前页书签',
         isOn: this.readerQuickBookmarkEnabled,
+        showDivider: this.eyeTurnManagerEnabled,
         onChange: (value: boolean) => {
           this.setReaderQuickBookmarkEnabled(value);
         }
       })
-      SettingSwitchRow({
-        title: '眼动翻页（beta）',
-        description: '向上看即翻页；摄像头图像仅在本机处理',
-        isOn: this.readerEyeTurnEnabled,
-        showDivider: this.readerEyeTurnEnabled,
-        onChange: (value: boolean) => {
-          this.setReaderEyeTurnEnabled(value);
-        }
-      })
-      if (this.readerEyeTurnEnabled) {
+      if (this.eyeTurnManagerEnabled) {
         SettingSwitchRow({
-          title: '新版识别模型（beta）',
-          description: '暗光、戴眼镜也稳；看向屏幕上沿以外翻页，略耗电',
-          isOn: this.readerEyeTurnModelEnabled,
-          showDivider: true,
+          title: '眼动翻页（beta）',
+          description: '向上看即翻页；摄像头图像仅在本机处理',
+          isOn: this.readerEyeTurnEnabled,
+          showDivider: this.readerEyeTurnEnabled,
           onChange: (value: boolean) => {
-            this.setReaderEyeTurnModelEnabled(value);
+            this.setReaderEyeTurnEnabled(value);
           }
         })
-        this.eyeTurnCalibrationStatusItem()
+        if (this.readerEyeTurnEnabled) {
+          SettingSwitchRow({
+            title: '新版识别模型（beta）',
+            description: '暗光、戴眼镜也稳；看向屏幕上沿以外翻页，略耗电',
+            isOn: this.readerEyeTurnModelEnabled,
+            showDivider: true,
+            onChange: (value: boolean) => {
+              this.setReaderEyeTurnModelEnabled(value);
+            }
+          })
+          this.eyeTurnCalibrationStatusItem()
+        }
       }
     }
     .width('calc(100% - 24vp)')

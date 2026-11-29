@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>MiMo 朗读工作台</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--qy-page-bg);
+      color: var(--qy-text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .hero {
+      background: var(--qy-card-bg);
+      border-radius: var(--qy-radius, 14px);
+      padding: 16px;
+      margin-bottom: 14px;
+      border: 1px solid var(--qy-divider);
+    }
+    .hero-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .hero-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--qy-accent) 15%, transparent);
+      color: var(--qy-accent);
+      font-weight: 600;
+    }
+    .hero-desc {
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--qy-subtext);
+      margin: 0 0 14px;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .metric-box {
+      padding: 10px 8px;
+      border-radius: 10px;
+      background: var(--qy-page-bg);
+      text-align: center;
+    }
+    .metric-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--qy-text);
+      line-height: 1.25;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .metric-label {
+      font-size: 11px;
+      color: var(--qy-subtext);
+      margin-top: 4px;
+    }
+    .primary-btn {
+      width: 100%;
+      margin-top: 14px;
+      height: 40px;
+      border: none;
+      border-radius: 12px;
+      background: var(--qy-accent);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .primary-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--qy-subtext);
+      margin: 14px 4px 8px;
+    }
+    .action-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .action-btn {
+      width: 100%;
+      text-align: left;
+      background: var(--qy-card-bg);
+      color: var(--qy-text);
+      border: 1px solid var(--qy-divider);
+      border-radius: var(--qy-radius, 14px);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .action-btn:active { opacity: 0.78; }
+    .action-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-right: 12px;
+    }
+    .action-name {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .action-sub {
+      font-size: 12px;
+      color: var(--qy-subtext);
+      line-height: 1.4;
+    }
+    .arrow {
+      font-size: 16px;
+      color: var(--qy-subtext);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-head">
+      <span class="hero-title">MiMo 大模型朗读</span>
+      <span class="badge" id="statusBadge">加载中</span>
+    </div>
+    <p class="hero-desc">当前插件已解锁「朗读设置 › MiMo 朗读」、单音色与自动多角色朗读、音色预设与方案管理。停用或卸载本插件即可收回入口，本机密钥与人物档案安全保留。</p>
+    <div class="metrics">
+      <div class="metric-box">
+        <div class="metric-val" id="mVoice">--</div>
+        <div class="metric-label">默认声音</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mPresets">--</div>
+        <div class="metric-label">音色预设</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mBooks">--</div>
+        <div class="metric-label">人物档案</div>
+      </div>
+    </div>
+    <button class="primary-btn" id="primaryActionBtn">打开 MiMo 朗读设置</button>
+  </div>
+
+  <div class="section-title">核心管理入口</div>
+  <div class="action-list">
+    <button class="action-btn" data-route="MimoSettings">
+      <div class="action-main">
+        <span class="action-name">MiMo 朗读设置</span>
+        <span class="action-sub">配置或测试 API Key、切换单音色 / 自动多角色模式</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="MimoDefaultVoice">
+      <div class="action-main">
+        <span class="action-name">默认声音</span>
+        <span class="action-sub">单音色朗读及未匹配人物默认使用的声音</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="MimoVoices">
+      <div class="action-main">
+        <span class="action-name">音色与提示词</span>
+        <span class="action-sub">新增、编辑、禁用和试听自定义音色预设</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="MimoSchemes">
+      <div class="action-main">
+        <span class="action-name">默认音色方案</span>
+        <span class="action-sub">管理自动多角色分配时使用的候选音色集合</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="MimoBooks">
+      <div class="action-main">
+        <span class="action-name">人物档案</span>
+        <span class="action-sub">查看已识别书籍的人物音色绑定与对白归属纠正</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" id="clearCacheBtn">
+      <div class="action-main">
+        <span class="action-name">清理 MiMo 缓存</span>
+        <span class="action-sub">释放已缓存的语音与分析临时文件，保留密钥与人物档案</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+  </div>
+
+  <script>
+    const statusBadge = document.getElementById('statusBadge');
+    const mVoice = document.getElementById('mVoice');
+    const mPresets = document.getElementById('mPresets');
+    const mBooks = document.getElementById('mBooks');
+    const primaryActionBtn = document.getElementById('primaryActionBtn');
+    const clearCacheBtn = document.getElementById('clearCacheBtn');
+
+    let latestSummary = null;
+
+    function renderSummary(s) {
+      if (!s) return;
+      latestSummary = s;
+      if (!s.configured) {
+        statusBadge.textContent = '未配置密钥';
+      } else if (!s.enabled) {
+        statusBadge.textContent = '已配置 · 未开启';
+      } else {
+        statusBadge.textContent = s.multi ? '已开启 · 多角色' : '已开启 · 单音色';
+      }
+      mVoice.textContent = s.voiceName || s.voice || '白桦';
+      mPresets.textContent = String(s.presetCount ?? 0);
+      mBooks.textContent = String(s.castBookCount ?? 0);
+      if (!s.configured) {
+        primaryActionBtn.textContent = '前往配置 MiMo API Key';
+      } else if (s.enabled) {
+        primaryActionBtn.textContent = '暂时关闭 MiMo 朗读';
+      } else {
+        primaryActionBtn.textContent = '开启 MiMo 朗读';
+      }
+    }
+
+    async function refreshSummary() {
+      try {
+        const s = await window.qingye.mimo.getSummary();
+        renderSummary(s);
+      } catch (e) {
+        statusBadge.textContent = '读取失败';
+      }
+    }
+
+    primaryActionBtn.addEventListener('click', async () => {
+      if (!latestSummary || !latestSummary.configured) {
+        try {
+          await window.qingye.mimo.openRoute('MimoSettings');
+        } catch (e) {
+          await window.qingye.ui.toast(e && e.message ? e.message : '打开页面失败');
+        }
+        return;
+      }
+      primaryActionBtn.disabled = true;
+      try {
+        const next = !latestSummary.enabled;
+        await window.qingye.mimo.setEnabled(next);
+        await window.qingye.ui.toast(next ? '已开启 MiMo 朗读' : '已关闭 MiMo 朗读');
+      } catch (e) {
+        await window.qingye.ui.toast(e && e.message ? e.message : '切换失败');
+      } finally {
+        primaryActionBtn.disabled = false;
+        await refreshSummary();
+      }
+    });
+
+    clearCacheBtn.addEventListener('click', async () => {
+      try {
+        await window.qingye.mimo.clearCache();
+        await window.qingye.ui.toast('MiMo 缓存已清理');
+      } catch (e) {
+        await window.qingye.ui.toast(e && e.message ? e.message : '清理缓存失败');
+      }
+    });
+
+    document.querySelectorAll('.action-btn[data-route]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.getAttribute('data-route');
+        if (!target) return;
+        try {
+          await window.qingye.mimo.openRoute(target);
+        } catch (e) {
+          await window.qingye.ui.toast(e && e.message ? e.message : '打开页面失败');
+        }
+      });
+    });
+
+    if (window.qingye && window.qingye.initData && window.qingye.initData.summary) {
+      renderSummary(window.qingye.initData.summary);
+    }
+    refreshSummary();
+  </script>
+</body>
+</html>

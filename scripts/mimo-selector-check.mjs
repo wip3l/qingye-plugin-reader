@@ -11,7 +11,7 @@ let configured=true,selected='multi',routes=0;const calls=[];
 let castOn=false;
 const context=vm.createContext({
  CastVoiceStore:{enabled:()=>castOn,title:()=>'多角色 · 默认方案',setEnabled:value=>{castOn=value}},
- MimoStore:{voiceChoices:()=>choices,load:()=>({enabled:true,multi:selected==='multi'}),isConfigured:()=>configured,
+ MimoStore:{voiceChoices:()=>choices,load:()=>({enabled:true,multi:selected==='multi'}),isEnabled:()=>true,isConfigured:()=>configured,
  selectedVoiceKey:()=>selected,selectedVoiceTitle:()=>choices.find(c=>c.key===selected).label,
  selectVoice:(c,book)=>{selected=c.key;calls.push([c.key,book]);return true}},
  TtsVoiceCatalog:{customVoiceTitle:()=> 'custom',voiceTitle:()=> 'system'},

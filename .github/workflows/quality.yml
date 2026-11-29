@@ -128,7 +128,11 @@ jobs:
       - run: node --experimental-strip-types scripts/plugin-online-reading-check.mjs
       - run: node --experimental-strip-types scripts/plugin-cloud-sync-check.mjs
       - run: node --experimental-strip-types scripts/plugin-account-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-mimo-reading-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-cast-reading-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-ai-features-check.mjs
       - run: node --experimental-strip-types scripts/plugin-signature-check.mjs
       - run: node --experimental-strip-types scripts/ticket-style-plugin-check.mjs
+      - run: node --experimental-strip-types scripts/theme-plugin-check.mjs
       # 书源解析内核（子模块）自己的回归检查。
       - run: for f in harmony-book-source-engine/scripts/*-check.mjs; do node --experimental-strip-types "$f" || exit 1; done

@@ -35,6 +35,7 @@ struct AudioBookSettingsPage {
   @State subtitleImporting: string = '';
   // 只为会员档位变化时重算界面；是否有效以账号快照按服务端时间推算为准。
   @StorageProp('accountMembershipSku') membershipSku: string = '';
+  @StorageProp('aiSubtitleManagerEnabled') aiSubtitleManagerEnabled: boolean = false;
 
   aboutToAppear(): void {
     SubtitleModelStore.refresh();
@@ -272,43 +273,45 @@ struct AudioBookSettingsPage {
       .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD })
 
-    this.sectionTitle('AI 字幕')
-    Column() {
-      SettingNavRow({
-        title: '识别模型',
-        minimumMembership: 'MONTHLY',
-        description: this.subtitleModelDescription(),
-        value: this.subtitleImporting ? '' : this.subtitleModelAction(),
-        onTap: (): void => {
-          this.onSubtitleModelTap().catch((error: Error) => console.warn('处理字幕模型失败:', error));
-        }
-      })
-      SettingSwitchRow({
-        title: '提前识别下一章',
-        minimumMembership: 'MONTHLY',
-        description: '当前章识别完后，接着处理已下载的下一章开头',
-        isOn: this.subtitlePrefetchNext,
-        onChange: (value: boolean): void => {
-          AudioBookSettingsStore.saveSubtitlePrefetchNext(this.context(), value)
-            .catch((error: Error) => console.warn('保存提前识别下一章失败:', error));
-        }
-      })
-      SettingNavRow({
-        title: '导入模型文件',
-        minimumMembership: 'MONTHLY',
-        description: '网络不好时，选择在别处下载好的识别模型、tokens.txt 和标点模型（可多选）',
-        value: '选择',
-        showDivider: false,
-        onTap: (): void => {
-          this.importSubtitleModel().catch((error: Error) => console.warn('导入字幕模型失败:', error));
-        }
-      })
-    }.width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
-      .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
+    if (this.aiSubtitleManagerEnabled) {
+      this.sectionTitle('AI 字幕')
+      Column() {
+        SettingNavRow({
+          title: '识别模型',
+          minimumMembership: 'MONTHLY',
+          description: this.subtitleModelDescription(),
+          value: this.subtitleImporting ? '' : this.subtitleModelAction(),
+          onTap: (): void => {
+            this.onSubtitleModelTap().catch((error: Error) => console.warn('处理字幕模型失败:', error));
+          }
+        })
+        SettingSwitchRow({
+          title: '提前识别下一章',
+          minimumMembership: 'MONTHLY',
+          description: '当前章识别完后，接着处理已下载的下一章开头',
+          isOn: this.subtitlePrefetchNext,
+          onChange: (value: boolean): void => {
+            AudioBookSettingsStore.saveSubtitlePrefetchNext(this.context(), value)
+              .catch((error: Error) => console.warn('保存提前识别下一章失败:', error));
+          }
+        })
+        SettingNavRow({
+          title: '导入模型文件',
+          minimumMembership: 'MONTHLY',
+          description: '网络不好时，选择在别处下载好的识别模型、tokens.txt 和标点模型（可多选）',
+          value: '选择',
+          showDivider: false,
+          onTap: (): void => {
+            this.importSubtitleModel().catch((error: Error) => console.warn('导入字幕模型失败:', error));
+          }
+        })
+      }.width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+        .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
 
-    Text('AI 字幕在听书面板封面下方的“字幕”页签里显示，识别全在手机上完成。在线章节会先按边听边下取本章音频，听过后自动删除。')
-      .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
-      .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.XXL })
+      Text('AI 字幕在听书面板封面下方的“字幕”页签里显示，识别全在手机上完成。在线章节会先按边听边下取本章音频，听过后自动删除。')
+        .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.XXL })
+    }
   }
 
   build() {

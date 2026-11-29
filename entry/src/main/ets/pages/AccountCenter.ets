@@ -20,7 +20,6 @@ import { AccountSessionStore } from '../account/AccountSessionStore';
 import { MembershipIcons } from '../account/MembershipIcons';
 import { MembershipCommerceService } from '../account/MembershipCommerceService';
 import { MembershipGiftRules } from '../account/MembershipGiftRules';
-import { CustomThemeQuota } from '../account/CustomThemeQuota';
 import { MembershipOrder, MembershipProduct, MembershipPromotion, MembershipSnapshot } from '../account/MembershipModels';
 import { CloudSyncSummary } from '../account/CloudSyncModels';
 import { HuaweiAccountService } from '../account/HuaweiAccountService';
@@ -1347,11 +1346,6 @@ struct AccountCenterPage {
       new BenefitCompareRow('AI 字幕', '听书时本机把音频识别成字幕', ['—', '✓', '✓', '✓', '✓']),
       new BenefitCompareRow('AI翻译', '漫画对白繁→简；日→中、韩→中即将推出', ['—', '✓', '✓', '✓', '✓']),
       new BenefitCompareRow('功能尝鲜', '新功能优先试用', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('自定义主题方案', '最多保存套数',
-        ['', 'MONTHLY', 'ANNUAL', 'LIFETIME', 'SUPER_LIFETIME'].map((sku: string): string =>
-          `${CustomThemeQuota.forSku(sku)} 套`)),
-      new BenefitCompareRow('高级主题自定义', '逐项配色、上传素材、界面字体、圆角等', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('主题分享 Beta', '导出、导入 .qytheme 主题包', ['—', '✓', '✓', '✓', '✓']),
       new BenefitCompareRow('有效期', '不自动续费', ['—', '1 个月', '12 个月', '永久', '永久'])
     ];
     // 配置同步的额度只是云同步的容量说明，不作为会员卖点；没开启网页解析的用户用不到，不列出。
@@ -1365,8 +1359,7 @@ struct AccountCenterPage {
     rows.push(new BenefitCompareRow('动态头像', 'GIF / WebP 动图', ['—', '—', '—', '✓', '✓']));
     rows.push(new BenefitCompareRow('上传字体云端同步', '导入即上传，换机可选', ['—', '—', '—', '—', '✓']));
     rows.push(new BenefitCompareRow('本地书籍云端同步', '加入书架即上传', ['—', '—', '—', '—', '✓']));
-    rows.push(new BenefitCompareRow('自定义主题云同步', '素材与启动封面，换机自动恢复', ['—', '—', '—', '—', '✓']));
-    rows.push(new BenefitCompareRow('云端空间', '书籍、字体、自定义主题共用', ['—', '—', '—', '—', '1GB']));
+    rows.push(new BenefitCompareRow('云端空间', '书籍、字体共用', ['—', '—', '—', '—', '1GB']));
     rows.push(new BenefitCompareRow('每月下载额度', '云空间下载', ['—', '—', '—', '—', '1GB']));
     return rows;
   }

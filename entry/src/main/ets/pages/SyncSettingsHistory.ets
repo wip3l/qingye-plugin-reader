@@ -42,7 +42,7 @@ class HistoryDay {
   rows: HistoryRow[] = [];
 }
 
-const CATEGORY_ORDER: string[] = ['reader_settings', 'theme_settings', 'custom_theme_schemes', 'appearance_mode',
+const CATEGORY_ORDER: string[] = ['reader_settings', 'theme_settings', 'appearance_mode',
   'bookshelf_display', 'search_preferences', 'replace_rule'];
 
 @Entry
@@ -564,7 +564,6 @@ struct SyncSettingsHistoryPage {
     switch (entityType) {
       case 'reader_settings': return '阅读设置';
       case 'theme_settings': return '主题设置';
-      case 'custom_theme_schemes': return '自定义主题';
       case 'appearance_mode': return '显示模式';
       case 'bookshelf_display': return '书架布局';
       case 'search_preferences': return '搜索设置';
@@ -577,7 +576,6 @@ struct SyncSettingsHistoryPage {
     switch (entityType) {
       case 'reader_settings': return '字体、排版、翻页方式';
       case 'theme_settings': return '应用主题、强调色';
-      case 'custom_theme_schemes': return '我的方案';
       case 'appearance_mode': return '浅色、深色或跟随系统';
       case 'bookshelf_display': return '书架样式与显示项';
       case 'search_preferences': return '结果显示、精确搜索';

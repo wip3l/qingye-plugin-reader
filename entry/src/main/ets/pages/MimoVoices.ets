@@ -107,6 +107,11 @@ struct MimoVoicesPage {
   private serial: number = 0;
 
   aboutToAppear(): void {
+    if (!MimoStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as MimoVoicePageParams;
     this.book = params?.book || ''; this.roleId = params?.roleId || '';
     this.screen = ['library', 'schemes', 'default', 'role', 'changes'].includes(params?.screen) ? params.screen : 'library';

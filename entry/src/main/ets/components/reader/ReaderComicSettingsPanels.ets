@@ -346,6 +346,9 @@ export struct ReaderComicDisplaySettingsPanel {
   onCancelModelDownload: () => void = (): void => {};
   @StorageProp('aiTrialOpen') trialOpen: boolean = false;
   @StorageProp('accountLoggedIn') loggedIn: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') aiSuperResManagerEnabled: boolean = false;
+  @StorageProp('aiColorManagerEnabled') aiColorManagerEnabled: boolean = false;
+  @StorageProp('aiTranslateManagerEnabled') aiTranslateManagerEnabled: boolean = false;
   @Prop colorEnabled: boolean = false;
   @Prop colorAccess: string = '';
   onColorEnabled: (enabled: boolean) => void = () => {};
@@ -509,11 +512,17 @@ export struct ReaderComicDisplaySettingsPanel {
         colors: this.colors,
         onSelect: (value: string): void => this.onFitChange(value)
       })
-      this.superResolutionRow()
+      if (this.aiSuperResManagerEnabled) {
+        this.superResolutionRow()
+      }
 
-      this.colorRow()
+      if (this.aiColorManagerEnabled) {
+        this.colorRow()
+      }
 
-      this.textConvertRow()
+      if (this.aiTranslateManagerEnabled) {
+        this.textConvertRow()
+      }
 
       ReaderSettingSwitchRow({
         title: '去白边',

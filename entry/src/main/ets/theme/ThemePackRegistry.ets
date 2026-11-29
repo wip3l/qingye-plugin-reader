@@ -159,10 +159,13 @@ export class InstalledThemePackStartup {
   subtitle: string = '';
 }
 
-/** 已安装的主题包：主题令牌加各部件素材的本机 URI。素材字段为空表示包里没带，回退到基底主题。 */
+/** 已安装的主题包（由插件提供）：主题令牌加各部件素材的本机 URI。素材字段为空表示包里没带，回退到基底主题。 */
 export class InstalledThemePack {
   packageId: string = '';
   themeId: string = '';
+  pluginId: string = '';
+  pluginThemeId: string = '';
+  pluginName: string = '';
   name: string = '';
   author: string = '';
   version: string = '';
@@ -332,7 +335,7 @@ export class InstalledThemePack {
 }
 
 /**
- * 进程内的已安装主题包表。冷启动时由 ThemePackStore 在读取主题设置之前填好；BuiltinThemeRegistry 和
+ * 进程内的已启用主题插件表。冷启动时由 PluginThemeBridge 在读取主题设置之前填好；BuiltinThemeRegistry 和
  * ThemeAssetRegistry 遇到 pack: 开头的 ID 都到这里取。放在 theme 模块里，页面文件的静态字段不共享。
  */
 export class ThemePackRegistry {
@@ -399,6 +402,15 @@ export class ThemePackRegistry {
 
   static clear(): void {
     ThemePackRegistry.packs.clear();
+    ThemePackRegistry.bump();
+  }
+
+  /** 用最新一批已启用插件主题整体替换注册表，避免并发读取看到半份状态。 */
+  static replaceAll(list: InstalledThemePack[]): void {
+    ThemePackRegistry.packs.clear();
+    for (const pack of list) {
+      ThemePackRegistry.packs.set(pack.packageId, pack);
+    }
     ThemePackRegistry.bump();
   }
 

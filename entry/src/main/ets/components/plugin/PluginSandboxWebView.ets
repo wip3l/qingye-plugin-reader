@@ -301,6 +301,37 @@ body {
       openRoute: function(target) { return invoke('account.openRoute', { target: String(target || '') }); },
       logout: function() { return invoke('account.logout', {}); }
     }),
+    mimo: Object.freeze({
+      getSummary: function() { return invoke('mimo.getSummary', {}); },
+      openRoute: function(target) { return invoke('mimo.openRoute', { target: String(target || '') }); },
+      setEnabled: function(enabled) { return invoke('mimo.setEnabled', { enabled: Boolean(enabled) }); },
+      clearCache: function() { return invoke('mimo.clearCache', {}); }
+    }),
+    cast: Object.freeze({
+      getSummary: function() { return invoke('cast.getSummary', {}); },
+      openRoute: function(target) { return invoke('cast.openRoute', { target: String(target || '') }); },
+      setEnabled: function(enabled) { return invoke('cast.setEnabled', { enabled: Boolean(enabled) }); }
+    }),
+    aiSuperRes: Object.freeze({
+      getSummary: function() { return invoke('aiSuperRes.getSummary', {}); },
+      openRoute: function(target) { return invoke('aiSuperRes.openRoute', { target: String(target || '') }); }
+    }),
+    aiColor: Object.freeze({
+      getSummary: function() { return invoke('aiColor.getSummary', {}); },
+      openRoute: function(target) { return invoke('aiColor.openRoute', { target: String(target || '') }); }
+    }),
+    aiTranslate: Object.freeze({
+      getSummary: function() { return invoke('aiTranslate.getSummary', {}); },
+      openRoute: function(target) { return invoke('aiTranslate.openRoute', { target: String(target || '') }); }
+    }),
+    aiSubtitle: Object.freeze({
+      getSummary: function() { return invoke('aiSubtitle.getSummary', {}); },
+      openRoute: function(target) { return invoke('aiSubtitle.openRoute', { target: String(target || '') }); }
+    }),
+    eyeTurn: Object.freeze({
+      getSummary: function() { return invoke('eyeTurn.getSummary', {}); },
+      openRoute: function(target) { return invoke('eyeTurn.openRoute', { target: String(target || '') }); }
+    }),
     ui: Object.freeze({
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },

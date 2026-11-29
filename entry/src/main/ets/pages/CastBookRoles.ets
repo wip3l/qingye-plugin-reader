@@ -71,6 +71,11 @@ struct CastBookRolesPage {
   private preview: CastVoicePreview = new CastVoicePreview();
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as CastRolePageParams;
     this.book = params?.book || AppStorage.get<string>('mimoReadingBook') || '';
     if (!this.book) return;

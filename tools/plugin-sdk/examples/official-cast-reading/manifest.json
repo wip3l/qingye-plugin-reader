@@ -1,0 +1,54 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.castreading",
+  "name": "多角色朗读",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载多角色朗读（离线音色与自定义音色分角色朗读、OpenAI 兼容分析模型接口管理、音色方案、音色标签与人物档案）；停用后保留已有方案、标签与档案，随时启用恢复。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "cast.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_cast_reading",
+      "label": "打开多角色朗读设置",
+      "handler": "openCastReadingAction"
+    },
+    {
+      "id": "open_cast_analysis",
+      "label": "分析模型设置",
+      "handler": "openCastAnalysisAction"
+    },
+    {
+      "id": "open_cast_voice_tags",
+      "label": "音色标签",
+      "handler": "openCastVoiceTagsAction"
+    },
+    {
+      "id": "open_cast_books",
+      "label": "人物档案",
+      "handler": "openCastBooksAction"
+    }
+  ],
+  "contributes": {
+    "castManager": {
+      "id": "official",
+      "title": "多角色朗读",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "cast_hub",
+        "title": "多角色朗读工作台",
+        "description": "查看多角色朗读状态、分析模型与音色方案，快速开关或进入配置、音色标签与人物档案",
+        "panel": "assets/dashboard.html",
+        "handler": "getCastOverview"
+      }
+    ]
+  }
+}

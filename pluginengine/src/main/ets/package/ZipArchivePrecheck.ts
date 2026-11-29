@@ -14,8 +14,8 @@ export interface PluginZipLimits {
 }
 
 export const DEFAULT_PLUGIN_ZIP_LIMITS: PluginZipLimits = {
-  maxCompressedBytes: 32 * 1024 * 1024,
-  maxUncompressedBytes: 64 * 1024 * 1024,
+  maxCompressedBytes: 64 * 1024 * 1024,
+  maxUncompressedBytes: 128 * 1024 * 1024,
   maxEntries: 256
 };
 

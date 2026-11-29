@@ -1,14 +1,6 @@
 {
   "UniformDataTypeDeclarations": [
     {
-      "TypeId": "io.qingye.modular.qytheme",
-      "BelongingToTypes": ["general.zip-archive"],
-      "FilenameExtensions": [".qytheme"],
-      "MIMETypes": ["application/vnd.legado.qytheme", "application/vnd.qingye.qytheme"],
-      "Description": "Custom theme package",
-      "ReferenceURL": ""
-    },
-    {
       "TypeId": "io.qingye.modular.qybook",
       "BelongingToTypes": ["general.file"],
       "FilenameExtensions": [".qybook"],

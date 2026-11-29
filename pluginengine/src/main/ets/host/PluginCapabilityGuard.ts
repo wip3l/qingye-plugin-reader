@@ -12,9 +12,16 @@ import {
 import {
   PluginAccountRouteTarget,
   PluginAesOptions,
+  PluginAiColorRouteTarget,
+  PluginAiSubtitleRouteTarget,
+  PluginAiSuperResRouteTarget,
+  PluginAiTranslateRouteTarget,
+  PluginCastRouteTarget,
   PluginEngineHostPort,
+  PluginEyeTurnRouteTarget,
   PluginHttpRequest,
   PluginHttpResponse,
+  PluginMimoRouteTarget,
   PluginSourceRouteTarget,
   PluginSyncRouteTarget
 } from './PluginHostPort';
@@ -72,7 +79,24 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['sync.syncNow', 'sync.manage'],
   ['account.getSummary', 'account.manage'],
   ['account.openRoute', 'account.manage'],
-  ['account.logout', 'account.manage']
+  ['account.logout', 'account.manage'],
+  ['mimo.getSummary', 'mimo.manage'],
+  ['mimo.openRoute', 'mimo.manage'],
+  ['mimo.setEnabled', 'mimo.manage'],
+  ['mimo.clearCache', 'mimo.manage'],
+  ['cast.getSummary', 'cast.manage'],
+  ['cast.openRoute', 'cast.manage'],
+  ['cast.setEnabled', 'cast.manage'],
+  ['aiSuperRes.getSummary', 'ai.superres.manage'],
+  ['aiSuperRes.openRoute', 'ai.superres.manage'],
+  ['aiColor.getSummary', 'ai.color.manage'],
+  ['aiColor.openRoute', 'ai.color.manage'],
+  ['aiTranslate.getSummary', 'ai.translate.manage'],
+  ['aiTranslate.openRoute', 'ai.translate.manage'],
+  ['aiSubtitle.getSummary', 'ai.subtitle.manage'],
+  ['aiSubtitle.openRoute', 'ai.subtitle.manage'],
+  ['eyeTurn.getSummary', 'ai.eyeturn.manage'],
+  ['eyeTurn.openRoute', 'ai.eyeturn.manage']
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
@@ -995,6 +1019,248 @@ export class PluginHostDispatcher {
           return { metaJson: 'false' };
         }
         const ok = await this.port.logoutAccount();
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'mimo.getSummary': {
+        if (!this.port.getMimoSummary) {
+          return {
+            metaJson: JSON.stringify({
+              enabled: false,
+              configured: false,
+              multi: false,
+              analysisAvailable: false,
+              voice: '白桦',
+              voiceName: '白桦',
+              presetCount: 0,
+              schemeCount: 0,
+              castBookCount: 0
+            })
+          };
+        }
+        const summary = await this.port.getMimoSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'mimo.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (
+          targetRaw !== 'MimoSettings' &&
+          targetRaw !== 'MimoVoices' &&
+          targetRaw !== 'MimoSchemes' &&
+          targetRaw !== 'MimoDefaultVoice' &&
+          targetRaw !== 'MimoBooks' &&
+          targetRaw !== 'MimoBookRoles'
+        ) {
+          throw new Error(`不支持的 MiMo 朗读目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openMimoRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openMimoRoute(targetRaw as PluginMimoRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'mimo.setEnabled': {
+        if (!this.port.setMimoEnabled) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.setMimoEnabled(Boolean(meta['enabled']));
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'mimo.clearCache': {
+        if (!this.port.clearMimoCache) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.clearMimoCache();
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'cast.getSummary': {
+        if (!this.port.getCastSummary) {
+          return {
+            metaJson: JSON.stringify({
+              enabled: false,
+              analysisReady: false,
+              analysisTitle: '未配置',
+              usesCustomAnalysis: false,
+              activeSchemeName: '',
+              schemeCount: 0,
+              endpointCount: 0,
+              untaggedVoiceCount: 0,
+              castBookCount: 0,
+              mimoPluginEnabled: false
+            })
+          };
+        }
+        const summary = await this.port.getCastSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'cast.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (
+          targetRaw !== 'CastReading' &&
+          targetRaw !== 'CastAnalysisModel' &&
+          targetRaw !== 'CastVoiceTags' &&
+          targetRaw !== 'CastBookRoles' &&
+          targetRaw !== 'MimoBooks'
+        ) {
+          throw new Error(`不支持的多角色朗读目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openCastRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openCastRoute(targetRaw as PluginCastRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'cast.setEnabled': {
+        if (!this.port.setCastEnabled) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.setCastEnabled(Boolean(meta['enabled']));
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'aiSuperRes.getSummary': {
+        if (!this.port.getAiSuperResSummary) {
+          return {
+            metaJson: JSON.stringify({
+              supported: false,
+              access: 'unsupported',
+              comicEnabled: false,
+              pdfEnabled: false,
+              ticketCoverEnabled: false
+            })
+          };
+        }
+        const summary = await this.port.getAiSuperResSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'aiSuperRes.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (
+          targetRaw !== 'ComicSettings' &&
+          targetRaw !== 'PdfSettings' &&
+          targetRaw !== 'TicketAlbum'
+        ) {
+          throw new Error(`不支持的 AI 超分目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openAiSuperResRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openAiSuperResRoute(targetRaw as PluginAiSuperResRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'aiColor.getSummary': {
+        if (!this.port.getAiColorSummary) {
+          return {
+            metaJson: JSON.stringify({
+              supported: false,
+              memberAllowed: false,
+              defaultEnabled: false,
+              modelInstalled: false,
+              modelMissingBytes: 0
+            })
+          };
+        }
+        const summary = await this.port.getAiColorSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'aiColor.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (targetRaw !== 'ComicSettings') {
+          throw new Error(`不支持的 AI 着色目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openAiColorRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openAiColorRoute(targetRaw as PluginAiColorRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'aiTranslate.getSummary': {
+        if (!this.port.getAiTranslateSummary) {
+          return {
+            metaJson: JSON.stringify({
+              supported: false,
+              access: 'unsupported',
+              comicDefaultEnabled: false
+            })
+          };
+        }
+        const summary = await this.port.getAiTranslateSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'aiTranslate.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (targetRaw !== 'ComicSettings') {
+          throw new Error(`不支持的 AI 翻译目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openAiTranslateRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openAiTranslateRoute(targetRaw as PluginAiTranslateRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'aiSubtitle.getSummary': {
+        if (!this.port.getAiSubtitleSummary) {
+          return {
+            metaJson: JSON.stringify({
+              memberAllowed: false,
+              modelState: 'none',
+              modelInstalled: false,
+              prefetchNext: true
+            })
+          };
+        }
+        const summary = await this.port.getAiSubtitleSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'aiSubtitle.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (targetRaw !== 'AudioBookSettings') {
+          throw new Error(`不支持的 AI 字幕目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openAiSubtitleRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openAiSubtitleRoute(targetRaw as PluginAiSubtitleRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'eyeTurn.getSummary': {
+        if (!this.port.getEyeTurnSummary) {
+          return {
+            metaJson: JSON.stringify({
+              enabled: false,
+              modelEnabled: false,
+              portraitCalibrated: false,
+              landscapeCalibrated: false
+            })
+          };
+        }
+        const summary = await this.port.getEyeTurnSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'eyeTurn.openRoute': {
+        const targetRaw = String(meta['target'] || '').trim();
+        if (targetRaw !== 'NovelSettings') {
+          throw new Error(`不支持的眼动翻页目标页面: ${targetRaw}`);
+        }
+        if (!this.port.openEyeTurnRoute) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openEyeTurnRoute(targetRaw as PluginEyeTurnRouteTarget);
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 

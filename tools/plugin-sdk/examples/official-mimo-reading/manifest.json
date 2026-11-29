@@ -1,0 +1,59 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.mimo",
+  "name": "MiMo 朗读",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载小米 MiMo 大模型朗读（API Key 管理、单音色与自动多角色朗读、音色预设与方案、人物档案）；停用后保留已有密钥与档案，随时启用恢复。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "mimo.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_mimo_settings",
+      "label": "打开 MiMo 朗读设置",
+      "handler": "openMimoSettingsAction"
+    },
+    {
+      "id": "open_mimo_voices",
+      "label": "音色与提示词",
+      "handler": "openMimoVoicesAction"
+    },
+    {
+      "id": "open_mimo_schemes",
+      "label": "默认音色方案",
+      "handler": "openMimoSchemesAction"
+    },
+    {
+      "id": "open_mimo_books",
+      "label": "人物档案",
+      "handler": "openMimoBooksAction"
+    },
+    {
+      "id": "clear_mimo_cache",
+      "label": "清理 MiMo 缓存",
+      "handler": "clearMimoCacheAction"
+    }
+  ],
+  "contributes": {
+    "mimoManager": {
+      "id": "official",
+      "title": "MiMo 朗读",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "mimo_hub",
+        "title": "MiMo 朗读工作台",
+        "description": "查看 MiMo 配置与音色预设状态，快速开关朗读或进入音色、方案与人物档案管理",
+        "panel": "assets/dashboard.html",
+        "handler": "getMimoOverview"
+      }
+    ]
+  }
+}

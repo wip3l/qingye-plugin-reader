@@ -473,6 +473,8 @@ struct ReadBookPage {
   // “播放动图”开关切换、或动图饰图的第一帧静图生成后递增，动图饰图重新经过 AnimatedImagePolicy 取地址。
   @StorageProp('animatedImageRevision') animatedImageRevision: number = 0;
   // MiMo choices live in the floating voice list, so republish it whenever they change.
+  @StorageProp('mimoReadingManagerEnabled') @Watch('onMimoVoiceStateChanged') mimoReadingManagerEnabled: boolean = false;
+  @StorageProp('castReadingManagerEnabled') @Watch('onMimoVoiceStateChanged') castReadingManagerEnabled: boolean = false;
   @StorageProp('mimoEnabled') @Watch('onMimoVoiceStateChanged') mimoEnabledState: boolean = false;
   @StorageProp('mimoMulti') @Watch('onMimoVoiceStateChanged') mimoMultiState: boolean = false;
   @StorageProp('mimoVoice') @Watch('onMimoVoiceStateChanged') mimoVoiceState: string = '';
@@ -1308,6 +1310,10 @@ struct ReadBookPage {
   @StorageProp('readerSmartKeyTurnSupported') @Watch('updateVolumeKeySubscription') readerSmartKeyTurnSupported: boolean = false;
   @StorageLink('readerLongPressSelectText') @Watch('onReaderLongPressSelectTextChanged') readerLongPressSelectText: boolean = true;
   @StorageLink('readerEyeTurnEnabled') readerEyeTurnEnabled: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') @Watch('onReaderAiAccessChanged') aiSuperResManagerEnabled: boolean = false;
+  @StorageProp('aiColorManagerEnabled') @Watch('onReaderAiColorPluginChanged') aiColorManagerEnabled: boolean = false;
+  @StorageProp('aiTranslateManagerEnabled') @Watch('onReaderAiAccessChanged') aiTranslateManagerEnabled: boolean = false;
+  @StorageProp('eyeTurnManagerEnabled') @Watch('onEyeTurnPluginChanged') eyeTurnManagerEnabled: boolean = false;
   @StorageLink('readerEyeTurnPortraitCalibration') readerEyeTurnPortraitCalibration: string = '';
   @StorageLink('readerEyeTurnLandscapeCalibration') readerEyeTurnLandscapeCalibration: string = '';
   @StorageLink('readerEyeTurnPreviousEnabled') readerEyeTurnPreviousEnabled: boolean = false;
@@ -4122,28 +4128,51 @@ struct ReadBookPage {
     this.readerComicColorRevision++;
   }
 
+  onReaderAiColorPluginChanged(): void {
+    this.onReaderAiAccessChanged();
+    if (!this.aiColorManagerEnabled) {
+      this.readerComicModelRequest++;
+      this.readerComicColor.setEnabled(false);
+    } else if (this.readerComicColorEnabled && ComicColorizer.memberAllowed()) {
+      this.readerComicColor.setEnabled(true);
+    }
+  }
+
+  onEyeTurnPluginChanged(): void {
+    if (!this.eyeTurnManagerEnabled) {
+      if (this.eyeTurnState.showCalibration) {
+        this.eyeTurnCoordinator?.cancelCalibration();
+      }
+      this.eyeTurnCoordinator?.release('eye-turn plugin disabled');
+    } else if (this.readerEyeTurnEnabled && this.readerPageVisible) {
+      this.eyeTurnCoordinator?.startIfReady();
+    }
+  }
+
   readerComicSuperResolutionAccess(): string {
     // 读取状态让权限变化时界面重算；实际授权由宿主统一策略判断。
     const sku = this.readerMembershipSku;
-    return this.readerComicColorRevision >= 0 && sku !== undefined ?
+    return this.readerComicColorRevision >= 0 && this.aiSuperResManagerEnabled && sku !== undefined ?
       ReaderComicSuperResolution.access() : ReaderComicSuperResolutionAccess.MEMBER_REQUIRED;
   }
 
   isReaderComicSuperResolutionActive(): boolean {
     const revision = this.readerComicColorRevision;
-    return revision >= 0 && !(this.readerComicColor.active() && ComicColorizer.memberAllowed()) && this.readerComicSettings.superResolution &&
+    return revision >= 0 && this.aiSuperResManagerEnabled &&
+      !(this.aiColorManagerEnabled && this.readerComicColor.active() && ComicColorizer.memberAllowed()) &&
+      this.readerComicSettings.superResolution &&
       this.readerComicSuperResolutionAccess() === ReaderComicSuperResolutionAccess.READY;
   }
 
   readerComicTextConvertAccess(): string {
     // 读取会员档位只为让档位变化时界面重算，口径同超分。
     const sku = this.readerMembershipSku;
-    return this.readerComicColorRevision >= 0 && sku !== undefined ?
+    return this.readerComicColorRevision >= 0 && this.aiTranslateManagerEnabled && sku !== undefined ?
       ComicChineseConverter.access() : ReaderComicSuperResolutionAccess.MEMBER_REQUIRED;
   }
 
   isReaderComicTextConvertActive(): boolean {
-    return this.readerComicTextConvert &&
+    return this.aiTranslateManagerEnabled && this.readerComicTextConvert &&
       this.readerComicTextConvertAccess() === ReaderComicSuperResolutionAccess.READY;
   }
 
@@ -4176,7 +4205,7 @@ struct ReadBookPage {
     const revision = this.readerComicColorRevision;
     const sku = this.readerMembershipSku;
     if (!ComicColorizer.supported()) return ReaderComicSuperResolutionAccess.UNSUPPORTED;
-    return revision >= 0 && sku !== undefined && ComicColorizer.memberAllowed() ?
+    return revision >= 0 && this.aiColorManagerEnabled && sku !== undefined && ComicColorizer.memberAllowed() ?
       ReaderComicSuperResolutionAccess.READY : ReaderComicSuperResolutionAccess.MEMBER_REQUIRED;
   }
 
@@ -4403,7 +4432,7 @@ struct ReadBookPage {
       if (this.readerWebFetchRuntimeNeeded) {
         WebBookFetchRuntimeHost()
       }
-      if (this.readerEyeTurnEnabled) {
+      if (this.eyeTurnManagerEnabled && this.readerEyeTurnEnabled) {
         // The camera Surface stays behind the opaque reader background. It is never shown or persisted; only a
         // throttled local PixelMap is sampled while this page is in the foreground.
         XComponent({
@@ -9254,7 +9283,7 @@ struct ReadBookPage {
     if (color === this.readerComicColorEnabled) return;
     this.readerComicColorEnabled = color;
     // 还没进过漫画模式时着色引擎没配置，等 initializeReaderComicMode 按同一结果配置。
-    if (this.readerComicColorUnsubscribe) this.readerComicColor.setEnabled(color);
+    if (this.readerComicColorUnsubscribe) this.readerComicColor.setEnabled(this.aiColorManagerEnabled && color);
   }
 
   readerSourceIndicatesComic(): boolean {
@@ -9637,6 +9666,8 @@ struct ReadBookPage {
         uiContext: (): UIContext => this.getUIContext(),
         abilityContext: (): common.UIAbilityContext => getContext(this) as common.UIAbilityContext,
         accentColor: (): string => this.accentColor(),
+        canTranslate: (): boolean => this.aiTranslateManagerEnabled,
+        canColor: (): boolean => this.aiColorManagerEnabled,
         colorPage: (source: string): boolean => {
           if (!this.isReaderComicModeActive() || this.readerComicColorAccess() !== ReaderComicSuperResolutionAccess.READY) return false;
           this.readerComicColor.single(source);
@@ -11636,7 +11667,7 @@ struct ReadBookPage {
 
   selectedTtsVoiceTitle(): string {
     if (CastVoiceStore.enabled()) return CastVoiceStore.title();
-    if (MimoStore.load().enabled) return MimoStore.selectedVoiceTitle(this.bookUrl);
+    if (MimoStore.isEnabled()) return MimoStore.selectedVoiceTitle(this.bookUrl);
     const localVoice = this.currentLocalTtsVoice();
     if (localVoice) {
       return LocalTtsModels.voiceTitle(localVoice);
@@ -11664,7 +11695,7 @@ struct ReadBookPage {
   mimoQuickVoiceLabels(): string[] {
     // 开着多角色朗读时它排在最前面（点它进设置），选下面任何一个常规音色就关掉多角色。
     if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
-    if (!MimoStore.load().enabled) return [];
+    if (!MimoStore.isEnabled()) return [];
     try { return MimoStore.voiceChoices(this.bookUrl).map((choice: MimoVoiceChoice): string => choice.label); }
     catch (_) { return []; }
   }
@@ -11723,7 +11754,7 @@ struct ReadBookPage {
     if (options.length === 0) {
       options.push({ value: '暂无可用音色' });
     }
-    if (MimoStore.load().enabled) {
+    if (MimoStore.isEnabled()) {
       options.push({ value: 'MiMo 朗读设置…' });
     }
     return options;
@@ -11736,7 +11767,7 @@ struct ReadBookPage {
   ttsQuickVoiceSelectedIndex(): number {
     if (CastVoiceStore.enabled()) return 0;
     const mimoLabels = this.mimoQuickVoiceLabels();
-    if (mimoLabels.length > 0 && MimoStore.load().enabled) {
+    if (mimoLabels.length > 0 && MimoStore.isEnabled()) {
       return MimoStore.voiceChoices(this.bookUrl).findIndex((choice: MimoVoiceChoice): boolean => choice.key === MimoStore.selectedVoiceKey(this.bookUrl));
     }
     const localVoices = this.selectableLocalTtsVoices();
@@ -11766,7 +11797,7 @@ struct ReadBookPage {
       return;
     }
     const regularIndex = selectedIndex - mimoLabels.length;
-    if (MimoStore.load().enabled && regularIndex === this.regularTtsVoiceCount()) {
+    if (MimoStore.isEnabled() && regularIndex === this.regularTtsVoiceCount()) {
       this.getUIContext().getRouter().pushUrl({ url: 'pages/MimoSettings' });
       return;
     }
@@ -15555,20 +15586,22 @@ struct ReadBookPage {
         })
     }
 
-    ReaderSettingGroup({ title: '眼动', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
-      // Builder arguments are passed by value and do not refresh, so this text covers both recognition modes.
-      this.readerSwitchSettingItem('眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理',
-        this.readerEyeTurnEnabled, (checked: boolean) => {
-          this.eyeTurn().setEnabled(checked);
-        })
-
-      if (this.readerEyeTurnEnabled) {
-        this.readerSwitchSettingItem('新版识别模型（beta）',
-          '识别更稳，不怕暗光和眼镜；开启后看向屏幕上沿以外翻页，耗电略多',
-          this.readerEyeTurnModelEnabled, (checked: boolean) => {
-            this.eyeTurn().setModelEnabled(checked);
+    if (this.eyeTurnManagerEnabled) {
+      ReaderSettingGroup({ title: '眼动', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+        // Builder arguments are passed by value and do not refresh, so this text covers both recognition modes.
+        this.readerSwitchSettingItem('眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理',
+          this.readerEyeTurnEnabled, (checked: boolean) => {
+            this.eyeTurn().setEnabled(checked);
           })
-        this.readerEyeTurnCalibrationSettingItem()
+
+        if (this.readerEyeTurnEnabled) {
+          this.readerSwitchSettingItem('新版识别模型（beta）',
+            '识别更稳，不怕暗光和眼镜；开启后看向屏幕上沿以外翻页，耗电略多',
+            this.readerEyeTurnModelEnabled, (checked: boolean) => {
+              this.eyeTurn().setModelEnabled(checked);
+            })
+          this.readerEyeTurnCalibrationSettingItem()
+        }
       }
     }
   }
@@ -15885,8 +15918,8 @@ struct ReadBookPage {
 
   /** 眼动翻页提示可以出现的场合；菜单、目录、段评和校准打开时都不显示。 */
   readerEyeTurnCueAllowed(): boolean {
-    return this.readerEyeTurnEnabled && this.readerInitialPageReady && !this.eyeTurnState.showCalibration &&
-      !this.showMenu && !this.showToc && !this.showReaderCommentPanel;
+    return this.eyeTurnManagerEnabled && this.readerEyeTurnEnabled && this.readerInitialPageReady &&
+      !this.eyeTurnState.showCalibration && !this.showMenu && !this.showToc && !this.showReaderCommentPanel;
   }
 
   /** 页脚中间槽位显示“抬眼翻页”填色提示；设置面板会挡住页脚，那时改用面板上沿的小胶囊。 */
@@ -16032,7 +16065,7 @@ struct ReadBookPage {
     if (!this.eyeTurnCoordinator) {
       this.eyeTurnCoordinator = new ReaderEyeTurnCoordinator(this.eyeTurnState, {
         abilityContext: (): common.UIAbilityContext => getContext(this) as common.UIAbilityContext,
-        enabled: (): boolean => this.readerEyeTurnEnabled,
+        enabled: (): boolean => this.eyeTurnManagerEnabled && this.readerEyeTurnEnabled,
         setEnabled: (enabled: boolean): void => {
           this.readerEyeTurnEnabled = enabled;
         },
@@ -16338,7 +16371,8 @@ struct ReadBookPage {
     // Any reader overlay pauses eye-turning: menus, the settings/action panels and the
     // comment panel all sit above the text, so a gaze turn there would act on content the
     // reader cannot see.
-    return this.readerEyeTurnEnabled && this.readerPageVisible && !this.eyeTurnState.showCalibration &&
+    return this.eyeTurnManagerEnabled && this.readerEyeTurnEnabled && this.readerPageVisible &&
+      !this.eyeTurnState.showCalibration &&
       !this.showMenu && !this.showToc && !this.showSettings && !this.showReaderActionMenu &&
       !this.showBookmarkActionMenu && !this.showTapZoneSettings && !this.showChangeSourceDialog &&
       !this.showReaderCommentPanel && !this.readerTextSelectionActive && !this.isLoading &&
@@ -16696,7 +16730,7 @@ struct ReadBookPage {
       }
       this.publishTtsFloatingSession();
       this.ttsReadUsesCast = CastVoiceStore.enabled();
-      this.ttsReadUsesMimo = this.ttsReadUsesCast || MimoStore.load().enabled;
+      this.ttsReadUsesMimo = this.ttsReadUsesCast || MimoStore.isEnabled();
       await this.ttsEngine().start(text, {
         mimo: this.ttsReadUsesMimo,
         castVoices: this.ttsReadUsesCast,
@@ -17590,7 +17624,7 @@ struct ReadBookPage {
     if (!text.trim() || stale() || this.currentChapterIndex !== chapterIndex) return;
     const castVoices = CastVoiceStore.enabled();
     this.ttsEngine().prepareNext(text, {
-      mimo: castVoices || MimoStore.load().enabled,
+      mimo: castVoices || MimoStore.isEnabled(),
       castVoices: castVoices,
       mimoBook: this.book?.bookUrl || '',
       mimoBookName: this.book?.name || '',

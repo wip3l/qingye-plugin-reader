@@ -1,0 +1,39 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.eyeturn",
+  "name": "眼动翻页",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载眼动翻页（beta）与新版端侧眼部关键点识别模型，支持抬眼免手翻页与横竖屏独立校准；停用后立即释放相机并保留已有校准数据。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "ai.eyeturn.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_novel_settings",
+      "label": "打开小说眼动翻页设置",
+      "handler": "openNovelSettingsAction"
+    }
+  ],
+  "contributes": {
+    "eyeTurnManager": {
+      "id": "official",
+      "title": "眼动翻页",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "eye_turn_hub",
+        "title": "眼动翻页工作台",
+        "description": "查看眼动翻页开关、新版识别模型与横竖屏校准状态，快速进入小说翻页设置",
+        "panel": "assets/dashboard.html",
+        "handler": "getEyeTurnOverview"
+      }
+    ]
+  }
+}

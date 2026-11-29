@@ -1,0 +1,39 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.aitranslate",
+  "name": "AI 翻译",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载漫画文字识别（OCR）与图上对白 AI 翻译（繁→简）能力，包含长按查看本页文字与漫画默认翻译设置；停用后保留已有设置。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "ai.translate.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_comic_settings",
+      "label": "打开漫画设置",
+      "handler": "openComicSettingsAction"
+    }
+  ],
+  "contributes": {
+    "aiTranslateManager": {
+      "id": "official",
+      "title": "AI 翻译",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "ai_translate_hub",
+        "title": "AI 翻译工作台",
+        "description": "查看系统文字识别支持、权限状态及漫画默认对白转换设置",
+        "panel": "assets/dashboard.html",
+        "handler": "getAiTranslateOverview"
+      }
+    ]
+  }
+}

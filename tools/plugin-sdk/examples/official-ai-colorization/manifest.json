@@ -1,0 +1,39 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.aicolor",
+  "name": "AI 着色",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载黑白漫画本机 AI 着色能力，包含漫画默认着色开关、阅读页单页/整本着色与本地模型管理；停用后保留已下载模型与设置。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "ai.color.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_comic_settings",
+      "label": "打开漫画设置",
+      "handler": "openComicSettingsAction"
+    }
+  ],
+  "contributes": {
+    "aiColorManager": {
+      "id": "official",
+      "title": "AI 着色",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "ai_color_hub",
+        "title": "AI 着色工作台",
+        "description": "查看本地着色模型就绪状态、设备支持与漫画默认着色开关",
+        "panel": "assets/dashboard.html",
+        "handler": "getAiColorOverview"
+      }
+    ]
+  }
+}

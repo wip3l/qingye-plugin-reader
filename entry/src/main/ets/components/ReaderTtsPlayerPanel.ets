@@ -14,6 +14,7 @@ import { PlaybackSpeed } from '../utils/PlaybackSpeed';
 import { AudioSkipRange } from '../utils/AudioSkipRange';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { AudioSubtitleView } from './AudioSubtitleView';
+import { PluginSubtitleBridge } from '../core/plugin/PluginSubtitleBridge';
 
 /** 顶栏圆形按钮的尺寸。 */
 const PANEL_CONTROL_SIZE: number = 40;
@@ -199,6 +200,8 @@ export struct ReaderTtsPlayerPanel {
   @State skipNoticeVisible: boolean = false;
   /** 听书封面下面显示字幕（true）还是简介。 */
   @State subtitleTab: boolean = false;
+  @StorageProp('aiSubtitleManagerEnabled') aiSubtitleManagerEnabled: boolean = false;
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 1;
   private skipNoticeTimer: number = -1;
 
   aboutToAppear(): void {
@@ -1617,9 +1620,11 @@ export struct ReaderTtsPlayerPanel {
     return this.globalTtsChapterProgress ? `${this.globalTtsChapterProgress.replace(/章$/, '')} · ${title}` : title;
   }
 
-  /** 字幕只给有声书：听视频时没有这个页签。 */
+  /** 字幕只给有声书，且需已启用官方 AI 字幕插件或外部字幕源插件；听视频时没有这个页签。 */
   subtitleAvailable(): boolean {
-    return this.isAudio() && !this.isVideo() && !!this.coverBookUrl();
+    const hasSubtitleCapability = this.aiSubtitleManagerEnabled ||
+      (this.pluginRegistryRevision >= 0 && PluginSubtitleBridge.hasProviders());
+    return hasSubtitleCapability && this.isAudio() && !this.isVideo() && !!this.coverBookUrl();
   }
 
   selectSubtitleTab(subtitle: boolean): void {

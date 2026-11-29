@@ -57,6 +57,11 @@ struct CastAnalysisEndpointEditPage {
   private tickTimer: number = -1;
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     this.endpointId = (router.getParams() as CastAnalysisEndpointEditParams)?.id || '';
     const endpoint = this.endpointId ? CastVoiceStore.endpoint(this.endpointId) : undefined;
     if (!endpoint) { this.endpointId = ''; return; }

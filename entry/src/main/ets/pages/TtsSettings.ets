@@ -61,6 +61,8 @@ struct TtsSettingsPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
 
   @State voices: TtsVoiceOption[] = [TtsVoiceCatalog.defaultVoice()];
+  @StorageProp('mimoReadingManagerEnabled') @Watch('refreshMimoChoices') mimoReadingManagerEnabled: boolean = false;
+  @StorageProp('castReadingManagerEnabled') @Watch('refreshMimoChoices') castReadingManagerEnabled: boolean = false;
   @StorageProp('mimoEnabled') mimoEnabled: boolean = false;
   @StorageProp('mimoMulti') mimoMulti: boolean = false;
   @StorageProp('castVoiceEnabled') @Watch('refreshMimoChoices') castVoiceEnabled: boolean = false;
@@ -125,16 +127,23 @@ struct TtsSettingsPage {
           } })
       }.width('100%').backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
 
-      Column() {
-        SettingNavRow({ title: '多角色朗读', description: this.castVoiceEnabled ?
-          `已启用 · ${CastVoiceStore.title().replace('多角色 · ', '')}` : '识别人物与旁白，用离线音色和自定义音色分别朗读',
-          onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/CastReading' }); } })
-        SettingNavRow({ title: 'MiMo 朗读', description: this.castVoiceEnabled && this.mimoEnabled ?
-          '多角色朗读开着，MiMo 朗读暂不生效' : this.mimoEnabled ?
-          (this.mimoMulti ? '已启用 · 自动多角色 · 自带 API Key' : '已启用 · 单音色 · 自带 API Key') :
-          '使用自己的 API Key，自动识别人物与旁白', showDivider: false,
-          onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/MimoSettings' }); } })
-      }.width('100%').backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
+      if (this.castReadingManagerEnabled || this.mimoReadingManagerEnabled) {
+        Column() {
+          if (this.castReadingManagerEnabled) {
+            SettingNavRow({ title: '多角色朗读', description: this.castVoiceEnabled ?
+              `已启用 · ${CastVoiceStore.title().replace('多角色 · ', '')}` : '识别人物与旁白，用离线音色和自定义音色分别朗读',
+              showDivider: this.mimoReadingManagerEnabled,
+              onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/CastReading' }); } })
+          }
+          if (this.mimoReadingManagerEnabled) {
+            SettingNavRow({ title: 'MiMo 朗读', description: this.castVoiceEnabled && this.mimoEnabled ?
+              '多角色朗读开着，MiMo 朗读暂不生效' : this.mimoEnabled ?
+              (this.mimoMulti ? '已启用 · 自动多角色 · 自带 API Key' : '已启用 · 单音色 · 自带 API Key') :
+              '使用自己的 API Key，自动识别人物与旁白', showDivider: false,
+              onTap: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/MimoSettings' }); } })
+          }
+        }.width('100%').backgroundColor(this.cardColor()).borderRadius(ThemeRuntime.cardRadius())
+      }
 
       Column({ space: AppSpacing.MD }) {
         Row() {
@@ -309,7 +318,7 @@ struct TtsSettingsPage {
 
   refreshMimoChoices(): void {
     // Built-in MiMo presets exist before MiMo is set up; list them only while MiMo reading is switched on.
-    try { this.mimoChoices = MimoStore.load().enabled ? MimoStore.voiceChoices().slice() : []; this.selectedVoiceKey = this.currentVoiceKey(); }
+    try { this.mimoChoices = MimoStore.isEnabled() ? MimoStore.voiceChoices().slice() : []; this.selectedVoiceKey = this.currentVoiceKey(); }
     catch (error) { HdsFeedback.showToast((error as Error).message); }
   }
 
@@ -604,7 +613,7 @@ struct TtsSettingsPage {
 
   currentVoiceKey(): string {
     if (CastVoiceStore.enabled()) return 'cast';
-    if (MimoStore.load().enabled) return MimoStore.selectedVoiceKey();
+    if (MimoStore.isEnabled()) return MimoStore.selectedVoiceKey();
     const localVoice = this.currentLocalVoice();
     if (localVoice) {
       return LocalTtsModels.voiceKey(localVoice);

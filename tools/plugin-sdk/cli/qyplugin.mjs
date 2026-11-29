@@ -39,7 +39,14 @@ const VALID_PERMISSIONS = new Set([
   'webview.verify',
   'source.manage',
   'sync.manage',
-  'account.manage'
+  'account.manage',
+  'mimo.manage',
+  'cast.manage',
+  'ai.superres.manage',
+  'ai.color.manage',
+  'ai.translate.manage',
+  'ai.subtitle.manage',
+  'ai.eyeturn.manage'
 ]);
 
 // 与 pluginengine/src/main/ets/package/PluginSignature.ts 保持一致。
@@ -48,8 +55,8 @@ const SIGNED_TEXT_HEADER = 'qyplugin-signature-v1';
 const SIGNING_KEY_FILE = 'qyplugin-signing-key.pem';
 const SIGNING_PUB_FILE = 'qyplugin-signing-key.pub.pem';
 
-const MAX_PACKAGE_BYTES = 32 * 1024 * 1024;
-const MAX_TOTAL_UNCOMPRESSED = 64 * 1024 * 1024;
+const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED = 128 * 1024 * 1024;
 const MAX_ENTRY_COUNT = 256;
 
 function isSafeRelPath(rel) {
@@ -263,8 +270,16 @@ export function validatePluginDirectory(pluginDir) {
       'sourceManager',
       'syncManager',
       'accountManager',
+      'mimoManager',
+      'castManager',
+      'aiSuperResManager',
+      'aiColorManager',
+      'aiTranslateManager',
+      'aiSubtitleManager',
+      'eyeTurnManager',
       'tools',
       'ticketStyles',
+      'themes',
       'exporters',
       'readerEvents',
       'subtitle'
@@ -288,7 +303,14 @@ export function validatePluginDirectory(pluginDir) {
       ['readerEvents', 'bookshelf.read', !!contributes.readerEvents],
       ['sourceManager', 'source.manage', !!contributes.sourceManager],
       ['syncManager', 'sync.manage', !!contributes.syncManager],
-      ['accountManager', 'account.manage', !!contributes.accountManager]
+      ['accountManager', 'account.manage', !!contributes.accountManager],
+      ['mimoManager', 'mimo.manage', !!contributes.mimoManager],
+      ['castManager', 'cast.manage', !!contributes.castManager],
+      ['aiSuperResManager', 'ai.superres.manage', !!contributes.aiSuperResManager],
+      ['aiColorManager', 'ai.color.manage', !!contributes.aiColorManager],
+      ['aiTranslateManager', 'ai.translate.manage', !!contributes.aiTranslateManager],
+      ['aiSubtitleManager', 'ai.subtitle.manage', !!contributes.aiSubtitleManager],
+      ['eyeTurnManager', 'ai.eyeturn.manage', !!contributes.eyeTurnManager]
     ];
     for (const [label, perm, applies] of contributionRules) {
       if (applies && !perms.has(perm)) {
@@ -310,7 +332,7 @@ export function validatePluginDirectory(pluginDir) {
         'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
-          errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles），禁止声明 ${disallowed}`);
+          errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles / themes），禁止声明 ${disallowed}`);
         }
       }
     } else if (manifest.runtime === 'declarative') {
@@ -327,13 +349,20 @@ export function validatePluginDirectory(pluginDir) {
         'sourceManager',
         'syncManager',
         'accountManager',
+        'mimoManager',
+        'castManager',
+        'aiSuperResManager',
+        'aiColorManager',
+        'aiTranslateManager',
+        'aiSubtitleManager',
+        'eyeTurnManager',
         'tools',
         'exporters',
         'readerEvents',
         'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
-          errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 ${disallowed}`);
+          errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles / themes），禁止声明 ${disallowed}`);
         }
       }
     }
@@ -414,6 +443,26 @@ export function validatePluginDirectory(pluginDir) {
         errors.push(`accountManager 面板文件不存在: ${am.panel}`);
       }
     }
+    if (contributes.mimoManager && typeof contributes.mimoManager === 'object') {
+      const mm = contributes.mimoManager;
+      if (mm.panel && (!isSafeRelPath(mm.panel) || !fs.existsSync(path.join(absRoot, mm.panel)))) {
+        errors.push(`mimoManager 面板文件不存在: ${mm.panel}`);
+      }
+    }
+    if (contributes.castManager && typeof contributes.castManager === 'object') {
+      const cm = contributes.castManager;
+      if (cm.panel && (!isSafeRelPath(cm.panel) || !fs.existsSync(path.join(absRoot, cm.panel)))) {
+        errors.push(`castManager 面板文件不存在: ${cm.panel}`);
+      }
+    }
+    for (const key of ['aiSuperResManager', 'aiColorManager', 'aiTranslateManager', 'aiSubtitleManager', 'eyeTurnManager']) {
+      if (contributes[key] && typeof contributes[key] === 'object') {
+        const item = contributes[key];
+        if (item.panel && (!isSafeRelPath(item.panel) || !fs.existsSync(path.join(absRoot, item.panel)))) {
+          errors.push(`${key} 面板文件不存在: ${item.panel}`);
+        }
+      }
+    }
     if (contributes.ticketStyles !== undefined) {
       if (!Array.isArray(contributes.ticketStyles)) {
         errors.push('contributes.ticketStyles 必须是数组');
@@ -468,6 +517,43 @@ export function validatePluginDirectory(pluginDir) {
               if (!isSafeRelPath(f.src) || !fs.existsSync(path.join(absRoot, f.src))) {
                 errors.push(`${label} 声明的字体文件不存在: ${f.src}`);
               }
+            }
+          }
+        });
+      }
+    }
+    if (contributes.themes !== undefined) {
+      if (!Array.isArray(contributes.themes)) {
+        errors.push('contributes.themes 必须是数组');
+      } else {
+        const seenThemeIds = new Set();
+        contributes.themes.forEach((th, idx) => {
+          const label = `contributes.themes[${idx}]`;
+          if (!th || typeof th !== 'object' || Array.isArray(th)) {
+            errors.push(`${label} 必须是对象`);
+            return;
+          }
+          const tid = typeof th.id === 'string' ? th.id.trim() : '';
+          if (!tid || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(tid)) {
+            errors.push(`${label}.id 格式无效: ${tid}`);
+          } else if (seenThemeIds.has(tid)) {
+            errors.push(`contributes.themes 中存在重复的主题标识 "${tid}"`);
+          } else {
+            seenThemeIds.add(tid);
+          }
+          if (typeof th.name !== 'string' || !th.name.trim()) {
+            errors.push(`${label} 必须提供显示名称 name`);
+          }
+          if (!isSafeRelPath(th.theme) || !fs.existsSync(path.join(absRoot, th.theme))) {
+            errors.push(`${label} 主题配置文件不存在: ${th.theme}`);
+          } else {
+            try {
+              const doc = JSON.parse(fs.readFileSync(path.join(absRoot, th.theme), 'utf8'));
+              if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+                errors.push(`${label} 主题配置 JSON 顶层必须是对象: ${th.theme}`);
+              }
+            } catch (e) {
+              errors.push(`${label} 主题配置 JSON 解析失败 (${th.theme}): ${e.message}`);
             }
           }
         });

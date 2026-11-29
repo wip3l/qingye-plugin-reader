@@ -41,6 +41,11 @@ struct MimoBookRolesPage {
   private client: MimoClient = new MimoClient();
   private player: TtsPcmAudioPlayer = new TtsPcmAudioPlayer();
   aboutToAppear(): void {
+    if (!MimoStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as MimoRolePageParams;
     this.book = params?.book || AppStorage.get<string>('mimoReadingBook') || '';
     if (!this.book) return;

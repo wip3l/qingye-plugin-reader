@@ -12,6 +12,7 @@ import { ComicTextRecognizer } from '@legado/aiengine';
 import { ComicTextGeometry, ComicTextResult } from '@legado/aiengine';
 import { ComicChineseConverter } from '@legado/aiengine';
 import { ComicTextRequests } from '../core/reader/ComicTextRequests';
+import { PluginAiFeaturesBridge } from '../core/plugin/PluginAiFeaturesBridge';
 import { ReaderComicSuperResolutionAccess } from '@legado/aiengine';
 
 interface ComicTextParams {
@@ -38,6 +39,11 @@ struct ComicTextPage {
   private visible: boolean = false;
 
   aboutToAppear(): void {
+    if (!PluginAiFeaturesBridge.isTranslateEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 AI 翻译插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as ComicTextParams;
     if (!this.source && params && typeof params.requestId === 'string') {
       this.source = ComicTextRequests.take(params.requestId);

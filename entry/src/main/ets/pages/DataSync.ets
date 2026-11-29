@@ -31,7 +31,6 @@ struct DataSyncPage {
   @State foregroundSyncEnabled: boolean = false;
   @State localBooksEnabled: boolean = true;
   @State customFontsEnabled: boolean = true;
-  @State customThemesEnabled: boolean = true;
   @State readingDataEnabled: boolean = true;
   @State bookSourcesEnabled: boolean = true;
   @State readingPreferencesEnabled: boolean = true;
@@ -153,7 +152,6 @@ struct DataSyncPage {
         if (this.isSuperMember() && this.fileSyncManagerEnabled) {
           this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
           this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
-          this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
         }
         SettingSwitchRow({
           title: '阅读数据',
@@ -350,7 +348,7 @@ struct DataSyncPage {
   async promptSuperMembership(): Promise<void> {
     await ThemedDialog.showDialog(this.getUIContext(), {
       title: '云文件同步',
-      message: '当前账号暂不支持本地书籍、自定义字体和自定义主题云端同步。',
+      message: '当前账号暂不支持本地书籍和自定义字体云端同步。',
       buttons: [
         { text: '知道了', color: this.accentColor() }
       ]
@@ -358,14 +356,12 @@ struct DataSyncPage {
   }
 
   fileScopeEnabled(kind: string): boolean {
-    if (kind === 'BOOK') return this.localBooksEnabled;
-    return kind === 'FONT' ? this.customFontsEnabled : this.customThemesEnabled;
+    return kind === 'BOOK' ? this.localBooksEnabled : this.customFontsEnabled;
   }
 
   applyFileScope(kind: string, value: boolean): void {
     if (kind === 'BOOK') this.localBooksEnabled = value;
-    else if (kind === 'FONT') this.customFontsEnabled = value;
-    else this.customThemesEnabled = value;
+    else this.customFontsEnabled = value;
   }
 
   async setFileScopeEnabled(kind: string, value: boolean): Promise<void> {
@@ -563,7 +559,6 @@ struct DataSyncPage {
     settings.foregroundSyncEnabled = this.foregroundSyncEnabled;
     settings.localBooksEnabled = this.localBooksEnabled;
     settings.customFontsEnabled = this.customFontsEnabled;
-    settings.customThemesEnabled = this.customThemesEnabled;
     settings.readingDataEnabled = this.readingDataEnabled;
     settings.bookSourcesEnabled = this.bookSourcesEnabled;
     settings.readingPreferencesEnabled = this.readingPreferencesEnabled;
@@ -582,7 +577,6 @@ struct DataSyncPage {
     this.foregroundSyncEnabled = settings.foregroundSyncEnabled;
     this.localBooksEnabled = settings.localBooksEnabled;
     this.customFontsEnabled = settings.customFontsEnabled;
-    this.customThemesEnabled = settings.customThemesEnabled;
     this.readingDataEnabled = settings.readingDataEnabled;
     this.bookSourcesEnabled = settings.bookSourcesEnabled;
     this.readingPreferencesEnabled = settings.readingPreferencesEnabled;

@@ -17,7 +17,14 @@ export type PluginPermission =
   | 'webview.verify'
   | 'source.manage'
   | 'sync.manage'
-  | 'account.manage';
+  | 'account.manage'
+  | 'mimo.manage'
+  | 'cast.manage'
+  | 'ai.superres.manage'
+  | 'ai.color.manage'
+  | 'ai.translate.manage'
+  | 'ai.subtitle.manage'
+  | 'ai.eyeturn.manage';
 
 export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'storage',
@@ -36,7 +43,14 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'webview.verify',
   'source.manage',
   'sync.manage',
-  'account.manage'
+  'account.manage',
+  'mimo.manage',
+  'cast.manage',
+  'ai.superres.manage',
+  'ai.color.manage',
+  'ai.translate.manage',
+  'ai.subtitle.manage',
+  'ai.eyeturn.manage'
 ]);
 
 export type PluginSettingType = 'text' | 'secret' | 'boolean' | 'number' | 'select' | 'textarea';
@@ -199,6 +213,48 @@ export interface PluginAccountManagerContribution {
   panel?: string;
 }
 
+export interface PluginMimoManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginCastManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginAiSuperResManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginAiColorManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginAiTranslateManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginAiSubtitleManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
+export interface PluginEyeTurnManagerContribution {
+  id: string;
+  title: string;
+  panel?: string;
+}
+
 export interface PluginTicketStyleFontSpec {
   family: string;
   src: string;
@@ -212,6 +268,20 @@ export interface PluginTicketStyleContribution {
   aspectRatio?: number;
   coverWidth?: number;
   fonts?: PluginTicketStyleFontSpec[];
+}
+
+export interface PluginThemeContribution {
+  id: string;
+  name: string;
+  description?: string;
+  author?: string;
+  baseTheme?: string;
+  theme: string;
+}
+
+export interface ParsedPluginThemeId {
+  pluginId: string;
+  themeId: string;
 }
 
 export interface PluginExporterContribution {
@@ -259,8 +329,16 @@ export interface PluginContributes {
   sourceManager?: PluginSourceManagerContribution;
   syncManager?: PluginSyncManagerContribution;
   accountManager?: PluginAccountManagerContribution;
+  mimoManager?: PluginMimoManagerContribution;
+  castManager?: PluginCastManagerContribution;
+  aiSuperResManager?: PluginAiSuperResManagerContribution;
+  aiColorManager?: PluginAiColorManagerContribution;
+  aiTranslateManager?: PluginAiTranslateManagerContribution;
+  aiSubtitleManager?: PluginAiSubtitleManagerContribution;
+  eyeTurnManager?: PluginEyeTurnManagerContribution;
   tools?: PluginToolContribution[];
   ticketStyles?: PluginTicketStyleContribution[];
+  themes?: PluginThemeContribution[];
   exporters?: PluginExporterContribution[];
   readerEvents?: PluginReaderEventsContribution;
   subtitle?: PluginSubtitleContribution;
@@ -311,7 +389,14 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
   ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计'],
   ['sync.manage', '启用官方云同步管理，读取同步状态、触发同步与打开同步管理页面'],
-  ['account.manage', '启用账号登录与账号中心，读取登录状态与打开账号管理页面']
+  ['account.manage', '启用账号登录与账号中心，读取登录状态与打开账号管理页面'],
+  ['mimo.manage', '启用 MiMo 朗读扩展，读取配置摘要、切换开关与打开 MiMo 朗读设置页面'],
+  ['cast.manage', '启用多角色朗读扩展，读取配置摘要、切换开关与打开多角色朗读设置页面'],
+  ['ai.superres.manage', '启用 AI 超分扩展（漫画、PDF 与票根封面超分），读取状态摘要与打开对应设置页面'],
+  ['ai.color.manage', '启用 AI 着色扩展（黑白漫画本地着色与模型管理），读取状态摘要与打开对应设置页面'],
+  ['ai.translate.manage', '启用 AI 翻译扩展（漫画文字识别与对白转换），读取状态摘要与打开对应设置页面'],
+  ['ai.subtitle.manage', '启用 AI 字幕扩展（有声书本地语音识别与字幕页签），读取模型状态与打开对应设置页面'],
+  ['ai.eyeturn.manage', '启用眼动翻页扩展（前置摄像头视线识别与校准），读取状态摘要与打开对应设置页面']
 ]);
 
 interface ContributionPermissionRule {
@@ -352,7 +437,14 @@ const CONTRIBUTION_PERMISSION_RULES: ContributionPermissionRule[] = [
   },
   { label: 'sourceManager', permission: 'source.manage', applies: (c) => c.sourceManager !== undefined },
   { label: 'syncManager', permission: 'sync.manage', applies: (c) => c.syncManager !== undefined },
-  { label: 'accountManager', permission: 'account.manage', applies: (c) => c.accountManager !== undefined }
+  { label: 'accountManager', permission: 'account.manage', applies: (c) => c.accountManager !== undefined },
+  { label: 'mimoManager', permission: 'mimo.manage', applies: (c) => c.mimoManager !== undefined },
+  { label: 'castManager', permission: 'cast.manage', applies: (c) => c.castManager !== undefined },
+  { label: 'aiSuperResManager', permission: 'ai.superres.manage', applies: (c) => c.aiSuperResManager !== undefined },
+  { label: 'aiColorManager', permission: 'ai.color.manage', applies: (c) => c.aiColorManager !== undefined },
+  { label: 'aiTranslateManager', permission: 'ai.translate.manage', applies: (c) => c.aiTranslateManager !== undefined },
+  { label: 'aiSubtitleManager', permission: 'ai.subtitle.manage', applies: (c) => c.aiSubtitleManager !== undefined },
+  { label: 'eyeTurnManager', permission: 'ai.eyeturn.manage', applies: (c) => c.eyeTurnManager !== undefined }
 ];
 
 export function missingContributionPermissions(
@@ -628,18 +720,20 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
-        throw new Error(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles），禁止声明后台管道 "${key}"`);
+        throw new Error(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles / themes），禁止声明后台管道 "${key}"`);
       }
     }
   } else if (runtime === 'declarative') {
     const forbidden = [
       'translation', 'readerActions', 'contentProcessor', 'interaction',
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
-      'sourceManager', 'syncManager', 'accountManager', 'tools', 'exporters', 'readerEvents', 'subtitle'
+      'sourceManager', 'syncManager', 'accountManager', 'mimoManager', 'castManager',
+      'aiSuperResManager', 'aiColorManager', 'aiTranslateManager', 'aiSubtitleManager', 'eyeTurnManager',
+      'tools', 'exporters', 'readerEvents', 'subtitle'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
-        throw new Error(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 "${key}"`);
+        throw new Error(`runtime="declarative" 仅允许声明式扩展点（ticketStyles / themes），禁止声明 "${key}"`);
       }
     }
   }
@@ -944,6 +1038,77 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     };
   }
 
+  if (isRecord(raw['mimoManager'])) {
+    const mm = raw['mimoManager'];
+    const id = asTrimmedString(mm['id'], 48) || 'official';
+    const title = asTrimmedString(mm['title'], 40) || 'MiMo 朗读';
+    const panelRaw = asTrimmedString(mm['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.mimoManager = {
+      id,
+      title,
+      panel
+    };
+  }
+
+  if (isRecord(raw['castManager'])) {
+    const cm = raw['castManager'];
+    const id = asTrimmedString(cm['id'], 48) || 'official';
+    const title = asTrimmedString(cm['title'], 40) || '多角色朗读';
+    const panelRaw = asTrimmedString(cm['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.castManager = {
+      id,
+      title,
+      panel
+    };
+  }
+
+  if (isRecord(raw['aiSuperResManager'])) {
+    const sr = raw['aiSuperResManager'];
+    const id = asTrimmedString(sr['id'], 48) || 'official';
+    const title = asTrimmedString(sr['title'], 40) || 'AI 超分';
+    const panelRaw = asTrimmedString(sr['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.aiSuperResManager = { id, title, panel };
+  }
+
+  if (isRecord(raw['aiColorManager'])) {
+    const ac = raw['aiColorManager'];
+    const id = asTrimmedString(ac['id'], 48) || 'official';
+    const title = asTrimmedString(ac['title'], 40) || 'AI 着色';
+    const panelRaw = asTrimmedString(ac['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.aiColorManager = { id, title, panel };
+  }
+
+  if (isRecord(raw['aiTranslateManager'])) {
+    const at = raw['aiTranslateManager'];
+    const id = asTrimmedString(at['id'], 48) || 'official';
+    const title = asTrimmedString(at['title'], 40) || 'AI 翻译';
+    const panelRaw = asTrimmedString(at['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.aiTranslateManager = { id, title, panel };
+  }
+
+  if (isRecord(raw['aiSubtitleManager'])) {
+    const as = raw['aiSubtitleManager'];
+    const id = asTrimmedString(as['id'], 48) || 'official';
+    const title = asTrimmedString(as['title'], 40) || 'AI 字幕';
+    const panelRaw = asTrimmedString(as['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.aiSubtitleManager = { id, title, panel };
+  }
+
+  if (isRecord(raw['eyeTurnManager'])) {
+    const et = raw['eyeTurnManager'];
+    const id = asTrimmedString(et['id'], 48) || 'official';
+    const title = asTrimmedString(et['title'], 40) || '眼动翻页';
+    const panelRaw = asTrimmedString(et['panel'], 128);
+    const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined;
+    result.eyeTurnManager = { id, title, panel };
+  }
+
   if (Array.isArray(raw['ticketStyles'])) {
     const styles: PluginTicketStyleContribution[] = [];
     const seenIds: Set<string> = new Set();
@@ -994,6 +1159,39 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       styles.push({ id, name, template, backTemplate, aspectRatio, coverWidth, fonts });
     }
     if (styles.length > 0) result.ticketStyles = styles;
+  }
+
+  if (Array.isArray(raw['themes'])) {
+    const themes: PluginThemeContribution[] = [];
+    const seenIds: Set<string> = new Set();
+    for (let i = 0; i < raw['themes'].length; i++) {
+      const item = raw['themes'][i];
+      if (!isRecord(item)) {
+        throw new Error(`contributes.themes[${i}] 必须是对象`);
+      }
+      const id = asTrimmedString(item['id'], 32);
+      const name = asTrimmedString(item['name'], 24);
+      const themeRaw = asTrimmedString(item['theme'], 160);
+      if (!id || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(id)) {
+        throw new Error(`contributes.themes[${i}] 的 id "${id}" 格式无效（仅允许字母、数字、点、连字符或下划线）`);
+      }
+      if (seenIds.has(id)) {
+        throw new Error(`contributes.themes 中存在重复的主题标识 "${id}"`);
+      }
+      if (!name) {
+        throw new Error(`contributes.themes[${i}] 必须提供显示名称 name`);
+      }
+      if (!themeRaw) {
+        throw new Error(`contributes.themes[${i}] 必须提供主题配置文件路径 theme`);
+      }
+      const theme = normalizeSafePluginRelPath(themeRaw);
+      const description = asTrimmedString(item['description'], 120) || undefined;
+      const author = asTrimmedString(item['author'], 40) || undefined;
+      const baseTheme = asTrimmedString(item['baseTheme'], 64) || undefined;
+      seenIds.add(id);
+      themes.push({ id, name, description, author, baseTheme, theme });
+    }
+    if (themes.length > 0) result.themes = themes;
   }
 
   if (Array.isArray(raw['exporters'])) {
@@ -1123,6 +1321,33 @@ export function parsePluginTicketStyleId(raw: string): ParsedPluginTicketStyleId
   const styleId = rest.slice(sep + 1).trim();
   if (!ID_RE.test(pluginId) || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(styleId)) return null;
   return { pluginId, styleId };
+}
+
+export const PLUGIN_THEME_PREFIX: string = 'pack:';
+export const PLUGIN_THEME_SEP: string = '~';
+
+export function buildPluginThemePackageId(pluginId: string, themeId: string): string {
+  return `${pluginId.trim()}${PLUGIN_THEME_SEP}${themeId.trim()}`;
+}
+
+export function buildPluginThemeId(pluginId: string, themeId: string): string {
+  return `${PLUGIN_THEME_PREFIX}${buildPluginThemePackageId(pluginId, themeId)}`;
+}
+
+export function isPluginThemeId(raw: string): boolean {
+  return parsePluginThemeId(raw) !== null;
+}
+
+export function parsePluginThemeId(raw: string): ParsedPluginThemeId | null {
+  const value = (raw || '').trim();
+  if (!value.startsWith(PLUGIN_THEME_PREFIX)) return null;
+  const base = value.slice(PLUGIN_THEME_PREFIX.length).split(':')[0];
+  const sep = base.indexOf(PLUGIN_THEME_SEP);
+  if (sep <= 0 || sep >= base.length - 1 || base.indexOf(PLUGIN_THEME_SEP, sep + 1) >= 0) return null;
+  const pluginId = base.slice(0, sep).trim();
+  const themeId = base.slice(sep + 1).trim();
+  if (!ID_RE.test(pluginId) || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(themeId)) return null;
+  return { pluginId, themeId };
 }
 
 export function parsePluginShadowSourceUrl(url: string): ParsedPluginShadowUrl {

@@ -37,6 +37,7 @@ export struct PdfReaderControls {
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('readerAiProcessingIndicatorEnabled') readerAiProcessingIndicatorEnabled: boolean = true;
+  @StorageProp('aiSuperResManagerEnabled') aiSuperResManagerEnabled: boolean = false;
   @StorageProp('readerUseBrightnessQuickAction') readerUseBrightnessQuickAction: boolean = true;
   @StorageLink('pdfQuickJumpMode') pdfQuickJumpMode: string = 'page';
   /** 收起 / 展开跳转方式与小说阅读页共用一个状态。 */
@@ -217,7 +218,7 @@ export struct PdfReaderControls {
   }
 
   private superResolutionReady(): boolean {
-    return this.superResolutionAccess === ReaderComicSuperResolutionAccess.READY;
+    return this.aiSuperResManagerEnabled && this.superResolutionAccess === ReaderComicSuperResolutionAccess.READY;
   }
 
   private enhancementStatusLabel(): string {
@@ -521,12 +522,14 @@ export struct PdfReaderControls {
         ReaderSettingSwitchRow({ title: '适配整页', description: '整页完整可见；关闭后按页面宽度显示', checked: this.fitPage,
           textColor: ThemeRuntime.primaryTextColor(this.darkMode), subTextColor: ThemeRuntime.subTextColor(this.darkMode),
           onChange: this.onFitPageChange })
-        this.aiSettingsRow()
+        if (this.aiSuperResManagerEnabled) {
+          this.aiSettingsRow()
+        }
         ReaderSettingActionRow({ title: '布局元素设置', description: '控制唤出菜单时显示的快捷组件，如亮度条',
           actionText: '设置', textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
           buttonTextColor: ThemeRuntime.onAccentColor(), onAction: this.onLayoutElements })
-        if (this.superResolution && this.superResolutionReady()) {
+        if (this.aiSuperResManagerEnabled && this.superResolution && this.superResolutionReady()) {
           Text('AI 可能改变细小文字和数字，可通过“查看原页”对照。').fontSize(AppFontSize.CAPTION)
             .fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
         }
@@ -640,8 +643,10 @@ export struct PdfReaderControls {
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), onChange: this.onPageBadgeChange })
         ReaderNavIndicatorSwitchRow({ textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode) })
-        this.aiSettingsRow()
-        if (this.superResolution && this.superResolutionReady()) {
+        if (this.aiSuperResManagerEnabled) {
+          this.aiSettingsRow()
+        }
+        if (this.aiSuperResManagerEnabled && this.superResolution && this.superResolutionReady()) {
           Text('AI 可能改变细小文字和数字，可通过“查看原页”对照。').fontSize(AppFontSize.CAPTION)
             .fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
         }

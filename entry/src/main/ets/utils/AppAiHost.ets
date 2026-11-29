@@ -14,8 +14,19 @@ export class AppAiHost implements AiHost {
   static hasExternalTranslationProvider: (() => boolean) | null = null;
   static install(): void { AiRuntime.install(new AppAiHost()); }
   isAllowed(feature: string): boolean {
-    if (feature === 'translation' && AppAiHost.hasExternalTranslationProvider && AppAiHost.hasExternalTranslationProvider()) {
-      return true;
+    if (feature === 'super-resolution' && AppStorage.get<boolean>('aiSuperResManagerEnabled') === false) {
+      return false;
+    }
+    if (feature === 'colorization' && AppStorage.get<boolean>('aiColorManagerEnabled') === false) {
+      return false;
+    }
+    if (feature === 'translation') {
+      if (AppAiHost.hasExternalTranslationProvider && AppAiHost.hasExternalTranslationProvider()) {
+        return true;
+      }
+      if (AppStorage.get<boolean>('aiTranslateManagerEnabled') === false) {
+        return false;
+      }
     }
     return AiAccessPolicy.isAllowed(feature);
   }

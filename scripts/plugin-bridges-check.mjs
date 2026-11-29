@@ -86,6 +86,7 @@ assert.ok(comicImg.includes('PluginContentSourceBridge.decodeImageBytes'));
 
 const appPluginHost = readProjectFile('entry/src/main/ets/core/plugin/AppPluginHost.ets');
 assert.ok(appPluginHost.includes('PluginOnlineReadingBridge.install'));
+assert.ok(appPluginHost.includes('PluginThemeBridge.install'));
 
 const bookSourcePage = readProjectFile('entry/src/main/ets/pages/BookSource.ets');
 assert.ok(bookSourcePage.includes('PluginOnlineReadingBridge.preprocessSourceImportText'));

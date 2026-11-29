@@ -1,0 +1,24 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.theme.inkgarden",
+  "name": "墨韵茶笺主题",
+  "version": "1.0.0",
+  "runtime": "declarative",
+  "author": "万象轻页示例",
+  "description": "温润茶纸与青黛墨韵，支持浅色 / 深色双模式、阅读页角饰、听书面板与预设排版",
+  "minAppVersion": "1.0.0",
+  "permissions": [],
+  "contributes": {
+    "themes": [
+      {
+        "id": "ink-garden",
+        "name": "墨韵茶笺",
+        "description": "温润茶纸与青黛墨韵，静心悦读",
+        "author": "万象轻页示例",
+        "baseTheme": "plain-default",
+        "theme": "themes/ink-garden.json"
+      }
+    ]
+  }
+}

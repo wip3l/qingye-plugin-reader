@@ -494,7 +494,7 @@ const tests = {
     const method = coordinator.slice(start, end).replace('private static scopeAllows', 'function scopeAllows');
     const allows = vm.runInNewContext(compile(method) + '\nscopeAllows;');
     const settings = { readingPreferencesEnabled: true, applicationPreferencesEnabled: false };
-    for (const type of ['reader_settings', 'replace_rule', 'theme_settings', 'custom_theme_schemes']) {
+    for (const type of ['reader_settings', 'replace_rule', 'theme_settings']) {
       assert.equal(allows(settings, type), true, type);
       assert.equal(allows({ ...settings, readingPreferencesEnabled: false,
         applicationPreferencesEnabled: true }, type), false, type);

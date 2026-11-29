@@ -96,6 +96,7 @@ struct CustomTtsVoiceManagerPage {
   @StorageProp('localTtsDownloadingId') localTtsDownloadingId: string = '';
   @StorageProp('localTtsDownloadProgress') localTtsDownloadProgress: string = '';
   @StorageProp('accountMembershipSku') accountMembershipSku: string = '';
+  @StorageProp('castReadingManagerEnabled') castReadingManagerEnabled: boolean = false;
   @StorageLink('ttsDisabledVoiceKeys') ttsDisabledVoiceKeys: string = '';
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
@@ -2024,6 +2025,10 @@ struct CustomTtsVoiceManagerPage {
     const id = this.actionVoiceId;
     this.closeVoiceActions();
     if (!id) return;
+    if (!this.castReadingManagerEnabled) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      return;
+    }
     router.pushUrl({ url: 'pages/CastVoiceTags', params: { key: 'http:' + id } });
   }
 
@@ -2263,8 +2268,10 @@ struct CustomTtsVoiceManagerPage {
         this.voiceContextActionItem(this.actionVoice()?.enabled ? $r('sys.symbol.minus_circle') :
           $r('sys.symbol.checkmark_circle'), this.actionVoice()?.enabled ? '禁用' : '启用', this.primaryTextColor(),
           () => this.toggleActionVoiceEnabled())
-        this.voiceContextActionItem($r('sys.symbol.person'), '标签', this.primaryTextColor(),
-          () => this.openActionVoiceTags())
+        if (this.castReadingManagerEnabled) {
+          this.voiceContextActionItem($r('sys.symbol.person'), '标签', this.primaryTextColor(),
+            () => this.openActionVoiceTags())
+        }
         this.voiceContextActionItem($r('sys.symbol.share'), '导出', this.primaryTextColor(),
           () => this.exportActionVoice())
         this.voiceContextActionItem($r('sys.symbol.list_bullet'), '多选', this.primaryTextColor(),

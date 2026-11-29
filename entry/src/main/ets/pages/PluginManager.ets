@@ -19,7 +19,10 @@ import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginAccountBridge } from '../core/plugin/PluginAccountBridge';
+import { PluginAiFeaturesBridge } from '../core/plugin/PluginAiFeaturesBridge';
+import { PluginCastReadingBridge } from '../core/plugin/PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from '../core/plugin/PluginCloudSyncBridge';
+import { PluginMimoReadingBridge } from '../core/plugin/PluginMimoReadingBridge';
 import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
 import { copyFile, selectDocuments } from '../platform/Files';
 import { fileUri } from '../platform/FileUri';
@@ -72,8 +75,15 @@ struct PluginManagerPage {
   private unsubscribePanelClose: (() => void) | null = null;
   private unsubscribeSyncPanelClose: (() => void) | null = null;
   private unsubscribeAccountPanelClose: (() => void) | null = null;
+  private unsubscribeMimoPanelClose: (() => void) | null = null;
+  private unsubscribeCastPanelClose: (() => void) | null = null;
+  private unsubscribeAiPanelClose: (() => void) | null = null;
 
   aboutToAppear(): void {
+    const params = router.getParams() as Record<string, Object> | undefined;
+    if (params && typeof params['category'] === 'string' && params['category']) {
+      this.selectedCategory = params['category'] as string;
+    }
     this.syncBars();
     this.unsubscribePanel = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec) => {
       this.activePanelPluginId = spec.pluginId;
@@ -89,6 +99,15 @@ struct PluginManagerPage {
       this.showToolPanelSheet = false;
     });
     this.unsubscribeAccountPanelClose = PluginAccountBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeMimoPanelClose = PluginMimoReadingBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeCastPanelClose = PluginCastReadingBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeAiPanelClose = PluginAiFeaturesBridge.subscribePanelClose(() => {
       this.showToolPanelSheet = false;
     });
     this.reloadList();
@@ -111,6 +130,18 @@ struct PluginManagerPage {
     if (this.unsubscribeAccountPanelClose) {
       this.unsubscribeAccountPanelClose();
       this.unsubscribeAccountPanelClose = null;
+    }
+    if (this.unsubscribeMimoPanelClose) {
+      this.unsubscribeMimoPanelClose();
+      this.unsubscribeMimoPanelClose = null;
+    }
+    if (this.unsubscribeCastPanelClose) {
+      this.unsubscribeCastPanelClose();
+      this.unsubscribeCastPanelClose = null;
+    }
+    if (this.unsubscribeAiPanelClose) {
+      this.unsubscribeAiPanelClose();
+      this.unsubscribeAiPanelClose = null;
     }
   }
 
@@ -135,8 +166,13 @@ struct PluginManagerPage {
   }
 
   private reloadList(): void {
-    PluginRegistry.getInstance().ensureInitialized().then(() => {
-      this.plugins = PluginRegistry.getInstance().listAll();
+    const registry = PluginRegistry.getInstance();
+    const cached = registry.listAll();
+    if (cached.length > 0) {
+      this.plugins = cached;
+    }
+    registry.ensureInitialized().then(() => {
+      this.plugins = registry.listAll();
     }).catch(() => {});
   }
 
@@ -152,13 +188,18 @@ struct PluginManagerPage {
     const c = m.contributes;
     if (category === 'translation') return !!c.translation;
     if (category === 'reader') return !!c.readerActions || !!c.contentProcessor || !!c.interaction;
-    if (category === 'tts') return !!c.tts;
+    if (category === 'tts') return !!c.tts || !!c.mimoManager || !!c.castManager;
     if (category === 'import') return !!c.formatImporters || !!c.catalogConnectors;
     if (category === 'source') return getManifestContentSources(m).length > 0 || !!c.sourceManager;
     if (category === 'sync') return !!c.syncManager;
     if (category === 'account') return !!c.accountManager;
+    if (category === 'ai') {
+      return !!c.aiSuperResManager || !!c.aiColorManager || !!c.aiTranslateManager ||
+        !!c.aiSubtitleManager || !!c.eyeTurnManager;
+    }
     if (category === 'tool') return !!c.tools;
     if (category === 'ticket') return !!c.ticketStyles && c.ticketStyles.length > 0;
+    if (category === 'theme') return !!c.themes && c.themes.length > 0;
     return true;
   }
 
@@ -186,6 +227,10 @@ struct PluginManagerPage {
         m.author.toLowerCase().includes(kw)
       );
     });
+  }
+
+  private filteredByEnabled(enabled: boolean): InstalledPluginRecord[] {
+    return this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => rec.enabled === enabled);
   }
 
   private async pickLocalPluginFile(): Promise<void> {
@@ -278,7 +323,7 @@ struct PluginManagerPage {
         headers: {},
         connectTimeout: 20000,
         readTimeout: 25000,
-        maxResponseBytes: 32 * 1024 * 1024
+        maxResponseBytes: 64 * 1024 * 1024
       });
       if (!bin.success || bin.statusCode < 200 || bin.statusCode >= 300 || bin.data.byteLength === 0) {
         throw new Error(bin.error || `下载失败 (HTTP ${bin.statusCode})`);
@@ -430,39 +475,36 @@ struct PluginManagerPage {
   @Builder
   categoryChip(id: string, label: string) {
     if (id === 'all' || id === this.selectedCategory || this.categoryCount(id) > 0) {
-      this.categoryChipBody(id, `${label} ${this.categoryCount(id)}`)
+      // 计数必须在 Text 内直接读取 this.plugins：按值传入子 @Builder 的字符串不会随状态刷新。
+      Text(`${label} ${this.categoryCount(id)}`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.selectedCategory === id ? '#FFFFFF' : ThemeRuntime.subTextColor(this.appDarkMode))
+        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .borderRadius(16)
+        .backgroundColor(this.selectedCategory === id
+          ? ThemeRuntime.accentColor(this.appDarkMode)
+          : ThemeRuntime.cardColor(this.appDarkMode))
+        .onClick(() => {
+          this.selectedCategory = id;
+        })
     }
   }
 
   @Builder
-  groupTitle(title: string) {
-    Text(title)
+  groupTitle(enabled: boolean) {
+    Text(`${enabled ? '已启用' : '已关闭'} · ${this.filteredByEnabled(enabled).length}`)
       .fontSize(AppFontSize.CAPTION)
       .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       .width('100%')
       .padding({ left: AppSpacing.XS, top: AppSpacing.XS })
   }
 
-  @Builder
-  categoryChipBody(id: string, label: string) {
-    Text(label)
-      .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.selectedCategory === id ? '#FFFFFF' : ThemeRuntime.subTextColor(this.appDarkMode))
-      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-      .borderRadius(16)
-      .backgroundColor(this.selectedCategory === id
-        ? ThemeRuntime.accentColor(this.appDarkMode)
-        : ThemeRuntime.cardColor(this.appDarkMode))
-      .onClick(() => {
-        this.selectedCategory = id;
-      })
-  }
-
-  /** 卡片右下角唯一的主按钮：有工具面板时打开面板，有票夹样式时去票夹，都没有返回空串不显示。 */
+  /** 卡片右下角唯一的主按钮：有工具面板时打开面板，有主题时去主题，有票夹样式时去票夹，都没有返回空串不显示。 */
   private mainActionLabel(rec: InstalledPluginRecord): string {
     if (!rec.enabled) return '';
     const c = rec.manifest.contributes;
     if (c.tools && c.tools.length > 0) return c.tools[0].title || '打开面板';
+    if (c.themes && c.themes.length > 0) return '去主题';
     if (c.ticketStyles && c.ticketStyles.length > 0) return '去票夹';
     return '';
   }
@@ -476,6 +518,10 @@ struct PluginManagerPage {
       this.activePanelPath = t.panel;
       this.activePanelInitJson = JSON.stringify({ toolId: t.id });
       this.showToolPanelSheet = true;
+      return;
+    }
+    if (c.themes && c.themes.length > 0) {
+      router.pushUrl({ url: 'pages/ThemeSettings' }).catch(() => {});
       return;
     }
     if (c.ticketStyles && c.ticketStyles.length > 0) {
@@ -892,6 +938,8 @@ struct PluginManagerPage {
           this.categoryChip('source', '在线与书源')
           this.categoryChip('sync', '数据同步')
           this.categoryChip('account', '账号登录')
+          this.categoryChip('ai', 'AI 功能')
+          this.categoryChip('theme', '主题')
           this.categoryChip('ticket', '票夹样式')
           this.categoryChip('tool', '独立工具')
         }
@@ -995,13 +1043,13 @@ struct PluginManagerPage {
         .borderRadius(ThemeRuntime.cardRadius())
         .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
       } else if (this.groupedView(this.filteredPlugins())) {
-        this.groupTitle(`已启用 · ${this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => rec.enabled).length}`)
-        ForEach(this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => rec.enabled),
+        this.groupTitle(true)
+        ForEach(this.filteredByEnabled(true),
           (rec: InstalledPluginRecord) => {
             this.pluginCard(rec)
           }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
-        this.groupTitle(`已关闭 · ${this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => !rec.enabled).length}`)
-        ForEach(this.filteredPlugins().filter((rec: InstalledPluginRecord): boolean => !rec.enabled),
+        this.groupTitle(false)
+        ForEach(this.filteredByEnabled(false),
           (rec: InstalledPluginRecord) => {
             this.pluginCard(rec)
           }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)

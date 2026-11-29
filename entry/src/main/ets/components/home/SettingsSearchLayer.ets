@@ -53,6 +53,13 @@ export struct SettingsSearchLayer {
   @StorageProp('webParseEnabled') @Watch('onOnlineStateChanged') webParseEnabled: boolean = false;
   @StorageProp('sourceManagerEnabled') @Watch('onOnlineStateChanged') sourceManagerEnabled: boolean = false;
   @StorageProp('syncManagerEnabled') @Watch('onOnlineStateChanged') syncManagerEnabled: boolean = false;
+  @StorageProp('mimoReadingManagerEnabled') @Watch('onOnlineStateChanged') mimoReadingManagerEnabled: boolean = false;
+  @StorageProp('castReadingManagerEnabled') @Watch('onOnlineStateChanged') castReadingManagerEnabled: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') @Watch('onOnlineStateChanged') aiSuperResManagerEnabled: boolean = false;
+  @StorageProp('aiColorManagerEnabled') @Watch('onOnlineStateChanged') aiColorManagerEnabled: boolean = false;
+  @StorageProp('aiTranslateManagerEnabled') @Watch('onOnlineStateChanged') aiTranslateManagerEnabled: boolean = false;
+  @StorageProp('aiSubtitleManagerEnabled') @Watch('onOnlineStateChanged') aiSubtitleManagerEnabled: boolean = false;
+  @StorageProp('eyeTurnManagerEnabled') @Watch('onOnlineStateChanged') eyeTurnManagerEnabled: boolean = false;
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @State keyword: string = '';
@@ -170,6 +177,17 @@ export struct SettingsSearchLayer {
   }
 
   isBlocked(entry: SettingsSearchEntry): boolean {
+    if (entry.requiresAiSuperResManager && !this.aiSuperResManagerEnabled) return true;
+    if (entry.requiresAiColorManager && !this.aiColorManagerEnabled) return true;
+    if (entry.requiresAiTranslateManager && !this.aiTranslateManagerEnabled) return true;
+    if (entry.requiresAiSubtitleManager && !this.aiSubtitleManagerEnabled) return true;
+    if (entry.requiresEyeTurnManager && !this.eyeTurnManagerEnabled) return true;
+    if (entry.requiresAnyVisualAiManager &&
+      !(this.aiSuperResManagerEnabled || this.aiColorManagerEnabled || this.aiTranslateManagerEnabled)) {
+      return true;
+    }
+    if (entry.requiresMimoReadingManager && !this.mimoReadingManagerEnabled) return true;
+    if (entry.requiresCastReadingManager && !this.castReadingManagerEnabled) return true;
     if (entry.requiresSyncManager && !this.syncManagerEnabled) return true;
     if (entry.requiresSourceManager && !this.sourceManagerEnabled) return true;
     if (entry.requiresWebParse && !this.webParseEnabled) return true;
@@ -244,7 +262,7 @@ export struct SettingsSearchLayer {
               Column() {
                 ForEach(this.results, (entry: SettingsSearchEntry, index: number) => {
                   this.settingRow(entry, index < this.results.length - 1)
-                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}:${this.sourceManagerEnabled}:${this.syncManagerEnabled}`)
+                }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}:${this.sourceManagerEnabled}:${this.syncManagerEnabled}:${this.mimoReadingManagerEnabled}:${this.castReadingManagerEnabled}:${this.aiSuperResManagerEnabled}:${this.aiColorManagerEnabled}:${this.aiTranslateManagerEnabled}:${this.aiSubtitleManagerEnabled}:${this.eyeTurnManagerEnabled}`)
               }
               .width('100%')
               .borderRadius(ThemeRuntime.largeRadius())

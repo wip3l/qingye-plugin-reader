@@ -36,6 +36,7 @@ struct TicketDetailPage {
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('ticketCoverSuperResolution') coverSrEnabled: boolean = true;
+  @StorageProp('aiSuperResManagerEnabled') aiSuperResManagerEnabled: boolean = false;
   @StorageProp('ticketOriginalCover') originalCover: boolean = false;
   @StorageProp('pluginRegistryRevision') @Watch('onPluginsChanged') pluginRegistryRevision: number = 1;
   @State ticket: ReadingTicket | null = null;
@@ -181,8 +182,8 @@ struct TicketDetailPage {
   pageActions() {
     if (this.ticket) {
       Row({ space: AppSpacing.MD }) {
-        // 封面超分：系统不支持（API 26 以下等）时不显示；会员不可用时点了提示。
-        if (ReaderComicSuperResolution.supported()) {
+        // 封面超分：需启用 AI 超分插件且系统支持（API 26 及以上等）才显示；会员不可用时点了提示。
+        if (this.aiSuperResManagerEnabled && ReaderComicSuperResolution.supported()) {
           ImmersiveHeaderAction({
             label: '超分',
             tint: this.coverSrEnabled ? ThemeRuntime.accentColor(this.darkMode) : ThemeRuntime.subTextColor(this.darkMode),

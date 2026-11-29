@@ -128,7 +128,14 @@ assert.throws(
     [{ readerEvents: { events: ['bookOpen', 'chapterChange'], handler: 'h' } }, 'bookshelf.read'],
     [{ sourceManager: { id: 's' } }, 'source.manage'],
     [{ syncManager: { id: 'official' } }, 'sync.manage'],
-    [{ accountManager: { id: 'official' } }, 'account.manage']
+    [{ accountManager: { id: 'official' } }, 'account.manage'],
+    [{ mimoManager: { id: 'official' } }, 'mimo.manage'],
+    [{ castManager: { id: 'official' } }, 'cast.manage'],
+    [{ aiSuperResManager: { id: 'official' } }, 'ai.superres.manage'],
+    [{ aiColorManager: { id: 'official' } }, 'ai.color.manage'],
+    [{ aiTranslateManager: { id: 'official' } }, 'ai.translate.manage'],
+    [{ aiSubtitleManager: { id: 'official' } }, 'ai.subtitle.manage'],
+    [{ eyeTurnManager: { id: 'official' } }, 'ai.eyeturn.manage']
   ];
   const tmpPerm = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-perm-test-'));
   try {
@@ -403,7 +410,7 @@ assert.throws(
 // 5. Validate & pack all SDK sample plugins against both CLI and runtime validator
 const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-pack-test-'));
 try {
-  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding']) {
+  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'official-mimo-reading', 'official-cast-reading', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding', 'sample-theme-pack']) {
     const dir = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', sample);
     const v = validatePluginDirectory(dir);
     assert.equal(v.valid, true, `${sample} CLI validation failed: ${v.errors.join('; ')}`);

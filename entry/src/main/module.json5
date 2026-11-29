@@ -165,11 +165,6 @@
               },
               {
                 "scheme": "file",
-                "type": "io.qingye.modular.qytheme",
-                "linkFeature": "FileOpen"
-              },
-              {
-                "scheme": "file",
                 "type": "io.qingye.modular.qybook",
                 "linkFeature": "FileOpen"
               },

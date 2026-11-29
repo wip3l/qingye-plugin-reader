@@ -1163,7 +1163,7 @@ export function isLocalFileReference(value: string): boolean {
 
 // ---- 主题包的主题 ID ----
 
-const PACKAGE_ID_PATTERN: RegExp = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const PACKAGE_ID_PATTERN: RegExp = /^[A-Za-z0-9][A-Za-z0-9_.~-]{0,127}$/;
 
 export function isValidPackageId(value: string): boolean {
   return typeof value === 'string' && PACKAGE_ID_PATTERN.test(value) && !value.includes('..');

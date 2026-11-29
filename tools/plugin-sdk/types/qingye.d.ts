@@ -280,6 +280,95 @@ export interface QingyeAccountSummary {
   serverConfigured: boolean;
 }
 
+export type QingyeMimoRouteTarget =
+  | 'MimoSettings'
+  | 'MimoVoices'
+  | 'MimoSchemes'
+  | 'MimoDefaultVoice'
+  | 'MimoBooks'
+  | 'MimoBookRoles';
+
+export interface QingyeMimoSummary {
+  enabled: boolean;
+  configured: boolean;
+  multi: boolean;
+  analysisAvailable: boolean;
+  voice: string;
+  voiceName: string;
+  presetCount: number;
+  schemeCount: number;
+  castBookCount: number;
+}
+
+export type QingyeCastRouteTarget =
+  | 'CastReading'
+  | 'CastAnalysisModel'
+  | 'CastVoiceTags'
+  | 'CastBookRoles'
+  | 'MimoBooks';
+
+export interface QingyeCastSummary {
+  enabled: boolean;
+  analysisReady: boolean;
+  analysisTitle: string;
+  usesCustomAnalysis: boolean;
+  activeSchemeName: string;
+  schemeCount: number;
+  endpointCount: number;
+  untaggedVoiceCount: number;
+  castBookCount: number;
+  mimoPluginEnabled: boolean;
+}
+
+export type QingyeAiSuperResRouteTarget =
+  | 'ComicSettings'
+  | 'PdfSettings'
+  | 'TicketAlbum';
+
+export interface QingyeAiSuperResSummary {
+  supported: boolean;
+  access: string;
+  comicEnabled: boolean;
+  pdfEnabled: boolean;
+  ticketCoverEnabled: boolean;
+}
+
+export type QingyeAiColorRouteTarget = 'ComicSettings';
+
+export interface QingyeAiColorSummary {
+  supported: boolean;
+  memberAllowed: boolean;
+  defaultEnabled: boolean;
+  modelInstalled: boolean;
+  modelMissingBytes: number;
+}
+
+export type QingyeAiTranslateRouteTarget = 'ComicSettings';
+
+export interface QingyeAiTranslateSummary {
+  supported: boolean;
+  access: string;
+  comicDefaultEnabled: boolean;
+}
+
+export type QingyeAiSubtitleRouteTarget = 'AudioBookSettings';
+
+export interface QingyeAiSubtitleSummary {
+  memberAllowed: boolean;
+  modelState: string;
+  modelInstalled: boolean;
+  prefetchNext: boolean;
+}
+
+export type QingyeEyeTurnRouteTarget = 'NovelSettings';
+
+export interface QingyeEyeTurnSummary {
+  enabled: boolean;
+  modelEnabled: boolean;
+  portraitCalibrated: boolean;
+  landscapeCalibrated: boolean;
+}
+
 export interface QingyeHostNamespace {
   rawCall(method: string, meta?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): unknown;
   readonly env: {
@@ -357,6 +446,37 @@ export interface QingyeHostNamespace {
     openRoute(target: QingyeAccountRouteTarget): boolean;
     logout(): boolean;
   };
+  readonly mimo: {
+    getSummary(): QingyeMimoSummary;
+    openRoute(target: QingyeMimoRouteTarget): boolean;
+    setEnabled(enabled: boolean): boolean;
+    clearCache(): boolean;
+  };
+  readonly cast: {
+    getSummary(): QingyeCastSummary;
+    openRoute(target: QingyeCastRouteTarget): boolean;
+    setEnabled(enabled: boolean): boolean;
+  };
+  readonly aiSuperRes: {
+    getSummary(): QingyeAiSuperResSummary;
+    openRoute(target: QingyeAiSuperResRouteTarget): boolean;
+  };
+  readonly aiColor: {
+    getSummary(): QingyeAiColorSummary;
+    openRoute(target: QingyeAiColorRouteTarget): boolean;
+  };
+  readonly aiTranslate: {
+    getSummary(): QingyeAiTranslateSummary;
+    openRoute(target: QingyeAiTranslateRouteTarget): boolean;
+  };
+  readonly aiSubtitle: {
+    getSummary(): QingyeAiSubtitleSummary;
+    openRoute(target: QingyeAiSubtitleRouteTarget): boolean;
+  };
+  readonly eyeTurn: {
+    getSummary(): QingyeEyeTurnSummary;
+    openRoute(target: QingyeEyeTurnRouteTarget): boolean;
+  };
   readonly ui: {
     toast(message: string): boolean;
     openPanel(spec: QingyePanelOpenSpec): boolean;
@@ -417,6 +537,37 @@ export interface QingyeWebPanelBridge {
     getSummary(): Promise<QingyeAccountSummary>;
     openRoute(target: QingyeAccountRouteTarget): Promise<boolean>;
     logout(): Promise<boolean>;
+  };
+  readonly mimo: {
+    getSummary(): Promise<QingyeMimoSummary>;
+    openRoute(target: QingyeMimoRouteTarget): Promise<boolean>;
+    setEnabled(enabled: boolean): Promise<boolean>;
+    clearCache(): Promise<boolean>;
+  };
+  readonly cast: {
+    getSummary(): Promise<QingyeCastSummary>;
+    openRoute(target: QingyeCastRouteTarget): Promise<boolean>;
+    setEnabled(enabled: boolean): Promise<boolean>;
+  };
+  readonly aiSuperRes: {
+    getSummary(): Promise<QingyeAiSuperResSummary>;
+    openRoute(target: QingyeAiSuperResRouteTarget): Promise<boolean>;
+  };
+  readonly aiColor: {
+    getSummary(): Promise<QingyeAiColorSummary>;
+    openRoute(target: QingyeAiColorRouteTarget): Promise<boolean>;
+  };
+  readonly aiTranslate: {
+    getSummary(): Promise<QingyeAiTranslateSummary>;
+    openRoute(target: QingyeAiTranslateRouteTarget): Promise<boolean>;
+  };
+  readonly aiSubtitle: {
+    getSummary(): Promise<QingyeAiSubtitleSummary>;
+    openRoute(target: QingyeAiSubtitleRouteTarget): Promise<boolean>;
+  };
+  readonly eyeTurn: {
+    getSummary(): Promise<QingyeEyeTurnSummary>;
+    openRoute(target: QingyeEyeTurnRouteTarget): Promise<boolean>;
   };
   readonly ui: {
     toast(message: string): Promise<boolean>;

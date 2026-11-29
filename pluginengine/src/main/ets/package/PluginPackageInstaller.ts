@@ -50,6 +50,13 @@ function summarizeContributions(manifest: PluginManifest): string[] {
   if (c.sourceManager) labels.push(`书源管理与在线阅读（${c.sourceManager.title}）`);
   if (c.syncManager) labels.push(`官方云同步（${c.syncManager.title}）`);
   if (c.accountManager) labels.push(`账号登录（${c.accountManager.title}）`);
+  if (c.mimoManager) labels.push(`MiMo 朗读（${c.mimoManager.title}）`);
+  if (c.castManager) labels.push(`多角色朗读（${c.castManager.title}）`);
+  if (c.aiSuperResManager) labels.push(`AI 超分（${c.aiSuperResManager.title}）`);
+  if (c.aiColorManager) labels.push(`AI 着色（${c.aiColorManager.title}）`);
+  if (c.aiTranslateManager) labels.push(`AI 翻译（${c.aiTranslateManager.title}）`);
+  if (c.aiSubtitleManager) labels.push(`AI 字幕（${c.aiSubtitleManager.title}）`);
+  if (c.eyeTurnManager) labels.push(`眼动翻页（${c.eyeTurnManager.title}）`);
   const contentSources = getManifestContentSources(manifest);
   if (contentSources.length > 0) {
     labels.push(`在线内容源（${contentSources.map((s) => s.name).join(' / ')}）`);
@@ -57,6 +64,9 @@ function summarizeContributions(manifest: PluginManifest): string[] {
   if (c.tools && c.tools.length > 0) labels.push(`独立工具页（${c.tools.length} 个）`);
   if (c.ticketStyles && c.ticketStyles.length > 0) {
     labels.push(`票夹样式（${c.ticketStyles.map((s) => s.name).join('、')}）`);
+  }
+  if (c.themes && c.themes.length > 0) {
+    labels.push(`应用主题（${c.themes.map((t) => t.name).join('、')}）`);
   }
   return labels;
 }
@@ -74,6 +84,13 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'source.manage',
   'sync.manage',
   'account.manage',
+  'mimo.manage',
+  'cast.manage',
+  'ai.superres.manage',
+  'ai.color.manage',
+  'ai.translate.manage',
+  'ai.subtitle.manage',
+  'ai.eyeturn.manage',
   'book.import',
   'tts'
 ];
@@ -209,6 +226,27 @@ export class PluginPackageInstaller {
     if (manifest.contributes.accountManager?.panel) {
       panels.push(manifest.contributes.accountManager.panel);
     }
+    if (manifest.contributes.mimoManager?.panel) {
+      panels.push(manifest.contributes.mimoManager.panel);
+    }
+    if (manifest.contributes.castManager?.panel) {
+      panels.push(manifest.contributes.castManager.panel);
+    }
+    if (manifest.contributes.aiSuperResManager?.panel) {
+      panels.push(manifest.contributes.aiSuperResManager.panel);
+    }
+    if (manifest.contributes.aiColorManager?.panel) {
+      panels.push(manifest.contributes.aiColorManager.panel);
+    }
+    if (manifest.contributes.aiTranslateManager?.panel) {
+      panels.push(manifest.contributes.aiTranslateManager.panel);
+    }
+    if (manifest.contributes.aiSubtitleManager?.panel) {
+      panels.push(manifest.contributes.aiSubtitleManager.panel);
+    }
+    if (manifest.contributes.eyeTurnManager?.panel) {
+      panels.push(manifest.contributes.eyeTurnManager.panel);
+    }
     if (manifest.contributes.tools) {
       for (const tool of manifest.contributes.tools) {
         panels.push(tool.panel);
@@ -256,6 +294,24 @@ export class PluginPackageInstaller {
               throw new Error(`票夹样式 "${style.name}" 声明的字体文件不存在: ${font.src}`);
             }
           }
+        }
+      }
+    }
+
+    if (manifest.contributes.themes) {
+      for (const theme of manifest.contributes.themes) {
+        const themeAbs = `${packageRootDir}/${theme.theme}`;
+        if (!(await port.exists(themeAbs))) {
+          throw new Error(`应用主题 "${theme.name}" 的配置文件不存在: ${theme.theme}`);
+        }
+        try {
+          const parsedTheme: unknown = JSON.parse(await port.readFileText(themeAbs));
+          if (!parsedTheme || typeof parsedTheme !== 'object' || Array.isArray(parsedTheme)) {
+            throw new Error('顶层必须是 JSON 对象');
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          throw new Error(`应用主题 "${theme.name}" 的配置文件格式无效 (${theme.theme}): ${msg}`);
         }
       }
     }

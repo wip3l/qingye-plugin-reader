@@ -227,6 +227,71 @@ class _AccountNamespace:
     def logout(self):
         return _raw_call('account.logout', {})
 
+class _MimoNamespace:
+    def get_summary(self):
+        return _raw_call('mimo.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('mimo.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+    def set_enabled(self, enabled):
+        return _raw_call('mimo.setEnabled', {'enabled': bool(enabled)})
+    setEnabled = set_enabled
+    def clear_cache(self):
+        return _raw_call('mimo.clearCache', {})
+    clearCache = clear_cache
+
+class _CastNamespace:
+    def get_summary(self):
+        return _raw_call('cast.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('cast.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+    def set_enabled(self, enabled):
+        return _raw_call('cast.setEnabled', {'enabled': bool(enabled)})
+    setEnabled = set_enabled
+
+class _AiSuperResNamespace:
+    def get_summary(self):
+        return _raw_call('aiSuperRes.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('aiSuperRes.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+
+class _AiColorNamespace:
+    def get_summary(self):
+        return _raw_call('aiColor.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('aiColor.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+
+class _AiTranslateNamespace:
+    def get_summary(self):
+        return _raw_call('aiTranslate.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('aiTranslate.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+
+class _AiSubtitleNamespace:
+    def get_summary(self):
+        return _raw_call('aiSubtitle.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('aiSubtitle.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+
+class _EyeTurnNamespace:
+    def get_summary(self):
+        return _raw_call('eyeTurn.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target):
+        return _raw_call('eyeTurn.openRoute', {'target': str(target or '')})
+    openRoute = open_route
+
 class _UiNamespace:
     def toast(self, message):
         return _raw_call('ui.toast', {'message': str(message or '')})
@@ -273,6 +338,18 @@ class _QingyeModule:
     source = _SourceNamespace()
     sync = _SyncNamespace()
     account = _AccountNamespace()
+    mimo = _MimoNamespace()
+    cast = _CastNamespace()
+    aiSuperRes = _AiSuperResNamespace()
+    ai_super_res = aiSuperRes
+    aiColor = _AiColorNamespace()
+    ai_color = aiColor
+    aiTranslate = _AiTranslateNamespace()
+    ai_translate = aiTranslate
+    aiSubtitle = _AiSubtitleNamespace()
+    ai_subtitle = aiSubtitle
+    eyeTurn = _EyeTurnNamespace()
+    eye_turn = eyeTurn
     ui = _UiNamespace()
     log = _LogNamespace()
 
@@ -336,7 +413,8 @@ public:
             pkpy::PyVar inst = vm_->call(clsObj);
             for (const char* attrName : {
                      "raw_call", "env", "config", "secrets", "kv", "fs",
-                     "http", "parser", "crypto", "reader", "source", "ui", "log" }) {
+                     "http", "parser", "crypto", "reader", "source", "sync",
+                     "account", "mimo", "cast", "ui", "log" }) {
                 qyMod->attr().set(attrName, vm_->getattr(inst, attrName));
             }
         } catch (const pkpy::Exception& e) {

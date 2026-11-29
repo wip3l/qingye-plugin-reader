@@ -52,10 +52,6 @@ import {
 import {
   SearchExploreSettingsStore
 } from '../utils/SearchExploreSettingsStore';
-import {
-  CustomThemeScheme,
-  CustomThemeSchemeStore
-} from '../utils/CustomThemeSchemeStore';
 import { BookIdentity } from '../utils/BookIdentity';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { PlatformInfo } from '../platform/PlatformInfo';
@@ -220,10 +216,6 @@ class SearchPreferencesSyncPayload {
   simpTradSearch: boolean = true;
 }
 
-class CustomThemeSchemesSyncPayload {
-  schemes: CustomThemeScheme[] = [];
-}
-
 class LocalSyncEntity {
   entityType: string = '';
   entityId: string = '';
@@ -352,7 +344,7 @@ export class CloudSyncCoordinator {
   }
 
   private static readonly PREFERENCE_ENTITY_TYPES: Set<string> = new Set<string>([
-    'reader_settings', 'replace_rule', 'theme_settings', 'custom_theme_schemes',
+    'reader_settings', 'replace_rule', 'theme_settings',
     'appearance_mode', 'bookshelf_display', 'search_preferences'
   ]);
 
@@ -1136,23 +1128,6 @@ export class CloudSyncCoordinator {
     searchPreferences.simpTradSearch = searchSettings.simpTradSearch;
     result.push(CloudSyncCoordinator.entity(
       'search_preferences', 'global', searchPreferences, 'global'));
-
-    const themeSchemes = await CustomThemeSchemeStore.load(context, themeSettings);
-    const schemesPayload = new CustomThemeSchemesSyncPayload();
-    schemesPayload.schemes = themeSchemes.map((scheme: CustomThemeScheme) => {
-      const safeScheme = JSON.parse(JSON.stringify(scheme)) as CustomThemeScheme;
-      safeScheme.settings.themeApplyLayoutEnabled = false;
-      safeScheme.settings.customLightReaderBackgroundAssetId =
-        CloudSyncCoordinator.syncableBackgroundAssetId(safeScheme.settings.customLightReaderBackgroundAssetId);
-      safeScheme.settings.customDarkReaderBackgroundAssetId =
-        CloudSyncCoordinator.syncableBackgroundAssetId(safeScheme.settings.customDarkReaderBackgroundAssetId);
-      safeScheme.settings.customLightStartupImagePath = '';
-      safeScheme.settings.customDarkStartupImagePath = '';
-      safeScheme.settings.customPreviewImagePath = '';
-      return safeScheme;
-    });
-    result.push(CloudSyncCoordinator.entity(
-      'custom_theme_schemes', 'global', schemesPayload, 'global'));
     return result;
   }
 
@@ -1556,12 +1531,6 @@ export class CloudSyncCoordinator {
       searchSettings.simpTradSearch = remoteSearch.simpTradSearch !== false;
       await SearchExploreSettingsStore.save(context, searchSettings);
       SearchExploreSettingsStore.applyToStorage(searchSettings);
-      entityState.localKey = 'global';
-    } else if (entityType === 'custom_theme_schemes') {
-      const schemesPayload = JSON.parse(raw) as CustomThemeSchemesSyncPayload;
-      const legacySettings = await AppThemeSettingsStore.load(context);
-      await CustomThemeSchemeStore.replaceFromSync(
-        context, legacySettings, schemesPayload.schemes || []);
       entityState.localKey = 'global';
     }
     entityState.revision = revision;
@@ -2153,7 +2122,6 @@ export class CloudSyncCoordinator {
       case 'appearance_mode': return '显示模式';
       case 'bookshelf_display': return '书架布局';
       case 'search_preferences': return '搜索设置';
-      case 'custom_theme_schemes': return '自定义主题';
       default: return '同步数据';
     }
   }
@@ -2194,7 +2162,6 @@ export class CloudSyncCoordinator {
     if (entityType === 'appearance_mode') return 8;
     if (entityType === 'bookshelf_display') return 9;
     if (entityType === 'search_preferences') return 10;
-    if (entityType === 'custom_theme_schemes') return 11;
     return 20;
   }
 
@@ -2212,8 +2179,7 @@ export class CloudSyncCoordinator {
     }
     if (entityType === 'reader_settings' ||
       entityType === 'replace_rule' ||
-      entityType === 'theme_settings' ||
-      entityType === 'custom_theme_schemes') {
+      entityType === 'theme_settings') {
       return settings.readingPreferencesEnabled;
     }
     if (entityType === 'appearance_mode' ||

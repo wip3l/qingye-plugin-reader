@@ -37,6 +37,11 @@ struct CastSchemeEditPage {
   private preview: CastVoicePreview = new CastVoicePreview();
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as CastSchemeParams;
     const library = CastVoiceStore.library();
     const found = library.schemes.find((item: CastScheme): boolean => item.id === (params?.id || ''));

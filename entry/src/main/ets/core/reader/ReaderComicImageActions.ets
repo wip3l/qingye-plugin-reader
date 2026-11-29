@@ -13,6 +13,10 @@ export interface ReaderComicImageActionsHost {
   uiContext: () => UIContext;
   abilityContext: () => common.UIAbilityContext;
   accentColor: () => string;
+  /** 是否显示“查看本页文字”入口（由 AI 翻译插件控制）；未提供时默认允许。 */
+  canTranslate?: () => boolean;
+  /** 是否显示“本页着色”入口（由 AI 着色插件控制）；未提供时默认允许。 */
+  canColor?: () => boolean;
   /** Return true when the reader handled in-place coloring; otherwise use the standalone page. */
   colorPage?: (source: string) => boolean;
   /** 本地导入的书：图片不会过期，不自动刷新。 */
@@ -74,49 +78,60 @@ export class ReaderComicImageActions {
     const snapshot: ReaderComicSnapshotProvider | null = snapshotId ?
       (): Promise<image.PixelMap> => this.host.uiContext().getComponentSnapshot().get(snapshotId) : null;
     let index = -1;
+    const actionKinds: string[] = ['save', 'share', 'reload'];
+    const canTranslate = this.host.canTranslate ? this.host.canTranslate() : true;
+    const canColor = this.host.canColor ? this.host.canColor() : true;
     try {
       const color = this.host.accentColor();
+      const buttons: { text: string; color: string }[] = [
+        { text: '保存到相册', color: color },
+        { text: '分享', color: color },
+        { text: '重新加载', color: color }
+      ];
+      if (canTranslate) {
+        buttons.push({ text: '查看本页文字', color: color });
+        actionKinds.push('text');
+      }
+      if (canColor) {
+        buttons.push({ text: '本页着色（会员）', color: color });
+        actionKinds.push('color');
+      }
       const result = await ThemedDialog.showActionMenu(this.host.uiContext(), {
         title: '图片',
-        buttons: [
-          { text: '保存到相册', color: color },
-          { text: '分享', color: color },
-          { text: '重新加载', color: color },
-          { text: '查看本页文字', color: color },
-          { text: '本页着色（会员）', color: color }
-        ]
+        buttons: buttons
       });
       index = result.index;
     } catch (_) {
       // 点空白处取消。
       return;
     }
-    if (index === 2) {
+    const kind = index >= 0 && index < actionKinds.length ? actionKinds[index] : '';
+    if (kind === 'reload') {
       reload();
       return;
     }
-    if (index === 3 || index === 4) {
-      if (index === 4 && this.host.colorPage?.(source)) return;
+    if (kind === 'text' || kind === 'color') {
+      if (kind === 'color' && this.host.colorPage?.(source)) return;
       const requestId = ComicTextRequests.put(source);
       try {
-        await router.pushUrl({ url: index === 4 ? 'pages/ComicColor' : 'pages/ComicText',
+        await router.pushUrl({ url: kind === 'color' ? 'pages/ComicColor' : 'pages/ComicText',
           params: { requestId: requestId } });
       } catch (_) {
         ComicTextRequests.take(requestId);
-        HdsFeedback.showToast(index === 4 ? '无法打开本页着色，请重试' : '无法打开文字识别，请重试');
+        HdsFeedback.showToast(kind === 'color' ? '无法打开本页着色，请重试' : '无法打开文字识别，请重试');
       }
       return;
     }
     try {
-      if (index === 0) {
+      if (kind === 'save') {
         const saved = await ReaderComicImageExport.saveToAlbum(this.host.abilityContext(), source, snapshot);
         if (saved) HdsFeedback.showToast('已保存到相册');
-      } else if (index === 1) {
+      } else if (kind === 'share') {
         await ReaderComicImageExport.share(this.host.abilityContext(), source, snapshot);
       }
     } catch (error) {
       console.warn('漫画图片保存/分享失败:', error);
-      HdsFeedback.showToast(index === 0 ? '保存失败，图片可能还没加载成功' : '分享失败，图片可能还没加载成功');
+      HdsFeedback.showToast(kind === 'save' ? '保存失败，图片可能还没加载成功' : '分享失败，图片可能还没加载成功');
     }
   }
 

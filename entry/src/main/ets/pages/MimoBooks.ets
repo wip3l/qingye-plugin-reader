@@ -6,6 +6,7 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { MimoCastSummary, MimoStore } from '../utils/mimo/MimoStore';
 import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
+import { HdsFeedback } from '../utils/HdsFeedback';
 import { syncSystemBars } from '../utils/SystemBars';
 import { appDb } from '../model/data/AppDatabase';
 
@@ -25,7 +26,18 @@ struct MimoBooksPage {
   @State loaded: boolean = false;
   private serial: number = 0;
 
+  aboutToAppear(): void {
+    if (!MimoStore.isPluginEnabled() && !CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读或多角色朗读插件');
+      router.back();
+      return;
+    }
+  }
   onPageShow(): void {
+    if (!MimoStore.isPluginEnabled() && !CastVoiceStore.isPluginEnabled()) {
+      router.back();
+      return;
+    }
     syncSystemBars(getContext(this), this.dark, ThemeRuntime.pageColor(this.dark));
     // Reload on return: the roles page can delete a cast, and reading can add one.
     this.load();
@@ -78,9 +90,13 @@ struct MimoBooksPage {
           ForEach(this.items, (item: MimoBookItem, index: number) => {
             SettingNavRow({ title: item.name, description: item.description,
               showDivider: index < this.items.length - 1,
-              // 人物档案两种多角色共用；开着“多角色朗读”时看的是离线/自定义音色那一套绑定。
-              onTap: () => router.pushUrl({ url: CastVoiceStore.enabled() ? 'pages/CastBookRoles' : 'pages/MimoBookRoles',
-                params: { book: item.book } }) })
+              // 人物档案两种多角色共用；优先匹配当前启用中的插件与模式。
+              onTap: () => {
+                const openCast = CastVoiceStore.isPluginEnabled() &&
+                  (CastVoiceStore.enabled() || !MimoStore.isPluginEnabled());
+                router.pushUrl({ url: openCast ? 'pages/CastBookRoles' : 'pages/MimoBookRoles',
+                  params: { book: item.book } });
+              } })
           }, (item: MimoBookItem): string => item.book + item.description)
         }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
       }

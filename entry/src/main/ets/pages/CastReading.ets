@@ -33,6 +33,11 @@ struct CastReadingPage {
   @StorageProp('castAnalysisCustom') @Watch('refresh') analysisCustom: boolean = false;
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     MimoStore.load();
     this.refresh();
   }

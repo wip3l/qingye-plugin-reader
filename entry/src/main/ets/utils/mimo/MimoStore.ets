@@ -50,6 +50,8 @@ export class MimoCastSummary {
 
 /** The secret never enters AppStorage, preferences, backup files, or logs. */
 export class MimoStore {
+  /** MiMo 朗读可选插件（contributes.mimoManager）是否已启用。 */
+  static readonly STORAGE_MIMO_MANAGER_ENABLED: string = 'mimoReadingManagerEnabled';
   private static readonly ALIAS: string = 'legado.mimo.api-key.v1';
   private static settings: MimoSettings = new MimoSettings();
   private static loaded: boolean = false;
@@ -253,7 +255,48 @@ export class MimoStore {
     MimoStore.voiceRevision++;
     MimoStore.publish();
   }
+  static initializeStorage(): void {
+    if (AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === undefined) {
+      AppStorage.setOrCreate(MimoStore.STORAGE_MIMO_MANAGER_ENABLED, false);
+    }
+    if (AppStorage.get<boolean>('mimoConfigured') === undefined) {
+      AppStorage.setOrCreate('mimoConfigured', false);
+    }
+    if (AppStorage.get<boolean>('mimoAnalysisAvailable') === undefined) {
+      AppStorage.setOrCreate('mimoAnalysisAvailable', false);
+    }
+    if (AppStorage.get<boolean>('mimoEnabled') === undefined) {
+      AppStorage.setOrCreate('mimoEnabled', false);
+    }
+    if (AppStorage.get<boolean>('mimoMulti') === undefined) {
+      AppStorage.setOrCreate('mimoMulti', false);
+    }
+    if (AppStorage.get<string>('mimoVoice') === undefined) {
+      AppStorage.setOrCreate('mimoVoice', '白桦');
+    }
+    if (AppStorage.get<number>('mimoVoicesRevision') === undefined) {
+      AppStorage.setOrCreate('mimoVoicesRevision', 0);
+    }
+  }
+  /** 是否已安装并启用 MiMo 朗读插件（contributes.mimoManager）。 */
+  static isPluginEnabled(): boolean {
+    return AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === true;
+  }
+  /** 插件启停切换时刷新对外生效的 MiMo 状态，不改动磁盘上的密钥、音色库与开关偏好。 */
+  static refreshEffectiveStorage(): void {
+    MimoStore.publish();
+  }
+  /** 插件停用时中断在途朗读与试听。 */
+  static notifyPluginDisabled(): void {
+    MimoStore.invalidateCredentials();
+  }
+  /** 当前是否处于 MiMo 朗读生效状态（插件停用时始终为 false，保留本机配置待重启用恢复）。 */
+  static isEnabled(): boolean {
+    if (AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) return false;
+    return MimoStore.load().enabled;
+  }
   static setEnabled(enabled: boolean): void {
+    if (enabled && AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) return;
     const wasEnabled = MimoStore.load().enabled;
     MimoStore.load().enabled = enabled;
     if (wasEnabled && !enabled) MimoStore.invalidateCredentials();
@@ -266,17 +309,22 @@ export class MimoStore {
     if (!available) settings.multi = false;
     MimoStore.saveSettings();
   }
-  static isConfigured(): boolean { MimoStore.load(); return MimoStore.configured; }
+  static isConfigured(): boolean {
+    if (AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) return false;
+    MimoStore.load();
+    return MimoStore.configured;
+  }
   private static setConfigured(configured: boolean): void {
     if (MimoStore.configured === configured) return;
     MimoStore.configured = configured;
     MimoStore.publish();
   }
   private static publish(): void {
-    AppStorage.setOrCreate('mimoConfigured', MimoStore.configured);
-    AppStorage.setOrCreate('mimoAnalysisAvailable', MimoStore.settings.analysisAvailable);
-    AppStorage.setOrCreate('mimoEnabled', MimoStore.settings.enabled);
-    AppStorage.setOrCreate('mimoMulti', MimoStore.settings.multi);
+    const pluginActive = AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) !== false;
+    AppStorage.setOrCreate('mimoConfigured', pluginActive && MimoStore.configured);
+    AppStorage.setOrCreate('mimoAnalysisAvailable', pluginActive && MimoStore.settings.analysisAvailable);
+    AppStorage.setOrCreate('mimoEnabled', pluginActive && MimoStore.settings.enabled);
+    AppStorage.setOrCreate('mimoMulti', pluginActive && MimoStore.settings.multi);
     AppStorage.setOrCreate('mimoVoice', MimoStore.settings.voice);
     AppStorage.setOrCreate('mimoVoicesRevision', MimoStore.voiceRevision);
   }

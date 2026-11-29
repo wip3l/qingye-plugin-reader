@@ -627,6 +627,11 @@ export class MimoReadingSession {
    */
   prepare(text: string, options: MimoReadingOptions): void {
     if (!this.active || options.book === 'preview') return;
+    if (options.cast === true) {
+      if (AppStorage.get<boolean>('castReadingManagerEnabled') === false) return;
+    } else {
+      if (AppStorage.get<boolean>('mimoReadingManagerEnabled') === false) return;
+    }
     const old = this.ahead;
     if (old !== null && this.aheadMatches(old, text, options)) return;
     if (old !== null) this.aheadClient.stop();
@@ -777,11 +782,20 @@ export class MimoReadingSession {
     try {
       const preview = options.book === 'preview';
       const castOn = options.cast === true && !preview;
+      if (castOn && AppStorage.get<boolean>('castReadingManagerEnabled') === false) {
+        throw new Error('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      }
+      if (!castOn && AppStorage.get<boolean>('mimoReadingManagerEnabled') === false) {
+        throw new Error('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读插件');
+      }
       // 多角色朗读可以改用别家兼容接口识别人物；MiMo 朗读本身仍只用 MiMo 的密钥。
       let target: MimoAnalysisTarget | undefined = undefined;
       if (castOn && CastVoiceStore.usesCustomAnalysis()) {
         target = new MimoAnalysisTarget();
         target.url = CastVoiceStore.analysis().url; target.model = CastVoiceStore.analysis().model;
+      }
+      if (castOn && !target && AppStorage.get<boolean>('mimoReadingManagerEnabled') === false) {
+        throw new Error('多角色朗读当前选择使用 MiMo 识别人物，请先安装并启用 MiMo 朗读插件，或改用其他分析模型');
       }
       const key = target ? await CastVoiceStore.analysisKey() : await MimoStore.key();
       await this.ready(generation);

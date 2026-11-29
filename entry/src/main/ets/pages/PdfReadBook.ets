@@ -83,6 +83,7 @@ struct PdfReadBookPage {
   @StorageProp('accountEntitlementsRevision') @Watch('refreshAiAccess') aiAccountRevision: number = 0;
   @StorageProp('accountMembershipSku') @Watch('refreshAiAccess') membershipSku: string = '';
   @StorageProp('aiTrialOpen') @Watch('refreshAiAccess') aiTrialOpen: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') @Watch('refreshAiAccess') aiSuperResManagerEnabled: boolean = false;
   @StorageLink('launchShortcutNonce') @Watch('onShortcut') shortcutNonce: number = 0;
   // 与书籍共用：点击区域、智控键支持；音量键、智控键开关与翻页动画在打开时从阅读设置读。
   @StorageLink('readerTapZoneActions') readerTapZoneActions: string = '3,3,2,3,1,2,2,2,2';
@@ -1549,7 +1550,8 @@ struct PdfReadBookPage {
         // 页面层：PDF 整屏铺满，右下角页码角标、已加书签页的书签角都在这一层，截图翻页截的就是它。
         Stack({ alignContent: Alignment.TopStart }) {
           PdfReaderView({ controller: this.controller, sourcePath: this.sourcePath, initialPage: this.initialPage,
-            superResolution: this.superResolution && this.superResolutionAccess === ReaderComicSuperResolutionAccess.READY,
+            superResolution: this.aiSuperResManagerEnabled && this.superResolution &&
+              this.superResolutionAccess === ReaderComicSuperResolutionAccess.READY,
             showOriginal: this.showOriginal, enhancementSuspended: !this.visible || this.activePanel === 'search',
             layoutRevision: this.layoutRevision, nightMode: this.viewNightMode(),
             spreadSpine: this.doublePage && this.wideWindow,

@@ -23,6 +23,7 @@ struct PdfSettingsPage {
   @StorageProp('accountMembershipSku') @Watch('refreshAccess') membershipSku: string = '';
   @StorageProp('accountEntitlementsRevision') @Watch('refreshAccess') accountRevision: number = 0;
   @StorageProp('aiTrialOpen') @Watch('refreshAccess') trialOpen: boolean = false;
+  @StorageProp('aiSuperResManagerEnabled') @Watch('refreshAccess') aiSuperResManagerEnabled: boolean = false;
   @State settings: ReaderPdfSettings = new ReaderPdfSettings();
   @State loaded: boolean = false;
   @State access: string = ReaderComicSuperResolutionAccess.UNSUPPORTED;
@@ -146,12 +147,16 @@ struct PdfSettingsPage {
       }.width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
         .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
 
-      this.sectionTitle('AI超分')
-      Column() { this.superResolutionRow() }
-        .width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
-        .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
+      if (this.aiSuperResManagerEnabled) {
+        this.sectionTitle('AI超分')
+        Column() { this.superResolutionRow() }
+          .width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+          .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
+      }
 
-      Text('这里设置 PDF 的默认阅读方式，单本 PDF 在阅读页中单独调整过的选项优先。AI 超分默认关闭，开启后可在阅读菜单中查看原页对比；AI 可能改变细小文字或数字。')
+      Text(this.aiSuperResManagerEnabled
+        ? '这里设置 PDF 的默认阅读方式，单本 PDF 在阅读页中单独调整过的选项优先。AI 超分默认关闭，开启后可在阅读菜单中查看原页对比；AI 可能改变细小文字或数字。'
+        : '这里设置 PDF 的默认阅读方式，单本 PDF 在阅读页中单独调整过的选项优先。')
         .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
         .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.XXL })
     }

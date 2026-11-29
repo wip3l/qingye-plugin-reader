@@ -37,6 +37,7 @@
   - [6.9 `sourceManager`（书源管理与在线阅读模块）](#69-sourcemanager书源管理与在线阅读模块)
   - [6.10 `tools`（独立工具面板）](#610-tools独立工具面板)
   - [6.11 `ticketStyles`（票夹自定义票面样式）](#611-ticketstyles票夹自定义票面样式)
+  - [6.12 `themes`（应用主题）](#612-themes应用主题)
 - [7. CLI 工具、真机联调与参考示例](#7-cli-工具真机联调与参考示例)
   - [7.1 `qyplugin` 命令行工具](#71-qyplugin-命令行工具)
   - [7.2 应用内插件调试台与热重载](#72-应用内插件调试台与热重载)
@@ -65,8 +66,8 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `js` | 独立 C++ 线程 QuickJS（ES2020） | 必填 | 全部扩展点（可附带 HTML 面板） | 词典、翻译、在线内容源、书源管理、TTS、工具面板 |
 | `python` | 独立 C++ 线程 PocketPy v1.4.6 | 必填 | 全部扩展点（可附带 HTML 面板） | 文本排版净化、二进制格式解析（如 `.fb2`）、内容源与算法处理 |
-| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles` | 番茄钟、离线读书随记、纯前端阅读工具 |
-| `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | 仅 `ticketStyles` | 零代码、零权限自定义票夹票面样式 |
+| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles`、`themes` | 番茄钟、离线读书随记、纯前端阅读工具 |
+| `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | `ticketStyles`、`themes` | 零代码、零权限自定义票夹票面样式、应用主题包 |
 
 ### 1.2 五分钟上手
 
@@ -272,6 +273,8 @@ my-plugin.qyplugin (ZIP)
 | `source.manage` | 挂载 `sourceManager`、调用 `qingye.source.getSummary()` 与 `qingye.source.openRoute()` |
 | `sync.manage` | 挂载 `syncManager`、调用 `qingye.sync.getSummary()`、`qingye.sync.openRoute()` 与 `qingye.sync.syncNow()` |
 | `account.manage` | 挂载 `accountManager`、调用 `qingye.account.getSummary()`、`qingye.account.openRoute()` 与 `qingye.account.logout()` |
+| `mimo.manage` | 挂载 `mimoManager`、调用 `qingye.mimo.getSummary()`、`qingye.mimo.openRoute()`、`qingye.mimo.setEnabled()` 与 `qingye.mimo.clearCache()` |
+| `cast.manage` | 挂载 `castManager`、调用 `qingye.cast.getSummary()`、`qingye.cast.openRoute()` 与 `qingye.cast.setEnabled()` |
 
 #### 扩展点必需权限表
 
@@ -290,6 +293,8 @@ my-plugin.qyplugin (ZIP)
 | `sourceManager` | `source.manage` |
 | `syncManager` | `sync.manage` |
 | `accountManager` | `account.manage` |
+| `mimoManager` | `mimo.manage` |
+| `castManager` | `cast.manage` |
 
 #### 阅读上下文按权限裁剪
 
@@ -782,7 +787,7 @@ my-plugin.qyplugin (ZIP)
 ```
 
 - **必需权限**：`sync.manage`（不触发《在线内容扩展使用须知》）。
-- **`enableFileSync`**（可选，默认 `true`）：是否同时挂载本地书籍、自定义字体与自定义主题的云文件同步及「我的云空间」入口。
+- **`enableFileSync`**（可选，默认 `true`）：是否同时挂载本地书籍与自定义字体的云文件同步及「我的云空间」入口。
 - **配套宿主 API**：`qingye.sync.getSummary()`、`qingye.sync.openRoute(target)`（`DataSync` / `CloudFiles` / `SyncDevices` / `SyncIssues` / `SyncSettingsHistory` / `AccountCenter`）、`qingye.sync.syncNow()`。
 
 ### 6.9.2 `accountManager`（账号登录模块）
@@ -799,6 +804,36 @@ my-plugin.qyplugin (ZIP)
 
 - **必需权限**：`account.manage`（不触发《在线内容扩展使用须知》）。
 - **配套宿主 API**：`qingye.account.getSummary()`（仅返回展示摘要，绝不暴露会话令牌与密码）、`qingye.account.openRoute(target)`（`AccountCenter` / `AccountPasswordLogin` / `AccountSecurity`）、`qingye.account.logout()`。
+
+### 6.9.3 `mimoManager`（MiMo 朗读模块）
+
+按需挂载宿主的小米 MiMo 大模型朗读能力（「朗读设置 › MiMo 朗读」、单音色与自动多角色朗读、音色预设与方案、人物档案及阅读器快捷音色列表中的 MiMo 选项），未安装或停用时隐藏入口并停用会话，且本机安全密钥、音色预设与人物档案保留在本地、重新启用即恢复。
+
+```json
+"mimoManager": {
+  "id": "official",
+  "title": "MiMo 朗读",
+  "panel": "assets/dashboard.html"
+}
+```
+
+- **必需权限**：`mimo.manage`（不触发《在线内容扩展使用须知》）。
+- **配套宿主 API**：`qingye.mimo.getSummary()`（仅返回配置摘要，绝不暴露 API Key）、`qingye.mimo.openRoute(target)`（`MimoSettings` / `MimoVoices` / `MimoSchemes` / `MimoDefaultVoice` / `MimoBooks` / `MimoBookRoles`）、`qingye.mimo.setEnabled(enabled)`、`qingye.mimo.clearCache()`。
+
+### 6.9.4 `castManager`（多角色朗读模块）
+
+按需挂载宿主的多角色朗读能力（使用离线音色与自定义音色分角色朗读、「朗读设置 › 多角色朗读」、兼容 OpenAI `chat/completions` 的分析模型接口管理、音色方案、音色标签与人物档案），未安装或停用时隐藏入口与音色管理「标签」菜单，本机方案、标签与档案安全保留。
+
+```json
+"castManager": {
+  "id": "official",
+  "title": "多角色朗读",
+  "panel": "assets/dashboard.html"
+}
+```
+
+- **必需权限**：`cast.manage`（不触发《在线内容扩展使用须知》）。
+- **配套宿主 API**：`qingye.cast.getSummary()`（仅返回配置摘要，绝不暴露分析接口密钥）、`qingye.cast.openRoute(target)`（`CastReading` / `CastAnalysisModel` / `CastVoiceTags` / `CastBookRoles` / `MimoBooks`）、`qingye.cast.setEnabled(enabled)`。
 
 ### 6.10 `tools`（独立工具面板）
 
@@ -821,6 +856,10 @@ my-plugin.qyplugin (ZIP)
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 
 为「票夹」新增声明式自定义票面，零权限运行，自动复用封面 AI 超分、动态取色（`@accent`）、3D 翻面与高清透明底存图。详细字段与模板节点语法请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
+
+### 6.12 `themes`（应用主题）
+
+为「我的 › 主题」提供声明式应用主题，零权限运行，支持浅色 / 深色配色、阅读背景与角饰、气泡与段评、章首装饰、听书面板、主题书封/书框、导航图标、启动封面、内置字体与预设排版。详细字段与示例请见 [应用主题插件开发指南](theme-plugin.md)。
 
 ### 6.12 `exporters`（受控单书导出器）
 
@@ -941,6 +980,13 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |
 | [official-cloud-sync](../tools/plugin-sdk/examples/official-cloud-sync) | `js` | 官方云同步可选插件（`io.qingye.cloudsync`）：`syncManager`、`actions`、`tools` 云同步工作台面板、`qingye.sync.*` |
 | [official-account-login](../tools/plugin-sdk/examples/official-account-login) | `js` | 官方账号登录可选插件（`io.qingye.account`）：`accountManager`、`actions`、`tools` 账号中心工作台面板、`qingye.account.*` |
+| [official-mimo-reading](../tools/plugin-sdk/examples/official-mimo-reading) | `js` | 官方 MiMo 朗读可选插件（`io.qingye.mimo`）：`mimoManager`、`actions`、`tools` MiMo 朗读工作台面板、`qingye.mimo.*` |
+| [official-cast-reading](../tools/plugin-sdk/examples/official-cast-reading) | `js` | 官方多角色朗读可选插件（`io.qingye.castreading`）：`castManager`、`actions`、`tools` 多角色朗读工作台面板、`qingye.cast.*` |
+| [official-ai-super-resolution](../tools/plugin-sdk/examples/official-ai-super-resolution) | `js` | 官方 AI 超分可选插件（`io.qingye.aisuperres`）：`aiSuperResManager`、`actions`、`tools` 工作台面板、`qingye.aiSuperRes.*` |
+| [official-ai-colorization](../tools/plugin-sdk/examples/official-ai-colorization) | `js` | 官方 AI 着色可选插件（`io.qingye.aicolor`）：`aiColorManager`、`actions`、`tools` 工作台面板、`qingye.aiColor.*` |
+| [official-ai-translation](../tools/plugin-sdk/examples/official-ai-translation) | `js` | 官方 AI 翻译可选插件（`io.qingye.aitranslate`）：`aiTranslateManager`、`actions`、`tools` 工作台面板、`qingye.aiTranslate.*` |
+| [official-ai-subtitle](../tools/plugin-sdk/examples/official-ai-subtitle) | `js` | 官方 AI 字幕可选插件（`io.qingye.aisubtitle`）：`aiSubtitleManager`、`actions`、`tools` 工作台面板、`qingye.aiSubtitle.*` |
+| [official-eye-turn](../tools/plugin-sdk/examples/official-eye-turn) | `js` | 官方眼动翻页可选插件（`io.qingye.eyeturn`）：`eyeTurnManager`、`actions`、`tools` 工作台面板、`qingye.eyeTurn.*` |
 | [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`kv` 与 `annotations.write` |
 | [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
 | [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |

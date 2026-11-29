@@ -139,6 +139,95 @@ export interface PluginAccountSummary {
   serverConfigured: boolean;
 }
 
+export type PluginMimoRouteTarget =
+  | 'MimoSettings'
+  | 'MimoVoices'
+  | 'MimoSchemes'
+  | 'MimoDefaultVoice'
+  | 'MimoBooks'
+  | 'MimoBookRoles';
+
+export interface PluginMimoSummary {
+  enabled: boolean;
+  configured: boolean;
+  multi: boolean;
+  analysisAvailable: boolean;
+  voice: string;
+  voiceName: string;
+  presetCount: number;
+  schemeCount: number;
+  castBookCount: number;
+}
+
+export type PluginCastRouteTarget =
+  | 'CastReading'
+  | 'CastAnalysisModel'
+  | 'CastVoiceTags'
+  | 'CastBookRoles'
+  | 'MimoBooks';
+
+export interface PluginCastSummary {
+  enabled: boolean;
+  analysisReady: boolean;
+  analysisTitle: string;
+  usesCustomAnalysis: boolean;
+  activeSchemeName: string;
+  schemeCount: number;
+  endpointCount: number;
+  untaggedVoiceCount: number;
+  castBookCount: number;
+  mimoPluginEnabled: boolean;
+}
+
+export type PluginAiSuperResRouteTarget =
+  | 'ComicSettings'
+  | 'PdfSettings'
+  | 'TicketAlbum';
+
+export interface PluginAiSuperResSummary {
+  supported: boolean;
+  access: string;
+  comicEnabled: boolean;
+  pdfEnabled: boolean;
+  ticketCoverEnabled: boolean;
+}
+
+export type PluginAiColorRouteTarget = 'ComicSettings';
+
+export interface PluginAiColorSummary {
+  supported: boolean;
+  memberAllowed: boolean;
+  defaultEnabled: boolean;
+  modelInstalled: boolean;
+  modelMissingBytes: number;
+}
+
+export type PluginAiTranslateRouteTarget = 'ComicSettings';
+
+export interface PluginAiTranslateSummary {
+  supported: boolean;
+  access: string;
+  comicDefaultEnabled: boolean;
+}
+
+export type PluginAiSubtitleRouteTarget = 'AudioBookSettings';
+
+export interface PluginAiSubtitleSummary {
+  memberAllowed: boolean;
+  modelState: string;
+  modelInstalled: boolean;
+  prefetchNext: boolean;
+}
+
+export type PluginEyeTurnRouteTarget = 'NovelSettings';
+
+export interface PluginEyeTurnSummary {
+  enabled: boolean;
+  modelEnabled: boolean;
+  portraitCalibrated: boolean;
+  landscapeCalibrated: boolean;
+}
+
 export interface PluginSaveFileSpec {
   fileName: string;
   text?: string;
@@ -232,6 +321,29 @@ export interface PluginEngineHostPort {
   getAccountSummary?(): Promise<PluginAccountSummary>;
   openAccountRoute?(target: PluginAccountRouteTarget): Promise<boolean>;
   logoutAccount?(): Promise<boolean>;
+
+  // MiMo reading manager bridge hooks (optional for test mocks)
+  getMimoSummary?(): Promise<PluginMimoSummary>;
+  openMimoRoute?(target: PluginMimoRouteTarget): Promise<boolean>;
+  setMimoEnabled?(enabled: boolean): Promise<boolean>;
+  clearMimoCache?(): Promise<boolean>;
+
+  // Multi-role (Cast) reading manager bridge hooks (optional for test mocks)
+  getCastSummary?(): Promise<PluginCastSummary>;
+  openCastRoute?(target: PluginCastRouteTarget): Promise<boolean>;
+  setCastEnabled?(enabled: boolean): Promise<boolean>;
+
+  // Official AI feature manager bridge hooks (optional for test mocks)
+  getAiSuperResSummary?(): Promise<PluginAiSuperResSummary>;
+  openAiSuperResRoute?(target: PluginAiSuperResRouteTarget): Promise<boolean>;
+  getAiColorSummary?(): Promise<PluginAiColorSummary>;
+  openAiColorRoute?(target: PluginAiColorRouteTarget): Promise<boolean>;
+  getAiTranslateSummary?(): Promise<PluginAiTranslateSummary>;
+  openAiTranslateRoute?(target: PluginAiTranslateRouteTarget): Promise<boolean>;
+  getAiSubtitleSummary?(): Promise<PluginAiSubtitleSummary>;
+  openAiSubtitleRoute?(target: PluginAiSubtitleRouteTarget): Promise<boolean>;
+  getEyeTurnSummary?(): Promise<PluginEyeTurnSummary>;
+  openEyeTurnRoute?(target: PluginEyeTurnRouteTarget): Promise<boolean>;
 
   // Controlled system export, share & write-only clipboard hooks (optional for test mocks)
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;

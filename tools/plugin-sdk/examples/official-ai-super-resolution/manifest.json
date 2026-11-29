@@ -1,0 +1,49 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.aisuperres",
+  "name": "AI 超分",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载端侧 AI 超分能力，支持低清漫画图片、PDF 扫描页与票根封面清晰度增强；停用后保留已有偏好设置，随时启用恢复。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "ai.superres.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_comic_settings",
+      "label": "漫画 AI 超分设置",
+      "handler": "openComicSettingsAction"
+    },
+    {
+      "id": "open_pdf_settings",
+      "label": "PDF AI 超分设置",
+      "handler": "openPdfSettingsAction"
+    },
+    {
+      "id": "open_ticket_album",
+      "label": "票夹（封面超分）",
+      "handler": "openTicketAlbumAction"
+    }
+  ],
+  "contributes": {
+    "aiSuperResManager": {
+      "id": "official",
+      "title": "AI 超分",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "ai_superres_hub",
+        "title": "AI 超分工作台",
+        "description": "查看设备支持、会员权限及漫画/PDF/票根超分状态，快速进入对应设置页面",
+        "panel": "assets/dashboard.html",
+        "handler": "getAiSuperResOverview"
+      }
+    ]
+  }
+}

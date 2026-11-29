@@ -1,0 +1,124 @@
+{
+  "baseTheme": "plain-default",
+  "light": {
+    "colors": {
+      "pageColor": "#F4EFE6",
+      "cardColor": "#FBF8F2",
+      "inputColor": "#EAE2D3",
+      "primaryTextColor": "#27241F",
+      "subTextColor": "#726A5E",
+      "dividerColor": "#DDD3C2",
+      "accentColor": "#2D5F5D",
+      "buttonColor": "#2D5F5D",
+      "dangerColor": "#B8423B"
+    },
+    "reader": {
+      "backgroundColor": "#F5EFE3",
+      "textColor": "#2A2621",
+      "subTextColor": "#7E7568",
+      "contentTone": "light",
+      "backgroundMode": "ornaments",
+      "leading": "assets/reader_corner_light.svg",
+      "trailing": "assets/reader_corner_light.svg",
+      "leadingScale": 1.0,
+      "trailingScale": 1.0,
+      "leadingInset": 1.0,
+      "trailingInset": 1.0
+    },
+    "emphasis": {
+      "mode": "bubble",
+      "bubbleStyle": "paper",
+      "color": "#DCE8E5",
+      "textColor": "#1F4745"
+    },
+    "commentBubble": {
+      "shape": "pill",
+      "fill": "#DCE8E5",
+      "text": "#1F4745",
+      "stroke": "#9BBAB4"
+    },
+    "chapterHead": {
+      "numberColor": "#2D5F5D",
+      "dropCapLines": 2,
+      "dropCapStyle": "boxed",
+      "dropCapColor": "#2D5F5D"
+    }
+  },
+  "dark": {
+    "colors": {
+      "pageColor": "#141817",
+      "cardColor": "#1C2220",
+      "inputColor": "#252D2B",
+      "primaryTextColor": "#E8E6DF",
+      "subTextColor": "#9BA4A0",
+      "dividerColor": "#2E3835",
+      "accentColor": "#78B8B2",
+      "buttonColor": "#3C7B76",
+      "dangerColor": "#E07A73"
+    },
+    "reader": {
+      "backgroundColor": "#161B1A",
+      "textColor": "#DDDCD5",
+      "subTextColor": "#8C9692",
+      "contentTone": "dark",
+      "backgroundMode": "ornaments",
+      "leading": "assets/reader_corner_dark.svg",
+      "trailing": "assets/reader_corner_dark.svg",
+      "leadingScale": 1.0,
+      "trailingScale": 1.0,
+      "leadingInset": 1.0,
+      "trailingInset": 1.0
+    },
+    "emphasis": {
+      "mode": "bubble",
+      "bubbleStyle": "paper",
+      "color": "#243836",
+      "textColor": "#CAE8E5"
+    },
+    "commentBubble": {
+      "shape": "pill",
+      "fill": "#243836",
+      "text": "#CAE8E5",
+      "stroke": "#456B67"
+    },
+    "chapterHead": {
+      "numberColor": "#78B8B2",
+      "dropCapLines": 2,
+      "dropCapStyle": "boxed",
+      "dropCapColor": "#78B8B2"
+    }
+  },
+  "ttsPanel": {
+    "light": {
+      "artwork": "assets/tts_light.svg",
+      "skyColor": "#F4EFE6",
+      "surfaceColor": "#FBF8F2",
+      "glowColor": "#1F2D5F5D"
+    },
+    "dark": {
+      "artwork": "assets/tts_dark.svg",
+      "skyColor": "#141817",
+      "surfaceColor": "#1C2220",
+      "glowColor": "#2878B8B2"
+    }
+  },
+  "logo": "assets/logo.svg",
+  "radius": {
+    "small": 6,
+    "medium": 12,
+    "large": 18,
+    "card": 16,
+    "button": 20,
+    "bubble": 8
+  },
+  "readerLayout": {
+    "fontSize": 20,
+    "letterSpacing": 0,
+    "lineHeight": 15,
+    "paragraphSpacing": 6,
+    "marginLeft": 24,
+    "marginRight": 24,
+    "marginTop": 24,
+    "marginBottom": 24
+  }
+}

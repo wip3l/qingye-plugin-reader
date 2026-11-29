@@ -128,7 +128,7 @@ export class TtsVoicePicker {
   fillOptions(options: TtsReadOptions): void {
     // 多角色朗读开着时人物识别走 mimo 那条路径，发声用离线/自定义音色。
     options.castVoices = CastVoiceStore.enabled();
-    options.mimo = options.castVoices || MimoStore.load().enabled;
+    options.mimo = options.castVoices || MimoStore.isEnabled();
     options.person = this.person;
     options.online = this.online;
     options.style = this.style;
@@ -162,7 +162,7 @@ export class TtsVoicePicker {
   private mimoLabels(): string[] {
     // 与普通阅读页一致：多角色朗读开着时它排在最前面，点它进设置，选常规音色就关掉。
     if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
-    if (!MimoStore.load().enabled) return [];
+    if (!MimoStore.isEnabled()) return [];
     try {
       return MimoStore.voiceChoices(this.bookUrl()).map((choice: MimoVoiceChoice): string => choice.label);
     } catch (_) {
@@ -192,7 +192,7 @@ export class TtsVoicePicker {
     for (const voice of this.customList()) labels.push(TtsVoiceCatalog.customVoiceTitle(voice));
     for (const voice of this.systemList()) labels.push(TtsVoiceCatalog.voiceTitle(voice));
     if (labels.length === 0) labels.push('暂无可用音色');
-    if (MimoStore.load().enabled) labels.push('MiMo 朗读设置…');
+    if (MimoStore.isEnabled()) labels.push('MiMo 朗读设置…');
     return labels;
   }
 
@@ -247,7 +247,7 @@ export class TtsVoicePicker {
       return true;
     }
     let regular = index - mimo.length;
-    if (MimoStore.load().enabled && regular === this.regularCount()) {
+    if (MimoStore.isEnabled() && regular === this.regularCount()) {
       this.onOpenMimoSettings();
       return false;
     }

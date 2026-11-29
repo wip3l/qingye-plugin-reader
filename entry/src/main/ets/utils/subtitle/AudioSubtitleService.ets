@@ -137,9 +137,26 @@ export class AudioSubtitleService {
   private pluginSubtitleProbedKey: string = '';
   private pluginSubtitleProbingKey: string = '';
 
-  /** AI 字幕与 AI 超分、着色一样，任一档有效会员都能用。以账号快照按服务端时间推算为准。 */
+  /** AI 字幕插件（contributes.aiSubtitleManager）是否已启用；未初始化存储时视为未启用。 */
+  static isAiSubtitlePluginEnabled(): boolean {
+    return AppStorage.get<boolean>('aiSubtitleManagerEnabled') === true;
+  }
+
+  /** AI 字幕与 AI 超分、着色一样，任一档有效会员都能用；需同时满足 AI 字幕插件已启用。 */
   static memberAllowed(): boolean {
+    if (AppStorage.get<boolean>('aiSubtitleManagerEnabled') === false) {
+      return false;
+    }
     return AccountSessionStore.activeMembershipSku() !== '';
+  }
+
+  /** AI 字幕插件停用时立即停止本地识别并释放 Worker，已下载模型与字幕缓存保留在本地。 */
+  onPluginDisabled(): void {
+    if (this.job) this.switchAway();
+    this.releaseWorker();
+    if (!PluginSubtitleBridge.hasProviders()) {
+      this.publish(AudioSubtitleService.IDLE, '');
+    }
   }
 
   static get(): AudioSubtitleService {
@@ -214,8 +231,12 @@ export class AudioSubtitleService {
     this.tick();
   }
 
-  /** 下载模型；下完自动开始识别。只有会员能下。 */
+  /** 下载模型；下完自动开始识别。只有会员且已启用 AI 字幕插件才能下。 */
   downloadModel(): void {
+    if (AppStorage.get<boolean>('aiSubtitleManagerEnabled') === false) {
+      this.publish(AudioSubtitleService.IDLE, '');
+      return;
+    }
     if (!AudioSubtitleService.memberAllowed()) {
       this.publish(AudioSubtitleService.MEMBER_REQUIRED, '');
       return;
@@ -296,6 +317,12 @@ export class AudioSubtitleService {
         }
         return;
       }
+    }
+    if (AppStorage.get<boolean>('aiSubtitleManagerEnabled') === false) {
+      if (this.job) this.switchAway();
+      if (this.thread && !this.inFlight) this.releaseWorker();
+      this.publish(AudioSubtitleService.IDLE, '');
+      return;
     }
     if (!AudioSubtitleService.memberAllowed()) {
       // 会员到期时停下识别、释放模型；已识别的缓存保留，续费后直接显示。

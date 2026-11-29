@@ -39,6 +39,11 @@ struct CastVoiceTagsPage {
   private pendingKey: string = '';
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     this.pendingKey = (router.getParams() as CastVoiceTagsParams)?.key || '';
   }
   onPageShow(): void {

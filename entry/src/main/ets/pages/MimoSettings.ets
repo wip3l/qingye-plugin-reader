@@ -71,7 +71,14 @@ struct MimoSettingsPage {
   private player: TtsPcmAudioPlayer = new TtsPcmAudioPlayer();
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
 
-  aboutToAppear(): void { this.load(); }
+  aboutToAppear(): void {
+    if (!MimoStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读插件');
+      router.back();
+      return;
+    }
+    this.load();
+  }
   onPageShow(): void {
     syncSystemBars(getContext(this), this.dark, ThemeRuntime.pageColor(this.dark));
     // The reader can switch to single voice behind this page; keep an unsaved voice choice while setting up.

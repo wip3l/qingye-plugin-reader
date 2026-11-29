@@ -11,6 +11,7 @@ import { ComicColorizer } from '@legado/aiengine';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { ComicColorDownloadPrompt } from '../utils/ComicColorDownloadPrompt';
 import { ComicColorDownloadProgress } from '../components/reader/ComicColorDownloadProgress';
+import { PluginAiFeaturesBridge } from '../core/plugin/PluginAiFeaturesBridge';
 
 interface ComicColorParams {
   requestId: string;
@@ -60,6 +61,11 @@ struct ComicColorPage {
   }
 
   aboutToAppear(): void {
+    if (!PluginAiFeaturesBridge.isColorEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 AI 着色插件');
+      router.back();
+      return;
+    }
     const params = router.getParams() as ComicColorParams;
     if (!this.source && params && typeof params.requestId === 'string') {
       this.source = ComicTextRequests.take(params.requestId);

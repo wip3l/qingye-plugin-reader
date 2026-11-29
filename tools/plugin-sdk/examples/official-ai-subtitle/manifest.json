@@ -1,0 +1,39 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.aisubtitle",
+  "name": "AI 字幕",
+  "version": "1.0.0",
+  "author": "QingYe Modular",
+  "description": "按需挂载有声书本机 AI 语音识别字幕，包含听书面板字幕页签、本地识别模型下载与导入；停用后保留已下载模型与字幕缓存，随时启用恢复。",
+  "runtime": "js",
+  "main": "src/index.js",
+  "permissions": [
+    "ai.subtitle.manage"
+  ],
+  "domains": [],
+  "settings": [],
+  "actions": [
+    {
+      "id": "open_audiobook_settings",
+      "label": "打开有声书 AI 字幕设置",
+      "handler": "openAudioBookSettingsAction"
+    }
+  ],
+  "contributes": {
+    "aiSubtitleManager": {
+      "id": "official",
+      "title": "AI 字幕",
+      "panel": "assets/dashboard.html"
+    },
+    "tools": [
+      {
+        "id": "ai_subtitle_hub",
+        "title": "AI 字幕工作台",
+        "description": "查看本地语音识别模型安装状态与预识别开关，快速进入有声书字幕设置",
+        "panel": "assets/dashboard.html",
+        "handler": "getAiSubtitleOverview"
+      }
+    ]
+  }
+}

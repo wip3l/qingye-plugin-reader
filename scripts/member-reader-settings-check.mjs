@@ -108,16 +108,3 @@ test('translation Select commits only available choices and preserves its value 
     assert.equal(modifier.enabled(1), state !== access.UNSUPPORTED);
   }
 });
-
-test('new custom theme badge uses the lowest tier that can hold the requested count', () => {
-  const sandbox = vm.createContext({});
-  vm.runInContext(stripTypeScriptTypes(withoutImports(read('account/CustomThemeQuota.ets'))), sandbox);
-  const quota = vm.runInContext('CustomThemeQuota', sandbox);
-  const tiers = ['', 'MONTHLY', 'ANNUAL', 'LIFETIME', 'SUPER_LIFETIME'];
-  for (let count = 1; count <= 100; count++) {
-    const minimum = quota.minimumForCount(count);
-    const tierIndex = tiers.indexOf(minimum);
-    assert.ok(quota.forSku(minimum) >= count);
-    if (tierIndex > 0) assert.ok(quota.forSku(tiers[tierIndex - 1]) < count);
-  }
-});

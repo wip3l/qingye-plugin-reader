@@ -59,7 +59,6 @@ import { PageScaffold } from '../components/common/PageScaffold';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { CloudAutoSync, CloudRemoteFont } from '../account/CloudAutoSync';
 import { CloudFontMenu } from '../account/CloudFontMenu';
-import { ThemeTypographyDraft } from '../utils/ThemeTypographyDraft';
 import { ReaderTitlePreviewStore } from '../utils/ReaderTitlePreviewStore';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
@@ -191,8 +190,6 @@ export struct ReaderFontSettingsEditor {
   private latestReaderFontStyleSave: Promise<void> = Promise.resolve();
   private latestReaderFontStyleSettings: ReaderSettings | null = null;
   private readerFontStyleSaveTimerId: number = -1;
-  // 从主题排版页打开时只编辑那一页的草稿，保存与否由主题排版页决定。
-  private draftMode: boolean = false;
   // 人名样式模式（见 openNameStyleEditor）：改的是哪本书、哪个人（空为全书的人名样式）。
   private nameStyleBook: string = '';
   private nameStyleRoleId: string = '';
@@ -213,8 +210,6 @@ export struct ReaderFontSettingsEditor {
       this.nameStyleRoleId = typeof params[NAME_STYLE_ROLE_PARAM] === 'string' ?
         params[NAME_STYLE_ROLE_PARAM] as string : '';
     }
-    this.draftMode = !!params && params[ThemeTypographyDraft.DRAFT_PARAM] === true &&
-      ThemeTypographyDraft.current() !== null;
     this.loadSettings();
     this.loadTitlePreviewText();
     this.syncBars();
@@ -264,10 +259,6 @@ export struct ReaderFontSettingsEditor {
     }
     this.closingReaderFontSettings = true;
     this.flushScheduledSettingsSave();
-    if (this.draftMode) {
-      router.back();
-      return;
-    }
     // Every editing control saves its own updated snapshot. Re-encoding the component
     // state while the route is being removed can read a stale ForEach item and overwrite
     // the just-persisted regex switches, which is especially visible when this page was
@@ -294,8 +285,7 @@ export struct ReaderFontSettingsEditor {
     }
     this.readerSettingsLoading = true;
     try {
-      const draft = this.draftMode ? ThemeTypographyDraft.current() : null;
-      const settings = draft ? draft : await ReaderSettingsStore.load(getContext(this));
+      const settings = await ReaderSettingsStore.load(getContext(this));
       this.previewLayoutSettings = settings;
       this.readerFontSize = settings.fontSize;
       this.readerFontWeight = settings.fontWeight;
@@ -333,7 +323,7 @@ export struct ReaderFontSettingsEditor {
       } else if (this.embedded) {
         this.pageContent()
       } else {
-        PageScaffold({ title: this.draftMode ? '主题阅读字体' : '阅读字体', scroller: this.pageScroller,
+        PageScaffold({ title: '阅读字体', scroller: this.pageScroller,
           onBack: () => this.closeReaderFontSettings(), content: () => {
           this.pageContent()
         } })
@@ -775,10 +765,6 @@ export struct ReaderFontSettingsEditor {
 
   persistLatestSettings(): void {
     if (!this.latestReaderFontStyleSettings) return;
-    if (this.draftMode) {
-      ThemeTypographyDraft.applyFontStyle(this.latestReaderFontStyleSettings);
-      return;
-    }
     this.latestReaderFontStyleSave = ReaderSettingsStore.saveReaderFontStyleSettings(
       getContext(this), this.latestReaderFontStyleSettings);
     this.latestReaderFontStyleSave.catch((e: Error) => {

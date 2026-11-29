@@ -20,18 +20,26 @@ import {
   getManifestContentSources,
   normalizePluginSettings,
   PluginAccountManagerContribution,
+  PluginAiColorManagerContribution,
+  PluginAiSubtitleManagerContribution,
+  PluginAiSuperResManagerContribution,
+  PluginAiTranslateManagerContribution,
+  PluginCastManagerContribution,
   PluginCatalogConnectorContribution,
   PluginContentProcessorContribution,
   PluginExporterContribution,
+  PluginEyeTurnManagerContribution,
   PluginFormatImporterContribution,
   PluginInteractionContribution,
   PluginManifest,
+  PluginMimoManagerContribution,
   PluginReaderActionContribution,
   PluginReaderEventName,
   PluginReaderEventsContribution,
   PluginSourceManagerContribution,
   PluginSyncManagerContribution,
   PluginSubtitleContribution,
+  PluginThemeContribution,
   PluginTicketStyleContribution,
   PluginToolContribution,
   PluginTranslationContribution,
@@ -582,11 +590,133 @@ export class PluginRegistry {
       .map((r) => ({ plugin: r, contribution: r.manifest.contributes.accountManager! }));
   }
 
+  hasActiveMimoManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.mimoManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getMimoManagers(): BoundPluginContribution<PluginMimoManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.mimoManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.mimoManager! }));
+  }
+
+  hasActiveCastManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.castManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getCastManagers(): BoundPluginContribution<PluginCastManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.castManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.castManager! }));
+  }
+
+  hasActiveAiSuperResManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.aiSuperResManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAiSuperResManagers(): BoundPluginContribution<PluginAiSuperResManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.aiSuperResManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.aiSuperResManager! }));
+  }
+
+  hasActiveAiColorManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.aiColorManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAiColorManagers(): BoundPluginContribution<PluginAiColorManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.aiColorManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.aiColorManager! }));
+  }
+
+  hasActiveAiTranslateManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.aiTranslateManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAiTranslateManagers(): BoundPluginContribution<PluginAiTranslateManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.aiTranslateManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.aiTranslateManager! }));
+  }
+
+  hasActiveAiSubtitleManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.aiSubtitleManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getAiSubtitleManagers(): BoundPluginContribution<PluginAiSubtitleManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.aiSubtitleManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.aiSubtitleManager! }));
+  }
+
+  hasActiveEyeTurnManager(): boolean {
+    for (const rec of this.records.values()) {
+      if (!rec.enabled) continue;
+      if (rec.manifest.contributes.eyeTurnManager !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getEyeTurnManagers(): BoundPluginContribution<PluginEyeTurnManagerContribution>[] {
+    return this.listEnabled()
+      .filter((r) => r.manifest.contributes.eyeTurnManager !== undefined)
+      .map((r) => ({ plugin: r, contribution: r.manifest.contributes.eyeTurnManager! }));
+  }
+
   getTicketStyles(): BoundPluginContribution<PluginTicketStyleContribution>[] {
     const out: BoundPluginContribution<PluginTicketStyleContribution>[] = [];
     for (const rec of this.listEnabled()) {
       for (const style of rec.manifest.contributes.ticketStyles || []) {
         out.push({ plugin: rec, contribution: style });
+      }
+    }
+    return out;
+  }
+
+  getThemes(): BoundPluginContribution<PluginThemeContribution>[] {
+    const out: BoundPluginContribution<PluginThemeContribution>[] = [];
+    for (const rec of this.listEnabled()) {
+      for (const theme of rec.manifest.contributes.themes || []) {
+        out.push({ plugin: rec, contribution: theme });
       }
     }
     return out;

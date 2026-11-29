@@ -31,12 +31,39 @@ export class CastVoiceItem {
  * 人物识别、人物档案、纠错沿用 MiMo 多角色的那一套（MimoStore / MimoReadingSession），这里只管“谁用哪个声音”。
  */
 export class CastVoiceStore {
+  /** 多角色朗读可选插件（contributes.castManager）是否已启用。 */
+  static readonly STORAGE_CAST_MANAGER_ENABLED: string = 'castReadingManagerEnabled';
   private static cache: CastLibrary | null = null;
   private static itemsCache: CastVoiceItem[] | null = null;
   private static itemsStamp: string = '';
   private static itemsCustomRaw: string = '';
 
   private static readonly KEY_ALIAS: string = 'legado.cast.analysis-key.v1';
+
+  static initializeStorage(): void {
+    if (AppStorage.get<boolean>(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED) === undefined) {
+      AppStorage.setOrCreate(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED, false);
+    }
+    if (AppStorage.get<boolean>('castVoiceEnabled') === undefined) {
+      AppStorage.setOrCreate('castVoiceEnabled', false);
+    }
+    if (AppStorage.get<number>('castVoiceRevision') === undefined) {
+      AppStorage.setOrCreate('castVoiceRevision', 0);
+    }
+    if (AppStorage.get<boolean>('castAnalysisCustom') === undefined) {
+      AppStorage.setOrCreate('castAnalysisCustom', false);
+    }
+  }
+
+  /** 是否已安装并启用多角色朗读插件（contributes.castManager）。 */
+  static isPluginEnabled(): boolean {
+    return AppStorage.get<boolean>(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED) === true;
+  }
+
+  /** 插件启停切换时刷新对外生效的多角色开关状态，不改动磁盘上的方案、标签与接口配置。 */
+  static refreshEffectiveStorage(): void {
+    CastVoiceStore.publish();
+  }
 
   private static path(): string { return MimoStore.root() + '/cast_voices.json'; }
 
@@ -71,6 +98,9 @@ export class CastVoiceStore {
     if (CastVoiceStore.usesCustomAnalysis()) {
       const active = CastVoiceStore.analysis();
       return CastVoicePolicy.endpointTitle(active) + (active.verified ? '' : ' · 未通过测试');
+    }
+    if (AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) {
+      return 'MiMo · 未启用插件';
     }
     if (!MimoStore.isConfigured()) return 'MiMo · 未配置';
     return MimoStore.load().analysisAvailable ? 'MiMo · 已配置' : 'MiMo · 密钥不能识别人物';
@@ -187,18 +217,25 @@ export class CastVoiceStore {
     CastVoiceStore.publish();
   }
   private static publish(): void {
+    const pluginActive = AppStorage.get<boolean>(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED) !== false;
     const library = CastVoiceStore.cache;
-    if (!library) return;
-    AppStorage.setOrCreate('castVoiceEnabled', library.enabled);
+    if (!library) {
+      AppStorage.setOrCreate('castVoiceEnabled', false);
+      AppStorage.setOrCreate('castAnalysisCustom', false);
+      return;
+    }
+    AppStorage.setOrCreate('castVoiceEnabled', pluginActive && library.enabled);
     AppStorage.setOrCreate('castVoiceRevision', library.revision);
-    AppStorage.setOrCreate('castAnalysisCustom', !!library.analysis.activeId);
+    AppStorage.setOrCreate('castAnalysisCustom', pluginActive && !!library.analysis.activeId);
   }
 
   /** Never throws: the reader asks this on every start, also before app storage is ready. */
   static enabled(): boolean {
+    if (AppStorage.get<boolean>(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED) === false) return false;
     try { return CastVoiceStore.library().enabled; } catch (_) { return false; }
   }
   static setEnabled(enabled: boolean): void {
+    if (enabled && AppStorage.get<boolean>(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED) === false) return;
     const library = CastVoiceStore.library();
     if (library.enabled === enabled) return;
     library.enabled = enabled;

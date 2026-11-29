@@ -9,8 +9,6 @@ import { CloudSyncIssueStore } from './CloudSyncIssueStore';
 import { CloudFileClient } from './CloudFileClient';
 import { CloudFontImport } from './CloudFontImport';
 import { CloudFileItem, CloudFileMeta, CloudTombstone, CloudUploadJob } from './CloudFileModels';
-import { CloudThemeSync } from './CloudThemeSync';
-import { CloudThemeChange } from './CloudThemeChange';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { ReaderFontHelper } from '../utils/ReaderFontHelper';
@@ -52,7 +50,7 @@ class LocalFontData {
 }
 
 /**
- * 终身超级会员的字体、本地书籍与自定义主题云同步，用户无感（主题的规则见 CloudThemeSync）：
+ * 终身超级会员的字体与本地书籍云同步，用户无感：
  * - 本机新增的自定义字体、加入书架的本地书籍自动上传；
  * - 删除字体、移出书架时删除云端文件，并留下删除标记，其他设备据此一并移除；
  * - 其他设备上，未下载的云端字体出现在字体下拉框（置灰），未下载的书籍以占位书出现在书架（置灰），
@@ -74,7 +72,6 @@ export class CloudAutoSync {
   private static timer: number = -1;
   /** 本次运行期间上传失败（如空间不足）的内容，不在每次对账时反复重试。 */
   private static failedUploads: Set<string> = new Set<string>();
-  private static listeningThemes: boolean = false;
 
   static isPlaceholder(book: Book | null): boolean {
     return !!book && book.getVariable(CloudAutoSync.PLACEHOLDER_KEY) === '1';
@@ -100,11 +97,6 @@ export class CloudAutoSync {
     if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
       return;
     }
-    if (!CloudAutoSync.listeningThemes) {
-      CloudAutoSync.listeningThemes = true;
-      // 编辑主题时会连着改好几次，稍等一会儿再对账。
-      CloudThemeChange.listen(() => CloudAutoSync.schedule(context, 5000));
-    }
     if (CloudAutoSync.timer >= 0) clearTimeout(CloudAutoSync.timer);
     CloudAutoSync.timer = setTimeout(() => {
       CloudAutoSync.timer = -1;
@@ -112,7 +104,7 @@ export class CloudAutoSync {
         console.warn('[CloudAutoSync] reconcile failed:', error.message);
         const message = error.message || '文件同步失败';
         CloudAutoSync.recordIssue(context, AccountSessionStore.account().userId, `file-run:${message}`,
-          '本地书籍、字体与自定义主题同步失败', message);
+          '本地书籍与字体同步失败', message);
       });
     }, delayMs);
   }
@@ -289,24 +281,19 @@ export class CloudAutoSync {
   private static async run(context: Context): Promise<void> {
     if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
       CloudAutoSync.publishRemoteFonts([]);
-      CloudThemeSync.clearRemote();
       return;
     }
     const userId = AccountSessionStore.account().userId;
     if (!userId || !AccountSessionStore.isLoggedIn() || AccountSessionStore.activeMembershipSku() !== 'SUPER_LIFETIME') {
       CloudAutoSync.publishRemoteFonts([]);
-      CloudThemeSync.clearRemote();
       return;
     }
     await CloudAutoSync.loadSettings(context, userId);
     if (!CloudAutoSync.scopeEnabled(userId, 'FONT')) CloudAutoSync.publishRemoteFonts([]);
-    if (!CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND)) CloudThemeSync.clearRemote();
-    if (!CloudAutoSync.scopeEnabled(userId, 'FONT') && !CloudAutoSync.scopeEnabled(userId, 'BOOK') &&
-      !CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND)) return;
+    if (!CloudAutoSync.scopeEnabled(userId, 'FONT') && !CloudAutoSync.scopeEnabled(userId, 'BOOK')) return;
     const summary = await CloudFileClient.summary();
     if (!summary.configured || !summary.eligible) {
       CloudAutoSync.publishRemoteFonts([]);
-      CloudThemeSync.clearRemote();
       return;
     }
     let files = (await CloudFileClient.listAll()).filter((file: CloudFileItem) => file.state === 'READY');
@@ -323,17 +310,7 @@ export class CloudAutoSync {
       CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY, '本地书对账');
       await CloudAutoSync.syncBooks(context, files, tombstones, uploads);
     }
-    const themes = CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND);
-    if (themes) {
-      CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY, '自定义主题对账');
-      await CloudThemeSync.sync(context, userId, files, tombstones, uploads);
-    }
-    try {
-      const uploaded = await CloudAutoSync.runUploads(context, userId, uploads);
-      if (themes) await CloudThemeSync.recordUploaded(context, userId, uploaded);
-    } finally {
-      if (themes) CloudThemeSync.cleanupStaging(context);
-    }
+    await CloudAutoSync.runUploads(context, userId, uploads);
   }
 
   private static async loadSettings(context: Context, userId: string): Promise<void> {
@@ -349,7 +326,6 @@ export class CloudAutoSync {
     const settings = CloudSyncSettingsStore.current();
     // 总开关关闭时本机只算本地操作：删除不留云端删除标记，否则其他设备会跟着删。
     if (!settings.enabled) return false;
-    if (kind === CloudThemeSync.KIND) return settings.customThemesEnabled;
     return kind === 'BOOK' ? settings.localBooksEnabled : kind === 'FONT' && settings.customFontsEnabled;
   }
 
@@ -588,7 +564,7 @@ export class CloudAutoSync {
       if (CloudAutoSync.failedUploads.has(job.key) || AccountSessionStore.account().userId !== userId) continue;
       try {
         CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY,
-          `上传${job.kind === 'FONT' ? '字体' : job.kind === 'BOOK' ? '本地书' : '主题'} ${uploads.indexOf(job) + 1}/${uploads.length}`);
+          `上传${job.kind === 'FONT' ? '字体' : '本地书'} ${uploads.indexOf(job) + 1}/${uploads.length}`);
         await CloudFileClient.stage(context, job.path, job.name, job.kind, job.meta, true, job.manifestHash);
         await CloudFileClient.upload(context, () => {});
         done.push(job.key);
@@ -597,14 +573,9 @@ export class CloudAutoSync {
         console.warn('[CloudAutoSync] upload failed:', job.name, message);
         CloudAutoSync.failedUploads.add(job.key);
         const full = message.includes('云空间不足');
-        let title = '';
-        if (job.kind === CloudThemeSync.KIND) {
-          title = full ? '自定义主题未上传：云空间不足' : `自定义主题“${job.label || job.name}”未能上传`;
-        } else {
-          const label = job.kind === 'FONT' ? `字体“${job.meta?.fontName || job.name}”` :
-            `本地书籍“${job.meta?.title || job.name}”`;
-          title = `${label}未能上传`;
-        }
+        const label = job.kind === 'FONT' ? `字体“${job.meta?.fontName || job.name}”` :
+          `本地书籍“${job.meta?.title || job.name}”`;
+        const title = `${label}未能上传`;
         CloudAutoSync.recordIssue(context, userId, `file:${job.key}`, title, message || '上传失败');
         // Keep the staged task for the next run only if it is resumable; a full space must be freed first.
         try { await CloudFileClient.cancelUpload(context); } catch (cancelError) { /* retried next run */ }

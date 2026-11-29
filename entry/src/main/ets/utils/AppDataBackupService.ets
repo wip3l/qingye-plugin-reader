@@ -233,7 +233,6 @@ export class AppDataBackupService {
     'app_theme_settings',
     'bookshelf_display_settings',
     'cover_gallery_settings',
-    'custom_theme_schemes',
     'immersive_light_settings',
     'opds_settings',
     'qingye_plugin_registry_v1',

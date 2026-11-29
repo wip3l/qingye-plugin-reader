@@ -293,6 +293,37 @@ const char* kJsPrelude = R"JS(
       openRoute: (target) => call('account.openRoute', { target: String(target ?? '') }),
       logout: () => call('account.logout', {})
     }),
+    mimo: Object.freeze({
+      getSummary: () => call('mimo.getSummary', {}),
+      openRoute: (target) => call('mimo.openRoute', { target: String(target ?? '') }),
+      setEnabled: (enabled) => call('mimo.setEnabled', { enabled: Boolean(enabled) }),
+      clearCache: () => call('mimo.clearCache', {})
+    }),
+    cast: Object.freeze({
+      getSummary: () => call('cast.getSummary', {}),
+      openRoute: (target) => call('cast.openRoute', { target: String(target ?? '') }),
+      setEnabled: (enabled) => call('cast.setEnabled', { enabled: Boolean(enabled) })
+    }),
+    aiSuperRes: Object.freeze({
+      getSummary: () => call('aiSuperRes.getSummary', {}),
+      openRoute: (target) => call('aiSuperRes.openRoute', { target: String(target ?? '') })
+    }),
+    aiColor: Object.freeze({
+      getSummary: () => call('aiColor.getSummary', {}),
+      openRoute: (target) => call('aiColor.openRoute', { target: String(target ?? '') })
+    }),
+    aiTranslate: Object.freeze({
+      getSummary: () => call('aiTranslate.getSummary', {}),
+      openRoute: (target) => call('aiTranslate.openRoute', { target: String(target ?? '') })
+    }),
+    aiSubtitle: Object.freeze({
+      getSummary: () => call('aiSubtitle.getSummary', {}),
+      openRoute: (target) => call('aiSubtitle.openRoute', { target: String(target ?? '') })
+    }),
+    eyeTurn: Object.freeze({
+      getSummary: () => call('eyeTurn.getSummary', {}),
+      openRoute: (target) => call('eyeTurn.openRoute', { target: String(target ?? '') })
+    }),
     ui: Object.freeze({
       toast: (message) => call('ui.toast', { message: String(message ?? '') }),
       openPanel: (spec) => call('ui.openPanel', spec || {}),

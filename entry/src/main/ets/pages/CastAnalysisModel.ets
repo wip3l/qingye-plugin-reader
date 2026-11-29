@@ -27,6 +27,7 @@ struct CastAnalysisModelPage {
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('castVoiceRevision') @Watch('refresh') revision: number = 0;
+  @StorageProp('mimoReadingManagerEnabled') @Watch('refresh') mimoPluginEnabled: boolean = false;
   @StorageProp('mimoConfigured') mimoConfigured: boolean = false;
   @StorageProp('mimoAnalysisAvailable') mimoAnalysis: boolean = false;
   @State endpoints: CastAnalysisEndpoint[] = [];
@@ -36,6 +37,11 @@ struct CastAnalysisModelPage {
   @State menuId: string = '';
 
   aboutToAppear(): void {
+    if (!CastVoiceStore.isPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用多角色朗读插件');
+      router.back();
+      return;
+    }
     MimoStore.load();
     this.refresh();
   }
@@ -51,12 +57,26 @@ struct CastAnalysisModelPage {
   }
 
   private mimoStatus(): string {
+    if (!this.mimoPluginEnabled) return '需先在插件管理中安装并启用 MiMo 朗读插件';
     if (!this.mimoConfigured) return '未配置';
     return this.mimoAnalysis ? '已配置 · 和 MiMo 朗读共用密钥' : '密钥不能识别人物';
   }
 
+  private openMimoSettings(): void {
+    if (!this.mimoPluginEnabled) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用 MiMo 朗读插件');
+      router.pushUrl({ url: 'pages/PluginManager' });
+      return;
+    }
+    router.pushUrl({ url: 'pages/MimoSettings' });
+  }
+
   private useMimo(): void {
     if (!this.activeId) return;
+    if (!this.mimoPluginEnabled) {
+      this.openMimoSettings();
+      return;
+    }
     // MiMo 还不能识别人物时不切过去，免得把正在用的接口换成一个用不了的。
     if (!this.mimoConfigured || !this.mimoAnalysis) {
       HdsFeedback.showToast(this.mimoConfigured ? 'MiMo 的密钥不能识别人物，请重新测试' : '请先配置 MiMo API Key');
@@ -151,9 +171,10 @@ struct CastAnalysisModelPage {
           this.useMimo();
         })
       }
-      PopupMenuAction($r('sys.symbol.square_and_pencil'), '设置密钥', ThemeRuntime.primaryTextColor(this.dark), () => {
+      PopupMenuAction($r('sys.symbol.square_and_pencil'), this.mimoPluginEnabled ? '设置密钥' : '前往插件管理',
+        ThemeRuntime.primaryTextColor(this.dark), () => {
         this.menuId = '';
-        router.pushUrl({ url: 'pages/MimoSettings' });
+        this.openMimoSettings();
       })
     }.width(168).padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
@@ -199,7 +220,7 @@ struct CastAnalysisModelPage {
     .backgroundColor(ThemeRuntime.cardColor(this.dark))
     .accessibilityGroup(true)
     .accessibilityText(`MiMo，${this.mimoStatus()}${this.activeId ? '' : '，使用中'}，点按设置密钥，长按出菜单`)
-    .onClick(() => { router.pushUrl({ url: 'pages/MimoSettings' }); })
+    .onClick(() => { this.openMimoSettings(); })
     .gesture(LongPressGesture({ repeat: false }).onAction(() => { this.menuId = MIMO_MENU; }))
     .bindPopup(this.menuId === MIMO_MENU, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel,
       (): void => { this.mimoMenu() }, Placement.Bottom, this.dark, ThemeRuntime.accentColor(this.dark),

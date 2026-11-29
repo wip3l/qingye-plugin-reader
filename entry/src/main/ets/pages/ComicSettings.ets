@@ -39,6 +39,9 @@ struct ComicSettingsPage {
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
   /** 会员档位变化（开通后返回本页）时刷新AI超分一行。 */
   @StorageProp('accountMembershipSku') membershipSku: string = '';
+  @StorageProp('aiSuperResManagerEnabled') aiSuperResManagerEnabled: boolean = false;
+  @StorageProp('aiColorManagerEnabled') aiColorManagerEnabled: boolean = false;
+  @StorageProp('aiTranslateManagerEnabled') aiTranslateManagerEnabled: boolean = false;
   @State settings: ReaderComicSettings = new ReaderComicSettings();
   /**
    * 读到已存设置后才建内容：selectItem 是按值传参的 @Builder，下拉框只认首次建出时的选中项，
@@ -206,19 +209,29 @@ struct ComicSettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    this.sectionTitle('AI 功能')
-    Column() {
-      this.superResolutionRow()
-      this.colorDefaultRow()
-      this.textConvertDefaultRow()
+    if (this.aiSuperResManagerEnabled || this.aiColorManagerEnabled || this.aiTranslateManagerEnabled) {
+      this.sectionTitle('AI 功能')
+      Column() {
+        if (this.aiSuperResManagerEnabled) {
+          this.superResolutionRow(this.aiColorManagerEnabled || this.aiTranslateManagerEnabled)
+        }
+        if (this.aiColorManagerEnabled) {
+          this.colorDefaultRow(this.aiTranslateManagerEnabled)
+        }
+        if (this.aiTranslateManagerEnabled) {
+          this.textConvertDefaultRow()
+        }
+      }
+      .width('calc(100% - 24vp)')
+      .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+      .borderRadius(ThemeRuntime.cardRadius())
+      .clip(true)
+      .backgroundColor(this.cardColor())
     }
-    .width('calc(100% - 24vp)')
-    .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
-    .borderRadius(ThemeRuntime.cardRadius())
-    .clip(true)
-    .backgroundColor(this.cardColor())
 
-    Text('点击区域动作、屏幕方向与小说共用，在上一页「阅读通用」中调整；双翻页、音量键、智控键翻页和翻页震感也在那里按小说、漫画、PDF 分别选择。AI 着色和翻译是默认值，在阅读页里给某本书单独开关过的以那本书为准；单本漫画的阅读方式也在阅读页里设置。')
+    Text(this.aiColorManagerEnabled || this.aiTranslateManagerEnabled
+      ? '点击区域动作、屏幕方向与小说共用，在上一页「阅读通用」中调整；双翻页、音量键、智控键翻页和翻页震感也在那里按小说、漫画、PDF 分别选择。AI 着色和翻译是默认值，在阅读页里给某本书单独开关过的以那本书为准；单本漫画的阅读方式也在阅读页里设置。'
+      : '点击区域动作、屏幕方向与小说共用，在上一页「阅读通用」中调整；双翻页、音量键、智控键翻页和翻页震感也在那里按小说、漫画、PDF 分别选择；单本漫画的阅读方式也在阅读页里设置。')
       .fontSize(AppFontSize.CAPTION)
       .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       .width('100%')
@@ -226,13 +239,14 @@ struct ComicSettingsPage {
   }
 
   @Builder
-  superResolutionRow() {
+  superResolutionRow(showDivider: boolean = true) {
     if (this.superResolutionAccess() === ReaderComicSuperResolutionAccess.READY) {
       SettingSwitchRow({
         title: 'AI超分',
         minimumMembership: 'MONTHLY',
         description: '用AI把低清图片变清晰；只处理正在看的图，较耗电',
         isOn: this.settings.superResolution,
+        showDivider: showDivider,
         onChange: (value: boolean) => {
           this.update((next: ReaderComicSettings): void => {
             next.superResolution = value;
@@ -244,7 +258,8 @@ struct ComicSettingsPage {
         title: 'AI超分',
         minimumMembership: 'MONTHLY',
         description: '当前账号暂不支持此功能',
-        value: ''
+        value: '',
+        showDivider: showDivider
       })
     } else {
       SettingSwitchRow({
@@ -252,7 +267,8 @@ struct ComicSettingsPage {
         minimumMembership: 'MONTHLY',
         description: '当前设备不支持（需 API 26 及以上并支持超分）',
         isOn: false,
-        switchEnabled: false
+        switchEnabled: false,
+        showDivider: showDivider
       })
     }
   }
@@ -270,7 +286,7 @@ struct ComicSettingsPage {
   }
 
   @Builder
-  colorDefaultRow() {
+  colorDefaultRow(showDivider: boolean = true) {
     if (this.colorAccess() === ReaderComicSuperResolutionAccess.READY) {
       SettingSwitchRow({
         title: 'AI着色',
@@ -280,6 +296,7 @@ struct ComicSettingsPage {
         // 会回弹并触发 onChange(false)，把刚开始的模型下载静默取消。
         isOn: this.settings.colorDefault || !!this.modelStatus,
         switchEnabled: !this.modelStatus,
+        showDivider: showDivider,
         onChange: (value: boolean) => {
           this.setColorDefault(value).catch((error: Error) => console.warn('保存默认着色失败:', error));
         }
@@ -289,7 +306,8 @@ struct ComicSettingsPage {
         title: 'AI着色',
         minimumMembership: 'MONTHLY',
         description: '当前账号暂不支持此功能',
-        value: ''
+        value: '',
+        showDivider: showDivider
       })
     } else {
       SettingSwitchRow({
@@ -297,7 +315,8 @@ struct ComicSettingsPage {
         minimumMembership: 'MONTHLY',
         description: '当前设备不支持本地着色引擎',
         isOn: false,
-        switchEnabled: false
+        switchEnabled: false,
+        showDivider: showDivider
       })
     }
     if (this.modelStatus) {

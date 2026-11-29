@@ -27,14 +27,28 @@ import {
   PluginAccountRouteTarget,
   PluginAccountSummary,
   PluginAesOptions,
+  PluginAiColorRouteTarget,
+  PluginAiColorSummary,
+  PluginAiSubtitleRouteTarget,
+  PluginAiSubtitleSummary,
+  PluginAiSuperResRouteTarget,
+  PluginAiSuperResSummary,
+  PluginAiTranslateRouteTarget,
+  PluginAiTranslateSummary,
   PluginAnnotationItem,
   PluginBookContext,
   PluginBookmarkItem,
+  PluginCastRouteTarget,
+  PluginCastSummary,
   PluginEngineHost,
   PluginEngineHostPort,
+  PluginEyeTurnRouteTarget,
+  PluginEyeTurnSummary,
   PluginHttpRequest,
   PluginHttpResponse,
   PluginManifest,
+  PluginMimoRouteTarget,
+  PluginMimoSummary,
   PluginPanelOpenSpec,
   PluginRegistry,
   PluginSaveFileSpec,
@@ -53,8 +67,12 @@ import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
+import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
+import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
+import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
 import { PluginOnlineReadingBridge } from './PluginOnlineReadingBridge';
+import { PluginThemeBridge } from './PluginThemeBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => void;
@@ -101,7 +119,11 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginOnlineReadingBridge.install();
     PluginAccountBridge.install();
     PluginCloudSyncBridge.install();
+    PluginMimoReadingBridge.install();
+    PluginCastReadingBridge.install();
+    PluginAiFeaturesBridge.install();
     PluginTicketStyleBridge.install();
+    PluginThemeBridge.install(appCtx);
     PluginRegistry.getInstance().ensureInitialized().catch((err: Object) => {
       console.warn('[PluginHost] 初始化已安装插件失败:', err instanceof Error ? err.message : String(err));
     });
@@ -823,6 +845,74 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async logoutAccount(): Promise<boolean> {
     return PluginAccountBridge.logout(this.context);
+  }
+
+  async getMimoSummary(): Promise<PluginMimoSummary> {
+    return PluginMimoReadingBridge.getMimoSummary();
+  }
+
+  async openMimoRoute(target: PluginMimoRouteTarget): Promise<boolean> {
+    return PluginMimoReadingBridge.openMimoRoute(target);
+  }
+
+  async setMimoEnabled(enabled: boolean): Promise<boolean> {
+    return PluginMimoReadingBridge.setMimoEnabled(enabled);
+  }
+
+  async clearMimoCache(): Promise<boolean> {
+    return PluginMimoReadingBridge.clearMimoCache();
+  }
+
+  async getCastSummary(): Promise<PluginCastSummary> {
+    return PluginCastReadingBridge.getCastSummary();
+  }
+
+  async openCastRoute(target: PluginCastRouteTarget): Promise<boolean> {
+    return PluginCastReadingBridge.openCastRoute(target);
+  }
+
+  async setCastEnabled(enabled: boolean): Promise<boolean> {
+    return PluginCastReadingBridge.setCastEnabled(enabled);
+  }
+
+  async getAiSuperResSummary(): Promise<PluginAiSuperResSummary> {
+    return PluginAiFeaturesBridge.getAiSuperResSummary(this.context);
+  }
+
+  async openAiSuperResRoute(target: PluginAiSuperResRouteTarget): Promise<boolean> {
+    return PluginAiFeaturesBridge.openAiSuperResRoute(target);
+  }
+
+  async getAiColorSummary(): Promise<PluginAiColorSummary> {
+    return PluginAiFeaturesBridge.getAiColorSummary(this.context);
+  }
+
+  async openAiColorRoute(target: PluginAiColorRouteTarget): Promise<boolean> {
+    return PluginAiFeaturesBridge.openAiColorRoute(target);
+  }
+
+  async getAiTranslateSummary(): Promise<PluginAiTranslateSummary> {
+    return PluginAiFeaturesBridge.getAiTranslateSummary(this.context);
+  }
+
+  async openAiTranslateRoute(target: PluginAiTranslateRouteTarget): Promise<boolean> {
+    return PluginAiFeaturesBridge.openAiTranslateRoute(target);
+  }
+
+  async getAiSubtitleSummary(): Promise<PluginAiSubtitleSummary> {
+    return PluginAiFeaturesBridge.getAiSubtitleSummary();
+  }
+
+  async openAiSubtitleRoute(target: PluginAiSubtitleRouteTarget): Promise<boolean> {
+    return PluginAiFeaturesBridge.openAiSubtitleRoute(target);
+  }
+
+  async getEyeTurnSummary(): Promise<PluginEyeTurnSummary> {
+    return PluginAiFeaturesBridge.getEyeTurnSummary();
+  }
+
+  async openEyeTurnRoute(target: PluginEyeTurnRouteTarget): Promise<boolean> {
+    return PluginAiFeaturesBridge.openEyeTurnRoute(target);
   }
 
   private static inferUtdFromFileName(fileName: string, explicitUtd?: string): string {

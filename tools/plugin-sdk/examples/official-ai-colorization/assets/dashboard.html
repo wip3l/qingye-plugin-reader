@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>AI 着色工作台</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; padding: 16px; background: var(--qy-page-bg); color: var(--qy-text); font-family: system-ui, -apple-system, sans-serif; }
+    .hero { background: var(--qy-card-bg); border-radius: var(--qy-radius, 14px); padding: 16px; margin-bottom: 14px; border: 1px solid var(--qy-divider); }
+    .hero-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .hero-title { font-size: 16px; font-weight: 600; }
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--qy-accent) 15%, transparent); color: var(--qy-accent); font-weight: 600; }
+    .hero-desc { font-size: 12px; line-height: 1.5; color: var(--qy-subtext); margin: 0 0 14px; }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .metric-box { padding: 10px 8px; border-radius: 10px; background: var(--qy-page-bg); text-align: center; }
+    .metric-val { font-size: 14px; font-weight: 700; color: var(--qy-text); line-height: 1.25; }
+    .metric-label { font-size: 11px; color: var(--qy-subtext); margin-top: 4px; }
+    .section-title { font-size: 12px; font-weight: 600; color: var(--qy-subtext); margin: 14px 4px 8px; }
+    .action-list { display: flex; flex-direction: column; gap: 10px; }
+    .action-btn { width: 100%; text-align: left; background: var(--qy-card-bg); color: var(--qy-text); border: 1px solid var(--qy-divider); border-radius: var(--qy-radius, 14px); padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
+    .action-btn:active { opacity: 0.78; }
+    .action-main { display: flex; flex-direction: column; gap: 3px; padding-right: 12px; }
+    .action-name { font-size: 15px; font-weight: 600; }
+    .action-sub { font-size: 12px; color: var(--qy-subtext); line-height: 1.4; }
+    .arrow { font-size: 16px; color: var(--qy-subtext); flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-head">
+      <span class="hero-title">AI 着色模块</span>
+      <span class="badge" id="statusBadge">加载中</span>
+    </div>
+    <p class="hero-desc">当前插件已解锁黑白漫画本机 AI 着色、长按单页着色与模型下载（沿用原会员权益策略，图片全程在本机推理不上传）。停用后本地模型与缓存安全保留。</p>
+    <div class="metrics">
+      <div class="metric-box">
+        <div class="metric-val" id="mModel">--</div>
+        <div class="metric-label">本地模型</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mDefault">--</div>
+        <div class="metric-label">默认着色</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mAuth">--</div>
+        <div class="metric-label">权益状态</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-title">快速前往</div>
+  <div class="action-list">
+    <button class="action-btn" data-route="ComicSettings">
+      <div class="action-main">
+        <span class="action-name">漫画设置</span>
+        <span class="action-sub">配置新打开漫画的默认 AI 着色开关并下载本地着色模型</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+  </div>
+
+  <script>
+    const statusBadge = document.getElementById('statusBadge');
+    const mModel = document.getElementById('mModel');
+    const mDefault = document.getElementById('mDefault');
+    const mAuth = document.getElementById('mAuth');
+
+    function render(s) {
+      if (!s) return;
+      statusBadge.textContent = !s.supported ? '设备不支持' : (s.memberAllowed ? '可用' : '需会员');
+      mModel.textContent = s.modelInstalled ? '已就绪' : '待下载';
+      mDefault.textContent = s.defaultEnabled ? '已开启' : '已关闭';
+      mAuth.textContent = s.memberAllowed ? '已授权' : '未授权';
+    }
+
+    async function refresh() {
+      try {
+        render(await window.qingye.aiColor.getSummary());
+      } catch (e) {
+        statusBadge.textContent = '读取失败';
+      }
+    }
+
+    document.querySelectorAll('.action-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.getAttribute('data-route');
+        if (!target) return;
+        try {
+          await window.qingye.aiColor.openRoute(target);
+        } catch (e) {
+          await window.qingye.ui.toast(e && e.message ? e.message : '打开页面失败');
+        }
+      });
+    });
+
+    if (window.qingye && window.qingye.initData && window.qingye.initData.summary) {
+      render(window.qingye.initData.summary);
+    }
+    refresh();
+  </script>
+</body>
+</html>

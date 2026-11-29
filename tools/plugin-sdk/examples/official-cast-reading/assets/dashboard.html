@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>多角色朗读工作台</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--qy-page-bg);
+      color: var(--qy-text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .hero {
+      background: var(--qy-card-bg);
+      border-radius: var(--qy-radius, 14px);
+      padding: 16px;
+      margin-bottom: 14px;
+      border: 1px solid var(--qy-divider);
+    }
+    .hero-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .hero-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--qy-accent) 15%, transparent);
+      color: var(--qy-accent);
+      font-weight: 600;
+    }
+    .hero-desc {
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--qy-subtext);
+      margin: 0 0 14px;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .metric-box {
+      padding: 10px 8px;
+      border-radius: 10px;
+      background: var(--qy-page-bg);
+      text-align: center;
+    }
+    .metric-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--qy-text);
+      line-height: 1.25;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .metric-label {
+      font-size: 11px;
+      color: var(--qy-subtext);
+      margin-top: 4px;
+    }
+    .primary-btn {
+      width: 100%;
+      margin-top: 14px;
+      height: 40px;
+      border: none;
+      border-radius: 12px;
+      background: var(--qy-accent);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .primary-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--qy-subtext);
+      margin: 14px 4px 8px;
+    }
+    .action-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .action-btn {
+      width: 100%;
+      text-align: left;
+      background: var(--qy-card-bg);
+      color: var(--qy-text);
+      border: 1px solid var(--qy-divider);
+      border-radius: var(--qy-radius, 14px);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .action-btn:active { opacity: 0.78; }
+    .action-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-right: 12px;
+    }
+    .action-name {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .action-sub {
+      font-size: 12px;
+      color: var(--qy-subtext);
+      line-height: 1.4;
+    }
+    .arrow {
+      font-size: 16px;
+      color: var(--qy-subtext);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-head">
+      <span class="hero-title">多角色朗读引擎</span>
+      <span class="badge" id="statusBadge">加载中</span>
+    </div>
+    <p class="hero-desc">当前插件已解锁「朗读设置 › 多角色朗读」、分析模型接口管理、音色方案、音色标签与人物档案。停用或卸载本插件即可收回入口，本机方案、标签与档案安全保留。</p>
+    <div class="metrics">
+      <div class="metric-box">
+        <div class="metric-val" id="mScheme">--</div>
+        <div class="metric-label">当前方案</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mUntagged">--</div>
+        <div class="metric-label">未标音色</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val" id="mBooks">--</div>
+        <div class="metric-label">人物档案</div>
+      </div>
+    </div>
+    <button class="primary-btn" id="primaryActionBtn">打开多角色朗读设置</button>
+  </div>
+
+  <div class="section-title">核心管理入口</div>
+  <div class="action-list">
+    <button class="action-btn" data-route="CastReading">
+      <div class="action-main">
+        <span class="action-name">多角色朗读设置</span>
+        <span class="action-sub">管理总开关、当前使用的音色方案与新建方案</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="CastAnalysisModel">
+      <div class="action-main">
+        <span class="action-name">分析模型</span>
+        <span class="action-sub" id="analysisSub">配置用于识别人物与旁白的文本模型接口</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="CastVoiceTags">
+      <div class="action-main">
+        <span class="action-name">音色标签</span>
+        <span class="action-sub">为离线音色与自定义音色标注性别、年龄段与旁白适配</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
+    <button class="action-btn" data-route="MimoBooks">
+      <div class="action-main">
+        <span class="action-name">人物档案</span>
+        <span class="action-sub">查看每本书的人物列表，手动换音色、标主角与纠正对白</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+  </div>
+
+  <script>
+    const statusBadge = document.getElementById('statusBadge');
+    const mScheme = document.getElementById('mScheme');
+    const mUntagged = document.getElementById('mUntagged');
+    const mBooks = document.getElementById('mBooks');
+    const analysisSub = document.getElementById('analysisSub');
+    const primaryActionBtn = document.getElementById('primaryActionBtn');
+
+    let latestSummary = null;
+
+    function renderSummary(s) {
+      if (!s) return;
+      latestSummary = s;
+      if (!s.analysisReady) {
+        statusBadge.textContent = '待配置分析模型';
+      } else if (s.enabled) {
+        statusBadge.textContent = '已开启';
+      } else {
+        statusBadge.textContent = '就绪 · 未开启';
+      }
+      mScheme.textContent = s.activeSchemeName || '默认方案';
+      mUntagged.textContent = String(s.untaggedVoiceCount ?? 0);
+      mBooks.textContent = String(s.castBookCount ?? 0);
+      if (s.analysisTitle) {
+        analysisSub.textContent = '当前：' + s.analysisTitle;
+      }
+      if (!s.analysisReady) {
+        primaryActionBtn.textContent = '前往配置分析模型';
+      } else if (s.enabled) {
+        primaryActionBtn.textContent = '暂时关闭多角色朗读';
+      } else {
+        primaryActionBtn.textContent = '开启多角色朗读';
+      }
+    }
+
+    async function refreshSummary() {
+      try {
+        const s = await window.qingye.cast.getSummary();
+        renderSummary(s);
+      } catch (e) {
+        statusBadge.textContent = '读取失败';
+      }
+    }
+
+    primaryActionBtn.addEventListener('click', async () => {
+      if (!latestSummary || !latestSummary.analysisReady) {
+        try {
+          await window.qingye.cast.openRoute('CastAnalysisModel');
+        } catch (e) {
+          await window.qingye.ui.toast(e && e.message ? e.message : '打开页面失败');
+        }
+        return;
+      }
+      primaryActionBtn.disabled = true;
+      try {
+        const next = !latestSummary.enabled;
+        await window.qingye.cast.setEnabled(next);
+        await window.qingye.ui.toast(next ? '已开启多角色朗读' : '已关闭多角色朗读');
+      } catch (e) {
+        await window.qingye.ui.toast(e && e.message ? e.message : '切换失败');
+      } finally {
+        primaryActionBtn.disabled = false;
+        await refreshSummary();
+      }
+    });
+
+    document.querySelectorAll('.action-btn[data-route]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.getAttribute('data-route');
+        if (!target) return;
+        try {
+          await window.qingye.cast.openRoute(target);
+        } catch (e) {
+          await window.qingye.ui.toast(e && e.message ? e.message : '打开页面失败');
+        }
+      });
+    });
+
+    if (window.qingye && window.qingye.initData && window.qingye.initData.summary) {
+      renderSummary(window.qingye.initData.summary);
+    }
+    refreshSummary();
+  </script>
+</body>
+</html>

@@ -20,6 +20,22 @@ export interface SettingsSearchPage {
   requiresSourceManager?: boolean;
   /** 只有启用官方云同步插件（contributes.syncManager）后才能进入。 */
   requiresSyncManager?: boolean;
+  /** 只有启用 MiMo 朗读插件（contributes.mimoManager）后才能进入。 */
+  requiresMimoReadingManager?: boolean;
+  /** 只有启用多角色朗读插件（contributes.castManager）后才能进入。 */
+  requiresCastReadingManager?: boolean;
+  /** 只有启用 AI 超分插件（contributes.aiSuperResManager）后才能进入。 */
+  requiresAiSuperResManager?: boolean;
+  /** 只有启用 AI 着色插件（contributes.aiColorManager）后才能进入。 */
+  requiresAiColorManager?: boolean;
+  /** 只有启用 AI 翻译插件（contributes.aiTranslateManager）后才能进入。 */
+  requiresAiTranslateManager?: boolean;
+  /** 只有启用 AI 字幕插件（contributes.aiSubtitleManager）后才能进入。 */
+  requiresAiSubtitleManager?: boolean;
+  /** 只有启用眼动翻页插件（contributes.eyeTurnManager）后才能进入。 */
+  requiresEyeTurnManager?: boolean;
+  /** 只有启用任一视觉 AI 插件（超分/着色/翻译）后才显示。 */
+  requiresAnyVisualAiManager?: boolean;
 }
 
 export interface SettingsSearchEntry {
@@ -34,6 +50,14 @@ export interface SettingsSearchEntry {
   requiresWebParse: boolean;
   requiresSourceManager: boolean;
   requiresSyncManager: boolean;
+  requiresMimoReadingManager: boolean;
+  requiresCastReadingManager: boolean;
+  requiresAiSuperResManager: boolean;
+  requiresAiColorManager: boolean;
+  requiresAiTranslateManager: boolean;
+  requiresAiSubtitleManager: boolean;
+  requiresEyeTurnManager: boolean;
+  requiresAnyVisualAiManager: boolean;
 }
 
 const MINE: SettingsSearchPage = { key: 'Mine', path: '我的', url: '' };
@@ -73,9 +97,11 @@ const TYPOGRAPHY_SLIDERS: string[][] = [
   ['气泡大小', '段落末尾段评气泡的大小', '段评气泡大小']
 ];
 
-type Row = [SettingsSearchPage, string, string, string, string, boolean?];
+type AiPluginGate = 'superres' | 'color' | 'translate' | 'subtitle' | 'eyeturn' | 'visualAi';
 
-/** [页面, 分组, 标题, 说明, 别名（空格分隔）, 需在线阅读]。只打开页面的入口登记在 NAVS。 */
+type Row = [SettingsSearchPage, string, string, string, string, boolean?, boolean?, boolean?, AiPluginGate?];
+
+/** [页面, 分组, 标题, 说明, 别名（空格分隔）, 需在线阅读, 需 MiMo 朗读插件, 需多角色朗读插件, 需 AI 功能插件]。只打开页面的入口登记在 NAVS。 */
 const ROWS: Row[] = [
   [READ, '收听', '与其他应用同时播放', '朗读和有声书不再被游戏、视频的声音打断，开始播放时也不暂停其他应用', '混音 后台播放 游戏'],
   [READ, '阅读通用', '滚动阅读时点击翻屏', '按点击区域动作上下翻一屏；关闭时点击正文只呼出菜单', ''],
@@ -88,7 +114,7 @@ const ROWS: Row[] = [
   [READ, '阅读通用', '翻页震感', '点击、滑动或按键翻页时轻震一下，翻到新章节时稍重', '震动 振动 触感 马达'],
   [READ, '阅读通用', '隐藏底部小白条', '阅读正文时收起底部导航条，呼出菜单时恢复', '导航条 手势条 横条'],
   [READ, '阅读通用', '点击区域动作', '点击正文不同区域时做什么', '点击翻页 九宫格 左手 右手'],
-  [READ, '提示', 'AI处理标识', '显示 EPUB 插图、漫画和 PDF 的 AI 处理及超分提示', ''],
+  [READ, '提示', 'AI处理标识', '显示 EPUB 插图、漫画和 PDF 的 AI 处理及超分提示', '', false, false, false, 'visualAi'],
   [READ, '缓存与提示', '预缓存设置', '提前缓存后续章节，包含漫画图片', '预加载 缓存 下载章节', true],
   [READ, '缓存与提示', '下一章节数', '开启预缓存后出现；小说、漫画共用的预缓存章节数', '预加载 缓存', true],
 
@@ -107,8 +133,8 @@ const ROWS: Row[] = [
   [NOVEL, '翻页', '章末卡片', '一章最后一页的留白里显示本章字数、今天已读和下一章', '章末 读完 小结 本章字数 今天已读 下一章'],
   [NOVEL, '翻页', '阅读尺', '突出正在读的几行，点翻页区域先移动尺、到页底再翻页', '阅读尺 聚焦 遮罩 串行 注意力 ADHD 专注'],
   [NOVEL, '翻页', '快速添加书签', '下拉正文添加或删除当前页书签', '书签 下拉'],
-  [NOVEL, '翻页', '眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理', '眼控 抬眼 摄像头 免手'],
-  [NOVEL, '翻页', '新版识别模型（beta）', '开启眼动翻页后出现；识别更稳，不怕暗光和眼镜', '眼动'],
+  [NOVEL, '翻页', '眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理', '眼控 抬眼 摄像头 免手', false, false, false, 'eyeturn'],
+  [NOVEL, '翻页', '新版识别模型（beta）', '开启眼动翻页后出现；识别更稳，不怕暗光和眼镜', '眼动', false, false, false, 'eyeturn'],
   [NOVEL, '排版与主题', '排版跟随主题', '切换主题时一起换成主题的排版', ''],
 
   [NOVEL_TYPO, '排版', '段首缩进', '正文每段首行的缩进字符数', '缩进 空两格'],
@@ -125,28 +151,28 @@ const ROWS: Row[] = [
   [COMIC, '画面', '去白边', '裁掉图片四周的白边或黑边，画面更大', '裁边 黑边 白边'],
   [COMIC, '画面', '双击缩放', '双击放大到 2 倍，再双击还原', '放大'],
   [COMIC, '画面', '信息条', '在右下角显示话名、页码、时间与电量', '页码 电量'],
-  [COMIC, 'AI 功能', 'AI超分', '借助AI把低清图片放大变清晰', '高清 清晰 模糊 超分'],
-  [COMIC, 'AI 功能', 'AI着色', '为黑白漫画着色', '上色 彩色 黑白 着色'],
-  [COMIC, 'AI 功能', 'AI翻译', '借助AI识别并转换漫画对白', '翻译 日文 繁体 生肉'],
+  [COMIC, 'AI 功能', 'AI超分', '借助AI把低清图片放大变清晰', '高清 清晰 模糊 超分', false, false, false, 'superres'],
+  [COMIC, 'AI 功能', 'AI着色', '为黑白漫画着色', '上色 彩色 黑白 着色', false, false, false, 'color'],
+  [COMIC, 'AI 功能', 'AI翻译', '借助AI识别并转换漫画对白', '翻译 日文 繁体 生肉', false, false, false, 'translate'],
 
   [PDF, '阅读方式', '连续滚动', '上下滑动，连续阅读文档', ''],
   [PDF, '阅读方式', '适配整页', '关闭后按页面宽度显示', '宽度 缩放'],
   [PDF, '画面', '夜间页面', '应用夜间模式时 PDF 页面的显示', '反色 深色 夜间'],
   [PDF, '画面', '页码角标', '阅读时右下角显示目录标题、页码、时间与电量', '页码'],
-  [PDF, 'AI超分', 'AI超分', '增强符合条件的低清扫描页，文字页保持原生显示', '高清 扫描 超分'],
+  [PDF, 'AI超分', 'AI超分', '增强符合条件的低清扫描页，文字页保持原生显示', '高清 扫描 超分', false, false, false, 'superres'],
 
   [AUDIO, '播放', '打开时自动播放', '关闭后打开有声书只停在上次听到的位置，点播放才开始', '自动播放'],
   [AUDIO, '离线下载', '边听边下', '提前下载正在听的书后面几章；听完自动删除', '缓存 预下载'],
   [AUDIO, '离线下载', '手动下载仅用 Wi-Fi', '手动下载在移动网络下等待 Wi-Fi', '流量 wifi 移动网络'],
   [AUDIO, '离线下载', '离线音频上限', '超出后先删最早的边听边下章节', '空间 存储'],
-  [AUDIO, 'AI 字幕', '识别模型', '听书字幕的本地识别模型，下载或删除', '字幕 语音识别 模型'],
-  [AUDIO, 'AI 字幕', '提前识别下一章', '当前章识别完后接着处理已下载的下一章开头', '字幕 预识别'],
-  [AUDIO, 'AI 字幕', '导入模型文件', '网络不好时选择下载好的字幕模型文件', '字幕 导入'],
+  [AUDIO, 'AI 字幕', '识别模型', '听书字幕的本地识别模型，下载或删除', '字幕 语音识别 模型', false, false, false, 'subtitle'],
+  [AUDIO, 'AI 字幕', '提前识别下一章', '当前章识别完后接着处理已下载的下一章开头', '字幕 预识别', false, false, false, 'subtitle'],
+  [AUDIO, 'AI 字幕', '导入模型文件', '网络不好时选择下载好的字幕模型文件', '字幕 导入', false, false, false, 'subtitle'],
 
   [TTS, '', '朗读音色', '当前朗读使用的声音', '声音 发音人 语音'],
   [TTS, '', '音色管理', '离线音色 / 系统音色 / 自定义音色', '离线朗读 声音'],
-  [TTS, '', '多角色朗读', '识别人物与旁白，用离线音色和自定义音色分别朗读', '多音色 角色配音 旁白 对白 音色方案 人物'],
-  [TTS, '', 'MiMo 朗读', '在线大模型朗读', '小米 在线朗读 大模型'],
+  [TTS, '', '多角色朗读', '识别人物与旁白，用离线音色和自定义音色分别朗读', '多音色 角色配音 旁白 对白 音色方案 人物', false, false, true],
+  [TTS, '', 'MiMo 朗读', '在线大模型朗读', '小米 在线朗读 大模型', false, true, false],
   [TTS, '', '手动翻页后，朗读', '立即跟随 / 停留 3 秒后 / 不跟随', '翻页跟随 从本页听 回到朗读处 朗读不跟随'],
 
   [SHELF, '布局与分类', '书架布局', '列表疏密、封面平铺，或带问候与阅读小记的陪伴首页', '列表 平铺 宫格 陪伴'],
@@ -255,7 +281,7 @@ const NAVS: Nav[] = [
     { mode: 'import', sourceFormat: 'legado-android' }, true, true],
   ['我的', '阅读与收听', '小说、漫画、PDF、有声书、朗读', '', 'pages/Settings', undefined, false],
   ['我的', '书架设置', '布局、卡片信息、封面、隐私书架', '', 'pages/BookshelfSettings', undefined, false],
-  ['我的', '主题', '默认主题与自定义主题', '皮肤 配色 主题包 主题封面 主题边框 书框', 'pages/ThemeSettings', undefined, false],
+  ['我的', '主题', '默认主题与主题插件', '皮肤 配色 主题包 主题插件 主题封面 主题边框 书框', 'pages/ThemeSettings', undefined, false],
   ['我的', '外观', '显示模式、材质、底栏', '', 'pages/AppearanceSettings', undefined, false],
   ['我的', '其他设置', '数据导入导出、缓存、交互', '', 'pages/OtherSettings', undefined, false],
   ['我的', '实验室', '墨水屏灰阶、兼容与诊断、浏览器看书', '', 'pages/LabSettings', undefined, false],
@@ -265,7 +291,7 @@ const NAVS: Nav[] = [
   ['阅读与收听', '漫画', '阅读方式、画面、AI 超分/着色/翻译', '', 'pages/ComicSettings', undefined, false],
   ['阅读与收听', 'PDF', '连续滚动、单双页、页面适配、AI 超分', '', 'pages/PdfSettings', undefined, false],
   ['阅读与收听', '有声书', '自动播放、边听边下、离线下载、AI 字幕', '听书', 'pages/AudioBookSettings', undefined, false],
-  ['阅读与收听', '朗读', '音色、倍速、MiMo 朗读', '听书 tts 语速 倍速', 'pages/TtsSettings', undefined, false],
+  ['阅读与收听', '朗读', '音色、倍速', '听书 tts 语速 倍速', 'pages/TtsSettings', undefined, false],
   ['阅读与收听 › 小说', '排版', '字号、间距、边距、气泡大小', '版式 间距 边距', 'pages/Settings',
     { section: 'novel', group: '0' }, false],
   ['阅读与收听 › 小说', '页眉页脚', '内容、颜色、位置与进度条', '页码 时间 电量 标题栏', 'pages/Settings',
@@ -285,10 +311,19 @@ function buildEntries(): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
   const push = (page: SettingsSearchPage, section: string, title: string, description: string, aliases: string,
     focus: string, requiresWebParse: boolean, requiresSourceManager: boolean = false,
-    requiresSyncManager: boolean = false): void => {
+    requiresSyncManager: boolean = false, requiresMimoReadingManager: boolean = false,
+    requiresCastReadingManager: boolean = false, aiGate?: AiPluginGate): void => {
     entries.push({ id: entries.length, page: page, section: section, title: title, description: description,
       aliases: splitAliases(aliases), focus: focus, requiresWebParse: requiresWebParse,
-      requiresSourceManager: requiresSourceManager, requiresSyncManager: requiresSyncManager });
+      requiresSourceManager: requiresSourceManager, requiresSyncManager: requiresSyncManager,
+      requiresMimoReadingManager: requiresMimoReadingManager,
+      requiresCastReadingManager: requiresCastReadingManager,
+      requiresAiSuperResManager: page.requiresAiSuperResManager === true || aiGate === 'superres',
+      requiresAiColorManager: page.requiresAiColorManager === true || aiGate === 'color',
+      requiresAiTranslateManager: page.requiresAiTranslateManager === true || aiGate === 'translate',
+      requiresAiSubtitleManager: page.requiresAiSubtitleManager === true || aiGate === 'subtitle',
+      requiresEyeTurnManager: page.requiresEyeTurnManager === true || aiGate === 'eyeturn',
+      requiresAnyVisualAiManager: page.requiresAnyVisualAiManager === true || aiGate === 'visualAi' });
   };
   NAVS.forEach((nav: Nav) => {
     const reqSourceMgr = nav[7] === true;
@@ -302,7 +337,10 @@ function buildEntries(): SettingsSearchEntry[] {
   });
   ROWS.forEach((row: Row) => {
     push(row[0], row[1], row[2], row[3], row[4], row[2], row[0].requiresWebParse === true || row[5] === true,
-      row[0].requiresSourceManager === true, row[0].requiresSyncManager === true);
+      row[0].requiresSourceManager === true, row[0].requiresSyncManager === true,
+      row[0].requiresMimoReadingManager === true || row[6] === true,
+      row[0].requiresCastReadingManager === true || row[7] === true,
+      row[8]);
   });
   // 页眉页脚、阅读背景面板里的项目不是设置行，搜到后打开对应面板。
   push(NOVEL_INFO, '页眉页脚', '页眉内容', '书名、章节名、时间等', '标题栏', '', false);
