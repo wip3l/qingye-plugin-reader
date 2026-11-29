@@ -66,6 +66,7 @@ export class HttpTtsAudio {
 
 export class HttpTtsReader {
   private static readonly MAX_RETRY: number = 5;
+  private static readonly PLUGIN_TTS_MAX_RETRY: number = 5;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
   // A hung upstream (half-open DNS, stalled TLS, a rate limiter that never answers) used to block
@@ -98,13 +99,28 @@ export class HttpTtsReader {
     const generation = this.generation;
     const normalizedSpeed = this.normalizeSpeed(speed);
     if (PluginTtsBridge.isPluginVoice(voice)) {
-      const pluginAudio = await this.withRateLimit(voice, generation,
-        (): Promise<HttpTtsAudio> => PluginTtsBridge.synthesize(voice, text, normalizedSpeed));
-      this.assertGeneration(generation);
-      if (pluginAudio.filePath) {
-        this.retainCacheFile(pluginAudio.filePath);
+      try {
+        const pluginAudio = await this.synthesizePluginWithRetry(voice, text, normalizedSpeed, generation);
+        this.assertGeneration(generation);
+        if (pluginAudio.filePath) {
+          this.retainCacheFile(pluginAudio.filePath);
+          pluginAudio.speed = normalizedSpeed;
+          pluginAudio.playerSpeed = true;
+          return pluginAudio;
+        }
+        pluginAudio.speed = normalizedSpeed;
+        if (TtsPcmAudioPlayer.speedSupported()) {
+          pluginAudio.playerSpeed = true;
+          return pluginAudio;
+        }
+        return this.applyLocalSpeed(pluginAudio, normalizedSpeed);
+      } catch (error) {
+        if (this.isCancelledError(error as Error) || generation !== this.generation) {
+          throw new HttpTtsCancelledError();
+        }
+        console.warn('[TTS] plugin voice synthesize failed:', error);
+        throw error as Error;
       }
-      return pluginAudio;
     }
     const engineSpeed = this.speedMode(voice) === 'engine';
     try {
@@ -152,6 +168,8 @@ export class HttpTtsReader {
       } catch (error) {
         console.warn('[TTS] keep pcm output running for av playback failed:', error);
       }
+      // AVPlayer 接手发声前停掉等待合成期间的静音垫帧，避免播放期间空转写静音。
+      this.pcmPlayer.stopGapFill();
       this.avPlayerSpeedActive = audio.playerSpeed;
       try {
         await this.avPlayer.play(audio.filePath, audio.playerSpeed ? rate : (audio.speed || 1), onPlaybackStart);
@@ -212,8 +230,14 @@ export class HttpTtsReader {
       // The system may clear cache files between prefetch and playback. Remove the stale
       // reservation and synthesize only the affected sentence again instead of aborting TTS.
       this.deleteCacheFile(audio.filePath);
-      const replacement = await this.synthesize(voice, text, speed);
-      await this.writeAudio(replacement, onPlaybackStart);
+      this.startGapFill(60000);
+      try {
+        const replacement = await this.synthesize(voice, text, speed);
+        await this.writeAudio(replacement, onPlaybackStart);
+      } catch (retryError) {
+        this.stopGapFill();
+        throw retryError as Error;
+      }
     }
   }
 
@@ -221,9 +245,17 @@ export class HttpTtsReader {
     await this.pcmPlayer.drain();
   }
 
-  /** 章与章之间下一章的语音还没写来时往输出里垫静音（见 TtsPcmAudioPlayer.startGapFill）。 */
-  startGapFill(): void {
-    this.pcmPlayer.startGapFill();
+  /** 章与章之间或句间等待合成时往输出里垫静音（见 TtsPcmAudioPlayer.startGapFill）。 */
+  startGapFill(maxMs?: number): void {
+    if (maxMs !== undefined) {
+      this.pcmPlayer.startGapFill(maxMs);
+    } else {
+      this.pcmPlayer.startGapFill();
+    }
+  }
+
+  stopGapFill(): void {
+    this.pcmPlayer.stopGapFill();
   }
 
   async pause(): Promise<void> {
@@ -267,6 +299,49 @@ export class HttpTtsReader {
   debugState(): string {
     return `httpGeneration=${this.generation},requests=${this.currentClients.length},` +
       `${this.pcmPlayer.debugState()},${this.avPlayer.debugState()}`;
+  }
+
+  private async synthesizePluginWithRetry(voice: HttpTTS, text: string, speed: number,
+    generation: number): Promise<HttpTtsAudio> {
+    this.assertGeneration(generation);
+    let lastError: Error = new Error('插件音色合成失败');
+    for (let attempt = 0; attempt < HttpTtsReader.PLUGIN_TTS_MAX_RETRY; attempt++) {
+      this.assertGeneration(generation);
+      try {
+        return await this.withRateLimit(voice, generation,
+          (): Promise<HttpTtsAudio> => PluginTtsBridge.synthesize(voice, text, speed));
+      } catch (error) {
+        if (this.isCancelledError(error as Error) || generation !== this.generation) {
+          throw new HttpTtsCancelledError();
+        }
+        lastError = error as Error;
+        if (this.isNonRetryablePluginError(lastError)) {
+          throw lastError;
+        }
+        if (attempt + 1 < HttpTtsReader.PLUGIN_TTS_MAX_RETRY) {
+          const delayMs = Math.min(2000, 400 + attempt * 400);
+          console.warn(`[TTS] plugin voice synthesize attempt ${attempt + 1} failed, retrying in ${delayMs}ms:`,
+            lastError.message || String(lastError));
+          await this.delayCancelable(delayMs, generation);
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  private isNonRetryablePluginError(error: Error): boolean {
+    const message = `${error?.message || error || ''}`;
+    return message.includes('无效的插件音色标识') ||
+      message.includes('朗读音色所属插件未启用') ||
+      message.includes('插件未安装') ||
+      message.includes('插件已禁用') ||
+      message.includes('未声明权限') ||
+      message.includes('不在插件声明的 domains 白名单内') ||
+      message.includes('禁止访问局域网或本机回环地址') ||
+      message.includes('解析到局域网或本机地址') ||
+      message.includes('确认使用须知') ||
+      message.includes('不支持启动后台脚本会话') ||
+      message.includes('音频缓存目录不可用');
   }
 
   private async synthesizeWithRetry(voice: HttpTTS, text: string, speed: number,
@@ -1024,9 +1099,16 @@ export class HttpTtsReader {
     const count = this.protectedCachePaths.get(path) || 0;
     if (count <= 1) {
       this.protectedCachePaths.delete(path);
+      if (this.isPluginTempCacheFile(path)) {
+        this.deleteCacheFile(path);
+      }
     } else {
       this.protectedCachePaths.set(path, count - 1);
     }
+  }
+
+  private isPluginTempCacheFile(path: string): boolean {
+    return path.includes('/plugin_tts/');
   }
 
   private isMissingCacheFileError(error: Error): boolean {
