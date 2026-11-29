@@ -178,6 +178,121 @@ try {
     /Column\(\)[\s\S]*?\.bindSheet\(\$\$this\.showPreviewSheet[\s\S]*?Column\(\)[\s\S]*?\.bindSheet\(\$\$this\.showToolPanelSheet/,
     'PluginManager.ets must mount preview and tool panel sheets on separate nodes'
   );
+  assert.match(
+    pluginManagerEts,
+    /maxSelectNumber:\s*PLUGIN_IMPORT_MAX_FILES/,
+    'PluginManager.ets must allow multi-select up to PLUGIN_IMPORT_MAX_FILES (50)'
+  );
+
+  // 5. Verify PluginInstallQueue batch cap (50), sequential progression, skip/fail/abort & summary formatting
+  {
+    const queueSrc = fs.readFileSync(
+      path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'core', 'plugin', 'PluginInstallQueue.ts'),
+      'utf8'
+    );
+    const queueCtx = vm.createContext({ console });
+    vm.runInContext(
+      compile(queueSrc) +
+        '\nglobalThis.qapi = { PLUGIN_IMPORT_MAX_FILES, extractPluginFileName, normalizePluginImportUris, formatBatchSummaryMessage, formatBatchFailureDetails, PluginInstallQueue };',
+      queueCtx
+    );
+    const {
+      PLUGIN_IMPORT_MAX_FILES,
+      extractPluginFileName,
+      normalizePluginImportUris,
+      formatBatchSummaryMessage,
+      formatBatchFailureDetails,
+      PluginInstallQueue
+    } = queueCtx.qapi;
+
+    assert.equal(PLUGIN_IMPORT_MAX_FILES, 50);
+    assert.equal(
+      extractPluginFileName('file://docs/storage/Download/%E6%B5%8B%E8%AF%95%E6%8F%92%E4%BB%B6.qyplugin?v=1'),
+      '测试插件.qyplugin'
+    );
+    assert.equal(extractPluginFileName('/tmp/%ZZ_bad.qyplugin'), '%ZZ_bad.qyplugin');
+
+    const uris55 = Array.from({ length: 55 }, (_, i) => `file://docs/p_${i + 1}.qyplugin`);
+    const norm = normalizePluginImportUris(['', ...uris55, 'file://docs/p_1.qyplugin']);
+    assert.equal(norm.accepted.length, 50);
+    assert.equal(norm.truncatedCount, 5);
+    assert.equal(norm.accepted[0], 'file://docs/p_1.qyplugin');
+    assert.equal(norm.accepted[49], 'file://docs/p_50.qyplugin');
+
+    // Single-file mode
+    const q = new PluginInstallQueue();
+    q.start(['file://docs/one.qyplugin']);
+    assert.equal(q.isActive(), true);
+    assert.equal(q.isBatchMode(), false);
+    const one = q.takeNext();
+    assert.equal(one.currentIndex, 1);
+    assert.equal(one.remainingAfterCurrent, 0);
+    assert.equal(q.hasMorePending(), false);
+    q.recordInstalled(false);
+    const s1 = q.finish();
+    assert.equal(s1.installedCount, 1);
+    assert.equal(q.isActive(), false);
+
+    // Multi-file sequential mode (install + upgrade + skip + fail)
+    q.start([
+      'file://docs/a.qyplugin',
+      'file://docs/b.qyplugin',
+      'file://docs/c.qyplugin',
+      'file://docs/d.qyplugin'
+    ]);
+    assert.equal(q.isBatchMode(), true);
+    const p1 = q.takeNext();
+    assert.equal(p1.currentIndex, 1);
+    assert.equal(p1.total, 4);
+    assert.equal(p1.remainingAfterCurrent, 3);
+    assert.equal(p1.currentFileName, 'a.qyplugin');
+    q.recordInstalled(false);
+
+    const p2 = q.takeNext();
+    assert.equal(p2.currentIndex, 2);
+    assert.equal(p2.remainingAfterCurrent, 2);
+    q.recordInstalled(true);
+
+    const p3 = q.takeNext();
+    assert.equal(p3.currentIndex, 3);
+    q.recordSkipped();
+
+    const p4 = q.takeNext();
+    assert.equal(p4.currentIndex, 4);
+    assert.equal(p4.remainingAfterCurrent, 0);
+    q.recordFailed(p4.currentFileName, '缺少 manifest.json');
+
+    assert.equal(q.takeNext(), null);
+    const sBatch = q.finish();
+    assert.equal(sBatch.installedCount, 1);
+    assert.equal(sBatch.upgradedCount, 1);
+    assert.equal(sBatch.skippedCount, 1);
+    assert.equal(sBatch.failedCount, 1);
+    assert.equal(sBatch.abortedCount, 0);
+    assert.equal(formatBatchSummaryMessage(sBatch), '批量安装完成：安装 1 个，升级 1 个，跳过 1 个，失败 1 个');
+    assert.match(formatBatchFailureDetails(sBatch.failures), /d\.qyplugin：缺少 manifest\.json/);
+
+    // Early abort includes current preview + remaining pending
+    q.start(['file://docs/x1.qyplugin', 'file://docs/x2.qyplugin', 'file://docs/x3.qyplugin']);
+    q.takeNext();
+    const sAbortAll = q.abortRemaining(true);
+    assert.equal(sAbortAll.abortedCount, 3);
+    assert.equal(formatBatchSummaryMessage(sAbortAll), '已取消批量安装');
+    assert.equal(q.isActive(), false);
+
+    // Mid-batch abort after 1 install + enqueue cap enforcement
+    q.start(uris55.slice(0, 49));
+    const enq = q.enqueue(['file://docs/extra_50.qyplugin', 'file://docs/extra_51.qyplugin']);
+    assert.equal(enq.accepted.length, 1);
+    assert.equal(enq.truncatedCount, 1);
+    q.takeNext();
+    q.recordInstalled(false);
+    q.takeNext();
+    const sMidAbort = q.abortRemaining(true);
+    assert.equal(sMidAbort.installedCount, 1);
+    assert.equal(sMidAbort.abortedCount, 49);
+    assert.equal(formatBatchSummaryMessage(sMidAbort), '批量安装已停止：安装 1 个，取消 49 个');
+  }
 
   const sampleZip = path.join(tmpRoot, 'sample-py-fb2.qyplugin').replaceAll('\\', '/');
   packPluginDirectory(path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', 'sample-py-fb2'), sampleZip);
