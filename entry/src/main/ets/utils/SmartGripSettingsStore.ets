@@ -11,6 +11,11 @@ export class SmartGripSettingsStore {
   private static revision: number = 0;
   private static writes: Promise<void> = Promise.resolve();
 
+  /** 鸿蒙端始终展示智感握姿开关，具体是否生效由设备支持情况决定。 */
+  static supported(): boolean {
+    return true;
+  }
+
   static async load(context: Context): Promise<void> {
     const revision = SmartGripSettingsStore.revision;
     const store = await preferences.getPreferences(context, SmartGripSettingsStore.STORE_NAME);

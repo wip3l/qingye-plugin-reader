@@ -180,6 +180,11 @@ try {
   );
   assert.match(
     pluginManagerEts,
+    /\.bindSheet\(\$\$this\.showPreviewSheet,\s*this\.previewSheetContent\(\),\s*\{[\s\S]*?showClose:\s*false/,
+    'PluginManager.ets must hide the default top-right sheet close button so it does not overlap the batch counter'
+  );
+  assert.match(
+    pluginManagerEts,
     /maxSelectNumber:\s*PLUGIN_IMPORT_MAX_FILES/,
     'PluginManager.ets must allow multi-select up to PLUGIN_IMPORT_MAX_FILES (50)'
   );

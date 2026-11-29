@@ -711,18 +711,20 @@ struct ThemeSettingsPage {
 
   @Builder
   headerActions() {
-    Row({ space: AppSpacing.SM }) {
-      ImmersiveHeaderAction({
-        icon: $r('sys.symbol.square_and_arrow_down'),
-        tint: this.accentColor(),
-        actionEnabled: !this.preparingThemeImport,
-        accessibilityLabel: this.preparingThemeImport ? '正在读取主题包' : '导入主题包',
-        onTap: () => {
-          this.requestThemeImport('');
-        }
-      })
+    if (this.accountLoggedIn) {
+      Row({ space: AppSpacing.SM }) {
+        ImmersiveHeaderAction({
+          icon: $r('sys.symbol.square_and_arrow_down'),
+          tint: this.accentColor(),
+          actionEnabled: !this.preparingThemeImport,
+          accessibilityLabel: this.preparingThemeImport ? '正在读取主题包' : '导入主题包',
+          onTap: () => {
+            this.requestThemeImport('');
+          }
+        })
+      }
+      .margin({ right: AppSpacing.XL })
     }
-    .margin({ right: AppSpacing.XL })
   }
 
   /** 书架上的一本书：主题带封面套装就轮着用套装和书籍边框，否则用主题色块。 */
@@ -965,12 +967,14 @@ struct ThemeSettingsPage {
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .layoutWeight(1)
-        this.sheetPillButton(this.preparingThemeImport ? '读取中' : '导入', () => {
-          this.requestThemeImport('');
-        })
-        this.sheetPillButton(this.addingCustomScheme ? '添加中' : '新建', () => {
-          this.addCustomScheme();
-        })
+        if (this.accountLoggedIn) {
+          this.sheetPillButton(this.preparingThemeImport ? '读取中' : '导入', () => {
+            this.requestThemeImport('');
+          })
+          this.sheetPillButton(this.addingCustomScheme ? '添加中' : '新建', () => {
+            this.addCustomScheme();
+          })
+        }
       }
       .width('100%')
       .padding({ left: AppSpacing.XXS, top: AppSpacing.SM })
@@ -1831,7 +1835,9 @@ struct ThemeSettingsPage {
           }
           .themeCardList(this.cardColor())
         }
-        Text('向左滑可置顶、应用或删除；长按还可编辑、复制、重命名或分享')
+        Text(this.accountLoggedIn
+          ? '向左滑可置顶、应用或删除；长按还可编辑、复制、重命名或分享'
+          : '向左滑可置顶、应用或删除；长按还可编辑或重命名')
           .fontSize(AppFontSize.MICRO)
           .fontColor(this.subTextColor())
           .width('100%')
@@ -2001,10 +2007,12 @@ struct ThemeSettingsPage {
           this.schemeSelected.length > 0, this.primaryTextColor(), () => {
             this.batchPinSelectedSchemes();
           })
-        this.schemeBarAction($r('sys.symbol.share'), '分享', this.schemeSelected.length === 1,
-          this.primaryTextColor(), () => {
-            this.requestThemeExport(this.schemeSelected[0]);
-          })
+        if (this.accountLoggedIn) {
+          this.schemeBarAction($r('sys.symbol.share'), '分享', this.schemeSelected.length === 1,
+            this.primaryTextColor(), () => {
+              this.requestThemeExport(this.schemeSelected[0]);
+            })
+        }
         this.schemeBarAction($r('sys.symbol.trash'), '删除', this.schemeSelected.length > 0,
           ThemeRuntime.dangerColor(this.appDarkMode), () => {
             this.requestDeleteSelectedSchemes();
@@ -3115,8 +3123,9 @@ struct ThemeSettingsPage {
       .onClick(() => this.createSchemeFromTheme(theme))
   }
 
-  /** 自己能用的内置主题才能当新方案的底子（试用中的不算）；主题包不在主题库里。 */
+  /** 自己能用的内置主题才能当新方案的底子（试用中的不算）；未登录不显示新建入口；主题包不在主题库里。 */
   canBaseSchemeOn(theme: ThemePack): boolean {
+    if (!this.accountLoggedIn) return false;
     if (theme.id === ThemeIds.CUSTOM || this.isTrialTheme(theme.id) || ThemePackRegistry.isPackId(theme.id)) return false;
     if (SuperExclusiveThemes.has(theme.id)) return AccountSessionStore.hasOwnedEntitlement(theme.id);
     return BuiltinThemeRegistry.isFree(theme.id) || AccountSessionStore.hasValidEntitlement(theme.id);
@@ -3910,11 +3919,13 @@ struct ThemeSettingsPage {
           params: { schemeId: schemeId }
         });
       })
-      this.contextActionItem($r('sys.symbol.plus_square_on_square'), '复制方案', this.primaryTextColor(), () => {
-        const schemeId = this.actionCustomSchemeId;
-        this.closeCustomThemeActions();
-        this.duplicateCustomScheme(schemeId);
-      })
+      if (this.accountLoggedIn) {
+        this.contextActionItem($r('sys.symbol.plus_square_on_square'), '复制方案', this.primaryTextColor(), () => {
+          const schemeId = this.actionCustomSchemeId;
+          this.closeCustomThemeActions();
+          this.duplicateCustomScheme(schemeId);
+        })
+      }
       this.contextActionItem($r('sys.symbol.square_and_pencil'), '重命名', this.primaryTextColor(), () => {
         const scheme = this.actionCustomScheme();
         if (!scheme) return;
@@ -3922,11 +3933,13 @@ struct ThemeSettingsPage {
         this.showCustomThemeActionMenu = false;
         this.showRenameCustomThemeDialog = true;
       })
-      this.contextActionItem($r('sys.symbol.share'), '分享主题包', this.primaryTextColor(), () => {
-        const schemeId = this.actionCustomSchemeId;
-        this.closeCustomThemeActions();
-        this.requestThemeExport(schemeId);
-      })
+      if (this.accountLoggedIn) {
+        this.contextActionItem($r('sys.symbol.share'), '分享主题包', this.primaryTextColor(), () => {
+          const schemeId = this.actionCustomSchemeId;
+          this.closeCustomThemeActions();
+          this.requestThemeExport(schemeId);
+        })
+      }
       this.contextActionItem($r('sys.symbol.trash'), '删除', ThemeRuntime.dangerColor(this.appDarkMode), () => {
         this.showCustomThemeActionMenu = false;
         this.requestDeleteCustomTheme(this.actionCustomSchemeId);

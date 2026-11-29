@@ -1568,6 +1568,7 @@ struct PluginManagerPage {
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showPreviewSheet, this.previewSheetContent(), {
           height: SheetSize.FIT_CONTENT,
+          showClose: false,
           backgroundColor: ThemeRuntime.pageColor(this.appDarkMode),
           onDisappear: () => {
             if (this.programmaticSheetClose) {
