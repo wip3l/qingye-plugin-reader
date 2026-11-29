@@ -8,7 +8,6 @@ import { AppSpacing } from '../../theme/AppSpacing';
 import { CollapsingHeader } from '../../utils/CollapsingHeader';
 import { HeaderBackdrop } from '../common/HeaderBackdrop';
 import { HomeThemeBackdrop } from './HomeThemeBackdrop';
-import { CommunityGroup } from '../../utils/CommunityGroup';
 import { AppThemeModeStore } from '../../utils/AppThemeModeStore';
 import { AppColorModeApplier } from '../../utils/AppColorModeApplier';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
@@ -82,9 +81,7 @@ export struct SettingsPage {
           }
 
           Column() {
-            if (this.syncManagerEnabled) {
-              this.syncMenuItem()
-            }
+            this.syncMenuItem()
             this.menuItem($r('sys.symbol.timer'), '阅读统计', true, () => {
               router.pushUrl({ url: 'pages/ReadingStats' });
             }, this.readStatsRecording ? '' : '已暂停')
@@ -100,6 +97,7 @@ export struct SettingsPage {
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
+          // 书籍导入与插件管理；在线阅读与书源管理由外部插件动态挂载。
           Column() {
             this.menuItem($r('sys.symbol.download'), '书籍导入', true, () => {
               router.pushUrl({ url: 'pages/BookImport' });
@@ -144,9 +142,6 @@ export struct SettingsPage {
             this.menuItem($r('sys.symbol.paintbrush'), '外观', true, () => {
               router.pushUrl({ url: 'pages/AppearanceSettings' });
             })
-            this.menuItem($r('sys.symbol.gearshape'), '其他设置', true, () => {
-              router.pushUrl({ url: 'pages/OtherSettings' });
-            })
             this.menuItem($r('sys.symbol.lightbulb'), '实验室', false, () => {
               router.pushUrl({ url: 'pages/LabSettings' });
             })
@@ -157,14 +152,12 @@ export struct SettingsPage {
           .backgroundColor(this.glassCardColor())
 
           Column() {
-            this.menuItem($r('sys.symbol.questionmark_circle'), '帮助', true, () => {
+            // 交流群在帮助页底部“没找到答案？加入交流群”和关于页里。
+            this.menuItem($r('sys.symbol.questionmark_circle'), '帮助与反馈', true, () => {
               router.pushUrl({ url: 'pages/Help' });
             })
-            this.menuItem($r('sys.symbol.info_circle'), '关于', true, () => {
+            this.menuItem($r('sys.symbol.info_circle'), '关于', false, () => {
               router.pushUrl({ url: 'pages/About' });
-            })
-            this.menuItem($r('sys.symbol.person_2'), '加入交流群', false, () => {
-              CommunityGroup.open(getContext(this) as common.UIAbilityContext);
             })
           }
           .width('100%')
@@ -457,23 +450,27 @@ export struct SettingsPage {
     return '初逢书页，且读一章';
   }
 
+  /** 数据与存储：云同步、备份与迁移、缓存占用。副标题只显示同步状态，缓存统计要扫图片目录，不在首页算。 */
   @Builder
   syncMenuItem() {
     Column() {
       Row() {
-        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+        SymbolGlyph($r('sys.symbol.icloud_badge_arrow_2_circlepath'))
           .fontSize(22)
           .fontColor([this.accentColor()])
           .width(32)
 
         Column({ space: AppSpacing.XXS }) {
-          Text('数据同步')
+          Text('数据与存储')
             .fontSize(AppFontSize.BODY_LARGE)
             .fontColor(this.primaryTextColor())
-          Text(CloudSyncSettingsStore.statusSummary(this.accountLoggedIn, this.cloudSyncEnabled,
-            this.cloudSyncStatus, this.cloudSyncPendingCount, this.cloudSyncLastSuccessAt))
+          Text(this.syncManagerEnabled ?
+            CloudSyncSettingsStore.statusSummary(this.accountLoggedIn, this.cloudSyncEnabled,
+              this.cloudSyncStatus, this.cloudSyncPendingCount, this.cloudSyncLastSuccessAt) :
+            '本地备份、迁移与缓存')
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.cloudSyncEnabled && this.accountLoggedIn ? this.accentColor() : this.subTextColor())
+            .fontColor(this.syncManagerEnabled && this.cloudSyncEnabled && this.accountLoggedIn ?
+              this.accentColor() : this.subTextColor())
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)

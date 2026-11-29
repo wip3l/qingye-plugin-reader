@@ -14,13 +14,35 @@ import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingNavRow, SettingSwitchRow, SettingRow } from '../components/common/SettingRow';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { ThemedDialog } from '../utils/ThemedDialog';
+import { ReaderCacheBudget, ReaderCacheCleanup } from '../core/book/ReaderCacheBudget';
+import { ReaderCacheBudgetPolicy } from '../core/book/ReaderCacheBudgetPolicy';
+import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
+import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
+import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 
+/**
+ * 我的 › 数据与存储：云同步、手动备份与迁移、缓存占用与清理。
+ * 存储空间一组只在开启在线阅读后显示，缓存都来自网页解析的内容。
+ */
 @Entry
 @Component
 struct DataSyncPage {
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('syncManagerEnabled') syncManagerEnabled: boolean = false;
   @StorageProp('fileSyncManagerEnabled') fileSyncManagerEnabled: boolean = false;
   @StorageProp('accountManagerEnabled') accountManagerEnabled: boolean = false;
+  @StorageLink('readerPreloadEnabled') readerPreloadEnabled: boolean = true;
+  @StorageLink('readerPreloadChapterCount') readerPreloadChapterCount: number = 1;
+  @StorageProp('audioOfflineCapBytes') audioOfflineCapBytes: number = 0;
+  /** -1 表示还在统计，-2 表示统计失败。 */
+  @State textCacheBytes: number = -1;
+  @State comicCacheBytes: number = -1;
+  @State offlineBytes: number = -1;
+  @State audioOfflineBytes: number = -1;
+  @State audioOfflineAutoBytes: number = 0;
+  @State audioOfflineBooks: number = 0;
+  @State audioOfflineChapters: number = 0;
+  @State cacheClearing: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('accountLoggedIn') accountLoggedIn: boolean = false;
@@ -47,21 +69,21 @@ struct DataSyncPage {
   private loadedUserId: string = '__not_loaded__';
 
   aboutToAppear(): void {
-    if (!CloudSyncSettingsStore.isSyncPluginEnabled()) {
-      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
-      router.back();
-      return;
+    if (CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      this.loadSettings();
     }
-    this.loadSettings();
     this.syncBars();
   }
 
   onPageShow(): void {
-    const currentUserId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
-    if (!this.loadingSettings && currentUserId !== this.loadedUserId) {
-      this.loadSettings();
+    if (CloudSyncSettingsStore.isSyncPluginEnabled()) {
+      const currentUserId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
+      if (!this.loadingSettings && currentUserId !== this.loadedUserId) {
+        this.loadSettings();
+      }
     }
     this.syncBars();
+    if (this.webParseEnabled) this.refreshCacheUsage();
   }
 
   async loadSettings(): Promise<void> {
@@ -86,7 +108,7 @@ struct DataSyncPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      PageScaffold({ title: '数据同步', bottomInset: 0, content: () => {
+      PageScaffold({ title: '数据与存储', bottomInset: 0, content: () => {
         this.pageContent()
       } })
     }
@@ -98,98 +120,129 @@ struct DataSyncPage {
 
   @Builder
   pageContent() {
-    this.statusCard()
+    if (this.syncManagerEnabled) {
+      this.statusCard()
 
-    this.sectionTitle('同步设置')
-    if (this.loadingSettings) {
-      this.settingsLoadingCard()
-    } else {
-      Column() {
-        SettingSwitchRow({
-          title: '云同步',
-          description: '登录后在多台设备间同步',
-          isOn: this.cloudSyncEnabled,
-          onChange: (value: boolean) => {
-            this.setCloudSyncEnabled(value);
-          }
-        })
-        SettingSwitchRow({
-          title: '自动同步',
-          description: '数据变更后自动同步，失败后稍后重试',
-          isOn: this.autoSyncEnabled,
-          onChange: (value: boolean) => {
-            this.autoSyncEnabled = value;
-            this.saveSettings();
-          }
-        })
-        SettingSwitchRow({
-          title: '仅 Wi-Fi 自动同步',
-          description: '移动网络下仍可手动同步',
-          isOn: this.wifiOnly,
-          onChange: (value: boolean) => {
-            this.wifiOnly = value;
-            this.saveSettings();
-          }
-        })
-        SettingSwitchRow({
-          title: '回到前台时同步',
-          description: '打开或切回应用时检查云端变更',
-          isOn: this.foregroundSyncEnabled,
-          showDivider: false,
-          onChange: (value: boolean) => {
-            this.foregroundSyncEnabled = value;
-            this.saveSettings();
-          }
-        })
-      }
-      .width('calc(100% - 24vp)')
-      .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
-      .borderRadius(ThemeRuntime.cardRadius())
-      .clip(true)
-      .backgroundColor(this.cardColor())
-
-      this.sectionTitle('同步内容')
-      Column() {
-        if (this.isSuperMember() && this.fileSyncManagerEnabled) {
-          this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
-          this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
-          this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
-        }
-        SettingSwitchRow({
-          title: '阅读数据',
-          description: this.webParseEnabled ? '书架、分组、进度、书签与统计；本地书只同步进度和统计' :
-            '书架分组、排序、进度、书签和阅读统计',
-          isOn: this.readingDataEnabled,
-          onChange: (value: boolean) => {
-            this.setScopeEnabled(true, value);
-          }
-        })
-        if (this.webParseEnabled) {
+      this.sectionTitle('同步设置')
+      if (this.loadingSettings) {
+        this.settingsLoadingCard()
+      } else {
+        Column() {
           SettingSwitchRow({
-            title: '书源',
-            description: '配置、分组和启用状态；不含插件与登录凭证，仅自己可见',
-            isOn: this.bookSourcesEnabled,
+            title: '云同步',
+            description: '登录后在多台设备间同步',
+            isOn: this.cloudSyncEnabled,
             onChange: (value: boolean) => {
-              this.setBookSourcesEnabled(value);
+              this.setCloudSyncEnabled(value);
+            }
+          })
+          SettingSwitchRow({
+            title: '自动同步',
+            description: '数据变更后自动同步，失败后稍后重试',
+            isOn: this.autoSyncEnabled,
+            onChange: (value: boolean) => {
+              this.autoSyncEnabled = value;
+              this.saveSettings();
+            }
+          })
+          SettingSwitchRow({
+            title: '仅 Wi-Fi 自动同步',
+            description: '移动网络下仍可手动同步',
+            isOn: this.wifiOnly,
+            onChange: (value: boolean) => {
+              this.wifiOnly = value;
+              this.saveSettings();
+            }
+          })
+          SettingSwitchRow({
+            title: '回到前台时同步',
+            description: '打开或切回应用时检查云端变更',
+            isOn: this.foregroundSyncEnabled,
+            showDivider: false,
+            onChange: (value: boolean) => {
+              this.foregroundSyncEnabled = value;
+              this.saveSettings();
             }
           })
         }
-        SettingSwitchRow({
-          title: '阅读偏好',
-          description: '字体规则、替换规则、主题；排版仅保存在本机',
-          isOn: this.readingPreferencesEnabled,
-          onChange: (value: boolean) => {
-            this.setScopeEnabled(false, value);
+        .width('calc(100% - 24vp)')
+        .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+        .borderRadius(ThemeRuntime.cardRadius())
+        .clip(true)
+        .backgroundColor(this.cardColor())
+
+        this.sectionTitle('同步内容')
+        Column() {
+          if (this.isSuperMember() && this.fileSyncManagerEnabled) {
+            this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
+            this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
+            this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
           }
+          SettingSwitchRow({
+            title: '阅读数据',
+            description: this.webParseEnabled ? '书架、分组、进度、书签与统计；本地书只同步进度和统计' :
+              '书架分组、排序、进度、书签和阅读统计',
+            isOn: this.readingDataEnabled,
+            onChange: (value: boolean) => {
+              this.setScopeEnabled(true, value);
+            }
+          })
+          if (this.webParseEnabled) {
+            SettingSwitchRow({
+              title: '书源',
+              description: '配置、分组和启用状态；不含插件与登录凭证，仅自己可见',
+              isOn: this.bookSourcesEnabled,
+              onChange: (value: boolean) => {
+                this.setBookSourcesEnabled(value);
+              }
+            })
+          }
+          SettingSwitchRow({
+            title: '阅读偏好',
+            description: '字体规则、替换规则、主题；排版仅保存在本机',
+            isOn: this.readingPreferencesEnabled,
+            onChange: (value: boolean) => {
+              this.setScopeEnabled(false, value);
+            }
+          })
+          SettingSwitchRow({
+            title: '应用偏好',
+            description: '显示模式、书架布局、搜索显示',
+            isOn: this.applicationPreferencesEnabled,
+            showDivider: false,
+            onChange: (value: boolean) => {
+              this.setApplicationScopeEnabled(value);
+            }
+          })
+        }
+        .width('calc(100% - 24vp)')
+        .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+        .borderRadius(ThemeRuntime.cardRadius())
+        .clip(true)
+        .backgroundColor(this.cardColor())
+      }
+
+      this.sectionTitle('管理')
+      Column() {
+        this.actionItem('同步设备', '查看和管理当前账号下的设备', true, () => {
+          if (!this.accountLoggedIn) {
+            HdsFeedback.showToast('请先登录账号');
+            return;
+          }
+          router.pushUrl({ url: 'pages/SyncDevices' });
         })
-        SettingSwitchRow({
-          title: '应用偏好',
-          description: '显示模式、书架布局、搜索显示',
-          isOn: this.applicationPreferencesEnabled,
-          showDivider: false,
-          onChange: (value: boolean) => {
-            this.setApplicationScopeEnabled(value);
+        this.actionItem('同步问题', this.issueSummary(), true, () => {
+          if (!this.accountLoggedIn) {
+            HdsFeedback.showToast('请先登录账号');
+            return;
           }
+          router.pushUrl({ url: 'pages/SyncIssues' });
+        })
+        this.actionItem('设置历史', '同步替换前的设置，30 天内可以恢复', true, () => {
+          router.pushUrl({ url: 'pages/SyncSettingsHistory' });
+        })
+        this.actionItem('重新从云端同步', '保留本机待上传修改，重新获取云端数据', false, () => {
+          this.confirmReloadFromCloud();
         })
       }
       .width('calc(100% - 24vp)')
@@ -199,28 +252,36 @@ struct DataSyncPage {
       .backgroundColor(this.cardColor())
     }
 
-    this.sectionTitle('管理')
+    this.sectionTitle('备份与迁移')
     Column() {
-      this.actionItem('同步设备', '查看和管理当前账号下的设备', true, () => {
-        if (!this.accountLoggedIn) {
-          HdsFeedback.showToast('请先登录账号');
-          return;
+      SettingNavRow({
+        title: '数据导出',
+        description: this.webParseEnabled ? '将书源、书架、进度、本地图书和设置导出为备份' :
+          '将书架、进度、本地图书和设置导出为备份',
+        onTap: () => {
+          router.pushUrl({ url: 'pages/DataBackup', params: { mode: 'export' } });
         }
-        router.pushUrl({ url: 'pages/SyncDevices' });
       })
-      this.actionItem('同步问题', this.issueSummary(), true, () => {
-        if (!this.accountLoggedIn) {
-          HdsFeedback.showToast('请先登录账号');
-          return;
+      SettingNavRow({
+        title: '数据导入',
+        description: this.webParseEnabled ? '从备份文件导入书源、书架、进度、本地图书和设置' :
+          '从备份文件导入书架、进度、本地图书和设置',
+        showDivider: this.webParseEnabled,
+        onTap: () => {
+          router.pushUrl({ url: 'pages/DataBackup', params: { mode: 'import' } });
         }
-        router.pushUrl({ url: 'pages/SyncIssues' });
       })
-      this.actionItem('设置历史', '同步替换前的设置，30 天内可以恢复', true, () => {
-        router.pushUrl({ url: 'pages/SyncSettingsHistory' });
-      })
-      this.actionItem('重新从云端同步', '保留本机待上传修改，重新获取云端数据', false, () => {
-        this.confirmReloadFromCloud();
-      })
+      // 安卓备份主要用来带过书源，跟在线阅读开关走，关闭时不显示。
+      if (this.webParseEnabled) {
+        SettingNavRow({
+          title: '导入安卓阅读备份',
+          description: '导入安卓版阅读的 ZIP 备份，恢复书源、书架、进度和记录',
+          showDivider: false,
+          onTap: () => {
+            router.pushUrl({ url: 'pages/DataBackup', params: { mode: 'import', sourceFormat: 'legado-android' } });
+          }
+        })
+      }
     }
     .width('calc(100% - 24vp)')
     .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
@@ -228,12 +289,271 @@ struct DataSyncPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    Text('数据导入和导出仍位于“其他设置”，用于手动备份，不会代替云同步。')
+    Text(this.syncManagerEnabled ?
+      '手动备份存成一个文件，换手机或重装时导入；不会代替云同步。' :
+      '手动备份存成一个文件，换手机或重装时导入。')
       .fontSize(AppFontSize.CAPTION)
       .fontColor(this.subTextColor())
       .lineHeight(18)
       .width('calc(100% - 32vp)')
-      .margin({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: 32 })
+      .margin({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD })
+
+    // 缓存只来自网页解析的内容，在线阅读关闭时整组不显示。
+    if (this.webParseEnabled) {
+      this.storageSection()
+    }
+
+    Row()
+      .width('100%')
+      .height(32)
+  }
+
+  @Builder
+  storageSection() {
+    this.sectionTitle(this.storageTitle())
+    Column() {
+      SettingNavRow({
+        title: '阅读时提前缓存',
+        description: '提前缓存后面的章节，包含漫画图片；小说、漫画共用',
+        value: this.readerPreloadEnabled ? `后 ${this.readerPreloadChapterCount} 章` : '关闭',
+        onTap: (): void => {
+          this.pickPreload().catch((error: Error) => console.warn('打开提前缓存菜单失败:', error));
+        }
+      })
+      SettingRow({
+        title: '小说自动缓存',
+        description: this.cacheUsageText(this.textCacheBytes, ReaderCacheBudget.TEXT_LIMIT_BYTES,
+          '正文数据量；超限清理最久未用的章节，离线内容另计，使用中可暂时超限'),
+        onTap: () => this.confirmClearCache(true)
+      }) {
+        this.cacheClearLabel()
+      }
+      SettingRow({
+        title: '漫画自动缓存',
+        description: this.cacheUsageText(this.comicCacheBytes, ReaderCacheBudget.COMIC_LIMIT_BYTES,
+          '原图和处理结果合计；离线原图另计，使用中可暂时超限'),
+        onTap: () => this.confirmClearCache(false)
+      }) {
+        this.cacheClearLabel()
+      }
+      SettingRow({
+        title: '离线内容',
+        description: this.bytesText(this.offlineBytes) + '\n手动缓存的正文与漫画原图，不参与自动清理',
+        onTap: () => this.confirmClearOffline()
+      }) {
+        this.cacheClearLabel()
+      }
+      SettingRow({
+        title: '有声书离线音频',
+        description: this.audioOfflineUsageText() +
+          '\n手动下载的不参与自动清理；边听边下的听完自动删除，在“阅读与收听 › 有声书”里设置',
+        onTap: () => this.confirmClearAudioOffline()
+      }) {
+        this.cacheClearLabel()
+      }
+      SettingNavRow({
+        title: '离线音频上限',
+        description: '超出后先删最早的边听边下章节，仍不够时停止下载',
+        value: AudioOfflineSettingsStore.capLabel(this.audioOfflineCapBytes),
+        showDivider: false,
+        onTap: (): void => {
+          this.pickAudioCap().catch((error: Error) => console.warn('打开离线音频上限菜单失败:', error));
+        }
+      })
+    }
+    .width('calc(100% - 24vp)')
+    .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .clip(true)
+    .backgroundColor(this.cardColor())
+  }
+
+  @Builder
+  cacheClearLabel() {
+    Text('清理')
+      .fontSize(AppFontSize.BODY)
+      .fontColor(this.cacheClearing ? this.subTextColor() : this.accentColor())
+      .margin({ left: AppSpacing.LG })
+  }
+
+  /** 四项都统计完才显示合计，统计失败的那项不计入。 */
+  storageTitle(): string {
+    const parts: number[] = [this.textCacheBytes, this.comicCacheBytes, this.offlineBytes, this.audioOfflineBytes];
+    if (parts.some((bytes: number): boolean => bytes === -1)) return '存储空间';
+    const total = parts.reduce((sum: number, bytes: number): number => sum + Math.max(0, bytes), 0);
+    return `存储空间 · 共 ${ReaderCacheBudgetPolicy.formatBytes(total)}`;
+  }
+
+  bytesText(bytes: number): string {
+    return bytes === -2 ? '统计失败，重新进入后重试' : bytes < 0 ? '正在统计…' : ReaderCacheBudgetPolicy.formatBytes(bytes);
+  }
+
+  cacheUsageText(bytes: number, limit: number, note: string): string {
+    const usage = bytes < 0 ? this.bytesText(bytes) :
+      `${ReaderCacheBudgetPolicy.formatBytes(bytes)} / ${ReaderCacheBudgetPolicy.formatBytes(limit)}`;
+    return `${usage}\n${note}`;
+  }
+
+  audioOfflineUsageText(): string {
+    if (this.audioOfflineBytes < 0) return this.bytesText(this.audioOfflineBytes);
+    if (this.audioOfflineChapters === 0) return '暂无';
+    const auto = this.audioOfflineAutoBytes > 0 ?
+      `（边听边下 ${ReaderCacheBudgetPolicy.formatBytes(this.audioOfflineAutoBytes)}）` : '';
+    return `${ReaderCacheBudgetPolicy.formatBytes(this.audioOfflineBytes)}${auto} · ${this.audioOfflineBooks} 本书 ${this.audioOfflineChapters} 章`;
+  }
+
+  async refreshCacheUsage(): Promise<void> {
+    try {
+      this.textCacheBytes = await ReaderCacheBudget.textUsageBytes();
+    } catch (e) {
+      console.warn('统计正文缓存失败:', e);
+      this.textCacheBytes = -2;
+    }
+    try {
+      this.comicCacheBytes = await ReaderCacheBudget.comicUsageBytes();
+      this.offlineBytes = await ReaderCacheBudget.textUsageBytes(true) + await ReaderCacheBudget.comicUsageBytes(true);
+    } catch (e) {
+      console.warn('统计漫画缓存失败:', e);
+      this.comicCacheBytes = -2;
+      this.offlineBytes = -2;
+    }
+    try {
+      const usage = await AudioOfflineStore.usage();
+      this.audioOfflineBooks = usage.books;
+      this.audioOfflineChapters = usage.chapters;
+      this.audioOfflineAutoBytes = usage.autoBytes;
+      this.audioOfflineBytes = usage.bytes;
+    } catch (e) {
+      console.warn('统计离线音频失败:', e);
+      this.audioOfflineBytes = -2;
+    }
+  }
+
+  /**
+   * 开关和章数合成一个菜单（菜单最多 6 项：关闭 + 5 档）。以前在 1～10 里选过不在常用档位上的章数时，
+   * 用它替换掉“2 章”那一档，让当前值仍能打勾。
+   */
+  async pickPreload(): Promise<void> {
+    const current = this.readerPreloadEnabled ? this.readerPreloadChapterCount : 0;
+    const counts: number[] = [1, 3, 5, 10];
+    counts.push(current > 0 && !counts.includes(current) ? current : 2);
+    counts.sort((a: number, b: number): number => a - b);
+    const values: number[] = [0, ...counts];
+    const buttons: promptAction.Button[] = values.map((count: number): promptAction.Button => ({
+      text: `${count === current ? '✓ ' : ''}${count > 0 ? `后 ${count} 章` : '关闭'}`,
+      color: count === current ? this.accentColor() : this.primaryTextColor()
+    }));
+    let index = -1;
+    try {
+      index = (await ThemedDialog.showActionMenu(this.getUIContext(), {
+        title: '阅读时提前缓存',
+        buttons: [buttons[0], buttons[1], buttons[2], buttons[3], buttons[4], buttons[5]]
+      }, this.appDarkMode)).index;
+    } catch (_) {
+      return; // 点空白处取消。
+    }
+    if (index < 0 || index >= values.length) return;
+    const count = values[index];
+    this.readerPreloadEnabled = count > 0;
+    if (count > 0) this.readerPreloadChapterCount = count;
+    try {
+      await ReaderSettingsStore.savePreloadEnabled(getContext(this), count > 0);
+      if (count > 0) await ReaderSettingsStore.savePreloadChapterCount(getContext(this), count);
+    } catch (e) {
+      console.error('保存提前缓存设置失败:', e);
+      HdsFeedback.showToast('保存失败，请重试');
+    }
+  }
+
+  async pickAudioCap(): Promise<void> {
+    const options = AudioOfflineSettingsStore.CAP_OPTIONS;
+    const buttons: promptAction.Button[] = options.map((bytes: number): promptAction.Button => ({
+      text: `${bytes === this.audioOfflineCapBytes ? '✓ ' : ''}${AudioOfflineSettingsStore.capLabel(bytes)}`,
+      color: bytes === this.audioOfflineCapBytes ? this.accentColor() : this.primaryTextColor()
+    }));
+    let index = -1;
+    try {
+      index = (await ThemedDialog.showActionMenu(this.getUIContext(), {
+        title: '离线音频上限',
+        buttons: [buttons[0], buttons[1], buttons[2], buttons[3], buttons[4]]
+      }, this.appDarkMode)).index;
+    } catch (_) {
+      return;
+    }
+    if (index >= 0 && index < options.length) {
+      await AudioOfflineSettingsStore.saveCap(getContext(this), options[index]);
+    }
+  }
+
+  async confirmClearAudioOffline(): Promise<void> {
+    if (this.cacheClearing) return;
+    try {
+      const answer = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '删除离线音频？',
+        message: '删除所有手动下载的有声书音频，之后收听需要联网。正在播放的章节会继续播完。',
+        buttons: [{ text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+          { text: '删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }]
+      });
+      if (answer.index !== 1) return;
+      this.cacheClearing = true;
+      const released = await AudioOfflineStore.clearAll();
+      HdsFeedback.showToast(`已清理 ${ReaderCacheBudgetPolicy.formatBytes(released)} 数据`);
+      AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    } catch (e) { HdsFeedback.showToast('删除离线音频失败'); }
+    finally { this.cacheClearing = false; }
+    await this.refreshCacheUsage();
+  }
+
+  async confirmClearCache(text: boolean): Promise<void> {
+    if (this.cacheClearing) return;
+    const dark = this.appDarkMode;
+    try {
+      const result = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: text ? '清理小说自动缓存？' : '清理漫画自动缓存？',
+        message: text ? '删除阅读时自动缓存的正文。手动离线内容、本地书和正在使用的书会保留。之后阅读可能需要联网。' :
+          '删除自动缓存的图片和可重新生成的处理结果，保留离线原图及正在使用、最近 10 分钟访问的图片。之后阅读可能需要联网补图。',
+        buttons: [{ text: '取消', color: ThemeRuntime.subTextColor(dark) },
+          { text: '清理', color: ThemeRuntime.dangerColor(dark) }]
+      });
+      if (result.index !== 1) return;
+    } catch (e) {
+      console.warn('显示清理缓存确认失败:', e);
+      return;
+    }
+    this.cacheClearing = true;
+    try {
+      const cleanup = text ? await ReaderCacheBudget.clearText() : await ReaderCacheBudget.clearComic();
+      HdsFeedback.showToast(this.cleanupSummary(cleanup));
+    } catch (e) {
+      HdsFeedback.showToast(`清理失败：${(e as Error).message}`);
+    } finally {
+      this.cacheClearing = false;
+    }
+    await this.refreshCacheUsage();
+  }
+
+  async confirmClearOffline(): Promise<void> {
+    if (this.cacheClearing) return;
+    try {
+      const answer = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '删除离线内容？',
+        message: '删除手动缓存的在线小说正文与漫画原图，之后需要联网重新缓存。本地导入书和正在使用的内容会保留。',
+        buttons: [{ text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+          { text: '删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }]
+      });
+      if (answer.index !== 1) return;
+      this.cacheClearing = true;
+      HdsFeedback.showToast(this.cleanupSummary(await ReaderCacheBudget.clearOffline()));
+    } catch (e) { HdsFeedback.showToast('删除离线内容失败'); }
+    finally { this.cacheClearing = false; }
+    await this.refreshCacheUsage();
+  }
+
+  cleanupSummary(cleanup: ReaderCacheCleanup): string {
+    const parts: string[] = [`已清理 ${ReaderCacheBudgetPolicy.formatBytes(cleanup.releasedBytes)} 数据`];
+    if (cleanup.protectedCount > 0) parts.push(`使用中保留 ${cleanup.protectedCount} 项`);
+    if (cleanup.failed > 0) parts.push(`${cleanup.failed} 项删除失败`);
+    return parts.join('，');
   }
 
   @Builder
