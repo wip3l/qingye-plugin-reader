@@ -14,7 +14,7 @@ const compile = (src) =>
 const ctx = vm.createContext({ console });
 vm.runInContext(
   compile(readEtsModule('spec/PluginManifest.ts')) +
-    '\nglobalThis.api = { validatePluginManifest, normalizeSafePluginRelPath, pluginReaderContextFields, buildPluginShadowSourceUrl, parsePluginShadowSourceUrl, getManifestContentSources, getManifestShadowSourceEntries, resolveManifestContentSource, requiresWebParseGate, buildPluginTicketStyleId, parsePluginTicketStyleId, isPluginTicketStyleId };',
+    '\nglobalThis.api = { validatePluginManifest, normalizeSafePluginRelPath, pluginReaderContextFields, buildPluginShadowSourceUrl, parsePluginShadowSourceUrl, getManifestContentSources, getManifestShadowSourceEntries, resolveManifestContentSource, requiresWebParseGate, buildPluginTicketStyleId, parsePluginTicketStyleId, isPluginTicketStyleId, buildPluginHomeTabId, parsePluginHomeTabId, isPluginHomeTabId };',
   ctx
 );
 const {
@@ -29,7 +29,10 @@ const {
   requiresWebParseGate,
   buildPluginTicketStyleId,
   parsePluginTicketStyleId,
-  isPluginTicketStyleId
+  isPluginTicketStyleId,
+  buildPluginHomeTabId,
+  parsePluginHomeTabId,
+  isPluginHomeTabId
 } = ctx.api;
 
 // 1. Safe relative paths
@@ -215,7 +218,7 @@ assert.throws(
           group: '示例',
           mediaType: 'comic',
           hasExplore: true,
-          handlers: { search: 'search', exploreMenus: 'exploreMenus', explore: 'explore', detail: 'detail', toc: 'toc', content: 'content', decodeImage: 'decodeImage' }
+          handlers: { search: 'search', exploreMenus: 'exploreMenus', explore: 'explore', detail: 'detail', toc: 'toc', content: 'content', decodeImage: 'decodeImage', decodeCover: 'decodeCover' }
         },
         {
           name: '示例听书',
@@ -247,7 +250,9 @@ assert.throws(
   assert.equal(buildPluginShadowSourceUrl('io.qingye.test.multiform', 'comic'), 'plugin://io.qingye.test.multiform/comic');
   assert.equal(buildPluginShadowSourceUrl('io.qingye.test.legacy'), 'plugin://io.qingye.test.legacy');
   assert.equal(resolveManifestContentSource(multiManifest, 'comic')?.contribution.handlers.decodeImage, 'decodeImage');
+  assert.equal(resolveManifestContentSource(multiManifest, 'comic')?.contribution.handlers.decodeCover, 'decodeCover');
   assert.equal(resolveManifestContentSource(multiManifest, 'text')?.contribution.handlers.decodeImage, undefined);
+  assert.equal(resolveManifestContentSource(multiManifest, 'text')?.contribution.handlers.decodeCover, undefined);
   assert.equal(resolveManifestContentSource(multiManifest, 'unknown'), null);
 
   // Duplicate contentSources id must be rejected
@@ -407,10 +412,104 @@ assert.throws(
   );
 }
 
+// 4f. homeTabs (首页底栏快捷面板)
+{
+  const fullId = buildPluginHomeTabId('io.qingye.sample.pomodoro', 'pomodoro_tab');
+  assert.equal(fullId, 'plugin:io.qingye.sample.pomodoro:pomodoro_tab');
+  assert.equal(isPluginHomeTabId(fullId), true);
+  assert.deepEqual(
+    { ...parsePluginHomeTabId(fullId) },
+    { pluginId: 'io.qingye.sample.pomodoro', tabId: 'pomodoro_tab' }
+  );
+  assert.equal(isPluginHomeTabId('listen'), false);
+  assert.equal(isPluginHomeTabId('plugin:bad:../escape'), false);
+
+  const htmlTab = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.hometab',
+    name: '番茄插件',
+    version: '1.0.0',
+    runtime: 'html',
+    permissions: ['storage'],
+    contributes: {
+      homeTabs: [
+        {
+          id: 'pomo',
+          title: '番茄',
+          panelTitle: '番茄专注',
+          description: '底栏快速计时',
+          icon: 'assets/tab_icon.svg',
+          panel: 'assets/index.html',
+          presentation: 'page',
+          handler: 'shouldBeIgnoredForHtml'
+        }
+      ]
+    }
+  });
+  assert.equal(htmlTab.contributes.homeTabs.length, 1);
+  assert.equal(htmlTab.contributes.homeTabs[0].title, '番茄');
+  assert.equal(htmlTab.contributes.homeTabs[0].panelTitle, '番茄专注');
+  assert.equal(htmlTab.contributes.homeTabs[0].icon, 'assets/tab_icon.svg');
+  assert.equal(htmlTab.contributes.homeTabs[0].presentation, 'page');
+  assert.equal(htmlTab.contributes.homeTabs[0].handler, undefined);
+
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.badpres',
+        name: 'BadPres',
+        version: '1.0.0',
+        runtime: 'html',
+        contributes: {
+          homeTabs: [{ id: 't1', title: '一', panel: 'a.html', presentation: 'modal' }]
+        }
+      }),
+    /presentation/
+  );
+
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.duphometab',
+        name: 'DupTab',
+        version: '1.0.0',
+        runtime: 'html',
+        contributes: {
+          homeTabs: [
+            { id: 'same', title: '一', panel: 'a.html' },
+            { id: 'same', title: '二', panel: 'b.html' }
+          ]
+        }
+      }),
+    /重复/
+  );
+
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.decltab',
+        name: 'DeclTab',
+        version: '1.0.0',
+        runtime: 'declarative',
+        contributes: {
+          homeTabs: [{ id: 'tab1', title: '面板', panel: 'a.html' }]
+        }
+      }),
+    /declarative/
+  );
+}
+
 // 5. Validate & pack all SDK sample plugins against both CLI and runtime validator
 const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-pack-test-'));
 try {
-  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'official-mimo-reading', 'official-cast-reading', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding', 'sample-theme-pack']) {
+  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'official-mimo-reading', 'official-cast-reading', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding']) {
     const dir = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', sample);
     const v = validatePluginDirectory(dir);
     assert.equal(v.valid, true, `${sample} CLI validation failed: ${v.errors.join('; ')}`);

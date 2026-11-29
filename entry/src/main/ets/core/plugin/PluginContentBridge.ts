@@ -149,7 +149,7 @@ export class PluginContentBridge {
               author: bookFields['author'],
               chapterIndex
             },
-            { cpuTimeoutMs: 2500, wallTimeoutMs: 10000, interactive: false }
+            { cpuTimeoutMs: 4000, wallTimeoutMs: 10000, interactive: false }
           );
           if (typeof res.data === 'string') return res.data;
           if (res.data && typeof res.data === 'object') {

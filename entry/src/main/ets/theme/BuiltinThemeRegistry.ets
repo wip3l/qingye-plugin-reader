@@ -30,8 +30,11 @@ export class BuiltinThemeRegistry {
 
   static findById(themeId: string): ThemePack {
     const normalized = (themeId || '').trim();
+    if (normalized === ThemeIds.CUSTOM) {
+      return BuiltinThemeRegistry.customTheme();
+    }
     if (ThemePackRegistry.isPackId(normalized)) {
-      // 已启用的主题插件按主题使用；插件被停用或卸载时按默认主题显示，ID 不改写。
+      // 已安装的主题包按主题使用；包被删掉或还没同步到这台设备时按默认主题显示，ID 不改写。
       const installed = ThemePackRegistry.get(normalized);
       if (installed) return BuiltinThemeRegistry.cloneTheme(installed.pack);
     }
@@ -50,6 +53,9 @@ export class BuiltinThemeRegistry {
 
   static normalizeId(themeId: string): string {
     const normalized = (themeId || '').trim();
+    if (normalized === ThemeIds.CUSTOM) {
+      return ThemeIds.CUSTOM;
+    }
     if (ThemePackRegistry.isPackId(normalized)) {
       return normalized;
     }
@@ -63,6 +69,9 @@ export class BuiltinThemeRegistry {
 
   static has(themeId: string): boolean {
     const normalized = (themeId || '').trim();
+    if (normalized === ThemeIds.CUSTOM) {
+      return true;
+    }
     if (ThemePackRegistry.isPackId(normalized)) {
       return ThemePackRegistry.has(normalized);
     }

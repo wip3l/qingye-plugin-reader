@@ -200,8 +200,16 @@ const char* kJsPrelude = R"JS(
         const val = call('kv.get', { key: String(key) });
         return val === undefined || val === null ? fallback : val;
       },
-      set: (key, value) => call('kv.set', { key: String(key), value }),
+      set: (key, value, options) => {
+        const meta = { key: String(key), value };
+        if (options && typeof options === 'object' && typeof options.ttlMs === 'number') {
+          meta.ttlMs = options.ttlMs;
+        }
+        return call('kv.set', meta);
+      },
       delete: (key) => call('kv.delete', { key: String(key) }),
+      deletePrefix: (prefix = '') => call('kv.deletePrefix', { prefix: String(prefix ?? '') }),
+      usage: () => call('kv.usage', {}),
       keys: () => call('kv.keys', {})
     }),
     fs: Object.freeze({
@@ -212,7 +220,13 @@ const char* kJsPrelude = R"JS(
       },
       writeText: (path, text) => call('fs.writeText', { path: String(path), text: String(text ?? '') }),
       writeBytes: (path, bytes) => call('fs.writeBytes', { path: String(path) }, bytes),
-      list: (path = '') => call('fs.list', { path: String(path) }),
+      list: (path = '', options) => call('fs.list', {
+        path: String(path),
+        recursive: Boolean(options && typeof options === 'object' && options.recursive === true)
+      }),
+      stat: (path) => call('fs.stat', { path: String(path) }),
+      mkdir: (path) => call('fs.mkdir', { path: String(path) }),
+      rename: (from, to) => call('fs.rename', { from: String(from), to: String(to) }),
       remove: (path) => call('fs.remove', { path: String(path) })
     }),
     http: Object.freeze({
@@ -223,7 +237,27 @@ const char* kJsPrelude = R"JS(
           return call('http.request', Object.assign({}, options, { url: String(url), method: 'POST' }), body);
         }
         return call('http.request', Object.assign({}, options, { url: String(url), method: 'POST', body }));
-      }
+      },
+      batch: (requests, options = {}) => {
+        const list = Array.isArray(requests) ? requests.map((item) => (
+          typeof item === 'string' ? { url: item, method: 'GET' } : (item || {})
+        )) : [];
+        const meta = { requests: list };
+        if (options && typeof options === 'object' && typeof options.concurrency === 'number') {
+          meta.concurrency = options.concurrency;
+        }
+        const results = call('http.batch', meta);
+        if (!Array.isArray(results)) return [];
+        return results.map((entry) => {
+          if (entry && typeof entry === 'object' && typeof entry.bytesBase64 === 'string' && entry.bytesBase64.length > 0) {
+            const decoded = call('crypto.base64Decode', { text: entry.bytesBase64 });
+            entry.bytes = decoded instanceof Uint8Array ? decoded : (decoded && decoded.bytes ? decoded.bytes : new Uint8Array(0));
+            delete entry.bytesBase64;
+          }
+          return entry;
+        });
+      },
+      all: (requests, options = {}) => qingye.http.batch(requests, options)
     }),
     parser: Object.freeze({
       css: (html, rule) => call('parser.css', { html: String(html ?? ''), rule: String(rule) }),

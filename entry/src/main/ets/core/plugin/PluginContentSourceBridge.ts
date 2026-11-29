@@ -33,9 +33,124 @@ export interface PluginBookExtraEntry {
   value: string;
 }
 
+export interface PluginCoverSpec {
+  address: string;
+  sourceUrl: string;
+  headers: Record<string, string>;
+  needsDecode: boolean;
+}
+
+export interface PluginExplorePageResult {
+  books: SearchBook[];
+  total?: number;
+  pageCount?: number;
+  hasMore?: boolean;
+}
+
 export class PluginContentSourceBridge {
+  static readonly PLUGIN_COVER_MARKER: string = '#plugin-cover-v1=';
+
   static isPluginSource(source: BookSource | null | undefined): boolean {
     return Boolean(source && source.bookSourceUrl && source.bookSourceUrl.startsWith('plugin://'));
+  }
+
+  static isEncodedPluginCover(raw: string): boolean {
+    return Boolean(raw && raw.includes(PluginContentSourceBridge.PLUGIN_COVER_MARKER));
+  }
+
+  static encodePluginCoverUrl(
+    rawUrl: string,
+    shadowSourceUrl: string,
+    headers: Record<string, string> | null = null,
+    needsDecode: boolean = false
+  ): string {
+    const trimmed = (rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(trimmed) || !shadowSourceUrl.startsWith('plugin://')) {
+      return rawUrl;
+    }
+    const cleanHeaders = headers ? PluginContentSourceBridge.sanitizeCoverHeaders(headers) : null;
+    if (!needsDecode && !cleanHeaders) {
+      return trimmed;
+    }
+    const base = trimmed.split('#')[0];
+    let encoded = `${base}${PluginContentSourceBridge.PLUGIN_COVER_MARKER}${encodeURIComponent(shadowSourceUrl)}`;
+    if (needsDecode) {
+      encoded += '&decode=1';
+    }
+    if (cleanHeaders) {
+      encoded += `&headers=${encodeURIComponent(JSON.stringify(cleanHeaders))}`;
+    }
+    return encoded.length <= 8192 ? encoded : trimmed;
+  }
+
+  static parseEncodedPluginCover(raw: string): PluginCoverSpec | null {
+    if (!raw || raw.length > 8192) return null;
+    const markerIdx = raw.indexOf(PluginContentSourceBridge.PLUGIN_COVER_MARKER);
+    if (markerIdx < 0) return null;
+    const address = raw.slice(0, markerIdx).trim();
+    if (!/^https?:\/\//i.test(address)) return null;
+    const tail = raw.slice(markerIdx + PluginContentSourceBridge.PLUGIN_COVER_MARKER.length);
+    const parts = tail.split('&');
+    let sourceUrl = '';
+    try {
+      sourceUrl = decodeURIComponent(parts[0] || '').trim();
+    } catch (_) {
+      return null;
+    }
+    if (!sourceUrl.startsWith('plugin://')) return null;
+
+    let needsDecode = false;
+    let headers: Record<string, string> = {};
+    for (let i = 1; i < parts.length; i++) {
+      const seg = parts[i];
+      if (seg === 'decode=1') {
+        needsDecode = true;
+      } else if (seg.startsWith('headers=')) {
+        try {
+          const parsed = JSON.parse(decodeURIComponent(seg.slice('headers='.length))) as Record<string, unknown>;
+          const clean = PluginContentSourceBridge.sanitizeCoverHeaders(parsed);
+          if (clean) headers = clean;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return { address, sourceUrl, headers, needsDecode };
+  }
+
+  static async fetchAndDecodeCoverBytes(raw: string): Promise<Uint8Array | null> {
+    const spec = PluginContentSourceBridge.parseEncodedPluginCover(raw);
+    if (!spec) return null;
+    if (!PluginEngineHost.isInstalled() || !PluginEngineHost.port().isWebParseEnabled()) {
+      return null;
+    }
+    const parsed = parsePluginShadowSourceUrl(spec.sourceUrl);
+    const registry = PluginRegistry.getInstance();
+    const rec = registry.getPlugin(parsed.pluginId);
+    const resolved = rec ? resolveManifestContentSource(rec.manifest, parsed.sourceId) : null;
+    if (!rec || !rec.enabled || !resolved) return null;
+
+    const rawBytes = await registry.fetchPluginHttpBytes(
+      rec.manifest.id,
+      spec.address,
+      Object.keys(spec.headers).length > 0 ? spec.headers : undefined,
+      15000
+    );
+    if (!rawBytes || rawBytes.byteLength === 0) return null;
+    if (spec.needsDecode && resolved.contribution.handlers.decodeCover) {
+      const decoded = await registry.invokePlugin<unknown>(
+        rec.manifest.id,
+        resolved.contribution.handlers.decodeCover,
+        {
+          url: spec.address,
+          sourceId: resolved.sourceId,
+          mediaType: resolved.contribution.mediaType
+        },
+        { bytes: rawBytes, cpuTimeoutMs: 4000, wallTimeoutMs: 15000, interactive: false }
+      );
+      return decoded.bytes && decoded.bytes.byteLength > 0 ? decoded.bytes : rawBytes;
+    }
+    return rawBytes;
   }
 
   static pluginIdOf(source: BookSource): string {
@@ -124,10 +239,115 @@ export class PluginContentSourceBridge {
       const key = String(rawKey || '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
       const val = String(obj[rawKey] ?? '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
       if (!key || !val) continue;
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) continue;
+      if (/^(?:host|connection|content-length|transfer-encoding|keep-alive|upgrade|te|trailer|proxy-.*|sec-.*|__proto__|constructor|prototype)$/i.test(key)) {
+        continue;
+      }
       out[key] = val;
       count++;
     }
     return count > 0 ? out : null;
+  }
+
+  private static logPluginError(pluginId: string, message: string): void {
+    try {
+      const reg = PluginRegistry.getInstance() as unknown as {
+        appendLog?: (id: string, level: 'info' | 'warn' | 'error', msg: string) => void;
+      };
+      if (typeof reg.appendLog === 'function') {
+        reg.appendLog(pluginId, 'error', message);
+      }
+    } catch (_) {}
+  }
+
+  private static assertNoStructuredError(rawData: unknown, stage: string, pluginId: string): void {
+    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return;
+    const errVal = (rawData as Record<string, unknown>)['error'];
+    if (!errVal) return;
+    if (typeof errVal === 'string') {
+      const msg = errVal.trim();
+      if (msg) {
+        PluginContentSourceBridge.logPluginError(pluginId, `[${stage}] ${msg}`);
+        throw new Error(msg);
+      }
+      return;
+    }
+    if (typeof errVal === 'object' && !Array.isArray(errVal)) {
+      const errObj = errVal as Record<string, unknown>;
+      const code = typeof errObj['code'] === 'string' ? errObj['code'].trim() : '';
+      const message = typeof errObj['message'] === 'string' ? errObj['message'].trim() : '';
+      const retryRaw = Number(errObj['retryAfterMs']);
+      const retryHint = Number.isFinite(retryRaw) && retryRaw > 0
+        ? `（建议 ${Math.max(1, Math.ceil(retryRaw / 1000))} 秒后重试）`
+        : '';
+      const full = `${message || code || '插件返回错误'}${retryHint}${code && message ? ` [${code}]` : ''}`;
+      PluginContentSourceBridge.logPluginError(pluginId, `[${stage}] ${full}`);
+      throw new Error(full);
+    }
+  }
+
+  private static extractBookListPage(
+    pluginId: string,
+    stage: string,
+    rawData: unknown
+  ): { items: unknown[]; total?: number; pageCount?: number; hasMore?: boolean } {
+    PluginContentSourceBridge.assertNoStructuredError(rawData, stage, pluginId);
+    if (rawData === null || rawData === undefined) {
+      return { items: [] };
+    }
+    if (Array.isArray(rawData)) {
+      return { items: rawData };
+    }
+    if (typeof rawData === 'object') {
+      const obj = rawData as Record<string, unknown>;
+      const list = Array.isArray(obj['items'])
+        ? (obj['items'] as unknown[])
+        : (Array.isArray(obj['books']) ? (obj['books'] as unknown[]) : null);
+      if (list !== null) {
+        const totalNum = Number(obj['total']);
+        const pageCountNum = Number(obj['pageCount']);
+        return {
+          items: list,
+          total: Number.isFinite(totalNum) && totalNum >= 0 ? Math.floor(totalNum) : undefined,
+          pageCount: Number.isFinite(pageCountNum) && pageCountNum >= 0 ? Math.floor(pageCountNum) : undefined,
+          hasMore: typeof obj['hasMore'] === 'boolean' ? (obj['hasMore'] as boolean) : undefined
+        };
+      }
+      const keys = Object.keys(obj).slice(0, 6).join(', ');
+      const msg = `${stage} 返回格式无效：期望数组或 { items | books }，实际收到 object (${keys || 'empty'})`;
+      PluginContentSourceBridge.logPluginError(pluginId, msg);
+      throw new Error(msg);
+    }
+    const msg = `${stage} 返回格式无效：期望数组或 { items | books }，实际收到 ${typeof rawData}`;
+    PluginContentSourceBridge.logPluginError(pluginId, msg);
+    throw new Error(msg);
+  }
+
+  private static formatComicImageEntry(
+    item: unknown,
+    defaultHeaders: Record<string, string> | null
+  ): string {
+    let url = '';
+    let itemHeaders: Record<string, string> | null = null;
+    if (typeof item === 'string') {
+      url = item.trim();
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      url = String(obj['url'] || obj['src'] || '').trim();
+      itemHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(obj['headers']);
+    }
+    if (!url) return '';
+    if (!defaultHeaders && !itemHeaders) return url;
+    const merged: Record<string, string> = {};
+    if (defaultHeaders) {
+      for (const k of Object.keys(defaultHeaders)) merged[k] = defaultHeaders[k];
+    }
+    if (itemHeaders) {
+      for (const k of Object.keys(itemHeaders)) merged[k] = itemHeaders[k];
+    }
+    if (Object.keys(merged).length === 0) return url;
+    if (/,\s*\{[\s\S]*\}\s*$/.test(url)) return url;
+    return `${url},${JSON.stringify({ headers: merged })}`;
   }
 
   static parseBookExtra(variableJson: string): PluginBookExtraEntry[] {
@@ -151,7 +371,8 @@ export class PluginContentSourceBridge {
   private static mapSearchBook(
     raw: Record<string, unknown>,
     source: BookSource,
-    defaultMediaType: 'text' | 'comic' | 'audio' | 'video'
+    defaultMediaType: 'text' | 'comic' | 'audio' | 'video',
+    hasCoverDecoder: boolean = false
   ): SearchBook | null {
     const name = BookFieldSanitizer.clean(String(raw['name'] || '')).trim();
     const bookUrl = String(raw['bookUrl'] || raw['url'] || '').trim();
@@ -161,7 +382,14 @@ export class PluginContentSourceBridge {
     sb.name = name;
     sb.author = BookFieldSanitizer.clean(String(raw['author'] || ''));
     sb.bookUrl = bookUrl;
-    sb.coverUrl = String(raw['coverUrl'] || '');
+    const rawCoverUrl = String(raw['coverUrl'] || '');
+    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(raw['coverHeaders']);
+    sb.coverUrl = PluginContentSourceBridge.encodePluginCoverUrl(
+      rawCoverUrl,
+      source.bookSourceUrl,
+      coverHeaders,
+      hasCoverDecoder
+    );
     sb.intro = String(raw['intro'] || '');
     sb.kind = String(raw['kind'] || '');
     sb.latestChapterTitle = String(raw['latestChapterTitle'] || '');
@@ -179,7 +407,6 @@ export class PluginContentSourceBridge {
     if (extra) {
       nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginExtra', JSON.stringify(extra));
     }
-    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(raw['coverHeaders']);
     if (coverHeaders) {
       nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginCoverHeaders', JSON.stringify(coverHeaders));
     }
@@ -194,6 +421,7 @@ export class PluginContentSourceBridge {
     onPartial: ((batch: SearchBook[]) => void) | null
   ): Promise<SearchBook[]> {
     const { record, cs, sourceId } = PluginContentSourceBridge.requireActiveSource(source);
+    const hasCoverDecoder = Boolean(cs.handlers.decodeCover);
     const port = PluginEngineHost.port();
     const disposeSink = (onPartial && port.registerSearchEmitSink)
       ? port.registerSearchEmitSink(record.manifest.id, (_id, rawItems) => {
@@ -206,7 +434,12 @@ export class PluginContentSourceBridge {
               if (itemMedia && itemMedia !== cs.mediaType) return false;
               return true;
             })
-            .map((item) => PluginContentSourceBridge.mapSearchBook(item as Record<string, unknown>, source, cs.mediaType))
+            .map((item) => PluginContentSourceBridge.mapSearchBook(
+              item as Record<string, unknown>,
+              source,
+              cs.mediaType,
+              hasCoverDecoder
+            ))
             .filter((b): b is SearchBook => b !== null);
           if (mapped.length > 0) onPartial(mapped);
         })
@@ -219,14 +452,10 @@ export class PluginContentSourceBridge {
         { keyword, page, sourceId, mediaType: cs.mediaType },
         { cpuTimeoutMs: 5000, wallTimeoutMs: 45000, interactive: false }
       );
-      const list = Array.isArray(res.data)
-        ? res.data
-        : (res.data && typeof res.data === 'object' && Array.isArray((res.data as Record<string, unknown>)['books'])
-          ? ((res.data as Record<string, unknown>)['books'] as unknown[])
-          : []);
-      return list
+      const extracted = PluginContentSourceBridge.extractBookListPage(record.manifest.id, 'search', res.data);
+      return extracted.items
         .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
-        .map((x) => PluginContentSourceBridge.mapSearchBook(x, source, cs.mediaType))
+        .map((x) => PluginContentSourceBridge.mapSearchBook(x, source, cs.mediaType, hasCoverDecoder))
         .filter((b): b is SearchBook => b !== null);
     } finally {
       if (disposeSink) disposeSink();
@@ -275,24 +504,56 @@ export class PluginContentSourceBridge {
     return entries;
   }
 
-  static async explore(source: BookSource, categoryUrl: string, page: number): Promise<SearchBook[]> {
+  static async exploreWithMeta(
+    source: BookSource,
+    categoryUrl: string,
+    page: number,
+    filters?: Record<string, string>
+  ): Promise<PluginExplorePageResult> {
     const { record, cs, sourceId } = PluginContentSourceBridge.requireActiveSource(source);
-    if (!cs.handlers.explore) return [];
+    if (!cs.handlers.explore) return { books: [] };
+    const hasCoverDecoder = Boolean(cs.handlers.decodeCover);
+    const payload: Record<string, unknown> = {
+      url: categoryUrl,
+      page,
+      sourceId,
+      mediaType: cs.mediaType
+    };
+    if (filters && Object.keys(filters).length > 0) {
+      payload['filters'] = filters;
+    }
     const res = await PluginRegistry.getInstance().invokePlugin<unknown>(
       record.manifest.id,
       cs.handlers.explore,
-      { url: categoryUrl, page, sourceId, mediaType: cs.mediaType },
+      payload,
       { cpuTimeoutMs: 5000, wallTimeoutMs: 45000, interactive: false }
     );
-    const list = Array.isArray(res.data) ? res.data : [];
-    return list
+    const extracted = PluginContentSourceBridge.extractBookListPage(record.manifest.id, 'explore', res.data);
+    const books = extracted.items
       .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
-      .map((x) => PluginContentSourceBridge.mapSearchBook(x, source, cs.mediaType))
+      .map((x) => PluginContentSourceBridge.mapSearchBook(x, source, cs.mediaType, hasCoverDecoder))
       .filter((b): b is SearchBook => b !== null);
+    return {
+      books,
+      total: extracted.total,
+      pageCount: extracted.pageCount,
+      hasMore: extracted.hasMore
+    };
+  }
+
+  static async explore(
+    source: BookSource,
+    categoryUrl: string,
+    page: number,
+    filters?: Record<string, string>
+  ): Promise<SearchBook[]> {
+    const pageResult = await PluginContentSourceBridge.exploreWithMeta(source, categoryUrl, page, filters);
+    return pageResult.books;
   }
 
   static async getBookInfo(source: BookSource, book: Book): Promise<Book> {
     const { record, cs, sourceId } = PluginContentSourceBridge.requireActiveSource(source);
+    const hasCoverDecoder = Boolean(cs.handlers.decodeCover);
     const res = await PluginRegistry.getInstance().invokePlugin<Record<string, unknown>>(
       record.manifest.id,
       cs.handlers.detail,
@@ -306,10 +567,26 @@ export class PluginContentSourceBridge {
       },
       { cpuTimeoutMs: 4000, wallTimeoutMs: 30000, interactive: false }
     );
+    PluginContentSourceBridge.assertNoStructuredError(res.data, 'detail', record.manifest.id);
     const d = res.data || {};
+    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(d['coverHeaders']);
     if (d['name']) book.name = BookFieldSanitizer.clean(String(d['name']));
     if (d['author']) book.author = BookFieldSanitizer.clean(String(d['author']));
-    if (d['coverUrl']) book.coverUrl = String(d['coverUrl']);
+    if (d['coverUrl']) {
+      book.coverUrl = PluginContentSourceBridge.encodePluginCoverUrl(
+        String(d['coverUrl']),
+        source.bookSourceUrl,
+        coverHeaders,
+        hasCoverDecoder
+      );
+    } else if (book.coverUrl && (coverHeaders || hasCoverDecoder) && !PluginContentSourceBridge.isEncodedPluginCover(book.coverUrl)) {
+      book.coverUrl = PluginContentSourceBridge.encodePluginCoverUrl(
+        book.coverUrl,
+        source.bookSourceUrl,
+        coverHeaders,
+        hasCoverDecoder
+      );
+    }
     if (d['intro'] !== undefined) book.intro = String(d['intro'] || '');
     if (d['kind']) book.kind = String(d['kind']);
     if (d['tocUrl']) book.tocUrl = String(d['tocUrl']);
@@ -322,12 +599,54 @@ export class PluginContentSourceBridge {
     if (extra) {
       nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginExtra', JSON.stringify(extra));
     }
-    const coverHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(d['coverHeaders']);
     if (coverHeaders) {
       nextVar = BookUrlResolver.setVariableJson(nextVar, 'pluginCoverHeaders', JSON.stringify(coverHeaders));
     }
     book.variable = nextVar;
     return book;
+  }
+
+  private static appendChapterItem(
+    chapters: BookChapter[],
+    book: Book,
+    obj: Record<string, unknown>,
+    groupLineId: string,
+    groupLineName: string
+  ): void {
+    const title = String(obj['title'] || '').trim();
+    const url = String(obj['url'] || '').trim();
+    if (!title && !url) return;
+    const ch = new BookChapter();
+    ch.index = chapters.length;
+    ch.bookUrl = book.bookUrl;
+    const lineId = String(obj['lineId'] || groupLineId || '').trim();
+    const lineName = String(obj['lineName'] || groupLineName || '').trim();
+    ch.title = title || `第 ${ch.index + 1} 章`;
+    ch.url = url || `${book.bookUrl}#ch_${ch.index}`;
+    ch.isVip = Boolean(obj['isVip']);
+
+    let varJson = '';
+    if (obj['variable']) {
+      varJson = typeof obj['variable'] === 'string'
+        ? (obj['variable'] as string)
+        : JSON.stringify(obj['variable']);
+    }
+    if (lineId) varJson = BookUrlResolver.setVariableJson(varJson, 'lineId', lineId);
+    if (lineName) varJson = BookUrlResolver.setVariableJson(varJson, 'lineName', lineName);
+    const meta: Record<string, unknown> = {};
+    if (typeof obj['coverUrl'] === 'string' && obj['coverUrl'].trim()) meta['coverUrl'] = obj['coverUrl'].trim();
+    if (typeof obj['durationMs'] === 'number' && Number.isFinite(obj['durationMs']) && obj['durationMs'] > 0) {
+      meta['durationMs'] = Math.floor(obj['durationMs']);
+    }
+    if (typeof obj['label'] === 'string' && obj['label'].trim()) meta['label'] = obj['label'].trim().slice(0, 32);
+    if (typeof obj['description'] === 'string' && obj['description'].trim()) {
+      meta['description'] = obj['description'].trim().slice(0, 200);
+    }
+    if (Object.keys(meta).length > 0) {
+      varJson = BookUrlResolver.setVariableJson(varJson, 'pluginChapterMeta', JSON.stringify(meta));
+    }
+    if (varJson) ch.variable = varJson;
+    chapters.push(ch);
   }
 
   static async getChapterList(source: BookSource, book: Book, maxChapters: number = 0): Promise<BookChapter[]> {
@@ -345,28 +664,46 @@ export class PluginContentSourceBridge {
       },
       { cpuTimeoutMs: 8000, wallTimeoutMs: 60000, interactive: false }
     );
-    const rawList = Array.isArray(res.data) ? res.data : [];
+    PluginContentSourceBridge.assertNoStructuredError(res.data, 'toc', record.manifest.id);
+
     const chapters: BookChapter[] = [];
-    const limit = maxChapters > 0 ? Math.min(rawList.length, maxChapters) : rawList.length;
-    for (let i = 0; i < limit; i++) {
-      const item = rawList[i];
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      const title = String(obj['title'] || '').trim();
-      const url = String(obj['url'] || '').trim();
-      if (!title && !url) continue;
-      const ch = new BookChapter();
-      ch.index = chapters.length;
-      ch.bookUrl = book.bookUrl;
-      ch.title = title || `第 ${ch.index + 1} 章`;
-      ch.url = url || `${book.bookUrl}#ch_${ch.index}`;
-      ch.isVip = Boolean(obj['isVip']);
-      if (obj['variable']) {
-        ch.variable = typeof obj['variable'] === 'string'
-          ? obj['variable']
-          : JSON.stringify(obj['variable']);
+    if (Array.isArray(res.data)) {
+      const limit = maxChapters > 0 ? Math.min(res.data.length, maxChapters) : res.data.length;
+      for (let i = 0; i < limit; i++) {
+        const item = res.data[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        PluginContentSourceBridge.appendChapterItem(chapters, book, item as Record<string, unknown>, '', '');
       }
-      chapters.push(ch);
+      return chapters;
+    }
+
+    if (res.data && typeof res.data === 'object') {
+      const obj = res.data as Record<string, unknown>;
+      if (Array.isArray(obj['groups'])) {
+        for (const rawGroup of obj['groups'] as unknown[]) {
+          if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue;
+          const group = rawGroup as Record<string, unknown>;
+          const lineId = String(group['id'] || '').trim();
+          const lineName = String(group['name'] || '').trim();
+          const list = Array.isArray(group['chapters']) ? (group['chapters'] as unknown[]) : [];
+          for (const item of list) {
+            if (maxChapters > 0 && chapters.length >= maxChapters) return chapters;
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            PluginContentSourceBridge.appendChapterItem(chapters, book, item as Record<string, unknown>, lineId, lineName);
+          }
+        }
+        return chapters;
+      }
+      if (Array.isArray(obj['chapters'])) {
+        const rawList = obj['chapters'] as unknown[];
+        const limit = maxChapters > 0 ? Math.min(rawList.length, maxChapters) : rawList.length;
+        for (let i = 0; i < limit; i++) {
+          const item = rawList[i];
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          PluginContentSourceBridge.appendChapterItem(chapters, book, item as Record<string, unknown>, '', '');
+        }
+        return chapters;
+      }
     }
     return chapters;
   }
@@ -377,20 +714,27 @@ export class PluginContentSourceBridge {
     chapter: BookChapter
   ): Promise<PluginContentResult> {
     const { record, cs, sourceId } = PluginContentSourceBridge.requireActiveSource(source);
+    const lineId = chapter.variable ? BookUrlResolver.getVariableJson(chapter.variable, 'lineId') : '';
+    const lineName = chapter.variable ? BookUrlResolver.getVariableJson(chapter.variable, 'lineName') : '';
+    const contentPayload: Record<string, unknown> = {
+      bookUrl: book.bookUrl,
+      chapterUrl: chapter.url,
+      chapterIndex: chapter.index,
+      chapterTitle: chapter.title,
+      variable: chapter.variable,
+      sourceId,
+      mediaType: cs.mediaType
+    };
+    if (lineId) contentPayload['lineId'] = lineId;
+    if (lineName) contentPayload['lineName'] = lineName;
+
     const res = await PluginRegistry.getInstance().invokePlugin<unknown>(
       record.manifest.id,
       cs.handlers.content,
-      {
-        bookUrl: book.bookUrl,
-        chapterUrl: chapter.url,
-        chapterIndex: chapter.index,
-        chapterTitle: chapter.title,
-        variable: chapter.variable,
-        sourceId,
-        mediaType: cs.mediaType
-      },
+      contentPayload,
       { cpuTimeoutMs: 6000, wallTimeoutMs: 45000, interactive: false }
     );
+    PluginContentSourceBridge.assertNoStructuredError(res.data, 'content', record.manifest.id);
 
     if (typeof res.data === 'string') {
       const kind = cs.mediaType === 'audio' ? 'audio' : (cs.mediaType === 'video' ? 'video' : 'text');
@@ -400,16 +744,23 @@ export class PluginContentSourceBridge {
       return {
         kind: 'images',
         text: '',
-        images: res.data.map((u) => String(u)).filter((u) => u.length > 0)
+        images: res.data
+          .map((u) => PluginContentSourceBridge.formatComicImageEntry(u, null))
+          .filter((u) => u.length > 0)
       };
     }
     if (res.data && typeof res.data === 'object') {
       const obj = res.data as Record<string, unknown>;
       if (Array.isArray(obj['images']) && obj['images'].length > 0) {
+        const defaultImgHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(obj['imageHeaders'] ?? obj['headers']);
+        const images = (obj['images'] as unknown[])
+          .map((u) => PluginContentSourceBridge.formatComicImageEntry(u, defaultImgHeaders))
+          .filter((u) => u.length > 0);
         return {
           kind: 'images',
           text: '',
-          images: (obj['images'] as unknown[]).map((u) => String(u))
+          images,
+          mediaHeaders: defaultImgHeaders || undefined
         };
       }
       const mediaUrl = String(obj['audioUrl'] || obj['videoUrl'] || obj['url'] || '');

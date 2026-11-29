@@ -54,6 +54,10 @@ import { ShelfCoverSlots } from '../../utils/ShelfCoverSlots';
 import { ShelfPreload, ShelfSnapshot } from '../../utils/ShelfPreload';
 import { RecentReadCarousel } from './RecentReadCarousel';
 import { ShelfReadingNoteCard } from './ShelfReadingNoteCard';
+import { PluginHubContent } from './PluginHubContent';
+import { PluginMiniAppSheet } from '../plugin/PluginMiniAppSheet';
+import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../../core/plugin/PluginHomeTabBridge';
+import { PluginHubStateStore } from '../../utils/PluginHubStateStore';
 import { ShelfGreetingEditor } from './ShelfGreetingEditor';
 import { ShelfSectionTitleEditor } from './ShelfSectionTitleEditor';
 import { ShelfGreetingSlot, ShelfGreetingTemplate, ShelfGreetingValues } from '../../utils/ShelfGreetingTemplate';
@@ -601,6 +605,10 @@ export struct BookshelfPage {
   /** 长按的这本已有标记：菜单项显示“编辑标记”。打开菜单时异步查，查到前按“添加标记”。 */
   @State pendingActionHasMark: boolean = false;
   @State showBookMarkSheet: boolean = false;
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
+  @State showPluginHubDrawer: boolean = false;
+  @State showPluginMiniAppSheet: boolean = false;
+  @State activePluginMiniAppTabId: string = '';
   @State bookMarkSheetFocused: boolean = false;
   private bookMarkDraft: BookMark = new BookMark();
   private bookMarkKnownTags: string[] = [];
@@ -2582,6 +2590,23 @@ export struct BookshelfPage {
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showBookMarkSheet, this.shelfBookMarkSheet(), this.shelfBookMarkSheetOptions())
 
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet(this.showPluginHubDrawer, this.pluginHubDrawerSheet(), this.pluginHubDrawerSheetOptions())
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet(this.showPluginMiniAppSheet, this.pluginMiniAppRunnerSheet(),
+          PluginMiniAppSheet.sheetOptions(this.immersiveLightLevel, this.appDarkMode, (): void => {
+            this.showPluginMiniAppSheet = false;
+          }))
+
       if (this.isBookMultiSelect) {
         this.bookMultiSelectBar()
       }
@@ -2637,6 +2662,9 @@ export struct BookshelfPage {
           } else {
             Blank()
 
+            if (this.hasPluginHubEntries()) {
+              this.shelfPluginHubButton()
+            }
             if (this.isCompanionLayout()) {
               this.shelfGroupButton()
             }
@@ -3220,6 +3248,142 @@ export struct BookshelfPage {
   }
 
   /** 陪伴布局右侧的分组图标，弹出与标题下拉相同的分组菜单。 */
+  hasPluginHubEntries(): boolean {
+    return this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.listTabs().length > 0;
+  }
+
+  openPluginFromShelfDrawer(tab: ResolvedPluginHomeTab): void {
+    PluginHubStateStore.recordOpen(getContext(this), tab.fullId).catch(() => {});
+    this.showPluginHubDrawer = false;
+    if (tab.presentation === 'page') {
+      setTimeout((): void => {
+        router.pushUrl({
+          url: 'pages/PluginMiniAppPage',
+          params: { tabFullId: tab.fullId }
+        }).catch(() => {});
+      }, 120);
+      return;
+    }
+    this.activePluginMiniAppTabId = tab.fullId;
+    setTimeout((): void => {
+      if (!this.shelfComponentActive) return;
+      this.showPluginMiniAppSheet = true;
+    }, 140);
+  }
+
+  expandShelfMiniAppToPage(fullId: string): void {
+    this.showPluginMiniAppSheet = false;
+    setTimeout((): void => {
+      router.pushUrl({
+        url: 'pages/PluginMiniAppPage',
+        params: { tabFullId: fullId }
+      }).catch(() => {});
+    }, 120);
+  }
+
+  pluginHubDrawerSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      height: '62%',
+      dragBar: true,
+      showClose: false,
+      onWillDismiss: (): void => {
+        this.showPluginHubDrawer = false;
+      },
+      onWillSpringBackWhenDismiss: (): void => {}
+    }, this.appDarkMode, this.accentColor());
+  }
+
+  @Builder
+  shelfPluginHubButton() {
+    Row() {
+      this.shelfHeaderCircleButton($r('sys.symbol.square_grid_2x2'), this.showPluginHubDrawer,
+        '轻应用工具匣', () => {
+          this.showShelfGroupMenu = false;
+          this.showShelfMoreMenu = false;
+          this.showShelfFilterMenu = false;
+          this.showPluginHubDrawer = true;
+        })
+    }
+    .margin({ right: 10 })
+  }
+
+  @Builder
+  pluginHubDrawerSheet() {
+    Column() {
+      Row({ space: AppSpacing.SM }) {
+        Text('轻应用')
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .layoutWeight(1)
+        Text('插件中心')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.accentColor())
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(14)
+          .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+          .onClick(() => {
+            this.showPluginHubDrawer = false;
+            setTimeout((): void => {
+              router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
+            }, 120);
+          })
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([this.subTextColor()])
+        }
+        .width(28)
+        .height(28)
+        .borderRadius(14)
+        .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+        .accessibilityText('关闭轻应用抽屉')
+        .onClick(() => {
+          this.showPluginHubDrawer = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.MD })
+
+      Scroll() {
+        Column() {
+          PluginHubContent({
+            compact: true,
+            onOpenTab: (tab: ResolvedPluginHomeTab): void => this.openPluginFromShelfDrawer(tab),
+            onOpenPluginManager: (): void => {
+              this.showPluginHubDrawer = false;
+              setTimeout((): void => {
+                router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
+              }, 120);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: Math.max(20, this.navBarHeight + 16) })
+      }
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
+  }
+
+  @Builder
+  pluginMiniAppRunnerSheet() {
+    PluginMiniAppSheet({
+      tabFullId: this.activePluginMiniAppTabId,
+      onClose: (): void => {
+        this.showPluginMiniAppSheet = false;
+      },
+      onExpandFullPage: (fullId: string): void => {
+        this.expandShelfMiniAppToPage(fullId);
+      }
+    })
+  }
+
   @Builder
   shelfGroupButton() {
     Row() {
@@ -13180,6 +13344,15 @@ export struct BookshelfPage {
   @Builder
   shelfSoloDropdown() {
     Column({ space: AppSpacing.XXS }) {
+      if (this.hasPluginHubEntries()) {
+        this.shelfSoloMenuItem('轻应用', `${PluginHomeTabBridge.listTabs().length} 个`,
+          $r('sys.symbol.square_grid_2x2'), false, true, (): void => {
+            this.showShelfSoloMenu = false;
+            setTimeout((): void => {
+              if (this.shelfComponentActive) this.showPluginHubDrawer = true;
+            }, BookshelfPage.SOLO_MENU_SWAP_DELAY);
+          })
+      }
       this.shelfSoloMenuItem('分组', this.shelfBaseGroupId() === 0 ? '全部书籍' : this.shelfGroupTitle(),
         $r('sys.symbol.folder'), false, true, (): void => this.openShelfMenuFromSolo('group'))
       if (this.bookshelfTypeCategoryEnabled) {

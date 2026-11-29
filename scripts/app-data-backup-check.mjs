@@ -225,8 +225,8 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
     readerRegexFontRulesRaw: profile.regexFontRulesRaw, readerThemeProfileV1_custom_2: JSON.stringify(profile)
   });
   h.from.prefs.set('immersive_light_settings', { immersiveLightLevel: 'balanced' });
-  h.from.prefs.set('app_theme_settings', { appThemeId: 'pack:io.qingye.sample.theme.inkgarden~ink-garden',
-    appThemeBookCoverEnabled: true });
+  h.from.prefs.set('custom_theme_schemes', { active_scheme_id: 'custom_2', active_scheme_revision: 4,
+    schemes: JSON.stringify([{ id: 'custom_1', name: '白天' }, { id: 'custom_2', name: '夜间', revision: 4 }]) });
   h.from.prefs.set('opds_settings', { active_server_id: 'opds-1', servers_v1: JSON.stringify([
     { id: 'opds-1', name: '书库', baseUrl: 'https://books.example/opds/', authType: 'basic',
       username: 'reader', rememberPassword: false, password: 'do-not-export' }
@@ -276,11 +276,11 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '三体').review, '本机更新');
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '活着').finishTime, 100);
   assert.equal(result.progress, 2);
-  assert.equal(result.settings, 16);
+  assert.equal(result.settings, 17);
   assert.equal(h.to.prefs.get('immersive_light_settings').immersiveLightLevel, 'balanced');
   assert.equal(h.to.books.get('local://1').durChapterPos, 120);
   assert.equal(fs.readFileSync(`${h.target.filesDir}/local_books/1.txt`, 'utf8'), '本地书正文');
-  assert.deepEqual(h.to.prefs.get('app_theme_settings'), h.from.prefs.get('app_theme_settings'));
+  assert.deepEqual(h.to.prefs.get('custom_theme_schemes'), h.from.prefs.get('custom_theme_schemes'));
   const opds = JSON.parse(h.to.prefs.get('opds_settings').servers_v1)[0];
   assert.equal(opds.baseUrl, 'https://books.example/opds/');
   assert.equal(opds.password, '');
@@ -338,14 +338,14 @@ test('MiMo presets and schemes round-trip without credentials, namespaces or cas
 
 test('deselected settings are neither exported nor restored', async t => {
   const h = harness(t);
-  h.from.prefs.set('app_theme_settings', { appThemeId: 'incoming' });
-  h.to.prefs.set('app_theme_settings', { appThemeId: 'local' });
+  h.from.prefs.set('custom_theme_schemes', { active_scheme_id: 'incoming' });
+  h.to.prefs.set('custom_theme_schemes', { active_scheme_id: 'local' });
   const backup = await h.service.createBackup(h.source, h.selection('bookshelf'), '');
   assert.deepEqual(plain(backup.manifest.preferenceStores), {});
   const settingsBackup = await h.service.createBackup(h.source, h.selection('settings'), '');
   const session = await h.service.prepareImport(h.target, settingsBackup.archivePath);
   await h.service.importBackup(h.target, session, h.selection('bookshelf'));
-  assert.equal(h.to.prefs.get('app_theme_settings').appThemeId, 'local');
+  assert.equal(h.to.prefs.get('custom_theme_schemes').active_scheme_id, 'local');
 });
 
 for (const version of [1, 2]) {
@@ -358,6 +358,7 @@ for (const version of [1, 2]) {
     manifest.version = version;
     delete manifest.skippedLocalBooks;
     delete manifest.preferenceStores.opds_settings;
+    delete manifest.preferenceStores.custom_theme_schemes;
     manifest.preferenceStores.account_commerce_session = '{"token":"untrusted"}';
     const archive = JSON.parse(fs.readFileSync(backup.archivePath, 'utf8'));
     archive['manifest.json'] = Buffer.from(JSON.stringify(manifest)).toString('base64');

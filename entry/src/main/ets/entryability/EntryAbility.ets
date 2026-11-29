@@ -19,6 +19,7 @@ import { HomeBackdropSettingsStore } from '../utils/HomeBackdropSettingsStore';
 import { ShelfBackdropStore } from '../utils/ShelfBackdropStore';
 import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
+import { PluginHubStateStore } from '../utils/PluginHubStateStore';
 import { AbilityConstant, UIAbility, Want, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UIContext, window } from '@kit.ArkUI';
@@ -30,7 +31,8 @@ import { ShelfPreload } from '../utils/ShelfPreload';
 import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
-import { PluginThemeBridge } from '../core/plugin/PluginThemeBridge';
+import { CustomThemeSchemeStore } from '../utils/CustomThemeSchemeStore';
+import { ThemePackStore } from '../utils/ThemePackStore';
 import { AppThemeModeStore } from '../utils/AppThemeModeStore';
 import { AppColorModeApplier } from '../utils/AppColorModeApplier';
 import { AppIconSettingsStore } from '../utils/AppIconSettingsStore';
@@ -367,6 +369,9 @@ export default class EntryAbility extends UIAbility {
     this.homeTabBarBootstrapPromise = HomeTabBarSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复底栏设置失败:', error);
     });
+    PluginHubStateStore.load(this.context).catch((error: Error) => {
+      console.warn('恢复轻应用状态失败:', error);
+    });
     // 首页页签数量取决于这个开关，要在加载首页前恢复。
     this.webParseBootstrapPromise = WebParseSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复网页解析开关失败:', error);
@@ -426,11 +431,11 @@ export default class EntryAbility extends UIAbility {
     }).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Load account session failed: %{public}s', JSON.stringify(e));
     });
-    // 已启用的主题插件要先同步到 ThemePackRegistry，主题设置里的 pack: 主题才能在首帧前解析。
-    const appThemePromise = PluginRegistry.getInstance().ensureInitialized().catch((e: Error) => {
-      hilog.warn(0x0000, 'testTag', 'Load installed plugins for theme failed: %{public}s', JSON.stringify(e));
+    // 已安装的主题包要先注册，方案里指向 pack: 的部件来源才能解析，所以排在主题设置之前。
+    const appThemePromise = ThemePackStore.loadInstalled(this.context).catch((e: Error) => {
+      hilog.warn(0x0000, 'testTag', 'Load installed theme packs failed: %{public}s', JSON.stringify(e));
+      return 0;
     }).then(() => {
-      PluginThemeBridge.syncFromPlugins();
       return AppThemeSettingsStore.load(this.context);
     }).then((settings) => {
       AppThemeSettingsStore.applyToStorage(settings);
@@ -459,7 +464,12 @@ export default class EntryAbility extends UIAbility {
     // Reader preferences and custom font registration are not needed to paint Index/Startup, so the first
     // content does not wait for them. They do wait for the theme: reader settings are kept per theme, and
     // loading before appThemeId is restored would read the default theme's copy (including its global font).
+    // 自定义主题每套方案各有一份阅读设置，读取前先恢复正在使用的方案。
     this.readerBootstrapPromise = appThemePromise.then(() => {
+      return CustomThemeSchemeStore.restoreActiveSchemeId(this.context).catch((e: Error) => {
+        hilog.warn(0x0000, 'testTag', 'Restore custom theme scheme failed: %{public}s', JSON.stringify(e));
+      });
+    }).then(() => {
       return ReaderSettingsStore.load(this.context);
     }).then((settings) => {
       ReaderSettingsStore.applyToStorage(settings);
@@ -518,9 +528,17 @@ export default class EntryAbility extends UIAbility {
 
   private loadStartupContent(windowStage: window.WindowStage): void {
     const darkMode = AppStorage.get<boolean>('appDarkMode') || false;
-    const usesSystemStartup = ThemeRuntime.startupThemeId(darkMode) === ThemeIds.PLAIN_DEFAULT;
+    const activeThemeId = AppStorage.get<string>(AppThemeSettingsStore.KEY_THEME_ID) ||
+      AppThemeSettingsStore.DEFAULT_THEME_ID;
+    const customStartupImage = activeThemeId === ThemeIds.CUSTOM ?
+      (AppStorage.get<string>(darkMode ?
+        AppThemeSettingsStore.KEY_CUSTOM_DARK_STARTUP_IMAGE_PATH :
+        AppThemeSettingsStore.KEY_CUSTOM_LIGHT_STARTUP_IMAGE_PATH) || '') : '';
+    const usesSystemStartup = ThemeRuntime.startupThemeId(darkMode) === ThemeIds.PLAIN_DEFAULT &&
+      !customStartupImage;
     const hasPendingImport = !!AppStorage.get<string>('pendingBookSourceImportUri') ||
       !!AppStorage.get<string>('pendingLocalBookImportUri') ||
+      !!AppStorage.get<string>('pendingThemeImportUri') ||
       !!AppStorage.get<string>('pendingPluginImportUri');
     const initialPage = usesSystemStartup && !hasPendingImport ? 'pages/Index' : 'pages/Startup';
     windowStage.loadContent(initialPage, (err) => {
@@ -681,6 +699,7 @@ export default class EntryAbility extends UIAbility {
     }
     if (launchTarget && this.mainWindowStage) {
       const targetUrl = launchTarget === 'bookSource' ? 'pages/BookSource' :
+        launchTarget === 'themeImport' ? 'pages/ThemeSettings' :
         launchTarget === 'pluginImport' ? 'pages/PluginManager' :
         (launchTarget === 'audioBook' ? 'pages/AudioBook' : 'pages/Startup');
       this.mainWindowStage.getMainWindow().then((mainWindow: window.Window) => {
@@ -819,6 +838,12 @@ export default class EntryAbility extends UIAbility {
     const externalUri = this.externalFileUri(want);
     const externalName = this.externalFileNameHint(want, externalUri);
     const externalFormat = externalUri ? this.externalFileFormat(want, externalUri, externalName) : '';
+    if (externalUri && externalFormat === 'qytheme') {
+      AppStorage.setOrCreate('pendingThemeImportUri', externalUri);
+      const nonce = AppStorage.get<number>('pendingThemeImportNonce') || 0;
+      AppStorage.setOrCreate('pendingThemeImportNonce', nonce + 1);
+      return 'themeImport';
+    }
     if (externalUri && externalFormat === 'qyplugin') {
       AppStorage.setOrCreate('pendingPluginImportUri', externalUri);
       const nonce = AppStorage.get<number>('pendingPluginImportNonce') || 0;
@@ -883,6 +908,7 @@ export default class EntryAbility extends UIAbility {
     const extension = this.isSupportedExternalExtension(uriExtension) ? uriExtension : nameExtension;
     if (this.isSupportedExternalExtension(extension)) return extension;
     const type = (want.type || '').toLowerCase();
+    if (type === 'io.qingye.modular.qytheme' || type === 'io.legado.read.qytheme') return 'qytheme';
     if (type === 'io.qingye.modular.qyplugin') return 'qyplugin';
     if (type === QYBOOK_UTD || type === 'io.legado.read.qybook') return 'qybook';
     if (type === 'application/json' || type === 'text/json' || type === 'application/x-json' ||
@@ -1067,6 +1093,7 @@ export default class EntryAbility extends UIAbility {
         if (pos + 46 + nameLength > directorySize) break;
         const name = decoder.decodeWithStream(new Uint8Array(directory, pos + 46, nameLength), { stream: false });
         if (name === 'mimetype') return 'epub';
+        if (name === 'theme.json') return 'qytheme';
         if (name === 'manifest.json') hasManifest = true;
         pos += 46 + nameLength + extraLength + commentLength;
       }
@@ -1080,7 +1107,7 @@ export default class EntryAbility extends UIAbility {
   private isSupportedExternalExtension(extension: string): boolean {
     return extension === 'json' || extension === 'txt' || extension === 'epub' || extension === 'mobi' ||
       extension === 'azw3' || extension === 'azw' || extension === 'fb2' || extension === 'fbz' || extension === 'pdf' ||
-      extension === 'qybook' || extension === 'qyplugin' ||
+      extension === 'qytheme' || extension === 'qybook' || extension === 'qyplugin' ||
       LocalBookService.isSupportedFormat(extension);
   }
 

@@ -8,6 +8,22 @@ export interface ResolvedPluginWebAsset {
   mimeType: string;
 }
 
+export interface ResolvedPluginProxyImage {
+  pluginId: string;
+  targetUrl: string;
+  headers?: Record<string, string>;
+}
+
+const PROXY_IMAGE_SEGMENT: string = '__proxy_image';
+const ALLOWED_PROXY_HEADER_NAMES: ReadonlySet<string> = new Set<string>([
+  'accept',
+  'accept-language',
+  'referer',
+  'origin',
+  'user-agent',
+  'authorization'
+]);
+
 const MIME_BY_EXT: ReadonlyMap<string, string> = new Map<string, string>([
   ['html', 'text/html; charset=utf-8'],
   ['htm', 'text/html; charset=utf-8'],
@@ -31,6 +47,100 @@ export class PluginWebAssetPolicy {
   static buildPanelUrl(pluginId: string, panelRelPath: string): string {
     const cleanRel = normalizeSafePluginRelPath(panelRelPath);
     return `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(pluginId)}/${cleanRel}`;
+  }
+
+  static buildProxyImageUrl(pluginId: string, targetUrl: string, headers?: Record<string, string>): string {
+    const trimmed = (targetUrl || '').trim();
+    if (!pluginId || !/^https?:\/\//i.test(trimmed)) return '';
+    let out = `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(pluginId)}/${PROXY_IMAGE_SEGMENT}?url=${encodeURIComponent(trimmed)}`;
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+      const clean: Record<string, string> = {};
+      let count = 0;
+      for (const k of Object.keys(headers)) {
+        if (count >= 6) break;
+        const lower = k.trim().toLowerCase();
+        const val = String(headers[k] ?? '').replace(/[\r\n\0]/g, '').trim();
+        if (ALLOWED_PROXY_HEADER_NAMES.has(lower) && val) {
+          clean[k.trim()] = val;
+          count++;
+        }
+      }
+      if (count > 0) {
+        out += `&headers=${encodeURIComponent(JSON.stringify(clean))}`;
+      }
+    }
+    return out;
+  }
+
+  static resolveProxyImage(url: string, expectedPluginId: string): ResolvedPluginProxyImage | null {
+    if (!url || !expectedPluginId) return null;
+    const prefix = `${PLUGIN_VIRTUAL_ORIGIN}/`;
+    if (!url.startsWith(prefix)) return null;
+
+    let rest = url.slice(prefix.length);
+    const hashIdx = rest.indexOf('#');
+    if (hashIdx >= 0) rest = rest.slice(0, hashIdx);
+    const queryIdx = rest.indexOf('?');
+    if (queryIdx < 0) return null;
+
+    const pathPart = rest.slice(0, queryIdx);
+    const queryPart = rest.slice(queryIdx + 1);
+    const slashIdx = pathPart.indexOf('/');
+    if (slashIdx <= 0) return null;
+
+    let decodedId = '';
+    try {
+      decodedId = decodeURIComponent(pathPart.slice(0, slashIdx));
+    } catch (_) {
+      return null;
+    }
+    if (decodedId !== expectedPluginId) return null;
+    if (pathPart.slice(slashIdx + 1) !== PROXY_IMAGE_SEGMENT) return null;
+
+    let rawTarget = '';
+    let rawHeaders = '';
+    for (const seg of queryPart.split('&')) {
+      if (!seg) continue;
+      const eq = seg.indexOf('=');
+      const k = eq >= 0 ? seg.slice(0, eq) : seg;
+      const v = eq >= 0 ? seg.slice(eq + 1) : '';
+      try {
+        if (k === 'url') rawTarget = decodeURIComponent(v).trim();
+        else if (k === 'headers') rawHeaders = decodeURIComponent(v).trim();
+      } catch (_) {
+        return null;
+      }
+    }
+    if (!/^https?:\/\//i.test(rawTarget) || rawTarget.length > 4096) return null;
+
+    let headers: Record<string, string> | undefined;
+    if (rawHeaders && rawHeaders.length <= 2048) {
+      try {
+        const parsed = JSON.parse(rawHeaders) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clean: Record<string, string> = {};
+          let count = 0;
+          for (const k of Object.keys(parsed)) {
+            if (count >= 6) break;
+            const lower = k.trim().toLowerCase();
+            const val = String(parsed[k] ?? '').replace(/[\r\n\0]/g, '').trim();
+            if (ALLOWED_PROXY_HEADER_NAMES.has(lower) && val) {
+              clean[k.trim()] = val;
+              count++;
+            }
+          }
+          if (count > 0) headers = clean;
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+
+    return {
+      pluginId: decodedId,
+      targetUrl: rawTarget,
+      headers
+    };
   }
 
   static allowsNavigation(url: string, expectedPluginId: string): boolean {

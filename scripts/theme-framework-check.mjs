@@ -67,6 +67,7 @@ const readerStore = read('entry/src/main/ets/utils/ReaderSettingsStore.ets');
 const moduleConfig = read('entry/src/main/module.json5');
 const bookshelfSortHelper = read('entry/src/main/ets/utils/BookshelfSortHelper.ets');
 const recentReadCardData = read('entry/src/main/ets/utils/RecentReadCardData.ets');
+const themeColorPage = read('entry/src/main/ets/pages/ThemeColorSettings.ets');
 const otherSettingsPage = read('entry/src/main/ets/pages/OtherSettings.ets');
 const bookSourcePage = read('entry/src/main/ets/pages/BookSource.ets');
 const searchCoordinator = read('entry/src/main/ets/core/book/SearchCoordinator.ts');
@@ -287,16 +288,32 @@ assert(/Promise\.all\(\[this\.themeBootstrapPromise,[\s\S]*?\]\)\.finally\(\(\) 
   'Theme bootstrap and first content must finish before font bootstrap');
 assert(themeStore.includes('KEY_THEME_ID') && themeStore.includes('createForTheme'),
   'Theme id persistence or theme selection factory is missing');
-assert(themeStore.includes('activateTheme(themeId: string, previous: AppThemeSettings)'),
-  'Theme activation API is missing');
-assert(!fs.existsSync(path.join(etsRoot, 'pages/ThemeColorSettings.ets')) &&
-  !fs.existsSync(path.join(etsRoot, 'pages/ThemeTypographySettings.ets')) &&
-  !fs.existsSync(path.join(etsRoot, 'theme/share/ThemePackageService.ets')),
-  'Legacy in-app theme editor and .qytheme package service must be removed');
-assert(themePage.includes('ThemePackRegistry.all()') &&
-  themePage.includes("url: 'pages/PluginManager'") &&
+assert(models.includes("static readonly CUSTOM: string = 'custom'"), 'Custom theme id is missing');
+assert(themeStore.includes('KEY_CUSTOM_LIGHT_ACCENT_COLOR') &&
+  themeStore.includes('settings.lightAccentColor),') &&
+  themeStore.includes('activateTheme(themeId: string, previous: AppThemeSettings)'),
+  'Custom colors are not persisted, migrated, or preserved across builtin theme changes');
+assert(themeStore.includes('loadMigratedReaderAppearance') &&
+  themeStore.includes('ReaderThemeHelper.themeAt') &&
+  themeStore.includes('persistCustomSnapshot'),
+  'Existing reader backgrounds are not migrated into the initial custom theme snapshot');
+assert(themePage.includes('AppThemeSettingsStore.customTheme(scheme.settings, darkMode)') &&
   themePage.includes('this.activeVariant(theme).reader.backgroundColor'),
-  'Theme page must load installed theme plugins and preview their reader background');
+  'Custom theme preview does not use the persisted reader background');
+assert(!themeColorPage.includes("'pages/AppIconSettings'") &&
+  !themeColorPage.includes("'pages/FontSettings'") &&
+  !themeStore.includes('updateCustomFont') && !themeStore.includes('updateCustomDesktopIcon'),
+  'Theme and appearance must remain independent from fonts and desktop icons');
+// 主题页“我的”只露几套已拥有主题，自定义方案紧跟其后，不会被大量已拥有主题挤到下面。
+const mineContent = themePage.match(/  mineContent\(\) \{[\s\S]*?\n  \}\n/)?.[0] || '';
+assert(mineContent.indexOf('this.ownedPreviewEntries()') >= 0 &&
+  mineContent.indexOf('this.ownedPreviewEntries()') < mineContent.indexOf('this.schemePreviewEntries()') &&
+  themePage.includes('.slice(0, OWNED_PREVIEW_COUNT)') &&
+  themePage.includes("url: 'pages/ThemeColorSettings'"),
+  'Theme page does not expose the custom theme before builtin themes');
+assert(themeColorPage.includes('settings.themeId = ThemeIds.CUSTOM') &&
+  themeColorPage.includes('settings.customLightAccentColor = this.lightAccentColor'),
+  'Color edits do not automatically activate and update the custom theme');
 assert(!otherSettingsPage.includes("router.pushUrl({ url: 'pages/ThemeColorSettings' })"),
   'Other settings still exposes the removed legacy theme-color entry');
 assert(themePage.includes('ReaderThemeHelper.APP_THEME_INDEX'), 'Theme selection does not enable the app reader theme');

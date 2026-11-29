@@ -2,7 +2,7 @@ import display from '@ohos.display';
 import { promptAction } from '@kit.ArkUI';
 import { syncSystemBars } from '../utils/SystemBars';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { ThemePack } from '../theme/ThemeModels';
+import { ThemeIds, ThemePack } from '../theme/ThemeModels';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
@@ -412,9 +412,11 @@ struct ShelfBackdropSettingsPage {
     return ShelfBackdropStore.lookOf(this.config, this.editDark) ?? new ShelfBackdropLook();
   }
 
-  /** 预览用的主题：内置主题与主题插件统一通过 BuiltinThemeRegistry 取得。 */
+  /** 预览用的主题：自定义方案按当前方案拼出来，内置主题和主题包直接取。 */
   refreshPreviewPack(): void {
-    this.previewThemePack = BuiltinThemeRegistry.findById(ThemeRuntime.currentThemeId());
+    this.previewThemePack = ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM ?
+      AppThemeSettingsStore.currentCustomTheme(this.editDark) :
+      BuiltinThemeRegistry.findById(ThemeRuntime.currentThemeId());
   }
 
   previewThemeBackdropId(): string {

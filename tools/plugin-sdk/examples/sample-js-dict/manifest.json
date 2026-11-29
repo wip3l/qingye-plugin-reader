@@ -64,6 +64,17 @@
         "panel": "assets/card.html",
         "handler": "openVocabPanel"
       }
+    ],
+    "homeTabs": [
+      {
+        "id": "vocab_tab",
+        "title": "生词本",
+        "panelTitle": "轻页生词本",
+        "description": "在底栏一键查看与管理离线生词本",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/card.html",
+        "handler": "openVocabPanel"
+      }
     ]
   }
 }

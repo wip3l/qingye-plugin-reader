@@ -1,0 +1,222 @@
+import { router } from '@kit.ArkUI';
+import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../../core/plugin/PluginHomeTabBridge';
+import { AppFontSize } from '../../theme/AppFontSize';
+import { AppSpacing } from '../../theme/AppSpacing';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
+import { HeaderBackdrop } from '../common/HeaderBackdrop';
+import { ImmersiveMaterialSurface } from '../ImmersiveMaterialSurface';
+import { PluginSandboxWebView } from '../plugin/PluginSandboxWebView';
+
+/**
+ * 首页第四个页签挂载的插件自定义面板：
+ * 顶栏与“足迹/听”保持一致，下方内嵌离线沙箱 PluginSandboxWebView，
+ * 支持 html / js / python 插件通过 contributes.homeTabs 直接从底栏呼出。
+ */
+@Component
+export struct PluginHomeTabPage {
+  static readonly HEADER_CONTROL_SIZE: number = 40;
+
+  @Prop @Watch('onTargetChanged') tabFullId: string = '';
+  @Prop statusBarHeight: number = 0;
+  @Prop navBarHeight: number = 0;
+  @Prop bottomBarOverlapHeight: number = 0;
+  onCloseRequest: () => void = (): void => {};
+
+  @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('themeRevision') themeRevision: number = 0;
+  @StorageProp('pluginRegistryRevision') @Watch('onTargetChanged') pluginRegistryRevision: number = 0;
+
+  @State resolvedTab: ResolvedPluginHomeTab | null = null;
+  @State initialDataJson: string = '{}';
+  @State preparing: boolean = false;
+  @State reloadNonce: number = 0;
+
+  private alive: boolean = false;
+  private loadVersion: number = 0;
+
+  aboutToAppear(): void {
+    this.alive = true;
+    this.syncTab(false);
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+  }
+
+  private onTargetChanged(): void {
+    this.syncTab(false);
+  }
+
+  private syncTab(forceReload: boolean): void {
+    const tab = PluginHomeTabBridge.getTab(this.tabFullId);
+    const sameTarget = !forceReload && this.resolvedTab !== null && tab !== null &&
+      this.resolvedTab.fullId === tab.fullId &&
+      this.resolvedTab.panelPath === tab.panelPath &&
+      this.resolvedTab.handler === tab.handler;
+    this.resolvedTab = tab;
+    if (!tab) {
+      this.preparing = false;
+      return;
+    }
+    if (sameTarget && !this.preparing) {
+      return;
+    }
+
+    const version = ++this.loadVersion;
+    if (!tab.handler || tab.runtime === 'html') {
+      this.initialDataJson = JSON.stringify({ tabId: tab.tabId, source: 'homeTab' });
+      this.preparing = false;
+      if (forceReload) {
+        this.reloadNonce++;
+      }
+      return;
+    }
+
+    this.preparing = true;
+    PluginHomeTabBridge.prepareInitialDataJson(tab).then((json: string) => {
+      if (!this.alive || version !== this.loadVersion) return;
+      this.initialDataJson = json;
+      this.preparing = false;
+      if (forceReload) {
+        this.reloadNonce++;
+      }
+    }).catch(() => {
+      if (!this.alive || version !== this.loadVersion) return;
+      this.initialDataJson = JSON.stringify({ tabId: tab.tabId, source: 'homeTab' });
+      this.preparing = false;
+      if (forceReload) {
+        this.reloadNonce++;
+      }
+    });
+  }
+
+  private openPluginSettings(): void {
+    if (!this.resolvedTab) return;
+    router.pushUrl({
+      url: 'pages/PluginSettings',
+      params: { pluginId: this.resolvedTab.pluginId }
+    }).catch(() => {});
+  }
+
+  private openPluginManager(): void {
+    router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
+  }
+
+  private accentTint(alpha: string): string {
+    const color = ThemeRuntime.accentColor(this.appDarkMode);
+    return /^#[0-9A-Fa-f]{6}$/.test(color) ? `#${alpha}${color.substring(1)}` :
+      ThemeRuntime.hairlineColor(this.appDarkMode);
+  }
+
+  @Builder
+  headerButton(icon: Resource, label: string, action: () => void) {
+    ImmersiveMaterialSurface({
+      surfaceWidth: PluginHomeTabPage.HEADER_CONTROL_SIZE,
+      surfaceHeight: PluginHomeTabPage.HEADER_CONTROL_SIZE,
+      darkMode: this.appDarkMode,
+      fallbackColor: ThemeRuntime.cardColor(this.appDarkMode),
+      glowColor: this.accentTint('40')
+    }) {
+      Stack() {
+        SymbolGlyph(icon)
+          .fontSize(20)
+          .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+      }
+      .width('100%')
+      .height('100%')
+      .accessibilityText(label)
+      .onClick(() => action())
+    }
+  }
+
+  build() {
+    Column() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        HeaderBackdrop({
+          backdropHeight: this.statusBarHeight + 56,
+          statusBarHeight: this.statusBarHeight,
+          backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
+          reveal: 1
+        })
+          .width('100%')
+
+        Row({ space: 10 }) {
+          Text(this.resolvedTab ? this.resolvedTab.panelTitle : '插件面板')
+            .fontSize(AppFontSize.DISPLAY)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.resolvedTab) {
+            this.headerButton($r('sys.symbol.arrow_clockwise'), '刷新插件面板', () => {
+              this.syncTab(true);
+            })
+            this.headerButton($r('sys.symbol.gearshape'), '插件配置', () => {
+              this.openPluginSettings();
+            })
+          }
+        }
+        .width('100%')
+        .height(56 + this.statusBarHeight)
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: this.statusBarHeight })
+      }
+      .width('100%')
+      .height(56 + this.statusBarHeight)
+
+      if (!this.resolvedTab) {
+        Column({ space: AppSpacing.MD }) {
+          SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+            .fontSize(32)
+            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+          Text('该插件已关闭或未安装')
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          Text('去插件中心查看')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
+            .borderRadius(18)
+            .backgroundColor(this.accentTint('1F'))
+            .onClick(() => this.openPluginManager())
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding({ bottom: this.bottomBarOverlapHeight })
+      } else if (this.preparing) {
+        Column({ space: AppSpacing.MD }) {
+          LoadingProgress()
+            .width(30)
+            .height(30)
+            .color(ThemeRuntime.accentColor(this.appDarkMode))
+          Text('正在准备插件数据…')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding({ bottom: this.bottomBarOverlapHeight })
+      } else {
+        PluginSandboxWebView({
+          pluginId: this.resolvedTab.pluginId,
+          panelPath: this.resolvedTab.panelPath,
+          initialDataJson: this.initialDataJson,
+          darkMode: this.appDarkMode,
+          bottomInset: this.bottomBarOverlapHeight,
+          reloadNonce: this.reloadNonce,
+          onCloseRequest: this.onCloseRequest
+        })
+          .width('100%')
+          .layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+}

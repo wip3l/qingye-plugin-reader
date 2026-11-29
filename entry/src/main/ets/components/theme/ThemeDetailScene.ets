@@ -10,6 +10,7 @@ import { AppSpacing } from '../../theme/AppSpacing';
 import { TtsPanelThemeBackground } from '../TtsPanelThemeBackground';
 import { BookCover } from '../book/BookCover';
 import { HomeTabBarSettingsStore } from '../../utils/HomeTabBarSettingsStore';
+import { PluginHomeTabBridge } from '../../core/plugin/PluginHomeTabBridge';
 import { BookTileLayout } from '../../utils/BookTileLayout';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfCustomBackdrop } from '../home/ShelfCustomBackdrop';
@@ -72,6 +73,7 @@ export struct ThemeDetailScene {
   @Prop bottomInset: number = 0;
   // 底栏按“外观 › 底栏”里选的第四个页签画，和首页一致。
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   // 画面自己的宽度：平铺网格和书架一样按宽度定列数，宽屏多排几列而不是把封面放大。
   @State sceneWidth: number = 360;
 
@@ -752,13 +754,35 @@ export struct ThemeDetailScene {
     if (tabId === 'mine') return '我的';
     if (tabId === 'listen') return '听';
     if (tabId === 'footprint') return '足迹';
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) return '轻应用';
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      const pluginTab = PluginHomeTabBridge.getTab(tabId);
+      return pluginTab ? pluginTab.title : '插件';
+    }
     return '书架';
+  }
+
+  tabIcon(tabId: string): ResourceStr {
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
+      return $r('app.media.ic_tab_plugin');
+    }
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      return PluginHomeTabBridge.resolveIcon(tabId);
+    }
+    return ThemeAssetRegistry.navigationIcon(this.themePack.navigation.iconPackId, tabId,
+      tabId === 'bookshelf', this.previewDark);
   }
 
   navigationTabs(): string[] {
     const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    return extra === HomeTabBarSettingsStore.EXTRA_NONE ? ['bookshelf', 'explore', 'mine'] :
-      ['bookshelf', 'explore', extra, 'mine'];
+    if (extra === HomeTabBarSettingsStore.EXTRA_NONE) {
+      return ['bookshelf', 'explore', 'mine'];
+    }
+    if (HomeTabBarSettingsStore.isPluginExtraTab(extra) &&
+      !(this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isAvailableTab(extra))) {
+      return ['bookshelf', 'explore', 'mine'];
+    }
+    return ['bookshelf', 'explore', extra, 'mine'];
   }
 
   /** 悬浮底栏：整套导航图标，书架选中。 */
@@ -767,8 +791,7 @@ export struct ThemeDetailScene {
     Row() {
       ForEach(this.navigationTabs(), (tabId: string) => {
         Column({ space: 2 }) {
-          Image(ThemeAssetRegistry.navigationIcon(this.themePack.navigation.iconPackId, tabId,
-            tabId === 'bookshelf', this.previewDark))
+          Image(this.tabIcon(tabId))
             .width(this.hidesLabels() ? 32 : 24)
             .height(this.hidesLabels() ? 32 : 24)
             .fillColor(tabId === 'bookshelf' ? this.variant().colors.accentColor :

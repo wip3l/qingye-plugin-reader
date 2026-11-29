@@ -3,9 +3,11 @@ import { common } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import { HttpClient } from '@legado/sourceengine';
 import {
+  buildPluginHomeTabId,
   formatSignerFingerprint,
   getManifestContentSources,
   InstalledPluginRecord,
+  PluginHomeTabContribution,
   PluginInstallPreview,
   PluginPanelOpenSpec,
   PluginRegistry,
@@ -24,6 +26,7 @@ import { PluginCastReadingBridge } from '../core/plugin/PluginCastReadingBridge'
 import { PluginCloudSyncBridge } from '../core/plugin/PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from '../core/plugin/PluginMimoReadingBridge';
 import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
+import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
 import { copyFile, selectDocuments } from '../platform/Files';
 import { fileUri } from '../platform/FileUri';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -46,6 +49,7 @@ struct PluginManagerPage {
   @StorageProp('webParseNoticeAccepted') webParseNoticeAccepted: boolean = false;
   @StorageProp('webParseNoticePending') webParseNoticePending: boolean = false;
   @StorageProp('pluginRegistryRevision') @Watch('reloadList') pluginRegistryRevision: number = 1;
+  @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageLink('pendingPluginImportUri') pendingPluginImportUri: string = '';
   @StorageProp('pendingPluginImportNonce') @Watch('checkPendingExternalImport') pendingPluginImportNonce: number = 0;
 
@@ -197,9 +201,8 @@ struct PluginManagerPage {
       return !!c.aiSuperResManager || !!c.aiColorManager || !!c.aiTranslateManager ||
         !!c.aiSubtitleManager || !!c.eyeTurnManager;
     }
-    if (category === 'tool') return !!c.tools;
+    if (category === 'tool') return !!c.tools || (!!c.homeTabs && c.homeTabs.length > 0);
     if (category === 'ticket') return !!c.ticketStyles && c.ticketStyles.length > 0;
-    if (category === 'theme') return !!c.themes && c.themes.length > 0;
     return true;
   }
 
@@ -499,34 +502,92 @@ struct PluginManagerPage {
       .padding({ left: AppSpacing.XS, top: AppSpacing.XS })
   }
 
-  /** 卡片右下角唯一的主按钮：有工具面板时打开面板，有主题时去主题，有票夹样式时去票夹，都没有返回空串不显示。 */
+  /** 卡片右下角唯一的主按钮：有工具面板或底栏面板时打开面板，有票夹样式时去票夹，都没有返回空串不显示。 */
   private mainActionLabel(rec: InstalledPluginRecord): string {
     if (!rec.enabled) return '';
     const c = rec.manifest.contributes;
     if (c.tools && c.tools.length > 0) return c.tools[0].title || '打开面板';
-    if (c.themes && c.themes.length > 0) return '去主题';
+    if (c.homeTabs && c.homeTabs.length > 0) return c.homeTabs[0].panelTitle || c.homeTabs[0].title || '打开面板';
     if (c.ticketStyles && c.ticketStyles.length > 0) return '去票夹';
     return '';
+  }
+
+  private openPluginPanelWithOptionalHandler(
+    rec: InstalledPluginRecord,
+    title: string,
+    panelPath: string,
+    basePayload: Record<string, Object>,
+    handler?: string
+  ): void {
+    const show = (initJson: string): void => {
+      this.activePanelPluginId = rec.manifest.id;
+      this.activePanelTitle = title;
+      this.activePanelPath = panelPath;
+      this.activePanelInitJson = initJson;
+      this.showToolPanelSheet = true;
+    };
+    if (!handler || rec.manifest.runtime === 'html') {
+      show(JSON.stringify(basePayload));
+      return;
+    }
+    PluginRegistry.getInstance()
+      .invokePlugin<Object | null>(rec.manifest.id, handler, basePayload, { cpuTimeoutMs: 4000, wallTimeoutMs: 30000 })
+      .then((res) => {
+        if (res.data && typeof res.data === 'object') {
+          show(JSON.stringify(res.data));
+        } else {
+          show(JSON.stringify(basePayload));
+        }
+      })
+      .catch(() => {
+        show(JSON.stringify(basePayload));
+      });
   }
 
   private runMainAction(rec: InstalledPluginRecord): void {
     const c = rec.manifest.contributes;
     if (c.tools && c.tools.length > 0) {
       const t = c.tools[0];
-      this.activePanelPluginId = rec.manifest.id;
-      this.activePanelTitle = t.title;
-      this.activePanelPath = t.panel;
-      this.activePanelInitJson = JSON.stringify({ toolId: t.id });
-      this.showToolPanelSheet = true;
+      const payload: Record<string, Object> = {};
+      payload['toolId'] = t.id;
+      this.openPluginPanelWithOptionalHandler(rec, t.title, t.panel, payload, t.handler);
       return;
     }
-    if (c.themes && c.themes.length > 0) {
-      router.pushUrl({ url: 'pages/ThemeSettings' }).catch(() => {});
+    if (c.homeTabs && c.homeTabs.length > 0) {
+      const tab = c.homeTabs[0];
+      const payload: Record<string, Object> = {};
+      payload['tabId'] = tab.id;
+      payload['source'] = 'pluginManager';
+      this.openPluginPanelWithOptionalHandler(rec, tab.panelTitle || tab.title, tab.panel, payload, tab.handler);
       return;
     }
     if (c.ticketStyles && c.ticketStyles.length > 0) {
       router.pushUrl({ url: 'pages/TicketAlbum' }).catch(() => {});
     }
+  }
+
+  private isHomeTabPinned(pluginId: string, tabId: string): boolean {
+    return HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab) === buildPluginHomeTabId(pluginId, tabId);
+  }
+
+  private pinHomeTabLabel(rec: InstalledPluginRecord, tab: PluginHomeTabContribution): string {
+    const multi = (rec.manifest.contributes.homeTabs || []).length > 1;
+    if (this.isHomeTabPinned(rec.manifest.id, tab.id)) {
+      return multi ? `取消底栏「${tab.title}」` : '取消底栏固定';
+    }
+    return multi ? `固定「${tab.title}」到底栏` : '固定到底栏';
+  }
+
+  private togglePinHomeTab(rec: InstalledPluginRecord, tab: PluginHomeTabContribution): void {
+    const fullId = buildPluginHomeTabId(rec.manifest.id, tab.id);
+    const pinned = this.isHomeTabPinned(rec.manifest.id, tab.id);
+    const next = pinned ? HomeTabBarSettingsStore.EXTRA_NONE : fullId;
+    HomeTabBarSettingsStore.saveExtraTab(getContext(this), next).then(() => {
+      HdsFeedback.showToast(pinned ? `已取消底栏「${tab.title}」` : `已将「${tab.title}」固定到底栏`);
+    }).catch((error: Error) => {
+      console.warn('更新插件底栏项失败:', error);
+      HdsFeedback.showToast('保存底栏设置失败');
+    });
   }
 
   private openPluginSettings(pluginId: string): void {
@@ -568,6 +629,25 @@ struct PluginManagerPage {
   @Builder
   pluginActionMenu(rec: InstalledPluginRecord) {
     Column() {
+      if (rec.enabled && rec.manifest.contributes.homeTabs && rec.manifest.contributes.homeTabs.length > 0) {
+        ForEach(rec.manifest.contributes.homeTabs, (tab: PluginHomeTabContribution) => {
+          PopupMenuAction(
+            $r('sys.symbol.pin'),
+            this.pinHomeTabLabel(rec, tab),
+            this.isHomeTabPinned(rec.manifest.id, tab.id)
+              ? ThemeRuntime.accentColor(this.appDarkMode)
+              : ThemeRuntime.primaryTextColor(this.appDarkMode),
+            () => {
+              this.actionPluginId = '';
+              this.togglePinHomeTab(rec, tab);
+            }
+          )
+        }, (tab: PluginHomeTabContribution) => tab.id)
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+      }
       PopupMenuAction($r('sys.symbol.gearshape'), '配置', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
         this.actionPluginId = '';
         this.openPluginSettings(rec.manifest.id);
@@ -585,7 +665,7 @@ struct PluginManagerPage {
         this.confirmUninstall(rec);
       })
     }
-    .width(160)
+    .width(180)
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
@@ -939,7 +1019,6 @@ struct PluginManagerPage {
           this.categoryChip('sync', '数据同步')
           this.categoryChip('account', '账号登录')
           this.categoryChip('ai', 'AI 功能')
-          this.categoryChip('theme', '主题')
           this.categoryChip('ticket', '票夹样式')
           this.categoryChip('tool', '独立工具')
         }

@@ -65,9 +65,6 @@ function summarizeContributions(manifest: PluginManifest): string[] {
   if (c.ticketStyles && c.ticketStyles.length > 0) {
     labels.push(`票夹样式（${c.ticketStyles.map((s) => s.name).join('、')}）`);
   }
-  if (c.themes && c.themes.length > 0) {
-    labels.push(`应用主题（${c.themes.map((t) => t.name).join('、')}）`);
-  }
   return labels;
 }
 
@@ -294,24 +291,6 @@ export class PluginPackageInstaller {
               throw new Error(`票夹样式 "${style.name}" 声明的字体文件不存在: ${font.src}`);
             }
           }
-        }
-      }
-    }
-
-    if (manifest.contributes.themes) {
-      for (const theme of manifest.contributes.themes) {
-        const themeAbs = `${packageRootDir}/${theme.theme}`;
-        if (!(await port.exists(themeAbs))) {
-          throw new Error(`应用主题 "${theme.name}" 的配置文件不存在: ${theme.theme}`);
-        }
-        try {
-          const parsedTheme: unknown = JSON.parse(await port.readFileText(themeAbs));
-          if (!parsedTheme || typeof parsedTheme !== 'object' || Array.isArray(parsedTheme)) {
-            throw new Error('顶层必须是 JSON 对象');
-          }
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          throw new Error(`应用主题 "${theme.name}" 的配置文件格式无效 (${theme.theme}): ${msg}`);
         }
       }
     }

@@ -181,7 +181,15 @@ export class ExploreCoordinator {
     const source = await appDb.getBookSource(entry.sourceUrl);
     if (!source || cancelled()) return [];
     if (PluginContentSourceBridge.isPluginSource(source)) {
-      return await PluginContentSourceBridge.explore(source, entry.url, page);
+      try {
+        return await PluginContentSourceBridge.explore(source, entry.url, page);
+      } catch (e) {
+        if (cancelled()) return [];
+        const message = e instanceof Error ? e.message : String(e || '');
+        this.noticeMessage = message || '插件发现加载失败';
+        console.warn('[ExploreCoordinator] plugin explore failed:', source.bookSourceName, this.noticeMessage);
+        return [];
+      }
     }
     if (NativeSourceService.isNative(source)) {
       return await this.exploreNative(source, entry, page, maxItems, debugContext, cancelled);

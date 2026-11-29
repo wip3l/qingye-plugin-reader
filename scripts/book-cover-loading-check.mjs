@@ -208,6 +208,10 @@ function downloadHarness(respond) {
     console: { warn: () => {}, log: () => {} },
     CoverUrlNormalizer: { downloadCandidates: url => [url] },
     SourceCoverUrl: { isEncoded: () => false },
+    PluginContentSourceBridge: {
+      isEncodedPluginCover: (raw) => String(raw || '').includes('#plugin-cover-v1='),
+      fetchAndDecodeCoverBytes: async () => null
+    },
     CoverFailureStore: { online: () => true, markFailed: (_c, url) => marked.push(url), markLoaded: (_c, url) => loaded.push(url) }
   });
   return { ...f, marked, loaded, options };
@@ -240,4 +244,24 @@ test('a definite 4xx answer still records the cover as unavailable', async () =>
     await f.cache.resolveCover({ cacheDir: '/cache' }, 'https://cdn/gone.jpg');
     assert.deepEqual(f.marked, ['https://cdn/gone.jpg'], String(code));
   }
+});
+
+test('encoded plugin covers load through PluginContentSourceBridge and cache to disk', async () => {
+  let fetchedUrl = '';
+  const f = cacheHarness({
+    console: { warn: () => {}, log: () => {} },
+    SourceCoverUrl: { isEncoded: () => false },
+    PluginContentSourceBridge: {
+      isEncodedPluginCover: (raw) => String(raw || '').includes('#plugin-cover-v1='),
+      fetchAndDecodeCoverBytes: async (raw) => {
+        fetchedUrl = raw;
+        return new Uint8Array([0x89, 0x50, 0x4E, 0x47]);
+      }
+    },
+    CoverFailureStore: { online: () => true, markFailed: () => {}, markLoaded: () => {} }
+  });
+  const encoded = 'https://img.example.com/x.bin#plugin-cover-v1=plugin%3A%2F%2Fio.test%2Fcomic&decode=1';
+  const resolved = await f.cache.resolveCover({ cacheDir: '/cache' }, encoded);
+  assert.equal(fetchedUrl, encoded);
+  assert.match(resolved, /^file:\/\/\/cache\/book_covers\//);
 });

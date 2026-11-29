@@ -58,10 +58,15 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['kv.set', 'storage'],
   ['kv.delete', 'storage'],
   ['kv.keys', 'storage'],
+  ['kv.deletePrefix', 'storage'],
+  ['kv.usage', 'storage'],
   ['fs.writeText', 'storage'],
   ['fs.writeBytes', 'storage'],
+  ['fs.mkdir', 'storage'],
+  ['fs.rename', 'storage'],
   ['fs.remove', 'storage'],
   ['http.request', 'network'],
+  ['http.batch', 'network'],
   ['reader.getBookContext', 'bookshelf.read'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
@@ -227,7 +232,7 @@ export function assertPluginCallPermitted(
     throw new Error(`插件 "${manifest.name}" 未声明权限 "${requiredPerm}"，已拦截调用 ${method}`);
   }
 
-  if (method === 'fs.readText' || method === 'fs.readBytes' || method === 'fs.list') {
+  if (method === 'fs.readText' || method === 'fs.readBytes' || method === 'fs.list' || method === 'fs.stat') {
     const rel = normalizeSafePluginRelPath(String(meta['path'] || 'assets'));
     const inAssets = rel === 'assets' || rel.startsWith('assets/');
     const inData = rel === 'data' || rel.startsWith('data/');
@@ -239,15 +244,40 @@ export function assertPluginCallPermitted(
     }
   }
 
-  if (method === 'fs.writeText' || method === 'fs.writeBytes' || method === 'fs.remove') {
+  if (method === 'fs.writeText' || method === 'fs.writeBytes' || method === 'fs.remove' || method === 'fs.mkdir') {
     const rel = normalizeSafePluginRelPath(String(meta['path'] || ''));
     if (!rel.startsWith('data/') || rel === 'data') {
       throw new Error('插件仅允许在私有 data/ 目录下写入或删除文件');
     }
   }
 
+  if (method === 'fs.rename') {
+    const fromRel = normalizeSafePluginRelPath(String(meta['from'] || ''));
+    const toRel = normalizeSafePluginRelPath(String(meta['to'] || ''));
+    if (!fromRel.startsWith('data/') || fromRel === 'data' || !toRel.startsWith('data/') || toRel === 'data') {
+      throw new Error('fs.rename 的源路径和目标路径都必须位于私有 data/ 目录下');
+    }
+  }
+
   if (method === 'http.request' || method === 'ui.verifyWeb') {
     assertPluginUrlPermitted(manifest, String(meta['url'] || ''));
+  }
+
+  if (method === 'http.batch') {
+    const reqs = meta['requests'];
+    if (!Array.isArray(reqs)) {
+      throw new Error('http.batch 必须提供 requests 数组');
+    }
+    if (reqs.length > 16) {
+      throw new Error('http.batch 单次最多允许 16 个请求');
+    }
+    for (let i = 0; i < reqs.length; i++) {
+      const item = reqs[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`http.batch.requests[${i}] 必须是请求对象`);
+      }
+      assertPluginUrlPermitted(manifest, String((item as Record<string, unknown>)['url'] || ''));
+    }
   }
 
   if (method === 'ui.saveFile' || method === 'ui.share') {
@@ -332,6 +362,12 @@ export class PluginHostDispatcher {
   private static readonly MAX_LOGS_PER_PLUGIN: number = 200;
   private static readonly MAX_TRACES_PER_PLUGIN: number = 80;
   private static readonly MAX_KV_JSON_BYTES: number = 8 * 1024 * 1024;
+  private static readonly KV_TTL_META_KEY: string = '__qy_ttl_v1__';
+  private static readonly MAX_BATCH_REQUESTS: number = 16;
+  private static readonly MAX_BATCH_CONCURRENCY: number = 6;
+  private static readonly MAX_BATCH_TOTAL_BYTES: number = 16 * 1024 * 1024;
+  private static readonly MAX_RECURSIVE_LIST_DEPTH: number = 8;
+  private static readonly MAX_RECURSIVE_LIST_ENTRIES: number = 500;
 
   constructor(
     port: PluginEngineHostPort,
@@ -388,6 +424,57 @@ export class PluginHostDispatcher {
     }
     this.kvCache.set(pluginId, parsed);
     return parsed;
+  }
+
+  private readKvTtlMap(store: Record<string, unknown>): Record<string, number> {
+    const raw = store[PluginHostDispatcher.KV_TTL_META_KEY];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return raw as Record<string, number>;
+  }
+
+  private pruneExpiredKv(store: Record<string, unknown>, now: number = Date.now()): boolean {
+    const raw = store[PluginHostDispatcher.KV_TTL_META_KEY];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const ttlMap = raw as Record<string, unknown>;
+    let changed = false;
+    const keys = Object.keys(ttlMap);
+    for (const k of keys) {
+      const exp = Number(ttlMap[k]);
+      if (!Number.isFinite(exp) || exp <= now || store[k] === undefined) {
+        delete ttlMap[k];
+        if (store[k] !== undefined) {
+          delete store[k];
+        }
+        changed = true;
+      }
+    }
+    if (Object.keys(ttlMap).length === 0) {
+      delete store[PluginHostDispatcher.KV_TTL_META_KEY];
+      changed = true;
+    }
+    return changed;
+  }
+
+  private async listDirRecursive(absDir: string, prefix: string, depth: number, out: string[]): Promise<void> {
+    if (depth > PluginHostDispatcher.MAX_RECURSIVE_LIST_DEPTH || out.length >= PluginHostDispatcher.MAX_RECURSIVE_LIST_ENTRIES) {
+      return;
+    }
+    const names = await this.port.listDir(absDir);
+    for (const name of names) {
+      if (out.length >= PluginHostDispatcher.MAX_RECURSIVE_LIST_ENTRIES) break;
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const childAbs = `${absDir}/${name}`;
+      let isDir = false;
+      if (this.port.statPath) {
+        const st = await this.port.statPath(childAbs);
+        isDir = Boolean(st && st.exists && st.isDirectory);
+      }
+      if (isDir) {
+        await this.listDirRecursive(childAbs, rel, depth + 1, out);
+      } else {
+        out.push(rel);
+      }
+    }
   }
 
   private async flushKv(pluginId: string, store: Record<string, unknown>): Promise<void> {
@@ -566,28 +653,106 @@ export class PluginHostDispatcher {
 
       case 'kv.get': {
         const store = await this.ensureKv(manifest.id);
+        if (this.pruneExpiredKv(store)) {
+          await this.flushKv(manifest.id, store);
+        }
         const k = String(meta['key'] || '');
+        if (k === PluginHostDispatcher.KV_TTL_META_KEY) {
+          return { metaJson: 'null' };
+        }
         return { metaJson: JSON.stringify(store[k] !== undefined ? store[k] : null) };
       }
 
       case 'kv.set': {
         const store = await this.ensureKv(manifest.id);
         const k = String(meta['key'] || '');
+        if (!k || k === PluginHostDispatcher.KV_TTL_META_KEY) {
+          throw new Error('kv.set 键名无效');
+        }
+        this.pruneExpiredKv(store);
         store[k] = meta['value'];
+        const ttlMsRaw = meta['ttlMs'];
+        const ttlMs = typeof ttlMsRaw === 'number' && Number.isFinite(ttlMsRaw) ? Math.floor(ttlMsRaw) : 0;
+        const ttlMap = this.readKvTtlMap(store);
+        if (ttlMs > 0) {
+          ttlMap[k] = Date.now() + ttlMs;
+          store[PluginHostDispatcher.KV_TTL_META_KEY] = ttlMap;
+        } else if (ttlMap[k] !== undefined) {
+          delete ttlMap[k];
+          if (Object.keys(ttlMap).length === 0) {
+            delete store[PluginHostDispatcher.KV_TTL_META_KEY];
+          }
+        }
         await this.flushKv(manifest.id, store);
         return { metaJson: 'true' };
       }
 
       case 'kv.delete': {
         const store = await this.ensureKv(manifest.id);
-        delete store[String(meta['key'] || '')];
-        await this.flushKv(manifest.id, store);
+        const k = String(meta['key'] || '');
+        if (k && k !== PluginHostDispatcher.KV_TTL_META_KEY) {
+          delete store[k];
+          const ttlMap = this.readKvTtlMap(store);
+          if (ttlMap[k] !== undefined) {
+            delete ttlMap[k];
+            if (Object.keys(ttlMap).length === 0) {
+              delete store[PluginHostDispatcher.KV_TTL_META_KEY];
+            }
+          }
+          await this.flushKv(manifest.id, store);
+        }
         return { metaJson: 'true' };
       }
 
       case 'kv.keys': {
         const store = await this.ensureKv(manifest.id);
-        return { metaJson: JSON.stringify(Object.keys(store)) };
+        if (this.pruneExpiredKv(store)) {
+          await this.flushKv(manifest.id, store);
+        }
+        return {
+          metaJson: JSON.stringify(
+            Object.keys(store).filter((k) => k !== PluginHostDispatcher.KV_TTL_META_KEY)
+          )
+        };
+      }
+
+      case 'kv.deletePrefix': {
+        const store = await this.ensureKv(manifest.id);
+        const prefix = String(meta['prefix'] || '');
+        const pruned = this.pruneExpiredKv(store);
+        const ttlMap = this.readKvTtlMap(store);
+        let removed = 0;
+        for (const k of Object.keys(store)) {
+          if (k === PluginHostDispatcher.KV_TTL_META_KEY) continue;
+          if (!prefix || k.startsWith(prefix)) {
+            delete store[k];
+            if (ttlMap[k] !== undefined) delete ttlMap[k];
+            removed++;
+          }
+        }
+        if (Object.keys(ttlMap).length === 0) {
+          delete store[PluginHostDispatcher.KV_TTL_META_KEY];
+        }
+        if (removed > 0 || pruned) {
+          await this.flushKv(manifest.id, store);
+        }
+        return { metaJson: JSON.stringify(removed) };
+      }
+
+      case 'kv.usage': {
+        const store = await this.ensureKv(manifest.id);
+        if (this.pruneExpiredKv(store)) {
+          await this.flushKv(manifest.id, store);
+        }
+        const serialized = JSON.stringify(store);
+        const keyCount = Object.keys(store).filter((k) => k !== PluginHostDispatcher.KV_TTL_META_KEY).length;
+        return {
+          metaJson: JSON.stringify({
+            bytes: serialized.length,
+            limitBytes: PluginHostDispatcher.MAX_KV_JSON_BYTES,
+            keyCount
+          })
+        };
       }
 
       case 'fs.readText': {
@@ -622,8 +787,39 @@ export class PluginHostDispatcher {
         const rel = String(meta['path'] || 'assets');
         const target = this.resolvePluginPath(pluginDir, rel);
         if (!(await this.port.exists(target))) return { metaJson: '[]' };
+        if (meta['recursive'] === true) {
+          const out: string[] = [];
+          await this.listDirRecursive(target, '', 0, out);
+          return { metaJson: JSON.stringify(out) };
+        }
         const names = await this.port.listDir(target);
         return { metaJson: JSON.stringify(names) };
+      }
+
+      case 'fs.stat': {
+        const target = this.resolvePluginPath(pluginDir, String(meta['path'] || ''));
+        if (this.port.statPath) {
+          const st = await this.port.statPath(target);
+          if (!st) {
+            return { metaJson: JSON.stringify({ exists: false, isDirectory: false, size: 0, mtimeMs: 0 }) };
+          }
+          return { metaJson: JSON.stringify(st) };
+        }
+        const ex = await this.port.exists(target);
+        return { metaJson: JSON.stringify({ exists: ex, isDirectory: false, size: 0, mtimeMs: 0 }) };
+      }
+
+      case 'fs.mkdir': {
+        const target = this.resolvePluginPath(pluginDir, String(meta['path'] || ''));
+        await this.port.mkdirs(target);
+        return { metaJson: 'true' };
+      }
+
+      case 'fs.rename': {
+        const fromAbs = this.resolvePluginPath(pluginDir, String(meta['from'] || ''));
+        const toAbs = this.resolvePluginPath(pluginDir, String(meta['to'] || ''));
+        await this.port.renamePath(fromAbs, toAbs);
+        return { metaJson: 'true' };
       }
 
       case 'fs.remove': {
@@ -655,6 +851,73 @@ export class PluginHostDispatcher {
           }),
           bytes: resp.bytes
         };
+      }
+
+      case 'http.batch': {
+        const rawReqs = Array.isArray(meta['requests']) ? (meta['requests'] as Record<string, unknown>[]) : [];
+        const total = Math.min(rawReqs.length, PluginHostDispatcher.MAX_BATCH_REQUESTS);
+        const rawConc = typeof meta['concurrency'] === 'number' && Number.isFinite(meta['concurrency'])
+          ? Math.floor(meta['concurrency'])
+          : 4;
+        const concurrency = Math.min(Math.max(rawConc, 1), PluginHostDispatcher.MAX_BATCH_CONCURRENCY);
+        const results: Record<string, unknown>[] = new Array(total);
+        let nextIndex = 0;
+        let totalBinaryBytes = 0;
+
+        const runWorker = async (): Promise<void> => {
+          while (true) {
+            const idx = nextIndex++;
+            if (idx >= total) return;
+            const item = rawReqs[idx];
+            const responseType = item['responseType'] === 'bytes' ? 'bytes' : 'text';
+            const req: PluginHttpRequest = {
+              url: String(item['url'] || ''),
+              method: (String(item['method'] || 'GET').toUpperCase()) as PluginHttpRequest['method'],
+              headers: (item['headers'] && typeof item['headers'] === 'object' && !Array.isArray(item['headers']))
+                ? (item['headers'] as Record<string, string>)
+                : undefined,
+              body: item['body'] as string | Record<string, unknown> | undefined,
+              responseType,
+              timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
+              followRedirects: false
+            };
+            try {
+              const resp = await this.performHttpRequest(manifest, req);
+              const entry: Record<string, unknown> = {
+                ok: true,
+                status: resp.status,
+                headers: resp.headers,
+                text: resp.text,
+                finalUrl: resp.finalUrl
+              };
+              if (responseType === 'bytes' && resp.bytes) {
+                totalBinaryBytes += resp.bytes.byteLength;
+                if (totalBinaryBytes > PluginHostDispatcher.MAX_BATCH_TOTAL_BYTES) {
+                  throw new Error('http.batch 二进制响应总大小超过 16 MiB 上限');
+                }
+                entry['bytesBase64'] = this.port.base64Encode(resp.bytes);
+              }
+              results[idx] = entry;
+            } catch (err) {
+              results[idx] = {
+                ok: false,
+                status: 0,
+                headers: {},
+                text: '',
+                finalUrl: '',
+                error: err instanceof Error ? err.message : String(err)
+              };
+            }
+          }
+        };
+
+        const workers: Promise<void>[] = [];
+        const workerCount = Math.min(concurrency, Math.max(total, 0));
+        for (let w = 0; w < workerCount; w++) {
+          workers.push(runWorker());
+        }
+        await Promise.all(workers);
+        return { metaJson: JSON.stringify(results) };
       }
 
       case 'parser.css': {

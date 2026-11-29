@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import image from '@ohos.multimedia.image';
-import { router } from '@kit.ArkUI';
+import { promptAction, router } from '@kit.ArkUI';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
 import { ReaderImageResults } from '../book/ReaderImageResults';
@@ -83,18 +83,30 @@ export class ReaderComicImageActions {
     const canColor = this.host.canColor ? this.host.canColor() : true;
     try {
       const color = this.host.accentColor();
-      const buttons: { text: string; color: string }[] = [
-        { text: '保存到相册', color: color },
-        { text: '分享', color: color },
-        { text: '重新加载', color: color }
+      const saveBtn: promptAction.Button = { text: '保存到相册', color: color };
+      const shareBtn: promptAction.Button = { text: '分享', color: color };
+      const reloadBtn: promptAction.Button = { text: '重新加载', color: color };
+      const textBtn: promptAction.Button = { text: '查看本页文字', color: color };
+      const colorBtn: promptAction.Button = { text: '本页着色（会员）', color: color };
+      let buttons: [
+        promptAction.Button,
+        promptAction.Button?,
+        promptAction.Button?,
+        promptAction.Button?,
+        promptAction.Button?,
+        promptAction.Button?
       ];
-      if (canTranslate) {
-        buttons.push({ text: '查看本页文字', color: color });
+      if (canTranslate && canColor) {
+        buttons = [saveBtn, shareBtn, reloadBtn, textBtn, colorBtn];
+        actionKinds.push('text', 'color');
+      } else if (canTranslate) {
+        buttons = [saveBtn, shareBtn, reloadBtn, textBtn];
         actionKinds.push('text');
-      }
-      if (canColor) {
-        buttons.push({ text: '本页着色（会员）', color: color });
+      } else if (canColor) {
+        buttons = [saveBtn, shareBtn, reloadBtn, colorBtn];
         actionKinds.push('color');
+      } else {
+        buttons = [saveBtn, shareBtn, reloadBtn];
       }
       const result = await ThemedDialog.showActionMenu(this.host.uiContext(), {
         title: '图片',

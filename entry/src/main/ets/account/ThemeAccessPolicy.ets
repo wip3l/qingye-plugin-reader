@@ -1,18 +1,18 @@
 import { AccountSessionStore } from './AccountSessionStore';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
-import { SuperExclusiveThemes, ThemeBubbleStyleLabels, ThemeBubbleStyles } from '../theme/ThemeModels';
+import { SuperExclusiveThemes, ThemeBubbleStyleLabels, ThemeBubbleStyles, ThemeIds } from '../theme/ThemeModels';
 import { ThemePackRegistry } from '../theme/ThemePackRegistry';
 
 export class ThemeAccessPolicy {
   static hasThemeAccess(themeId: string): boolean {
     const normalized = (themeId || '').trim();
-    if (!normalized) {
+    if (!normalized || normalized === ThemeIds.CUSTOM) {
       return true;
     }
     if (BuiltinThemeRegistry.isFree(normalized)) {
       return true;
     }
-    // 已启用的主题插件随插件本身生效；插件停用或卸载时由 findById 回退到默认主题。
+    // 已安装的主题包随方案走，不另设权益；缺包时按默认主题显示。
     if (ThemePackRegistry.isPackId(normalized)) {
       return ThemePackRegistry.has(normalized);
     }

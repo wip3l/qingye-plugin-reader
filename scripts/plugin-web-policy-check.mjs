@@ -53,7 +53,32 @@ for (const rejected of [
   );
 }
 
-// 4. Verify PluginSandboxWebView.ets enforces hard offline & file isolation
+// 4. Controlled panel image proxy URL parsing & isolation
+{
+  const proxyUrl = PluginWebAssetPolicy.buildProxyImageUrl(
+    'io.qingye.sample.jsdict',
+    'https://img.example.com/cover.webp',
+    { Referer: 'https://example.com/', Cookie: 'sid=forbidden-in-query' }
+  );
+  assert.ok(proxyUrl.startsWith('https://plugin.qingye.local/io.qingye.sample.jsdict/__proxy_image?url='));
+  const resolved = PluginWebAssetPolicy.resolveProxyImage(proxyUrl, 'io.qingye.sample.jsdict');
+  assert.ok(resolved);
+  assert.equal(resolved.targetUrl, 'https://img.example.com/cover.webp');
+  assert.deepEqual({ ...resolved.headers }, { Referer: 'https://example.com/' });
+
+  // Cross-plugin, non-http, or navigation attempt must be rejected
+  assert.equal(PluginWebAssetPolicy.resolveProxyImage(proxyUrl, 'io.other.plugin'), null);
+  assert.equal(
+    PluginWebAssetPolicy.resolveProxyImage(
+      'https://plugin.qingye.local/io.qingye.sample.jsdict/__proxy_image?url=file%3A%2F%2F%2Fetc%2Fpasswd',
+      'io.qingye.sample.jsdict'
+    ),
+    null
+  );
+  assert.equal(PluginWebAssetPolicy.allowsNavigation(proxyUrl, 'io.qingye.sample.jsdict'), false);
+}
+
+// 5. Verify PluginSandboxWebView.ets enforces hard offline & file isolation
 const webViewSource = fs.readFileSync(
   path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'components', 'plugin', 'PluginSandboxWebView.ets'),
   'utf8'
@@ -63,6 +88,9 @@ assert.ok(webViewSource.includes('.blockNetwork(true)'), 'PluginSandboxWebView m
 assert.ok(webViewSource.includes('RTCPeerConnection = undefined'), 'PluginSandboxWebView must disable WebRTC');
 assert.ok(webViewSource.includes('--qy-page-bg:'), 'PluginSandboxWebView must inject --qy-* theme variables');
 assert.ok(webViewSource.includes("connect-src 'none'"), 'PluginSandboxWebView must enforce CSP connect-src none');
+assert.ok(webViewSource.includes('MAX_PANEL_RPC_CHARS'), 'PluginSandboxWebView must enforce panel RPC payload limit');
+assert.ok(webViewSource.includes('serveProxiedImage'), 'PluginSandboxWebView must support controlled image proxy');
+assert.ok(webViewSource.includes('proxyImageUrl:'), 'window.qingye.ui must expose proxyImageUrl');
 assert.match(
   webViewSource,
   /if\s*\(\s*!this\.attached\s*\|\|\s*!this\.blankReady/,

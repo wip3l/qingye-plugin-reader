@@ -28,6 +28,38 @@ export interface QingyeHttpResponse {
   bytes?: Uint8Array;
 }
 
+export interface QingyeHttpBatchOptions {
+  /** 宿主侧最大并发请求数（1..6，默认 4） */
+  concurrency?: number;
+}
+
+export interface QingyeHttpBatchItemResult extends QingyeHttpResponse {
+  ok: boolean;
+  error?: string;
+}
+
+export interface QingyeKvSetOptions {
+  /** 过期时间（毫秒），到期后自动清理 */
+  ttlMs?: number;
+}
+
+export interface QingyeKvUsage {
+  bytes: number;
+  limitBytes: number;
+  keyCount: number;
+}
+
+export interface QingyeFileStat {
+  exists: boolean;
+  isDirectory: boolean;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface QingyeFsListOptions {
+  recursive?: boolean;
+}
+
 export interface QingyeAesOptions {
   mode: 'CBC' | 'ECB' | 'CTR';
   padding?: 'PKCS7' | 'NoPadding';
@@ -185,6 +217,35 @@ export interface ContentSourceChapterItem {
   url: string;
   isVip?: boolean;
   variable?: string | Record<string, unknown>;
+  /** 可选线路标识（与 toc.groups 或单章线路共用，调用 content 时自动回传） */
+  lineId?: string;
+  lineName?: string;
+  /** 可选剧集元数据（不填时回退纯文本目录） */
+  coverUrl?: string;
+  durationMs?: number;
+  label?: string;
+  description?: string;
+}
+
+export interface ContentSourceTocGroup {
+  id?: string;
+  name: string;
+  chapters: ContentSourceChapterItem[];
+}
+
+export interface ContentSourceError {
+  code?: 'not_found' | 'auth_required' | 'rate_limited' | 'network' | 'parse' | 'unsupported' | string;
+  message?: string;
+  retryAfterMs?: number;
+}
+
+export interface ContentSourceBookPageResponse {
+  items?: QingyeSearchBookItem[];
+  books?: QingyeSearchBookItem[];
+  total?: number;
+  pageCount?: number;
+  hasMore?: boolean;
+  error?: ContentSourceError | string;
 }
 
 export interface ContentSourceContentRequest extends ContentSourceContextFields {
@@ -193,6 +254,8 @@ export interface ContentSourceContentRequest extends ContentSourceContextFields 
   chapterIndex: number;
   chapterTitle: string;
   variable?: string;
+  lineId?: string;
+  lineName?: string;
 }
 
 export interface ContentSourceDecodeImageRequest extends ContentSourceContextFields {
@@ -200,15 +263,26 @@ export interface ContentSourceDecodeImageRequest extends ContentSourceContextFie
   index: number;
 }
 
+export interface ContentSourceDecodeCoverRequest extends ContentSourceContextFields {
+  url: string;
+}
+
 export interface ContentSourceMediaDrm {
   algorithm: 'cenc';
   keyHex: string;
 }
 
+export interface ContentSourceImageItem {
+  url: string;
+  headers?: Record<string, string>;
+}
+
 export interface ContentSourceContentResponse {
   text?: string;
   html?: string;
-  images?: string[];
+  images?: (string | ContentSourceImageItem)[];
+  /** 漫画整章默认图片请求头（可被单张 images[i].headers 覆写） */
+  imageHeaders?: Record<string, string>;
   audioUrl?: string;
   videoUrl?: string;
   url?: string;
@@ -218,6 +292,7 @@ export interface ContentSourceContentResponse {
   drm?: ContentSourceMediaDrm;
   /** 媒体播放地址过期时间戳（毫秒或秒）；到期前恢复播放时宿主自动重新调用 content 刷新 */
   expiresAt?: number;
+  error?: ContentSourceError | string;
 }
 
 export type QingyeSourceRouteTarget =
@@ -384,8 +459,10 @@ export interface QingyeHostNamespace {
   };
   readonly kv: {
     get<T = unknown>(key: string, fallback?: T): T;
-    set(key: string, value: unknown): boolean;
+    set(key: string, value: unknown, options?: QingyeKvSetOptions): boolean;
     delete(key: string): boolean;
+    deletePrefix(prefix?: string): number;
+    usage(): QingyeKvUsage;
     keys(): string[];
   };
   readonly fs: {
@@ -393,7 +470,10 @@ export interface QingyeHostNamespace {
     readBytes(relPath: string): Uint8Array;
     writeText(relPath: string, text: string): boolean;
     writeBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): boolean;
-    list(relDir?: string): string[];
+    list(relDir?: string, options?: QingyeFsListOptions): string[];
+    stat(relPath: string): QingyeFileStat;
+    mkdir(relPath: string): boolean;
+    rename(fromRelPath: string, toRelPath: string): boolean;
     remove(relPath: string): boolean;
   };
   readonly http: {
@@ -404,6 +484,8 @@ export interface QingyeHostNamespace {
       body?: string | Record<string, unknown> | Uint8Array | ArrayBuffer,
       options?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>
     ): QingyeHttpResponse;
+    batch(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
+    all(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
   };
   readonly parser: {
     css(html: string, rule: string): string;
@@ -508,13 +590,28 @@ export interface QingyeWebPanelBridge {
   };
   readonly kv: {
     get<T = unknown>(key: string): Promise<T>;
-    set(key: string, value: unknown): Promise<boolean>;
+    set(key: string, value: unknown, options?: QingyeKvSetOptions): Promise<boolean>;
     delete(key: string): Promise<boolean>;
+    deletePrefix(prefix?: string): Promise<number>;
+    usage(): Promise<QingyeKvUsage>;
     keys(): Promise<string[]>;
+  };
+  readonly fs: {
+    readText(relPath: string): Promise<string>;
+    readBytes(relPath: string): Promise<Uint8Array>;
+    writeText(relPath: string, text: string): Promise<boolean>;
+    writeBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): Promise<boolean>;
+    list(relDir?: string, options?: QingyeFsListOptions): Promise<string[]>;
+    stat(relPath: string): Promise<QingyeFileStat>;
+    mkdir(relPath: string): Promise<boolean>;
+    rename(fromRelPath: string, toRelPath: string): Promise<boolean>;
+    remove(relPath: string): Promise<boolean>;
   };
   readonly http: {
     get(url: string, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method'>): Promise<QingyeHttpResponse>;
     post(url: string, body?: unknown, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>): Promise<QingyeHttpResponse>;
+    batch(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
+    all(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
   };
   readonly reader: {
     getBookContext(): Promise<QingyeBookContext | null>;
@@ -574,6 +671,8 @@ export interface QingyeWebPanelBridge {
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     copyText(text: string): Promise<boolean>;
+    /** 构造受控同源图片代理地址（走 network / domains / SSRF 校验，可直接赋给 <img src>） */
+    proxyImageUrl(url: string, headers?: Record<string, string>): string;
   };
 }
 

@@ -1,9 +1,10 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
+import { isPluginHomeTabId } from '@legado/pluginengine';
 import { HexColor } from './HexColor';
 
 /**
- * 首页底栏设置：样式（悬浮/平铺）、悬浮底栏是否自适应宽度、平铺底栏的不透明度、磨砂与滑动收起、第四个页签（无/听/足迹），显式落盘；
+ * 首页底栏设置：样式（悬浮/平铺）、悬浮底栏是否自适应宽度、平铺底栏的不透明度、磨砂与滑动收起、第四个页签（无/听/足迹/插件面板），显式落盘；
  * AppStorage 只负责通知界面。悬浮底栏要系统支持 HDS 页签，不支持时首页一律用平铺底栏，存的值不改。
  */
 export class HomeTabBarSettingsStore {
@@ -28,6 +29,7 @@ export class HomeTabBarSettingsStore {
   static readonly EXTRA_NONE: string = 'none';
   static readonly EXTRA_LISTEN: string = 'listen';
   static readonly EXTRA_FOOTPRINT: string = 'footprint';
+  static readonly EXTRA_HUB: string = 'plugin_hub';
   static readonly FLAT_OPACITY_DEFAULT: number = 100;
   private static revision: number = 0;
   private static writes: Promise<void> = Promise.resolve();
@@ -37,9 +39,19 @@ export class HomeTabBarSettingsStore {
       HomeTabBarSettingsStore.STYLE_FLAT : HomeTabBarSettingsStore.STYLE_FLOATING;
   }
 
+  static isPluginExtraTab(value: string | undefined | null): boolean {
+    return typeof value === 'string' && isPluginHomeTabId(value);
+  }
+
   static normalizeExtraTab(value: string | undefined | null): string {
-    return value === HomeTabBarSettingsStore.EXTRA_LISTEN || value === HomeTabBarSettingsStore.EXTRA_FOOTPRINT ?
-      value : HomeTabBarSettingsStore.EXTRA_NONE;
+    const trimmed = (value || '').trim();
+    if (trimmed === HomeTabBarSettingsStore.EXTRA_LISTEN ||
+      trimmed === HomeTabBarSettingsStore.EXTRA_FOOTPRINT ||
+      trimmed === HomeTabBarSettingsStore.EXTRA_HUB ||
+      isPluginHomeTabId(trimmed)) {
+      return trimmed;
+    }
+    return HomeTabBarSettingsStore.EXTRA_NONE;
   }
 
   static normalizeFlatOpacity(value: number | undefined | null): number {

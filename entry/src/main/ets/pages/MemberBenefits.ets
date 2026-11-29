@@ -5,6 +5,7 @@ import { AccountApiError } from '../account/AccountCommerceModels';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { MembershipIcons } from '../account/MembershipIcons';
 import { MembershipGiftRules } from '../account/MembershipGiftRules';
+import { CustomThemeQuota } from '../account/CustomThemeQuota';
 import { MembershipSnapshot } from '../account/MembershipModels';
 import { CloudFileClient } from '../account/CloudFileClient';
 import { CloudFileSummary } from '../account/CloudFileModels';
@@ -322,7 +323,7 @@ struct MemberBenefitsPage {
 
   cloudSpaceText(): string {
     if (!this.isSuperMember()) return '终身超级会员专享';
-    if (!this.cloudSummary) return '书籍、字体与同步配置共用 1GB';
+    if (!this.cloudSummary) return '书籍、字体、自定义主题与同步配置共用 1GB';
     if (!this.cloudSummary.configured) return '云空间服务尚未启用';
     return `已用 ${this.formatBytes(this.cloudSummary.usedBytes)} / 1GB · 本月下载 ` +
       `${this.formatBytes(this.cloudSummary.downloadBytes)}`;
@@ -349,12 +350,24 @@ struct MemberBenefitsPage {
         this.benefitRow($r('sys.symbol.arrow_2_circlepath'), '大体积配置同步', this.largeSourceSyncText(), true, undefined)
       }
       this.benefitRow($r('sys.symbol.star'), '功能尝鲜', '新功能优先试用', true, undefined)
+      this.benefitRow($r('sys.symbol.paintpalette'), '自定义主题方案',
+        `最多 ${CustomThemeQuota.forSku(this.membershipSku)} 套 · 已生效`, true, () => {
+          router.pushUrl({ url: 'pages/ThemeSettings' });
+        })
+      this.benefitRow($r('sys.symbol.paintpalette'), '高级主题自定义', '逐项配色、上传素材、界面字体与圆角 · 已生效',
+        true, () => {
+          router.pushUrl({ url: 'pages/ThemeSettings' });
+        })
+      this.benefitRow($r('sys.symbol.share'), '主题分享 Beta', '长按自定义方案分享，或在主题页导入主题包', true, () => {
+        router.pushUrl({ url: 'pages/ThemeSettings' });
+      })
       if (this.membershipSku === 'LIFETIME' || this.isSuperMember()) {
         this.benefitRow($r('sys.symbol.person'), '动态头像', '支持 GIF / WebP 动图，可在会员与账号页编辑头像', true, undefined)
       }
       if (this.isSuperMember()) {
         this.benefitRow($r('sys.symbol.textformat'), '上传字体云端同步', '导入即上传，换机可选', true, undefined)
         this.benefitRow($r('sys.symbol.book_pages'), '本地书籍云端同步', '加入书架即上传', true, undefined)
+        this.benefitRow($r('sys.symbol.paintpalette'), '自定义主题云同步', '素材与启动封面自动上传，换机自动恢复', true, undefined)
         this.benefitRow($r('sys.symbol.arrow_down'), '每月下载额度', '每月 1GB · 云空间下载', true, undefined)
       }
       if (this.isSuperMember() && this.fileSyncManagerEnabled) {

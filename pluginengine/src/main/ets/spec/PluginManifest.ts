@@ -160,6 +160,7 @@ export interface PluginContentSourceHandlers {
   toc: string;
   content: string;
   decodeImage?: string;
+  decodeCover?: string;
 }
 
 export interface PluginContentSourceContribution {
@@ -189,6 +190,24 @@ export interface PluginToolContribution {
   description?: string;
   panel: string;
   handler?: string;
+}
+
+export type PluginHomeTabPresentation = 'sheet' | 'page';
+
+export interface PluginHomeTabContribution {
+  id: string;
+  title: string;
+  panelTitle?: string;
+  description?: string;
+  icon?: string;
+  panel: string;
+  handler?: string;
+  presentation?: PluginHomeTabPresentation;
+}
+
+export interface ParsedPluginHomeTabId {
+  pluginId: string;
+  tabId: string;
 }
 
 export interface PluginSourceManagerContribution {
@@ -270,20 +289,6 @@ export interface PluginTicketStyleContribution {
   fonts?: PluginTicketStyleFontSpec[];
 }
 
-export interface PluginThemeContribution {
-  id: string;
-  name: string;
-  description?: string;
-  author?: string;
-  baseTheme?: string;
-  theme: string;
-}
-
-export interface ParsedPluginThemeId {
-  pluginId: string;
-  themeId: string;
-}
-
 export interface PluginExporterContribution {
   id: string;
   name: string;
@@ -337,8 +342,8 @@ export interface PluginContributes {
   aiSubtitleManager?: PluginAiSubtitleManagerContribution;
   eyeTurnManager?: PluginEyeTurnManagerContribution;
   tools?: PluginToolContribution[];
+  homeTabs?: PluginHomeTabContribution[];
   ticketStyles?: PluginTicketStyleContribution[];
-  themes?: PluginThemeContribution[];
   exporters?: PluginExporterContribution[];
   readerEvents?: PluginReaderEventsContribution;
   subtitle?: PluginSubtitleContribution;
@@ -720,7 +725,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
-        throw new Error(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles / themes），禁止声明后台管道 "${key}"`);
+        throw new Error(`runtime="html" 仅允许挂载面板界面（readerActions / tools / homeTabs / ticketStyles），禁止声明后台管道 "${key}"`);
       }
     }
   } else if (runtime === 'declarative') {
@@ -729,11 +734,11 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
       'sourceManager', 'syncManager', 'accountManager', 'mimoManager', 'castManager',
       'aiSuperResManager', 'aiColorManager', 'aiTranslateManager', 'aiSubtitleManager', 'eyeTurnManager',
-      'tools', 'exporters', 'readerEvents', 'subtitle'
+      'tools', 'homeTabs', 'exporters', 'readerEvents', 'subtitle'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
-        throw new Error(`runtime="declarative" 仅允许声明式扩展点（ticketStyles / themes），禁止声明 "${key}"`);
+        throw new Error(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 "${key}"`);
       }
     }
   }
@@ -934,7 +939,8 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         detail,
         toc,
         content,
-        decodeImage: asTrimmedString(handlers['decodeImage'], 64) || undefined
+        decodeImage: asTrimmedString(handlers['decodeImage'], 64) || undefined,
+        decodeCover: asTrimmedString(handlers['decodeCover'], 64) || undefined
       }
     };
     if (id) {
@@ -989,6 +995,51 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       });
     }
     if (tools.length > 0) result.tools = tools;
+  }
+
+  if (Array.isArray(raw['homeTabs'])) {
+    const homeTabs: PluginHomeTabContribution[] = [];
+    const seenIds: Set<string> = new Set();
+    for (let i = 0; i < raw['homeTabs'].length; i++) {
+      const item = raw['homeTabs'][i];
+      if (!isRecord(item)) {
+        throw new Error(`contributes.homeTabs[${i}] 必须是对象`);
+      }
+      const id = asTrimmedString(item['id'], 32);
+      const title = asTrimmedString(item['title'], 12);
+      const panelRaw = asTrimmedString(item['panel'], 128);
+      if (!id || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(id)) {
+        throw new Error(`contributes.homeTabs[${i}] 的 id "${id}" 格式无效（仅允许字母、数字、点、连字符或下划线）`);
+      }
+      if (seenIds.has(id)) {
+        throw new Error(`contributes.homeTabs 中存在重复的底栏项标识 "${id}"`);
+      }
+      if (!title || !panelRaw) {
+        throw new Error(`contributes.homeTabs[${i}] 必须包含 title 与 panel`);
+      }
+      const iconRaw = asTrimmedString(item['icon'], 160);
+      const icon = iconRaw ? normalizeSafePluginRelPath(iconRaw) : undefined;
+      const presRaw = asTrimmedString(item['presentation'], 16);
+      let presentation: PluginHomeTabPresentation | undefined;
+      if (presRaw) {
+        if (presRaw !== 'sheet' && presRaw !== 'page') {
+          throw new Error(`contributes.homeTabs[${i}] 的 presentation "${presRaw}" 无效（仅支持 sheet | page）`);
+        }
+        presentation = presRaw;
+      }
+      seenIds.add(id);
+      homeTabs.push({
+        id,
+        title,
+        panelTitle: asTrimmedString(item['panelTitle'], 32) || undefined,
+        description: asTrimmedString(item['description'], 120) || undefined,
+        icon,
+        panel: normalizeSafePluginRelPath(panelRaw),
+        handler: runtime === 'html' ? undefined : (asTrimmedString(item['handler'], 64) || undefined),
+        presentation
+      });
+    }
+    if (homeTabs.length > 0) result.homeTabs = homeTabs;
   }
 
   if (isRecord(raw['sourceManager'])) {
@@ -1161,39 +1212,6 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     if (styles.length > 0) result.ticketStyles = styles;
   }
 
-  if (Array.isArray(raw['themes'])) {
-    const themes: PluginThemeContribution[] = [];
-    const seenIds: Set<string> = new Set();
-    for (let i = 0; i < raw['themes'].length; i++) {
-      const item = raw['themes'][i];
-      if (!isRecord(item)) {
-        throw new Error(`contributes.themes[${i}] 必须是对象`);
-      }
-      const id = asTrimmedString(item['id'], 32);
-      const name = asTrimmedString(item['name'], 24);
-      const themeRaw = asTrimmedString(item['theme'], 160);
-      if (!id || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(id)) {
-        throw new Error(`contributes.themes[${i}] 的 id "${id}" 格式无效（仅允许字母、数字、点、连字符或下划线）`);
-      }
-      if (seenIds.has(id)) {
-        throw new Error(`contributes.themes 中存在重复的主题标识 "${id}"`);
-      }
-      if (!name) {
-        throw new Error(`contributes.themes[${i}] 必须提供显示名称 name`);
-      }
-      if (!themeRaw) {
-        throw new Error(`contributes.themes[${i}] 必须提供主题配置文件路径 theme`);
-      }
-      const theme = normalizeSafePluginRelPath(themeRaw);
-      const description = asTrimmedString(item['description'], 120) || undefined;
-      const author = asTrimmedString(item['author'], 40) || undefined;
-      const baseTheme = asTrimmedString(item['baseTheme'], 64) || undefined;
-      seenIds.add(id);
-      themes.push({ id, name, description, author, baseTheme, theme });
-    }
-    if (themes.length > 0) result.themes = themes;
-  }
-
   if (Array.isArray(raw['exporters'])) {
     const exporters: PluginExporterContribution[] = [];
     const seenIds: Set<string> = new Set();
@@ -1323,31 +1341,26 @@ export function parsePluginTicketStyleId(raw: string): ParsedPluginTicketStyleId
   return { pluginId, styleId };
 }
 
-export const PLUGIN_THEME_PREFIX: string = 'pack:';
-export const PLUGIN_THEME_SEP: string = '~';
+export const PLUGIN_HOME_TAB_PREFIX: string = 'plugin:';
 
-export function buildPluginThemePackageId(pluginId: string, themeId: string): string {
-  return `${pluginId.trim()}${PLUGIN_THEME_SEP}${themeId.trim()}`;
+export function buildPluginHomeTabId(pluginId: string, tabId: string): string {
+  return `${PLUGIN_HOME_TAB_PREFIX}${pluginId.trim()}:${tabId.trim()}`;
 }
 
-export function buildPluginThemeId(pluginId: string, themeId: string): string {
-  return `${PLUGIN_THEME_PREFIX}${buildPluginThemePackageId(pluginId, themeId)}`;
+export function isPluginHomeTabId(raw: string): boolean {
+  return parsePluginHomeTabId(raw) !== null;
 }
 
-export function isPluginThemeId(raw: string): boolean {
-  return parsePluginThemeId(raw) !== null;
-}
-
-export function parsePluginThemeId(raw: string): ParsedPluginThemeId | null {
+export function parsePluginHomeTabId(raw: string): ParsedPluginHomeTabId | null {
   const value = (raw || '').trim();
-  if (!value.startsWith(PLUGIN_THEME_PREFIX)) return null;
-  const base = value.slice(PLUGIN_THEME_PREFIX.length).split(':')[0];
-  const sep = base.indexOf(PLUGIN_THEME_SEP);
-  if (sep <= 0 || sep >= base.length - 1 || base.indexOf(PLUGIN_THEME_SEP, sep + 1) >= 0) return null;
-  const pluginId = base.slice(0, sep).trim();
-  const themeId = base.slice(sep + 1).trim();
-  if (!ID_RE.test(pluginId) || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(themeId)) return null;
-  return { pluginId, themeId };
+  if (!value.startsWith(PLUGIN_HOME_TAB_PREFIX)) return null;
+  const rest = value.slice(PLUGIN_HOME_TAB_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0 || sep >= rest.length - 1) return null;
+  const pluginId = rest.slice(0, sep).trim();
+  const tabId = rest.slice(sep + 1).trim();
+  if (!ID_RE.test(pluginId) || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(tabId)) return null;
+  return { pluginId, tabId };
 }
 
 export function parsePluginShadowSourceUrl(url: string): ParsedPluginShadowUrl {

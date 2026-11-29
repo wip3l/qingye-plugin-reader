@@ -36,8 +36,8 @@
   - [6.8 `contentSource` / `contentSources`（在线内容源）](#68-contentsource--contentsources在线内容源)
   - [6.9 `sourceManager`（书源管理与在线阅读模块）](#69-sourcemanager书源管理与在线阅读模块)
   - [6.10 `tools`（独立工具面板）](#610-tools独立工具面板)
+  - [6.10.1 `homeTabs`（首页底栏快捷面板）](#6101-hometabs首页底栏快捷面板)
   - [6.11 `ticketStyles`（票夹自定义票面样式）](#611-ticketstyles票夹自定义票面样式)
-  - [6.12 `themes`（应用主题）](#612-themes应用主题)
 - [7. CLI 工具、真机联调与参考示例](#7-cli-工具真机联调与参考示例)
   - [7.1 `qyplugin` 命令行工具](#71-qyplugin-命令行工具)
   - [7.2 应用内插件调试台与热重载](#72-应用内插件调试台与热重载)
@@ -66,8 +66,8 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `js` | 独立 C++ 线程 QuickJS（ES2020） | 必填 | 全部扩展点（可附带 HTML 面板） | 词典、翻译、在线内容源、书源管理、TTS、工具面板 |
 | `python` | 独立 C++ 线程 PocketPy v1.4.6 | 必填 | 全部扩展点（可附带 HTML 面板） | 文本排版净化、二进制格式解析（如 `.fb2`）、内容源与算法处理 |
-| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles`、`themes` | 番茄钟、离线读书随记、纯前端阅读工具 |
-| `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | `ticketStyles`、`themes` | 零代码、零权限自定义票夹票面样式、应用主题包 |
+| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`homeTabs`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles` | 番茄钟、离线读书随记、纯前端阅读工具 |
+| `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | 仅 `ticketStyles` | 零代码、零权限自定义票夹票面样式 |
 
 ### 1.2 五分钟上手
 
@@ -126,9 +126,11 @@ my-plugin.qyplugin (ZIP)
 | 包内最大文件数 | `256` | 不含目录条目；禁止符号链接、`..`、绝对路径、盘符 `:` 与空字节 |
 | 单脚本模块文件体积 | `8 MiB` | QuickJS / PocketPy 模块加载器强制限制 |
 | 单次调用 / 返回二进制载荷 | `32 MiB` | `Uint8Array` / `ArrayBuffer` / Python `bytes` |
-| 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算 |
-| 单个 HTML 面板静态资源 | `16 MiB` | `PluginSandboxWebView` 拦截读取上限 |
+| 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算（大容量缓存建议使用 `qingye.fs` 写入 `data/`） |
+| 单个 HTML 面板静态资源 / 代理图片 | `16 MiB` | `PluginSandboxWebView` 拦截读取与受控图片代理上限 |
+| 面板 `WebMessagePort` 单条 RPC 载荷 | `16 MiB` | 含 `callPlugin` / `http.*` 返回 JSON；大图片请改用 `window.qingye.ui.proxyImageUrl()` |
 | 脚本会话内存 / 栈上限 | `64 MiB` / `1 MiB` | 每次调用结束后自动执行 GC |
+| 并发脚本会话上限 | 单插件 `4` / 全局 `12` | 超出时按 FIFO 队列等待，防止多源并发搜索/抓图导致 OOM |
 
 ### 2.3 签名、信任与升级规则
 
@@ -378,11 +380,13 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.onMessage(listener)` | 监听后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
 | `window.qingye.env.info()` | 获取宿主平台、主题深浅色与插件版本信息 |
 | `window.qingye.config.get(key?)` / `set(key, value)` | 读写插件设置项 |
-| `window.qingye.kv.get(key)` / `set(key, value)` / `delete(key)` / `keys()` | 读写插件私有 KV（需 `storage`） |
-| `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` | 经宿主权限与域名白名单代发 HTTP(S) 请求（需 `network`） |
+| `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询 |
+| `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes` / `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
+| `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` / `batch(requests, opts?)` / `all(...)` | 经宿主权限与域名白名单代发单个或受控并发 HTTP(S) 请求（需 `network`） |
 | `window.qingye.reader.getBookContext()` / `getAnnotations(chapterIndex?)` / `addAnnotation(spec)` | 阅读上下文与划线笔记（需对应 `bookshelf.read` / `annotations.*`） |
 | `window.qingye.source.getSummary()` / `openRoute(target)` | 书源统计与受控页面跳转（需 `source.manage`） |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
+| `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，无需 Base64 往返） |
 | `window.qingye.close()` | 关闭当前面板 |
 | `window.qingye.invoke(method, payload?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `fs.readText`、`parser.css` 等） |
 
@@ -395,9 +399,9 @@ my-plugin.qyplugin (ZIP)
 - **CPU 时间与墙钟时间分离**：
   - 每次调用受 **CPU 预算**（默认 `3,000 ms`，随扩展点不同为 `2,500–12,000 ms`，入口加载至少 `5,000 ms`）与 **墙钟总超时**（默认 `45,000 ms`）双重保护。
   - **关键机制**：调用 `qingye.http.*`、`qingye.ui.verifyWeb()` 等宿主 I/O 的等待耗时**不计入 CPU 预算**（仅计入墙钟超时和 `hostTimeoutMs`，默认 `60s`，含 `webview.verify` 权限时为 `300s`）。因此网络慢不会误触发 CPU 超时。
-- **会话复用与并发溢出**：
+- **会话复用与受控并发溢出**：
   - 主会话在空闲 `90` 秒后自动回收，系统内存紧张、插件停用或升级时立即释放。
-  - 若同一插件在主会话忙碌期间收到并发调用（如多线程并发抓图/搜索），会话池会自动拉起独立的**临时溢出会话**并在该次调用结束后立即销毁。
+  - 若同一插件在主会话忙碌期间收到并发调用（如多线程并发抓图/搜索），会话池会自动拉起独立的**临时溢出会话**并在该次调用结束后立即销毁；并发总数受**单插件上限 `4`、全局上限 `12`**保护，超出后进入 FIFO 队列等待，防止 OOM。
   - **开发建议**：**不要依赖模块级全局变量跨调用保存重要状态**；需要持久化或跨并发共享的状态请使用 `qingye.kv` 或 `data/`。
 - **二进制入参与返回约定**（零 Base64 传输，上限 `32 MiB`）：
   - **入参**：当扩展点传入二进制数据时（如 `formatImporters`、`decodeImage`），处理函数会收到第二个参数：`function handler(meta, rawBytes)`（JS 为 `Uint8Array`，Python 为 `bytes`）。
@@ -419,10 +423,12 @@ my-plugin.qyplugin (ZIP)
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
 | `qingye.secrets.set(key, value)` | `secrets` | 写入加密密钥字符串，返回 `true` |
-| `qingye.kv.get(key, fallback?)` | `storage` | 读取 JSON 值，未命中或为 `null` 时返回 `fallback`（默认 `null` / `None`） |
-| `qingye.kv.set(key, value)` | `storage` | 保存任意可 JSON 序列化值（单插件总量上限 `8 MiB`），返回 `true` |
+| `qingye.kv.get(key, fallback?)` | `storage` | 读取 JSON 值，未命中、已过期或为 `null` 时返回 `fallback`（默认 `null` / `None`） |
+| `qingye.kv.set(key, value, options?)` | `storage` | 保存任意可 JSON 序列化值（单插件总量上限 `8 MiB`）；可选 `{ ttlMs }` 设置毫秒级过期时间，返回 `true` |
 | `qingye.kv.delete(key)` | `storage` | 删除指定键，返回 `true` |
-| `qingye.kv.keys()` | `storage` | 返回全部键名数组 `string[]` |
+| `qingye.kv.deletePrefix(prefix?)` | `storage` | 删除所有以 `prefix` 开头的键（传空串清空全部），返回删除数量 `number` |
+| `qingye.kv.usage()` | `storage` | 返回当前存储用量 `{ bytes, limitBytes, keyCount }` |
+| `qingye.kv.keys()` | `storage` | 返回全部未过期键名数组 `string[]` |
 
 ### 沙箱文件系统（`qingye.fs`）
 
@@ -430,9 +436,12 @@ my-plugin.qyplugin (ZIP)
 | --- | --- | --- |
 | `qingye.fs.readText(path)` | 读 `assets/` 无需权限；读 `data/` 需 `storage` | 以 UTF-8 读取文本，仅限 `assets/...` 或 `data/...` |
 | `qingye.fs.readBytes(path)` | 同上 | 返回二进制 `Uint8Array` / `bytes` |
-| `qingye.fs.list(path?)` | 同上（默认 `"assets"`） | 列出目录内文件名数组 `string[]`，目录不存在返回 `[]` |
+| `qingye.fs.list(path?, options?)` | 同上（默认 `"assets"`） | 列出目录内文件名数组 `string[]`，目录不存在返回 `[]`；传 `{ recursive: true }`（Python `recursive=True`）可递归列出相对路径（上限深度 8、500 项） |
+| `qingye.fs.stat(path)` | 同上 | 返回 `{ exists, isDirectory, size, mtimeMs }` |
 | `qingye.fs.writeText(path, text)` | `storage` | 仅限写入 `data/...`（自动创建父目录），返回 `true` |
 | `qingye.fs.writeBytes(path, bytes)` | `storage` | 仅限写入 `data/...`，返回 `true` |
+| `qingye.fs.mkdir(path)` | `storage` | 仅限在 `data/...` 下递归创建目录，返回 `true` |
+| `qingye.fs.rename(from, to)` | `storage` | 仅限在 `data/...` 内重命名/移动文件或目录，返回 `true` |
 | `qingye.fs.remove(path)` | `storage` | 仅限删除 `data/...` 下文件或目录，返回 `true` |
 
 ### 网络请求（`qingye.http`）
@@ -442,6 +451,10 @@ my-plugin.qyplugin (ZIP)
 - `qingye.http.request(options, bodyBytes?)`
 - `qingye.http.get(url, options?)`
 - `qingye.http.post(url, body?, options?)`（`body` 可为 `string`、普通对象（自动序列化 JSON 并补 `Content-Type: application/json; charset=utf-8`）或二进制 `Uint8Array` / `bytes`）
+- `qingye.http.batch(requests, options?)` / `qingye.http.all(requests, options?)`：由宿主侧并发执行多个请求并按原序返回数组。
+  - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。
+  - `options`：`{ concurrency?: number }`（并发数自动钳位至 `1–6`，默认 `4`）。
+  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, bytes?, error? }`（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
 
 **请求参数 `options`**：
 
@@ -565,7 +578,7 @@ my-plugin.qyplugin (ZIP)
 ```
 
 - **必需权限**：`reader.content`（如需书名/作者/书籍地址另需 `bookshelf.read`）。
-- **入参**（CPU `2.5s` / 墙钟 `10s`）：
+- **入参**（CPU `4s` / 墙钟 `10s`）：
   ```json
   { "text": "本章正文...", "content": "本章正文...", "bookUrl": "...", "bookName": "...", "author": "...", "chapterIndex": 0 }
   ```
@@ -747,13 +760,19 @@ my-plugin.qyplugin (ZIP)
 
 | Handler | 必填 | 入参（已含 `sourceId`, `mediaType`） | 返回值约定 | 超时（CPU / 墙钟） |
 | --- | --- | --- | --- | --- |
-| `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ books: [...] }`；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
+| `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（也可返回 `{ error: { code?, message?, retryAfterMs? } }`）；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables?, extra?, coverHeaders? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
 | `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题 | `3s` / `25s` |
-| `explore` | `hasExplore: true` 时必填 | `{ url, page }` | 书籍数组（字段同 `search`） | `5s` / `45s` |
-| `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 12 项，详情页统一渲染） | `4s` / `30s` |
-| `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `[{ title, url, isVip?, variable? }]` | `8s` / `60s` |
-| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]` 或 `{ images: string[] }`<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新） | `6s` / `45s` |
-| `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
+| `explore` | `hasExplore: true` 时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
+| `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 12 项，详情页统一渲染；`coverHeaders` 在搜索/发现/详情封面加载均生效，自动走插件域名与 Cookie 隔离） | `4s` / `30s` |
+| `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `Chapter[]`，或 `{ chapters: Chapter[] }`，或分组线路 `{ groups: [{ id?, name, chapters: Chapter[] }] }`；单章支持 `{ title, url, isVip?, variable?, lineId?, lineName?, coverUrl?, durationMs?, label?, description? }` | `8s` / `60s` |
+| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, lineId?, lineName? }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url, headers? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
+| `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的漫画正文图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
+| `decodeCover` | 否 | `handler({ url, sourceId, mediaType }, rawBytes)` | 解密后的封面图片二进制 `Uint8Array` / `bytes`；声明后宿主封面缓存自动带 `coverHeaders` 经 `domains`/SSRF 守卫下载、调用 `decodeCover` 并落盘缓存 | `4s` / `15s` |
+
+> [!NOTE]
+> - **`videoPage` 语义说明**：仅作为视频原生播放失败（如系统播放器返回编码不支持 `5400106`）或用户点击「网页播放」时的**普通联网 WebView 兜底播放页**。仅接受 `http://` / `https://` 地址，不允许 `plugin://` 或 `data:`，且出于隔离原则**不会**将媒体 `headers`（如 `Cookie`/`Authorization`）转发给该网页。
+> - **图片请求头白名单规则**：漫画正文 `images[].headers`/`imageHeaders` 与 `coverHeaders` 均允许常规防盗链及鉴权头（如 `Referer`、`Origin`、`User-Agent`、`Accept`、`Accept-Language`、`Cookie`、`Authorization` 及自定义 `X-*` 头），并统一禁止传输控制与原型污染头（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Upgrade`、`TE`、`Trailer`、`Proxy-*`、`Sec-*`、`__proto__`、`constructor`、`prototype`）。
+> - **结构化错误约定**：任意 `contentSource` handler 均可返回 `{ error: { code, message, retryAfterMs? } }`（推荐 `code`：`not_found` / `auth_required` / `rate_limited` / `network` / `parse` / `unsupported`），宿主会将错误原因与建议重试时长透传至界面提示与插件调试台。
 
 ### 6.9 `sourceManager`（书源管理与在线阅读模块）
 
@@ -787,7 +806,7 @@ my-plugin.qyplugin (ZIP)
 ```
 
 - **必需权限**：`sync.manage`（不触发《在线内容扩展使用须知》）。
-- **`enableFileSync`**（可选，默认 `true`）：是否同时挂载本地书籍与自定义字体的云文件同步及「我的云空间」入口。
+- **`enableFileSync`**（可选，默认 `true`）：是否同时挂载本地书籍、自定义字体与自定义主题的云文件同步及「我的云空间」入口。
 - **配套宿主 API**：`qingye.sync.getSummary()`、`qingye.sync.openRoute(target)`（`DataSync` / `CloudFiles` / `SyncDevices` / `SyncIssues` / `SyncSettingsHistory` / `AccountCenter`）、`qingye.sync.syncNow()`。
 
 ### 6.9.2 `accountManager`（账号登录模块）
@@ -853,13 +872,38 @@ my-plugin.qyplugin (ZIP)
 
 - 若声明了 `handler`（仅 `js`/`python` 生效，`runtime: "html"` 会忽略），打开面板前先调用 `handler({})` 并把返回值注入 `window.qingye.initData`。
 
+#### 6.10.1 `homeTabs`（首页底栏快捷面板与轻应用收纳）
+
+向「我的 › 外观 › 更多底栏项目」注册可选底栏快捷面板，并自动收录到**「轻应用」聚合页签**与**书架顶栏半屏抽屉**中（提供最近使用、我的常用置顶与快捷呼出）；同时在插件中心卡片菜单提供「固定到底栏」入口。
+
+```json
+"homeTabs": [
+  {
+    "id": "pomodoro_tab",
+    "title": "番茄",
+    "panelTitle": "番茄专注与读书随记",
+    "description": "在底栏一键打开番茄钟倒计时与章节随记",
+    "icon": "assets/tab_icon.svg",
+    "panel": "assets/index.html",
+    "handler": "getInitialState",
+    "presentation": "sheet"
+  }
+]
+```
+
+- `id`（必填）：插件内唯一底栏项标识（字母、数字、点、连字符或下划线，1–32 字符）；宿主落盘 ID 为 `plugin:<pluginId>:<id>`。
+- `title`（必填）：底栏页签与轻应用图标下的短标题（建议 2–4 字，上限 12 字）。
+- `panelTitle`（可选）：页面顶部大标题（上限 32 字，缺省复用 `title`）。
+- `description`（可选）：在「外观 › 更多底栏项目」与「轻应用」列表展示的说明文案（上限 120 字）。
+- `icon`（可选）：插件包内相对路径，推荐使用 24×24 单色 SVG（将随主题选中态自动染色）；也可提供 PNG/WebP，缺省使用系统内置插件图标。
+- `panel`（必填）：离线 HTML 面板相对路径；宿主会自动注入 `--qy-safe-bottom` CSS 变量并为底部留出避让空间，避免内容被悬浮或半透明底栏遮挡。
+- `handler`（可选）：仅 `js`/`python` 生效（`runtime: "html"` 会忽略）；切入页签或呼出面板前先调用 `handler({ tabId, source })`，并将返回值注入 `window.qingye.initData`。
+- `presentation`（可选）：从「轻应用」页签或书架半屏抽屉打开时的默认呈现形态，支持 `"sheet"`（默认，约 88% 高占比沉浸弹层，右上角胶囊支持一键全屏展开）与 `"page"`（直接推入带右上角胶囊的独立全屏页）。
+- 兼容 `runtime: "html" | "js" | "python"`，不支持 `runtime: "declarative"`；插件被关闭或卸载后，底栏页签与轻应用收纳项会自动隐藏且不影响首页其它页签。
+
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 
 为「票夹」新增声明式自定义票面，零权限运行，自动复用封面 AI 超分、动态取色（`@accent`）、3D 翻面与高清透明底存图。详细字段与模板节点语法请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
-
-### 6.12 `themes`（应用主题）
-
-为「我的 › 主题」提供声明式应用主题，零权限运行，支持浅色 / 深色配色、阅读背景与角饰、气泡与段评、章首装饰、听书面板、主题书封/书框、导航图标、启动封面、内置字体与预设排版。详细字段与示例请见 [应用主题插件开发指南](theme-plugin.md)。
 
 ### 6.12 `exporters`（受控单书导出器）
 

@@ -8,6 +8,7 @@ import { CoverUrlNormalizer } from './CoverUrlNormalizer';
 import { CoverFailures } from './CoverFailures';
 import { CoverFailureStore } from './CoverFailureStore';
 import { copyFile } from '../platform/Files';
+import { PluginContentSourceBridge } from '../core/plugin/PluginContentSourceBridge';
 
 /** 一次封面下载的结果。path 为空时 definite 表示服务器明确没有这张图（值得记为取不到），否则只是这会儿没取到。 */
 interface CoverDownload {
@@ -28,6 +29,10 @@ export class BookCoverCache {
   private static readonly SOURCE_COVER_RETRY_MS: number = 60000;
   private static sourceCoverRevisionTimer: number = -1;
 
+  private static isEncodedCover(raw: string): boolean {
+    return Boolean(raw) && (SourceCoverUrl.isEncoded(raw) || PluginContentSourceBridge.isEncodedPluginCover(raw));
+  }
+
   /**
    * Cover address an Image can load. An encrypted source cover is never handed to Image directly: until its
    * decrypted copy is cached this returns '' (callers show their placeholder) and starts decrypting in the
@@ -35,7 +40,7 @@ export class BookCoverCache {
    * Other addresses are returned unchanged.
    */
   static displayCover(context: Context, raw: string): string {
-    if (!raw || !SourceCoverUrl.isEncoded(raw)) return raw;
+    if (!raw || !BookCoverCache.isEncodedCover(raw)) return raw;
     const cached = BookCoverCache.resolveCachedCover(context, raw);
     if (cached) return cached;
     const failedAt = BookCoverCache.sourceCoverFailedAt.get(raw) || 0;
@@ -56,6 +61,14 @@ export class BookCoverCache {
 
   /** Decrypted bytes of an encrypted source cover, or null when the source is missing or decoding fails. */
   static async loadSourceCoverBytes(raw: string): Promise<Uint8Array | null> {
+    if (PluginContentSourceBridge.isEncodedPluginCover(raw)) {
+      try {
+        return await PluginContentSourceBridge.fetchAndDecodeCoverBytes(raw);
+      } catch (e) {
+        console.warn('加载插件封面失败:', e instanceof Error ? e.message : String(e));
+        return null;
+      }
+    }
     try {
       const source = await AppDatabase.getInstance().getBookSource(SourceCoverUrl.source(raw));
       if (!source) return null;
@@ -134,7 +147,7 @@ export class BookCoverCache {
       if (!download.path) {
         // 超时、断连、5xx 只说明这会儿取不到，记下来会让封面两天都换成兜底。
         if (online && download.definite) CoverFailureStore.markFailed(context, raw);
-        return SourceCoverUrl.isEncoded(raw) ? '' : raw;
+        return BookCoverCache.isEncodedCover(raw) ? '' : raw;
       }
       CoverFailureStore.markLoaded(context, raw);
       const resolved = fileUri.getUriFromPath(download.path);
@@ -250,7 +263,7 @@ export class BookCoverCache {
     try {
       // Another request may have completed while this one waited for a slot.
       if (await BookCoverCache.existsAsync(path)) return BookCoverCache.downloaded(path, false);
-      if (SourceCoverUrl.isEncoded(url)) {
+      if (BookCoverCache.isEncodedCover(url)) {
         const data = await BookCoverCache.loadSourceCoverBytes(url);
         if (!data) return BookCoverCache.downloaded('', true);
         await BookCoverCache.writeFile(path, data);

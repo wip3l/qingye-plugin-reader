@@ -18,6 +18,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const VERSION_RE = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/;
@@ -278,8 +279,8 @@ export function validatePluginDirectory(pluginDir) {
       'aiSubtitleManager',
       'eyeTurnManager',
       'tools',
+      'homeTabs',
       'ticketStyles',
-      'themes',
       'exporters',
       'readerEvents',
       'subtitle'
@@ -332,7 +333,7 @@ export function validatePluginDirectory(pluginDir) {
         'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
-          errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / ticketStyles / themes），禁止声明 ${disallowed}`);
+          errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / homeTabs / ticketStyles），禁止声明 ${disallowed}`);
         }
       }
     } else if (manifest.runtime === 'declarative') {
@@ -357,12 +358,13 @@ export function validatePluginDirectory(pluginDir) {
         'aiSubtitleManager',
         'eyeTurnManager',
         'tools',
+        'homeTabs',
         'exporters',
         'readerEvents',
         'subtitle'
       ]) {
         if (contributes[disallowed] !== undefined) {
-          errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles / themes），禁止声明 ${disallowed}`);
+          errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 ${disallowed}`);
         }
       }
     }
@@ -413,6 +415,44 @@ export function validatePluginDirectory(pluginDir) {
         if (!isSafeRelPath(tp.panel) || !fs.existsSync(path.join(absRoot, tp.panel))) {
           errors.push(`tools 面板文件不存在: ${tp.panel}`);
         }
+      }
+    }
+    if (contributes.homeTabs !== undefined) {
+      if (!Array.isArray(contributes.homeTabs)) {
+        errors.push('contributes.homeTabs 必须是数组');
+      } else {
+        const seenHomeTabIds = new Set();
+        contributes.homeTabs.forEach((tab, idx) => {
+          if (!tab || typeof tab !== 'object' || Array.isArray(tab)) {
+            errors.push(`contributes.homeTabs[${idx}] 必须是对象`);
+            return;
+          }
+          const tabId = typeof tab.id === 'string' ? tab.id.trim() : '';
+          const title = typeof tab.title === 'string' ? tab.title.trim() : '';
+          if (!tabId || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(tabId)) {
+            errors.push(`contributes.homeTabs[${idx}].id 格式无效: ${tabId}`);
+          } else if (seenHomeTabIds.has(tabId)) {
+            errors.push(`contributes.homeTabs 存在重复的底栏项标识: "${tabId}"`);
+          } else {
+            seenHomeTabIds.add(tabId);
+          }
+          if (!title) {
+            errors.push(`contributes.homeTabs[${idx}] 缺少显示名称 title`);
+          }
+          if (!isSafeRelPath(tab.panel) || !fs.existsSync(path.join(absRoot, tab.panel))) {
+            errors.push(`homeTabs 面板文件不存在: ${tab.panel}`);
+          }
+          if (tab.icon !== undefined && tab.icon !== '') {
+            if (!isSafeRelPath(tab.icon) || !fs.existsSync(path.join(absRoot, tab.icon))) {
+              errors.push(`homeTabs 图标文件不存在: ${tab.icon}`);
+            }
+          }
+          if (tab.presentation !== undefined && tab.presentation !== '') {
+            if (tab.presentation !== 'sheet' && tab.presentation !== 'page') {
+              errors.push(`contributes.homeTabs[${idx}].presentation 无效（仅支持 sheet | page）: ${tab.presentation}`);
+            }
+          }
+        });
       }
     }
     if (Array.isArray(contributes.readerActions)) {
@@ -517,43 +557,6 @@ export function validatePluginDirectory(pluginDir) {
               if (!isSafeRelPath(f.src) || !fs.existsSync(path.join(absRoot, f.src))) {
                 errors.push(`${label} 声明的字体文件不存在: ${f.src}`);
               }
-            }
-          }
-        });
-      }
-    }
-    if (contributes.themes !== undefined) {
-      if (!Array.isArray(contributes.themes)) {
-        errors.push('contributes.themes 必须是数组');
-      } else {
-        const seenThemeIds = new Set();
-        contributes.themes.forEach((th, idx) => {
-          const label = `contributes.themes[${idx}]`;
-          if (!th || typeof th !== 'object' || Array.isArray(th)) {
-            errors.push(`${label} 必须是对象`);
-            return;
-          }
-          const tid = typeof th.id === 'string' ? th.id.trim() : '';
-          if (!tid || !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(tid)) {
-            errors.push(`${label}.id 格式无效: ${tid}`);
-          } else if (seenThemeIds.has(tid)) {
-            errors.push(`contributes.themes 中存在重复的主题标识 "${tid}"`);
-          } else {
-            seenThemeIds.add(tid);
-          }
-          if (typeof th.name !== 'string' || !th.name.trim()) {
-            errors.push(`${label} 必须提供显示名称 name`);
-          }
-          if (!isSafeRelPath(th.theme) || !fs.existsSync(path.join(absRoot, th.theme))) {
-            errors.push(`${label} 主题配置文件不存在: ${th.theme}`);
-          } else {
-            try {
-              const doc = JSON.parse(fs.readFileSync(path.join(absRoot, th.theme), 'utf8'));
-              if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-                errors.push(`${label} 主题配置 JSON 顶层必须是对象: ${th.theme}`);
-              }
-            } catch (e) {
-              errors.push(`${label} 主题配置 JSON 解析失败 (${th.theme}): ${e.message}`);
             }
           }
         });
@@ -894,7 +897,7 @@ function servePlugin(pluginDir, port = 8765, signKey = '') {
   });
 }
 
-if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(fileURLToPath(import.meta.url))) {
   const [, , cmd, ...rest] = process.argv;
   try {
     if (cmd === 'init') {

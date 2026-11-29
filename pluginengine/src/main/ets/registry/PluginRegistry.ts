@@ -30,6 +30,7 @@ import {
   PluginExporterContribution,
   PluginEyeTurnManagerContribution,
   PluginFormatImporterContribution,
+  PluginHomeTabContribution,
   PluginInteractionContribution,
   PluginManifest,
   PluginMimoManagerContribution,
@@ -39,7 +40,6 @@ import {
   PluginSourceManagerContribution,
   PluginSyncManagerContribution,
   PluginSubtitleContribution,
-  PluginThemeContribution,
   PluginTicketStyleContribution,
   PluginToolContribution,
   PluginTranslationContribution,
@@ -397,8 +397,42 @@ export class PluginRegistry {
     return dispatcher.dispatch(rec.manifest, rec.installDir, method, metaJson, bytes, { interactive: true });
   }
 
+  /** 代表插件通过能力守卫（domains / SSRF / Cookie 隔离）下载二进制资源（如封面）。 */
+  async fetchPluginHttpBytes(
+    pluginId: string,
+    url: string,
+    headers?: Record<string, string>,
+    timeoutMs: number = 15000
+  ): Promise<Uint8Array> {
+    await this.ensureInitialized();
+    const rec = this.records.get(pluginId);
+    if (!rec || !rec.enabled) {
+      throw new Error('插件不存在或未启用');
+    }
+    const { dispatcher } = this.ensureRuntime();
+    const res = await dispatcher.dispatch(
+      rec.manifest,
+      rec.installDir,
+      'http.request',
+      JSON.stringify({
+        url,
+        method: 'GET',
+        headers,
+        responseType: 'bytes',
+        timeoutMs
+      }),
+      undefined,
+      { interactive: false }
+    );
+    return res.bytes || new Uint8Array(0);
+  }
+
   getLogs(pluginId: string): PluginLogEntry[] {
     return this.ensureRuntime().dispatcher.getLogs(pluginId);
+  }
+
+  appendLog(pluginId: string, level: 'info' | 'warn' | 'error', message: string): void {
+    this.ensureRuntime().dispatcher.appendLog(pluginId, level, message);
   }
 
   clearLogs(pluginId: string): void {
@@ -503,6 +537,16 @@ export class PluginRegistry {
     for (const rec of this.listEnabled()) {
       for (const tool of rec.manifest.contributes.tools || []) {
         out.push({ plugin: rec, contribution: tool });
+      }
+    }
+    return out;
+  }
+
+  getHomeTabs(): BoundPluginContribution<PluginHomeTabContribution>[] {
+    const out: BoundPluginContribution<PluginHomeTabContribution>[] = [];
+    for (const rec of this.listEnabled()) {
+      for (const tab of rec.manifest.contributes.homeTabs || []) {
+        out.push({ plugin: rec, contribution: tab });
       }
     }
     return out;
@@ -707,16 +751,6 @@ export class PluginRegistry {
     for (const rec of this.listEnabled()) {
       for (const style of rec.manifest.contributes.ticketStyles || []) {
         out.push({ plugin: rec, contribution: style });
-      }
-    }
-    return out;
-  }
-
-  getThemes(): BoundPluginContribution<PluginThemeContribution>[] {
-    const out: BoundPluginContribution<PluginThemeContribution>[] = [];
-    for (const rec of this.listEnabled()) {
-      for (const theme of rec.manifest.contributes.themes || []) {
-        out.push({ plugin: rec, contribution: theme });
       }
     }
     return out;

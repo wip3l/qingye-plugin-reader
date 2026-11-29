@@ -228,6 +228,13 @@ export interface PluginEyeTurnSummary {
   landscapeCalibrated: boolean;
 }
 
+export interface PluginFileStat {
+  exists: boolean;
+  isDirectory: boolean;
+  size: number;
+  mtimeMs: number;
+}
+
 export interface PluginSaveFileSpec {
   fileName: string;
   text?: string;
@@ -258,6 +265,7 @@ export interface PluginEngineHostPort {
   writeFileText(absPath: string, text: string): Promise<void>;
   listDir(absPath: string): Promise<string[]>;
   exists(absPath: string): Promise<boolean>;
+  statPath?(absPath: string): Promise<PluginFileStat | null>;
   mkdirs(absPath: string): Promise<void>;
   removePath(absPath: string): Promise<void>;
   renamePath(fromAbsPath: string, toAbsPath: string): Promise<void>;

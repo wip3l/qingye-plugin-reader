@@ -2,10 +2,13 @@ import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
 import { PluginRegistry } from '@legado/pluginengine';
-import { PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
+import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebRuntimeAvailability } from '../../utils/WebRuntimeAvailability';
+
+const MAX_PANEL_RPC_CHARS: number = 16 * 1024 * 1024;
+const MAX_PROXY_IMAGE_BYTES: number = 16 * 1024 * 1024;
 
 @Component
 export struct PluginSandboxWebView {
@@ -13,6 +16,8 @@ export struct PluginSandboxWebView {
   @Prop @Watch('onPanelTargetChanged') panelPath: string = '';
   @Prop initialDataJson: string = '{}';
   @Prop darkMode: boolean = false;
+  @Prop bottomInset: number = 0;
+  @Prop @Watch('onPanelTargetChanged') reloadNonce: number = 0;
   onCloseRequest: () => void = (): void => {};
 
   @State loading: boolean = true;
@@ -25,16 +30,31 @@ export struct PluginSandboxWebView {
   private navigatedUrl: string = '';
   private unsubscribeHostPush: (() => void) | null = null;
 
+  private subscribedPluginId: string = '';
+
+  private bindHostMessageChannel(): void {
+    if (this.subscribedPluginId === this.pluginId && this.unsubscribeHostPush) return;
+    if (this.unsubscribeHostPush) {
+      this.unsubscribeHostPush();
+      this.unsubscribeHostPush = null;
+    }
+    this.subscribedPluginId = this.pluginId;
+    if (this.pluginId) {
+      this.unsubscribeHostPush = AppPluginHost.subscribePanelMessages(this.pluginId, (data: Object | null) => {
+        this.sendEventToPage('hostMessage', data);
+      });
+    }
+  }
+
   aboutToAppear(): void {
-    this.unsubscribeHostPush = AppPluginHost.subscribePanelMessages(this.pluginId, (data: Object | null) => {
-      this.sendEventToPage('hostMessage', data);
-    });
+    this.bindHostMessageChannel();
   }
 
   aboutToDisappear(): void {
     this.attached = false;
     this.blankReady = false;
     this.navigatedUrl = '';
+    this.subscribedPluginId = '';
     if (this.unsubscribeHostPush) {
       this.unsubscribeHostPush();
       this.unsubscribeHostPush = null;
@@ -55,6 +75,7 @@ export struct PluginSandboxWebView {
   }
 
   private onPanelTargetChanged(): void {
+    this.bindHostMessageChannel();
     if (this.attached && this.blankReady) {
       this.navigatedUrl = '';
       this.navigateToPanel();
@@ -95,6 +116,10 @@ export struct PluginSandboxWebView {
   }
 
   private handleClientRpc(rawText: string): void {
+    if (rawText.length > MAX_PANEL_RPC_CHARS) {
+      console.warn(`[PluginSandboxWebView] incoming RPC exceeds ${MAX_PANEL_RPC_CHARS} chars`);
+      return;
+    }
     let parsed: Record<string, Object> | null = null;
     try {
       parsed = JSON.parse(rawText) as Record<string, Object>;
@@ -137,14 +162,26 @@ export struct PluginSandboxWebView {
   private replyRpc(id: number, ok: boolean, metaOrError: string, bytesBase64?: string): void {
     if (this.ports.length === 0) return;
     try {
-      this.ports[0].postMessageEvent(JSON.stringify({
+      const wire = JSON.stringify({
         kind: 'rpcReply',
         id,
         ok,
         metaJson: ok ? metaOrError : '',
         error: ok ? '' : metaOrError,
         bytesBase64: bytesBase64 || ''
-      }));
+      });
+      if (wire.length > MAX_PANEL_RPC_CHARS) {
+        this.ports[0].postMessageEvent(JSON.stringify({
+          kind: 'rpcReply',
+          id,
+          ok: false,
+          metaJson: '',
+          error: '面板 RPC 返回载荷超过 16 MiB 上限，请改用分页或 ui.proxyImageUrl',
+          bytesBase64: ''
+        }));
+        return;
+      }
+      this.ports[0].postMessageEvent(wire);
     } catch (_) {}
   }
 
@@ -156,6 +193,11 @@ export struct PluginSandboxWebView {
     const accent = ThemeRuntime.accentColor(this.darkMode);
     const divider = ThemeRuntime.dividerColor(this.darkMode);
     const initJson = this.initialDataJson || '{}';
+    const proxyBase = `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(this.pluginId)}/__proxy_image`;
+    const safeBottom = Number.isFinite(this.bottomInset) ? Math.max(0, Math.round(this.bottomInset)) : 0;
+    const safeBottomRule = safeBottom > 0
+      ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
+      : '';
 
     return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none';">
 <style id="qingye-theme-tokens">
@@ -168,13 +210,14 @@ export struct PluginSandboxWebView {
   --qy-accent: ${accent};
   --qy-divider: ${divider};
   --qy-radius: 14px;
+  --qy-safe-bottom: ${safeBottom}px;
 }
 body {
   background-color: var(--qy-page-bg);
   color: var(--qy-text);
   font-family: system-ui, -apple-system, sans-serif;
   margin: 0;
-}
+}${safeBottomRule}
 </style>
 <script>
 (function() {
@@ -271,13 +314,46 @@ body {
     }),
     kv: Object.freeze({
       get: function(key) { return invoke('kv.get', { key: key }); },
-      set: function(key, value) { return invoke('kv.set', { key: key, value: value }); },
+      set: function(key, value, opts) {
+        var meta = { key: key, value: value };
+        if (opts && typeof opts === 'object' && typeof opts.ttlMs === 'number') meta.ttlMs = opts.ttlMs;
+        return invoke('kv.set', meta);
+      },
       delete: function(key) { return invoke('kv.delete', { key: key }); },
+      deletePrefix: function(prefix) { return invoke('kv.deletePrefix', { prefix: String(prefix || '') }); },
+      usage: function() { return invoke('kv.usage', {}); },
       keys: function() { return invoke('kv.keys', {}); }
+    }),
+    fs: Object.freeze({
+      readText: function(path) { return invoke('fs.readText', { path: String(path || '') }); },
+      readBytes: function(path) { return invoke('fs.readBytes', { path: String(path || '') }); },
+      writeText: function(path, text) { return invoke('fs.writeText', { path: String(path || ''), text: String(text == null ? '' : text) }); },
+      writeBytes: function(path, bytes) { return invoke('fs.writeBytes', { path: String(path || '') }, bytes); },
+      list: function(path, opts) { return invoke('fs.list', { path: String(path || ''), recursive: Boolean(opts && opts.recursive) }); },
+      stat: function(path) { return invoke('fs.stat', { path: String(path || '') }); },
+      mkdir: function(path) { return invoke('fs.mkdir', { path: String(path || '') }); },
+      rename: function(from, to) { return invoke('fs.rename', { from: String(from || ''), to: String(to || '') }); },
+      remove: function(path) { return invoke('fs.remove', { path: String(path || '') }); }
     }),
     http: Object.freeze({
       get: function(url, opts) { return invoke('http.request', Object.assign({}, opts || {}, { url: url, method: 'GET' })); },
-      post: function(url, body, opts) { return invoke('http.request', Object.assign({}, opts || {}, { url: url, method: 'POST', body: body })); }
+      post: function(url, body, opts) { return invoke('http.request', Object.assign({}, opts || {}, { url: url, method: 'POST', body: body })); },
+      batch: function(requests, opts) {
+        var list = Array.isArray(requests) ? requests.map(function(r) { return typeof r === 'string' ? { url: r, method: 'GET' } : (r || {}); }) : [];
+        var meta = { requests: list };
+        if (opts && typeof opts === 'object' && typeof opts.concurrency === 'number') meta.concurrency = opts.concurrency;
+        return invoke('http.batch', meta).then(function(items) {
+          if (!Array.isArray(items)) return [];
+          return items.map(function(entry) {
+            if (entry && typeof entry === 'object' && typeof entry.bytesBase64 === 'string' && entry.bytesBase64.length > 0) {
+              entry.bytes = decodeBase64(entry.bytesBase64);
+              delete entry.bytesBase64;
+            }
+            return entry;
+          });
+        });
+      },
+      all: function(requests, opts) { return window.qingye.http.batch(requests, opts); }
     }),
     reader: Object.freeze({
       getBookContext: function() { return invoke('reader.getBookContext', {}); },
@@ -336,11 +412,77 @@ body {
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },
       share: function(spec, bytes) { return invoke('ui.share', spec || {}, bytes); },
-      copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); }
+      copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); },
+      proxyImageUrl: function(url, headers) {
+        var u = String(url || '').trim();
+        if (!/^https?:\/\//i.test(u)) return '';
+        var out = ${JSON.stringify(proxyBase)} + '?url=' + encodeURIComponent(u);
+        if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+          out += '&headers=' + encodeURIComponent(JSON.stringify(headers));
+        }
+        return out;
+      }
     })
   });
 })();
 </script>`;
+  }
+
+  private static detectImageMime(bytes: Uint8Array): string {
+    if (bytes.byteLength < 4) return '';
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+    if (bytes[0] === 0x42 && bytes[1] === 0x4D) return 'image/bmp';
+    if (bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+      return 'image/webp';
+    }
+    return '';
+  }
+
+  private serveProxiedImage(url: string): WebResourceResponse | null {
+    const resolved = PluginWebAssetPolicy.resolveProxyImage(url, this.pluginId);
+    if (!resolved) return null;
+
+    const resp = new WebResourceResponse();
+    resp.setResponseIsReady(false);
+    const metaJson = JSON.stringify({
+      url: resolved.targetUrl,
+      method: 'GET',
+      headers: resolved.headers,
+      responseType: 'bytes',
+      timeoutMs: 15000
+    });
+    PluginRegistry.getInstance()
+      .dispatchPanelHostCall(this.pluginId, 'http.request', metaJson)
+      .then((res) => {
+        const bytes = res.bytes;
+        const mime = bytes && bytes.byteLength > 0 && bytes.byteLength <= MAX_PROXY_IMAGE_BYTES
+          ? PluginSandboxWebView.detectImageMime(bytes)
+          : '';
+        if (!bytes || !mime) {
+          resp.setResponseData('');
+          resp.setResponseCode(415);
+          resp.setReasonMessage('Unsupported image response');
+          resp.setResponseIsReady(true);
+          return;
+        }
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        resp.setResponseCode(200);
+        resp.setReasonMessage('OK');
+        resp.setResponseMimeType(mime);
+        resp.setResponseData(buf);
+        resp.setResponseIsReady(true);
+      })
+      .catch(() => {
+        resp.setResponseData('');
+        resp.setResponseCode(403);
+        resp.setReasonMessage('Image proxy blocked or failed');
+        resp.setResponseIsReady(true);
+      });
+    return resp;
   }
 
   private serveLocalAsset(url: string, isMainFrame: boolean): WebResourceResponse {
@@ -481,7 +623,12 @@ body {
             if (url === 'about:blank' || url === 'about:srcdoc' || PluginWebAssetPolicy.allowsInlineDataUrl(url)) {
               return null;
             }
-            return this.serveLocalAsset(url, event?.request?.isMainFrame() === true);
+            const isMainFrame = event?.request?.isMainFrame() === true;
+            if (!isMainFrame) {
+              const proxied = this.serveProxiedImage(url);
+              if (proxied) return proxied;
+            }
+            return this.serveLocalAsset(url, isMainFrame);
           })
           // ArkWeb dispatches the declarative src ('about:blank') after onControllerAttached; wait for
           // that initial blank to finish so it does not abort loadUrl() with ERR_ABORTED(-3).

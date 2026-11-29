@@ -82,11 +82,23 @@ interface ManagedSession {
   currentInteractive: boolean;
 }
 
+interface SessionSlotWaiter {
+  pluginId: string;
+  resolve: () => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 export class PluginSessionPool {
   private static driver: PluginNativeDriver | null = null;
   private readonly sessions: Map<string, ManagedSession> = new Map();
   private readonly metrics: Map<string, PluginRuntimeMetrics> = new Map();
   private readonly dispatcher: PluginHostDispatcher;
+  private readonly activePerPlugin: Map<string, number> = new Map();
+  private activeGlobal: number = 0;
+  private readonly waitQueue: SessionSlotWaiter[] = [];
+  private readonly maxConcurrentPerPlugin: number;
+  private readonly maxConcurrentGlobal: number;
 
   private static readonly DEFAULT_MEMORY_LIMIT: number = 64 * 1024 * 1024;
   private static readonly DEFAULT_STACK_LIMIT: number = 1024 * 1024;
@@ -95,9 +107,70 @@ export class PluginSessionPool {
   private static readonly DEFAULT_CPU_TIMEOUT_MS: number = 3000;
   private static readonly DEFAULT_WALL_TIMEOUT_MS: number = 45000;
   private static readonly IDLE_TTL_MS: number = 90000;
+  static readonly DEFAULT_MAX_CONCURRENT_PER_PLUGIN: number = 4;
+  static readonly DEFAULT_MAX_CONCURRENT_GLOBAL: number = 12;
 
-  constructor(dispatcher: PluginHostDispatcher) {
+  constructor(
+    dispatcher: PluginHostDispatcher,
+    maxConcurrentPerPlugin: number = PluginSessionPool.DEFAULT_MAX_CONCURRENT_PER_PLUGIN,
+    maxConcurrentGlobal: number = PluginSessionPool.DEFAULT_MAX_CONCURRENT_GLOBAL
+  ) {
     this.dispatcher = dispatcher;
+    this.maxConcurrentPerPlugin = Math.max(1, Math.floor(maxConcurrentPerPlugin));
+    this.maxConcurrentGlobal = Math.max(this.maxConcurrentPerPlugin, Math.floor(maxConcurrentGlobal));
+  }
+
+  private canAcquireSlot(pluginId: string): boolean {
+    const perPlugin = this.activePerPlugin.get(pluginId) || 0;
+    return this.activeGlobal < this.maxConcurrentGlobal && perPlugin < this.maxConcurrentPerPlugin;
+  }
+
+  private takeSlot(pluginId: string): void {
+    this.activeGlobal++;
+    this.activePerPlugin.set(pluginId, (this.activePerPlugin.get(pluginId) || 0) + 1);
+  }
+
+  private async acquireSlot(pluginId: string, wallTimeoutMs: number): Promise<void> {
+    if (this.canAcquireSlot(pluginId)) {
+      this.takeSlot(pluginId);
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const waiter: SessionSlotWaiter = {
+        pluginId,
+        resolve,
+        reject,
+        timer: null
+      };
+      waiter.timer = setTimeout(() => {
+        const idx = this.waitQueue.indexOf(waiter);
+        if (idx >= 0) this.waitQueue.splice(idx, 1);
+        reject(new Error(`插件并发执行已达上限（单插件 ${this.maxConcurrentPerPlugin} / 全局 ${this.maxConcurrentGlobal}），等待超时`));
+      }, wallTimeoutMs);
+      this.waitQueue.push(waiter);
+    });
+  }
+
+  private releaseSlot(pluginId: string): void {
+    this.activeGlobal = Math.max(0, this.activeGlobal - 1);
+    const nextCount = (this.activePerPlugin.get(pluginId) || 1) - 1;
+    if (nextCount <= 0) {
+      this.activePerPlugin.delete(pluginId);
+    } else {
+      this.activePerPlugin.set(pluginId, nextCount);
+    }
+    for (let i = 0; i < this.waitQueue.length; i++) {
+      const waiter = this.waitQueue[i];
+      if (!this.canAcquireSlot(waiter.pluginId)) continue;
+      this.waitQueue.splice(i, 1);
+      if (waiter.timer !== null) {
+        clearTimeout(waiter.timer);
+        waiter.timer = null;
+      }
+      this.takeSlot(waiter.pluginId);
+      waiter.resolve();
+      break;
+    }
   }
 
   static setDriver(driver: PluginNativeDriver): void {
@@ -227,36 +300,42 @@ export class PluginSessionPool {
     options: PluginInvokeOptions = {}
   ): Promise<PluginInvokeResult<T>> {
     const driver = this.requireDriver();
-    const key = this.sessionKey(manifest);
-    let managed = this.sessions.get(key);
-    let ephemeral = false;
-
-    if (!managed) {
-      managed = this.createManagedSession(manifest, pluginDir);
-      this.sessions.set(key, managed);
-    } else if (managed.busy) {
-      // Spin up an isolated overflow session if primary is busy on a concurrent call
-      managed = this.createManagedSession(manifest, pluginDir);
-      ephemeral = true;
-    }
-
-    if (managed.idleTimer !== null) {
-      clearTimeout(managed.idleTimer);
-      managed.idleTimer = null;
-    }
-    managed.busy = true;
-    managed.currentInteractive = options.interactive !== false;
-    managed.lastUsedAt = Date.now();
-
     const cpuTimeout = options.cpuTimeoutMs ?? PluginSessionPool.DEFAULT_CPU_TIMEOUT_MS;
     const wallTimeout = options.wallTimeoutMs ?? PluginSessionPool.DEFAULT_WALL_TIMEOUT_MS;
-    const watchdog = setTimeout(() => {
-      try {
-        driver.sessionCancel(managed!.sessionId);
-      } catch (_) {}
-    }, wallTimeout);
+    const waitStartedAt = Date.now();
+    await this.acquireSlot(manifest.id, wallTimeout);
+    const remainingWallTimeout = Math.max(1000, wallTimeout - (Date.now() - waitStartedAt));
+
+    const key = this.sessionKey(manifest);
+    let managed: ManagedSession | undefined;
+    let ephemeral = false;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
 
     try {
+      managed = this.sessions.get(key);
+      if (!managed) {
+        managed = this.createManagedSession(manifest, pluginDir);
+        this.sessions.set(key, managed);
+      } else if (managed.busy) {
+        // Spin up an isolated overflow session if primary is busy on a concurrent call (bounded by acquireSlot)
+        managed = this.createManagedSession(manifest, pluginDir);
+        ephemeral = true;
+      }
+
+      if (managed.idleTimer !== null) {
+        clearTimeout(managed.idleTimer);
+        managed.idleTimer = null;
+      }
+      managed.busy = true;
+      managed.currentInteractive = options.interactive !== false;
+      managed.lastUsedAt = Date.now();
+
+      watchdog = setTimeout(() => {
+        try {
+          if (managed) driver.sessionCancel(managed.sessionId);
+        } catch (_) {}
+      }, remainingWallTimeout);
+
       if (!managed.entryLoaded) {
         const loadOut = await driver.sessionLoadEntry(managed.sessionId, manifest.main, Math.max(cpuTimeout, 5000));
         if (!loadOut.success) {
@@ -294,16 +373,19 @@ export class PluginSessionPool {
         memoryBytes: outcome.memoryBytes
       };
     } finally {
-      clearTimeout(watchdog);
-      managed.busy = false;
-      managed.lastUsedAt = Date.now();
-      if (ephemeral) {
-        try {
-          driver.sessionRelease(managed.sessionId);
-        } catch (_) {}
-      } else if (this.sessions.get(key) === managed) {
-        this.scheduleIdleRelease(managed);
+      if (watchdog !== null) clearTimeout(watchdog);
+      if (managed) {
+        managed.busy = false;
+        managed.lastUsedAt = Date.now();
+        if (ephemeral) {
+          try {
+            driver.sessionRelease(managed.sessionId);
+          } catch (_) {}
+        } else if (this.sessions.get(key) === managed) {
+          this.scheduleIdleRelease(managed);
+        }
       }
+      this.releaseSlot(manifest.id);
     }
   }
 

@@ -9,7 +9,7 @@ import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { ThemeStartupCover } from '../components/ThemeStartupCover';
-import { ThemeIds } from '../theme/ThemeModels';
+import { ThemeIds, ThemeStartupTextStyle } from '../theme/ThemeModels';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { CloudAutoSync } from '../account/CloudAutoSync';
@@ -22,11 +22,19 @@ struct StartupPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('appThemeId') appThemeId: string = AppThemeSettingsStore.DEFAULT_THEME_ID;
+  @StorageLink('appCustomLightStartupImagePath') customLightStartupImagePath: string = '';
+  @StorageLink('appCustomDarkStartupImagePath') customDarkStartupImagePath: string = '';
+  @StorageLink('appCustomLightStartupTitle') customLightStartupTitle: string = '开源轻页';
+  @StorageLink('appCustomDarkStartupTitle') customDarkStartupTitle: string = '开源轻页';
+  @StorageLink('appCustomLightStartupSubtitle') customLightStartupSubtitle: string = '';
+  @StorageLink('appCustomDarkStartupSubtitle') customDarkStartupSubtitle: string = '';
+  @StorageLink('appCustomLightStartupText') customLightStartupTextRaw: string = '';
+  @StorageLink('appCustomDarkStartupText') customDarkStartupTextRaw: string = '';
   @StorageLink('pendingLocalBookImportNonce') @Watch('onPendingLocalBookImportChanged')
   pendingLocalBookImportNonce: number = 0;
   private jumpTimer: number = -1;
   private isOpeningTarget: boolean = false;
-  /** 主题启动图是动图时，启动页最多为它多停留到这么久。 */
+  /** 自定义启动图是动图时，启动页最多为它多停留到这么久。 */
   private static readonly MAX_ANIMATED_STAY_MS: number = 8000;
   /** 动图从页面出现到开始播放还要解码，多等一点免得最后几帧被切掉。 */
   private static readonly ANIMATED_DECODE_MARGIN_MS: number = 200;
@@ -40,7 +48,8 @@ struct StartupPage {
     ReaderSystemFontHelper.applyToStorage(this.getUIContext());
     ReaderFontBootstrap.registerFromSettings(getContext(this), this.getUIContext(), 'startup-aboutToAppear');
     const startupDelay = RecentReadShortcut.isPending() || this.hasPendingBookSourceImport() ||
-      this.hasPendingLocalBookImport() || ThemeRuntime.startupThemeId(this.appDarkMode) === ThemeIds.PLAIN_DEFAULT ?
+      this.hasPendingLocalBookImport() || (ThemeRuntime.startupThemeId(this.appDarkMode) === ThemeIds.PLAIN_DEFAULT &&
+        !this.customStartupImage()) ?
       0 : 720;
     this.scheduleStartupJump(startupDelay);
     if (startupDelay > 0 && this.displayedStartupImage()) {
@@ -48,8 +57,9 @@ struct StartupPage {
     }
   }
 
-  /** 启动页实际显示的图片文件：主题插件自带的那张（内置主题是资源引用，不会是动图）。 */
+  /** 启动页实际显示的图片文件：方案自定义的那张，或主题包自带的那张（内置主题是资源引用，不会是动图）。 */
   displayedStartupImage(): string {
+    if (this.customStartupImage()) return this.customStartupImage();
     const image = ThemeAssetRegistry.startupBackground(ThemeRuntime.startupThemeId(this.appDarkMode), this.appDarkMode);
     return typeof image === 'string' ? image : '';
   }
@@ -132,6 +142,12 @@ struct StartupPage {
       await router.pushUrl({ url: 'pages/BookSource' });
       return;
     }
+    if (AppStorage.get<string>('pendingThemeImportUri')) {
+      // 主题页打开时读取待导入的主题包。
+      await HomeRoute.replaceWithHome(this.getUIContext().getRouter());
+      await router.pushUrl({ url: 'pages/ThemeSettings' });
+      return;
+    }
     if (AppStorage.get<string>('pendingPluginImportUri')) {
       await HomeRoute.replaceWithHome(this.getUIContext().getRouter());
       await router.pushUrl({ url: 'pages/PluginManager' });
@@ -200,7 +216,15 @@ struct StartupPage {
         themeId: ThemeRuntime.startupThemeId(this.appDarkMode),
         darkMode: this.appDarkMode,
         compact: false,
-        animated: true
+        animated: true,
+        customImagePath: this.customStartupImage(),
+        titleOverride: this.customStartupTitle(),
+        subtitleOverride: this.customStartupSubtitle(),
+        explicitText: this.appThemeId === ThemeIds.CUSTOM,
+        titleColor: this.startupTextStyle().titleColor,
+        subtitleColor: this.startupTextStyle().subtitleColor,
+        titleSize: this.startupTextStyle().titleSize,
+        subtitleSize: this.startupTextStyle().subtitleSize
       })
     }
     .width('100%')
@@ -211,6 +235,25 @@ struct StartupPage {
 
   pageColor(): string {
     return ThemeRuntime.pageColor(this.appDarkMode);
+  }
+
+  customStartupImage(): string {
+    if (this.appThemeId !== ThemeIds.CUSTOM) return '';
+    return this.appDarkMode ? this.customDarkStartupImagePath : this.customLightStartupImagePath;
+  }
+
+  startupTextStyle(): ThemeStartupTextStyle {
+    if (this.appThemeId !== ThemeIds.CUSTOM) return new ThemeStartupTextStyle();
+    return AppThemeSettingsStore.parseStartupText(this.appDarkMode ? this.customDarkStartupTextRaw :
+      this.customLightStartupTextRaw);
+  }
+
+  customStartupTitle(): string {
+    return this.appDarkMode ? this.customDarkStartupTitle : this.customLightStartupTitle;
+  }
+
+  customStartupSubtitle(): string {
+    return this.appDarkMode ? this.customDarkStartupSubtitle : this.customLightStartupSubtitle;
   }
 
   primaryTextColor(): string {

@@ -489,4 +489,176 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   assert.equal(deletedAnnId, '42');
 }
 
+// 9. http.batch concurrency, partial failure isolation, and SSRF/domain enforcement
+{
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const mockPort = {
+    isWebParseEnabled: () => true,
+    base64Encode: (u8) => Buffer.from(u8).toString('base64'),
+    httpRequest: async (_pluginId, req) => {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+      if (req.url.includes('/fail')) {
+        throw new Error('simulated network timeout');
+      }
+      if (req.responseType === 'bytes') {
+        return { status: 200, headers: { 'content-type': 'image/png' }, text: '', bytes: new Uint8Array([1, 2, 3, 4]), finalUrl: req.url };
+      }
+      return { status: 200, headers: {}, text: `ok:${req.url}`, finalUrl: req.url };
+    }
+  };
+  const dispatcher = new PluginHostDispatcher(mockPort, () => ({}), async () => {});
+
+  // Policy enforcement: disallowed domain and >16 requests rejected upfront
+  await assert.rejects(
+    () => dispatcher.dispatch(baseManifest, '/tmp/p', 'http.batch', JSON.stringify({
+      requests: [{ url: 'https://api.dictionary.example.com/a' }, { url: 'https://evil.example.net/b' }]
+    })),
+    /白名单/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(baseManifest, '/tmp/p', 'http.batch', JSON.stringify({
+      requests: Array.from({ length: 17 }, (_, i) => ({ url: `https://api.dictionary.example.com/${i}` }))
+    })),
+    /16/
+  );
+
+  // Bounded concurrency (requested 2) + order preservation + per-item failure isolation + bytesBase64
+  const batchRes = JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'http.batch', JSON.stringify({
+    concurrency: 2,
+    requests: [
+      { url: 'https://api.dictionary.example.com/1' },
+      { url: 'https://api.dictionary.example.com/fail' },
+      { url: 'https://api.dictionary.example.com/3', responseType: 'bytes' },
+      { url: 'https://api.dictionary.example.com/4' }
+    ]
+  }))).metaJson);
+  assert.equal(batchRes.length, 4);
+  assert.ok(peakInFlight <= 2, `Expected peak concurrency <= 2, got ${peakInFlight}`);
+  assert.equal(batchRes[0].ok, true);
+  assert.equal(batchRes[0].text, 'ok:https://api.dictionary.example.com/1');
+  assert.equal(batchRes[1].ok, false);
+  assert.match(batchRes[1].error, /timeout/);
+  assert.equal(batchRes[2].ok, true);
+  assert.equal(batchRes[2].bytesBase64, Buffer.from([1, 2, 3, 4]).toString('base64'));
+  assert.equal(batchRes[3].ok, true);
+  assert.equal(batchRes[3].text, 'ok:https://api.dictionary.example.com/4');
+}
+
+// 10. kv TTL / deletePrefix / usage & fs stat / mkdir / rename / recursive list
+{
+  let kvBlob = '';
+  const files = new Map([
+    ['/tmp/p/data/cache/a.txt', 'hello'],
+    ['/tmp/p/data/cache/sub/b.txt', 'world']
+  ]);
+  const dirs = new Set(['/tmp/p/data', '/tmp/p/data/cache', '/tmp/p/data/cache/sub']);
+  const mockPort = {
+    isWebParseEnabled: () => true,
+    loadPluginKvJson: async () => kvBlob,
+    savePluginKvJson: async (_id, raw) => { kvBlob = raw; },
+    exists: async (p) => files.has(p) || dirs.has(p),
+    statPath: async (p) => {
+      if (files.has(p)) return { exists: true, isDirectory: false, size: files.get(p).length, mtimeMs: 1700000000000 };
+      if (dirs.has(p)) return { exists: true, isDirectory: true, size: 0, mtimeMs: 1700000000000 };
+      return null;
+    },
+    mkdirs: async (p) => { dirs.add(p); },
+    renamePath: async (from, to) => {
+      if (files.has(from)) {
+        files.set(to, files.get(from));
+        files.delete(from);
+      }
+    },
+    listDir: async (p) => {
+      const out = new Set();
+      const prefix = `${p}/`;
+      for (const k of [...files.keys(), ...dirs]) {
+        if (k.startsWith(prefix)) {
+          const rest = k.slice(prefix.length);
+          const first = rest.split('/')[0];
+          if (first) out.add(first);
+        }
+      }
+      return Array.from(out).sort();
+    }
+  };
+  const dispatcher = new PluginHostDispatcher(mockPort, () => ({}), async () => {});
+
+  // KV TTL + deletePrefix + usage
+  await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.set', JSON.stringify({ key: 'cache:1', value: 'v1', ttlMs: 25 }));
+  await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.set', JSON.stringify({ key: 'cache:2', value: 'v2' }));
+  await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.set', JSON.stringify({ key: 'keep:1', value: 'v3' }));
+  const usage1 = JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.usage', '{}')).metaJson);
+  assert.equal(usage1.keyCount, 3);
+  assert.equal(usage1.limitBytes, 8 * 1024 * 1024);
+  assert.ok(usage1.bytes > 0);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.get', JSON.stringify({ key: 'cache:1' }))).metaJson), null);
+  const removed = JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.deletePrefix', JSON.stringify({ prefix: 'cache:' }))).metaJson);
+  assert.equal(removed, 1);
+  assert.deepEqual(JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'kv.keys', '{}')).metaJson), ['keep:1']);
+
+  // FS stat / mkdir / rename / recursive list & path sandbox
+  const st = JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.stat', JSON.stringify({ path: 'data/cache/a.txt' }))).metaJson);
+  assert.equal(st.exists, true);
+  assert.equal(st.isDirectory, false);
+  assert.equal(st.size, 5);
+
+  const recList = JSON.parse((await dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.list', JSON.stringify({ path: 'data/cache', recursive: true }))).metaJson);
+  assert.deepEqual(recList, ['a.txt', 'sub/b.txt']);
+
+  await dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.mkdir', JSON.stringify({ path: 'data/newdir' }));
+  assert.equal(dirs.has('/tmp/p/data/newdir'), true);
+
+  await dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.rename', JSON.stringify({ from: 'data/cache/a.txt', to: 'data/newdir/a2.txt' }));
+  assert.equal(files.has('/tmp/p/data/newdir/a2.txt'), true);
+  assert.equal(files.has('/tmp/p/data/cache/a.txt'), false);
+
+  await assert.rejects(
+    () => dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.rename', JSON.stringify({ from: 'data/newdir/a2.txt', to: 'assets/evil.txt' })),
+    /data\//
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(baseManifest, '/tmp/p', 'fs.mkdir', JSON.stringify({ path: 'src/evil' })),
+    /data\//
+  );
+}
+
+// 11. PluginSessionPool concurrency cap & FIFO queueing
+{
+  const poolCtx = vm.createContext({ console, setTimeout, clearTimeout });
+  vm.runInContext(
+    compile(readEtsModule('runtime/PluginSessionPool.ts')) + '\nglobalThis.PluginSessionPool = PluginSessionPool;',
+    poolCtx
+  );
+  const { PluginSessionPool } = poolCtx;
+  let nextSid = 1;
+  let activeCalls = 0;
+  let maxActiveCalls = 0;
+  const mockDriver = {
+    sessionCreate: () => nextSid++,
+    sessionLoadEntry: async () => ({ success: true, metaJson: '', error: '', timedOut: false, cancelled: false, cpuMs: 1, wallMs: 1, hostWaitMs: 0, hostCalls: 0, memoryBytes: 1024 }),
+    sessionInvoke: async (_sid, _name, metaJson) => {
+      activeCalls++;
+      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
+      await new Promise((r) => setTimeout(r, 20));
+      activeCalls--;
+      return { success: true, metaJson, error: '', timedOut: false, cancelled: false, cpuMs: 2, wallMs: 20, hostWaitMs: 0, hostCalls: 0, memoryBytes: 2048 };
+    },
+    sessionResolve: () => true,
+    sessionCancel: () => {},
+    sessionRelease: () => {}
+  };
+  PluginSessionPool.setDriver(mockDriver);
+  const pool = new PluginSessionPool({ dispatch: async () => ({ metaJson: 'null' }) }, 2, 3);
+  const results = await Promise.all([1, 2, 3, 4, 5].map((n) => pool.invoke(baseManifest, '/tmp/p', 'fn', { n })));
+  assert.equal(results.length, 5);
+  assert.ok(maxActiveCalls <= 2, `Expected per-plugin concurrency <= 2, got ${maxActiveCalls}`);
+  pool.releasePlugin(baseManifest.id);
+}
+
 console.log('plugin-capability-guard-check passed');

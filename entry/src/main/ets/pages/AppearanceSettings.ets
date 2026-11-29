@@ -12,6 +12,7 @@ import { SettingNavRow, SettingRow, SettingSwitchRow } from '../components/commo
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
+import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../core/plugin/PluginHomeTabBridge';
 import { FootprintLayout } from '../utils/FootprintLayout';
 import { HexColor } from '../utils/HexColor';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
@@ -34,6 +35,7 @@ struct AppearanceSettingsPage {
   @StorageProp('animatedImagesEnabled') animatedImagesEnabled: boolean = true;
   @StorageProp('homeTabBarStyle') homeTabBarStyle: string = 'floating';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   @StorageProp('footprintLayout') footprintLayoutRaw: string = '';
   @StorageProp('homeTabBarFlatOpacity') homeTabBarFlatOpacity: number = 100;
   @StorageProp('homeTabBarFlatFrosted') homeTabBarFlatFrosted: boolean = false;
@@ -177,9 +179,7 @@ struct AppearanceSettingsPage {
       }
       SettingRow({
         title: '更多底栏项目',
-        description: this.webParseEnabled ?
-          '在“我的”前面加一个页签：“听”汇集正在播放、有声书和朗读设置，“足迹”展示本周阅读统计和书签' :
-          '在“我的”前面加一个页签：“听”汇集正在播放和朗读设置，“足迹”展示本周阅读统计和书签',
+        description: this.extraTabDescription(),
         showDivider: this.footprintTabEnabled()
       }) {
         this.extraTabSelect()
@@ -439,9 +439,24 @@ struct AppearanceSettingsPage {
     const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
     const ids: string[] = ['bookshelf'];
     if (this.webParseEnabled) ids.push('explore');
-    if (extra !== HomeTabBarSettingsStore.EXTRA_NONE) ids.push(extra);
+    if (extra !== HomeTabBarSettingsStore.EXTRA_NONE) {
+      if (!HomeTabBarSettingsStore.isPluginExtraTab(extra) ||
+        (this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isAvailableTab(extra))) {
+        ids.push(extra);
+      }
+    }
     ids.push('mine');
     return ids;
+  }
+
+  previewTabIcon(tabId: string): ResourceStr {
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
+      return $r('app.media.ic_tab_plugin');
+    }
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      return PluginHomeTabBridge.resolveIcon(tabId);
+    }
+    return ThemeAssetRegistry.navigationIcon(ThemeRuntime.iconPackId(), tabId, false, this.appDarkMode);
   }
 
   /** 示意条里垫在底栏下面的几本“书”，颜色取主题强调色的深浅变化，让透明度和磨砂一眼看得出。 */
@@ -481,7 +496,7 @@ struct AppearanceSettingsPage {
       Row() {
         ForEach(this.previewTabIds(), (tabId: string, index: number) => {
           Column() {
-            Image(ThemeAssetRegistry.navigationIcon(ThemeRuntime.iconPackId(), tabId, false, this.appDarkMode))
+            Image(this.previewTabIcon(tabId))
               .width(20)
               .height(20)
               .fillColor(index === 0 ? this.accentColor() : this.subTextColor())
@@ -539,9 +554,61 @@ struct AppearanceSettingsPage {
     .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
   }
 
+  extraTabPluginItems(): ResolvedPluginHomeTab[] {
+    return this.pluginRegistryRevision >= 0 ? PluginHomeTabBridge.listTabs() : [];
+  }
+
+  activePluginExtraTab(): ResolvedPluginHomeTab | null {
+    const normalized = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
+    if (!HomeTabBarSettingsStore.isPluginExtraTab(normalized)) return null;
+    return this.pluginRegistryRevision >= 0 ? PluginHomeTabBridge.getTab(normalized) : null;
+  }
+
+  extraTabDescription(): string {
+    const normalized = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
+    if (normalized === HomeTabBarSettingsStore.EXTRA_HUB) {
+      const count = this.extraTabPluginItems().length;
+      return count > 0
+        ? `统一收纳所有支持底栏的插件面板（当前 ${count} 个），支持最近使用、常用置顶与沉浸呼出`
+        : '统一收纳所有支持底栏的插件面板，安装并启用对应插件后即可直接呼出';
+    }
+    const activePluginTab = this.activePluginExtraTab();
+    if (activePluginTab) {
+      const detail = activePluginTab.description
+        ? `：${activePluginTab.description}`
+        : '，点击底栏即可直接呼出';
+      return `当前显示插件「${activePluginTab.pluginName}」的「${activePluginTab.panelTitle}」${detail}`;
+    }
+    const base = this.webParseEnabled ?
+      '在“我的”前面加一个页签：“听”汇集正在播放、有声书和朗读设置，“足迹”展示本周阅读统计和书签，“轻应用”统一收纳插件面板' :
+      '在“我的”前面加一个页签：“听”汇集正在播放和朗读设置，“足迹”展示本周阅读统计和书签，“轻应用”统一收纳插件面板';
+    return this.extraTabPluginItems().length > 0 ?
+      `${base}；也可直接固定单个插件` : base;
+  }
+
   extraTabValues(): string[] {
-    return [HomeTabBarSettingsStore.EXTRA_NONE, HomeTabBarSettingsStore.EXTRA_LISTEN,
-      HomeTabBarSettingsStore.EXTRA_FOOTPRINT];
+    const values: string[] = [HomeTabBarSettingsStore.EXTRA_NONE, HomeTabBarSettingsStore.EXTRA_LISTEN,
+      HomeTabBarSettingsStore.EXTRA_FOOTPRINT, HomeTabBarSettingsStore.EXTRA_HUB];
+    for (const tab of this.extraTabPluginItems()) {
+      values.push(tab.fullId);
+    }
+    return values;
+  }
+
+  extraTabLabels(): string[] {
+    const labels: string[] = ['关', '听', '足迹', '轻应用'];
+    const pluginTabs = this.extraTabPluginItems();
+    for (const tab of pluginTabs) {
+      labels.push(PluginHomeTabBridge.optionLabel(tab, pluginTabs));
+    }
+    return labels;
+  }
+
+  extraTabSelectOptions(): SelectOption[] {
+    return this.extraTabLabels().map((label: string): SelectOption => {
+      const opt: SelectOption = { value: label };
+      return opt;
+    });
   }
 
   footprintTabEnabled(): boolean {
@@ -603,9 +670,9 @@ struct AppearanceSettingsPage {
 
   @Builder
   extraTabSelect() {
-    Select([{ value: '关' }, { value: '听' }, { value: '足迹' }])
+    Select(this.extraTabSelectOptions())
       .selected(this.extraTabIndex())
-      .value(['关', '听', '足迹'][this.extraTabIndex()])
+      .value(this.extraTabLabels()[this.extraTabIndex()] || '关')
       .font({ size: AppFontSize.BODY, family: this.applicationFontFamily })
       .optionFont({ family: this.applicationFontFamily })
       .selectedOptionFont({ family: this.applicationFontFamily })

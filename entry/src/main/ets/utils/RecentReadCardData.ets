@@ -8,6 +8,7 @@ import { BookshelfSortHelper } from './BookshelfSortHelper';
 import { BookCoverResolver } from './BookCoverResolver';
 import { ThemeBookCoverSettings } from './ThemeBookCoverSettings';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
+import { ThemeIds } from '../theme/ThemeModels';
 import { CoverGallerySnapshot, CoverGalleryStore } from './CoverGalleryStore';
 import { SearchExplorePendingBook } from './SearchExplorePendingBook';
 import { PrivateShelfStore } from './PrivateShelfStore';
@@ -273,7 +274,8 @@ export class RecentReadCardDataProvider {
       // 统一封面用主题封面，或这本书没有封面且选了用主题封面兜底。
       const themeFallback = coverSettings.fallback === 'theme' && covers.length === 0;
       if ((themeSettings.themeBookCoverEnabled || themeFallback) && !BookDisplayHelper.hasCustomCover(book)) {
-        const theme = BuiltinThemeRegistry.findById(themeSettings.themeId);
+        const theme = themeSettings.themeId === ThemeIds.CUSTOM ?
+          AppThemeSettingsStore.customTheme(themeSettings, darkMode) : BuiltinThemeRegistry.findById(themeSettings.themeId);
         const themeCovers = ThemeBookCoverSettings.coversForAsset(book, theme.book.coverAssetId, darkMode,
           coverSettings.coverMode);
         if (themeCovers.length > 0) raw = themeCovers[0];

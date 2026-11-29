@@ -20,6 +20,16 @@
         "panel": "assets/index.html"
       }
     ],
+    "homeTabs": [
+      {
+        "id": "pomodoro_tab",
+        "title": "番茄",
+        "panelTitle": "番茄专注与读书随记",
+        "description": "在底栏一键打开番茄钟倒计时与章节随记",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/index.html"
+      }
+    ],
     "readerActions": [
       {
         "id": "reader_pomodoro",

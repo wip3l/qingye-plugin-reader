@@ -49,7 +49,9 @@
     "pages/ScriptThreadProbe",
     "pages/DataBackup",
     "pages/AppIconSettings",
+    "pages/ThemeColorSettings",
     "pages/ThemeSettings",
+    "pages/ThemeTypographySettings",
     "pages/AccountCenter",
     "pages/AccountPasswordLogin",
     "pages/AccountSecurity",
@@ -90,6 +92,7 @@
     "pages/PluginManager",
     "pages/PluginSettings",
     "pages/PluginDebug",
-    "pages/PluginCatalogBrowse"
+    "pages/PluginCatalogBrowse",
+    "pages/PluginMiniAppPage"
   ]
 }

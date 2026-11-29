@@ -72,10 +72,20 @@ class _KvNamespace:
     def get(self, key, fallback=None):
         val = _raw_call('kv.get', {'key': str(key)})
         return fallback if val is None else val
-    def set(self, key, value):
-        return _raw_call('kv.set', {'key': str(key), 'value': value})
+    def set(self, key, value, options=None):
+        meta = {'key': str(key), 'value': value}
+        if isinstance(options, dict) and 'ttlMs' in options:
+            meta['ttlMs'] = options['ttlMs']
+        elif isinstance(options, dict) and 'ttl_ms' in options:
+            meta['ttlMs'] = options['ttl_ms']
+        return _raw_call('kv.set', meta)
     def delete(self, key):
         return _raw_call('kv.delete', {'key': str(key)})
+    def delete_prefix(self, prefix=''):
+        return _raw_call('kv.deletePrefix', {'prefix': str(prefix or '')})
+    deletePrefix = delete_prefix
+    def usage(self):
+        return _raw_call('kv.usage', {})
     def keys(self):
         return _raw_call('kv.keys', {})
 
@@ -101,8 +111,17 @@ class _FsNamespace:
         return _raw_call('fs.writeBytes', {'path': str(path)}, data)
     writeBytes = write_bytes
 
-    def list(self, path=''):
-        return _raw_call('fs.list', {'path': str(path)})
+    def list(self, path='', recursive=False):
+        return _raw_call('fs.list', {'path': str(path), 'recursive': bool(recursive)})
+
+    def stat(self, path):
+        return _raw_call('fs.stat', {'path': str(path)})
+
+    def mkdir(self, path):
+        return _raw_call('fs.mkdir', {'path': str(path)})
+
+    def rename(self, src, dst):
+        return _raw_call('fs.rename', {'from': str(src), 'to': str(dst)})
 
     def remove(self, path):
         return _raw_call('fs.remove', {'path': str(path)})
@@ -123,6 +142,24 @@ class _HttpNamespace:
             return _raw_call('http.request', opts, body)
         opts['body'] = body
         return _raw_call('http.request', opts)
+    def batch(self, requests, options=None):
+        norm = []
+        for item in (requests or []):
+            if isinstance(item, str):
+                norm.append({'url': item, 'method': 'GET'})
+            elif isinstance(item, dict):
+                norm.append(dict(item))
+        meta = {'requests': norm}
+        if isinstance(options, dict) and 'concurrency' in options:
+            meta['concurrency'] = options['concurrency']
+        results = _raw_call('http.batch', meta) or []
+        for entry in results:
+            if isinstance(entry, dict) and entry.get('bytesBase64'):
+                decoded = _raw_call('crypto.base64Decode', {'text': str(entry['bytesBase64'])})
+                entry['bytes'] = decoded if isinstance(decoded, bytes) else (decoded.get('bytes', b'') if isinstance(decoded, dict) else b'')
+                del entry['bytesBase64']
+        return results
+    all = batch
 
 class _ParserNamespace:
     def css(self, html, rule):

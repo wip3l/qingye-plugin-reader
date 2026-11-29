@@ -6,7 +6,6 @@ import { ReaderFontHelper, ReaderFontItem } from './ReaderFontHelper';
 import { ReaderSettings, ReaderSettingsStore } from './ReaderSettingsStore';
 import { ReaderSystemFontHelper } from './ReaderSystemFontHelper';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { PluginThemeBridge } from '../core/plugin/PluginThemeBridge';
 import { ReaderRegexFontCodec, ReaderRegexLegacySettings } from '../model/reader/ReaderRegexFontRule';
 import { ReaderCustomFontData, ReaderCustomFontItem } from '../core/reader/ReaderSettingsModels';
 
@@ -124,14 +123,13 @@ export class ReaderFontBootstrap {
   }
 
   /**
-   * 插件主题附带或字体库中的界面字体需要先注册；内置主题的字体族名是系统字体，直接跳过。
-   * 换主题后也要调一次：主题的字体可能还没注册过。
+   * 主题（自定义方案绑定的字体库字体）作为界面字体时需要先注册；内置主题的字体族名是系统字体，直接跳过。
+   * 换主题后也要调一次：方案的字体可能还没注册过。
    */
   static registerThemeFont(uiContext: UIContext | null, settings: ReaderSettings): void {
     const family = ThemeRuntime.fontFamily();
     if (!family) return;
-    const pluginFontPath = PluginThemeBridge.fontFileForFamily(family);
-    const paths = pluginFontPath ? [pluginFontPath] : ReaderFontBootstrap.customFontPaths(settings.customFontsRaw, [family]);
+    const paths = ReaderFontBootstrap.customFontPaths(settings.customFontsRaw, [family]);
     if (paths.length === 0) return;
     const item = new ReaderFontItem();
     item.familyName = family;

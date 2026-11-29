@@ -44,6 +44,7 @@ import {
   PluginEngineHostPort,
   PluginEyeTurnRouteTarget,
   PluginEyeTurnSummary,
+  PluginFileStat,
   PluginHttpRequest,
   PluginHttpResponse,
   PluginManifest,
@@ -72,7 +73,7 @@ import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
 import { PluginOnlineReadingBridge } from './PluginOnlineReadingBridge';
-import { PluginThemeBridge } from './PluginThemeBridge';
+import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => void;
@@ -122,8 +123,8 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginMimoReadingBridge.install();
     PluginCastReadingBridge.install();
     PluginAiFeaturesBridge.install();
+    PluginHomeTabBridge.install();
     PluginTicketStyleBridge.install();
-    PluginThemeBridge.install(appCtx);
     PluginRegistry.getInstance().ensureInitialized().catch((err: Object) => {
       console.warn('[PluginHost] 初始化已安装插件失败:', err instanceof Error ? err.message : String(err));
     });
@@ -237,6 +238,22 @@ export class AppPluginHost implements PluginEngineHostPort {
       return await fs.access(absPath);
     } catch (_) {
       return false;
+    }
+  }
+
+  async statPath(absPath: string): Promise<PluginFileStat | null> {
+    if (!absPath) return null;
+    try {
+      const s = await fs.stat(absPath);
+      const mtimeRaw = Number(s.mtime) || 0;
+      return {
+        exists: true,
+        isDirectory: s.isDirectory(),
+        size: Number(s.size) || 0,
+        mtimeMs: mtimeRaw > 0 && mtimeRaw < 1_000_000_000_000 ? mtimeRaw * 1000 : mtimeRaw
+      };
+    } catch (_) {
+      return null;
     }
   }
 
