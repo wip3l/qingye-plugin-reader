@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>白噪音伴听</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <section class="card hero">
+      <div class="hero-top">
+        <div>
+          <div class="title">白噪音伴听</div>
+          <div id="statusText" class="sub">未开启 · 关闭面板后仍可在后台配合听书</div>
+        </div>
+        <div class="hero-actions">
+          <button id="btnToggle" class="btn primary" disabled>暂停</button>
+          <button id="btnStopAll" class="btn ghost" disabled>关闭</button>
+        </div>
+      </div>
+
+      <div class="slider-row">
+        <span class="label">总音量</span>
+        <input id="masterVolume" type="range" min="0" max="100" value="80" />
+        <span id="masterVal" class="val">80%</span>
+      </div>
+
+      <label class="toggle-row">
+        <div>
+          <div class="label">跟随听书 / 朗读联动</div>
+          <div class="sub">开启后，暂停听书或播客时白噪音同步暂停</div>
+        </div>
+        <input id="chkFollow" type="checkbox" />
+      </label>
+
+      <div class="timer-row">
+        <span class="label">定时关闭</span>
+        <div class="chips" id="timerChips">
+          <button class="chip active" data-min="0">不定时</button>
+          <button class="chip" data-min="15">15分</button>
+          <button class="chip" data-min="30">30分</button>
+          <button class="chip" data-min="60">60分</button>
+        </div>
+        <span id="timerRemain" class="val"></span>
+      </div>
+    </section>
+
+    <section class="grid" id="trackGrid"></section>
+
+    <p class="hint">最多可同时叠加 4 条伴音轨；首次点击某条音轨时会在本地离线生成无缝循环 WAV 音频。</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

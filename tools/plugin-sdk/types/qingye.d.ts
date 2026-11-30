@@ -143,6 +143,111 @@ export interface QingyeShareSpec {
   utd?: string;
 }
 
+export interface QingyeAudioSource {
+  /** 插件包内静态音频路径（如 "assets/rain.mp3"，仅需对应 audio.* 权限） */
+  assetPath?: string;
+  /** 插件私有数据目录路径（如 "data/sounds/rain.wav"，另需 "storage" 权限） */
+  dataPath?: string;
+  /** 远程 HTTP(S) 音频流（另需 "network" + domains 白名单） */
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface QingyeAmbientPlaySpec {
+  id: string;
+  title?: string;
+  source?: QingyeAudioSource;
+  assetPath?: string;
+  dataPath?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  /** 单轨音量 0.0 - 1.0，默认 0.6 */
+  volume?: number;
+  /** 是否循环播放，默认 true */
+  loop?: boolean;
+}
+
+export interface QingyeAmbientTrackState {
+  id: string;
+  title: string;
+  volume: number;
+  loop: boolean;
+  state: 'loading' | 'playing' | 'paused' | 'stopped' | 'error';
+  error?: string;
+}
+
+export interface QingyeAmbientAudioState {
+  active: boolean;
+  paused: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  masterVolume: number;
+  followPrimary: boolean;
+  timerMinutes: number;
+  timerRemainingSeconds: number;
+  tracks: QingyeAmbientTrackState[];
+}
+
+export interface QingyeAudioTrackSpec {
+  id?: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  description?: string;
+  durationMs?: number;
+  source?: QingyeAudioSource;
+  assetPath?: string;
+  dataPath?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  coverAssetPath?: string;
+  coverDataPath?: string;
+  coverUrl?: string;
+  coverHeaders?: Record<string, string>;
+}
+
+export interface QingyeAudioPlayerPlaySpec {
+  tracks?: QingyeAudioTrackSpec[];
+  track?: QingyeAudioTrackSpec;
+  index?: number;
+  positionMs?: number;
+  speed?: number;
+  autoNext?: boolean;
+  showTitle?: string;
+  /** 可选：点击原生播放面板「回插件」时打开的 HTML 面板路径 */
+  panel?: string;
+  /** 可选：对应 contributes.homeTabs 中的 id */
+  tabId?: string;
+}
+
+export interface QingyeAudioTrackSummary {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  description: string;
+  durationMs: number;
+}
+
+export interface QingyeAudioPlayerState {
+  active: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  state: 'idle' | 'loading' | 'playing' | 'paused' | 'completed' | 'error';
+  index: number;
+  trackCount: number;
+  currentTrack: QingyeAudioTrackSummary | null;
+  positionMs: number;
+  durationMs: number;
+  speed: number;
+  autoNext: boolean;
+  timerMinutes: number;
+  timerRemainingSeconds: number;
+  error: string;
+}
+
 export interface QingyePanelOpenSpec {
   title?: string;
   panel: string;
@@ -559,6 +664,35 @@ export interface QingyeHostNamespace {
     getSummary(): QingyeEyeTurnSummary;
     openRoute(target: QingyeEyeTurnRouteTarget): boolean;
   };
+  readonly audio: {
+    readonly ambient: {
+      play(spec: QingyeAmbientPlaySpec): QingyeAmbientAudioState;
+      setVolume(id: string, volume: number): QingyeAmbientAudioState;
+      setMasterVolume(volume: number): QingyeAmbientAudioState;
+      pause(): QingyeAmbientAudioState;
+      resume(): QingyeAmbientAudioState;
+      stop(id?: string): QingyeAmbientAudioState;
+      setFollowPrimary(enabled: boolean): QingyeAmbientAudioState;
+      setTimer(minutes: number): QingyeAmbientAudioState;
+      getState(): QingyeAmbientAudioState;
+    };
+    readonly player: {
+      play(spec: QingyeAudioPlayerPlaySpec): QingyeAudioPlayerState;
+      pause(): QingyeAudioPlayerState;
+      resume(): QingyeAudioPlayerState;
+      toggle(): QingyeAudioPlayerState;
+      stop(): QingyeAudioPlayerState;
+      seek(positionMs: number): QingyeAudioPlayerState;
+      seekBy(deltaMs: number): QingyeAudioPlayerState;
+      next(): QingyeAudioPlayerState;
+      previous(): QingyeAudioPlayerState;
+      jumpTo(index: number, positionMs?: number): QingyeAudioPlayerState;
+      setQueue(tracks: QingyeAudioTrackSpec[], index?: number): QingyeAudioPlayerState;
+      setSpeed(speed: number): QingyeAudioPlayerState;
+      setTimer(minutes: number): QingyeAudioPlayerState;
+      getState(): QingyeAudioPlayerState;
+    };
+  };
   readonly ui: {
     toast(message: string): boolean;
     openPanel(spec: QingyePanelOpenSpec): boolean;
@@ -665,6 +799,37 @@ export interface QingyeWebPanelBridge {
   readonly eyeTurn: {
     getSummary(): Promise<QingyeEyeTurnSummary>;
     openRoute(target: QingyeEyeTurnRouteTarget): Promise<boolean>;
+  };
+  readonly audio: {
+    readonly ambient: {
+      play(spec: QingyeAmbientPlaySpec): Promise<QingyeAmbientAudioState>;
+      setVolume(id: string, volume: number): Promise<QingyeAmbientAudioState>;
+      setMasterVolume(volume: number): Promise<QingyeAmbientAudioState>;
+      pause(): Promise<QingyeAmbientAudioState>;
+      resume(): Promise<QingyeAmbientAudioState>;
+      stop(id?: string): Promise<QingyeAmbientAudioState>;
+      setFollowPrimary(enabled: boolean): Promise<QingyeAmbientAudioState>;
+      setTimer(minutes: number): Promise<QingyeAmbientAudioState>;
+      getState(): Promise<QingyeAmbientAudioState>;
+      onStateChange(listener: (state: QingyeAmbientAudioState) => void): () => void;
+    };
+    readonly player: {
+      play(spec: QingyeAudioPlayerPlaySpec): Promise<QingyeAudioPlayerState>;
+      pause(): Promise<QingyeAudioPlayerState>;
+      resume(): Promise<QingyeAudioPlayerState>;
+      toggle(): Promise<QingyeAudioPlayerState>;
+      stop(): Promise<QingyeAudioPlayerState>;
+      seek(positionMs: number): Promise<QingyeAudioPlayerState>;
+      seekBy(deltaMs: number): Promise<QingyeAudioPlayerState>;
+      next(): Promise<QingyeAudioPlayerState>;
+      previous(): Promise<QingyeAudioPlayerState>;
+      jumpTo(index: number, positionMs?: number): Promise<QingyeAudioPlayerState>;
+      setQueue(tracks: QingyeAudioTrackSpec[], index?: number): Promise<QingyeAudioPlayerState>;
+      setSpeed(speed: number): Promise<QingyeAudioPlayerState>;
+      setTimer(minutes: number): Promise<QingyeAudioPlayerState>;
+      getState(): Promise<QingyeAudioPlayerState>;
+      onStateChange(listener: (state: QingyeAudioPlayerState) => void): () => void;
+    };
   };
   readonly ui: {
     toast(message: string): Promise<boolean>;

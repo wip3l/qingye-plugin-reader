@@ -408,6 +408,63 @@ body {
       getSummary: function() { return invoke('eyeTurn.getSummary', {}); },
       openRoute: function(target) { return invoke('eyeTurn.openRoute', { target: String(target || '') }); }
     }),
+    audio: Object.freeze({
+      ambient: Object.freeze({
+        play: function(spec) { return invoke('audio.ambient.play', spec || {}); },
+        setVolume: function(id, volume) { return invoke('audio.ambient.setVolume', { id: String(id || ''), volume: Number(volume) }); },
+        setMasterVolume: function(volume) { return invoke('audio.ambient.setMasterVolume', { volume: Number(volume) }); },
+        pause: function() { return invoke('audio.ambient.pause', {}); },
+        resume: function() { return invoke('audio.ambient.resume', {}); },
+        stop: function(id) { return invoke('audio.ambient.stop', id === undefined || id === null ? {} : { id: String(id) }); },
+        setFollowPrimary: function(enabled) { return invoke('audio.ambient.setFollowPrimary', { enabled: Boolean(enabled) }); },
+        setTimer: function(minutes) { return invoke('audio.ambient.setTimer', { minutes: Number(minutes || 0) }); },
+        getState: function() { return invoke('audio.ambient.getState', {}); },
+        onStateChange: function(fn) {
+          if (typeof fn !== 'function') return function() {};
+          var wrapped = function(msg) {
+            if (msg && typeof msg === 'object' && msg.type === 'audio.ambient.state') {
+              fn(msg.state);
+            }
+          };
+          listeners.add(wrapped);
+          return function() { listeners.delete(wrapped); };
+        }
+      }),
+      player: Object.freeze({
+        play: function(spec) { return invoke('audio.player.play', spec || {}); },
+        pause: function() { return invoke('audio.player.pause', {}); },
+        resume: function() { return invoke('audio.player.resume', {}); },
+        toggle: function() { return invoke('audio.player.toggle', {}); },
+        stop: function() { return invoke('audio.player.stop', {}); },
+        seek: function(positionMs) { return invoke('audio.player.seek', { positionMs: Number(positionMs || 0) }); },
+        seekBy: function(deltaMs) { return invoke('audio.player.seekBy', { deltaMs: Number(deltaMs || 0) }); },
+        next: function() { return invoke('audio.player.next', {}); },
+        previous: function() { return invoke('audio.player.previous', {}); },
+        jumpTo: function(index, positionMs) {
+          var meta = { index: Number(index || 0) };
+          if (positionMs !== undefined && positionMs !== null) meta.positionMs = Number(positionMs);
+          return invoke('audio.player.jumpTo', meta);
+        },
+        setQueue: function(tracks, index) {
+          var meta = { tracks: Array.isArray(tracks) ? tracks : [] };
+          if (index !== undefined && index !== null) meta.index = Number(index);
+          return invoke('audio.player.setQueue', meta);
+        },
+        setSpeed: function(speed) { return invoke('audio.player.setSpeed', { speed: Number(speed || 1) }); },
+        setTimer: function(minutes) { return invoke('audio.player.setTimer', { minutes: Number(minutes || 0) }); },
+        getState: function() { return invoke('audio.player.getState', {}); },
+        onStateChange: function(fn) {
+          if (typeof fn !== 'function') return function() {};
+          var wrapped = function(msg) {
+            if (msg && typeof msg === 'object' && msg.type === 'audio.player.state') {
+              fn(msg.state);
+            }
+          };
+          listeners.add(wrapped);
+          return function() { listeners.delete(wrapped); };
+        }
+      })
+    }),
     ui: Object.freeze({
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },

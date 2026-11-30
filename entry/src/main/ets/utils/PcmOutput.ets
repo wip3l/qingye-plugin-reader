@@ -72,6 +72,9 @@ export class PcmOutput {
     if (threaded) return threaded;
     const output = new PcmOutput(false, options, handlers);
     const renderer = await audio.createAudioRenderer(options);
+    try {
+      await renderer.setInterruptMode(audio.InterruptMode.SHARE_MODE);
+    } catch (_) {}
     output.direct = renderer;
     output.directWriteCallback = (data: ArrayBuffer): audio.AudioDataCallbackResult =>
       handlers.pull(output, data);

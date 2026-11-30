@@ -35,7 +35,12 @@ import {
   PluginAiSuperResSummary,
   PluginAiTranslateRouteTarget,
   PluginAiTranslateSummary,
+  PluginAmbientAudioState,
+  PluginAmbientPlaySpec,
   PluginAnnotationItem,
+  PluginAudioPlaySpec,
+  PluginAudioPlayerState,
+  PluginAudioTrackResolved,
   PluginBookContext,
   PluginBookmarkItem,
   PluginCastRouteTarget,
@@ -68,7 +73,9 @@ import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
+import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
 import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
+import { PluginAudioBridge } from './PluginAudioBridge';
 import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
@@ -119,12 +126,23 @@ export class AppPluginHost implements PluginEngineHostPort {
     });
     PluginOnlineReadingBridge.install();
     PluginAccountBridge.install();
+    PluginRegistry.getInstance().subscribe(() => {
+      if (!PluginAccountBridge.isEnabled()) {
+        MembershipThemeGuard.refresh(appCtx).catch(() => {});
+      }
+    });
     PluginCloudSyncBridge.install();
     PluginMimoReadingBridge.install();
     PluginCastReadingBridge.install();
     PluginAiFeaturesBridge.install();
     PluginHomeTabBridge.install();
     PluginTicketStyleBridge.install();
+    PluginAudioBridge.install(
+      (): common.UIAbilityContext | null => AppPluginHost.getUiAbilityContext(),
+      (pluginId: string, data: Object | null): void => {
+        host.postMessageToOpenPanel(pluginId, data);
+      }
+    );
     PluginRegistry.getInstance().ensureInitialized().catch((err: Object) => {
       console.warn('[PluginHost] 初始化已安装插件失败:', err instanceof Error ? err.message : String(err));
     });
@@ -1032,5 +1050,101 @@ export class AppPluginHost implements PluginEngineHostPort {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
     await pasteboard.getSystemPasteboard().setData(data);
     return true;
+  }
+
+  async ambientPlayTrack(pluginId: string, pluginName: string, spec: PluginAmbientPlaySpec): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientPlayTrack(pluginId, pluginName, spec);
+  }
+
+  async ambientSetVolume(pluginId: string, trackId: string, volume: number): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientSetVolume(pluginId, trackId, volume);
+  }
+
+  async ambientSetMasterVolume(pluginId: string, volume: number): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientSetMasterVolume(pluginId, volume);
+  }
+
+  async ambientPause(pluginId: string): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientPause(pluginId);
+  }
+
+  async ambientResume(pluginId: string): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientResume(pluginId);
+  }
+
+  async ambientStop(pluginId: string, trackId?: string): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientStop(pluginId, trackId);
+  }
+
+  async ambientSetFollowPrimary(pluginId: string, enabled: boolean): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientSetFollowPrimary(pluginId, enabled);
+  }
+
+  async ambientSetTimer(pluginId: string, minutes: number): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientSetTimer(pluginId, minutes);
+  }
+
+  async ambientGetState(pluginId: string): Promise<PluginAmbientAudioState> {
+    return PluginAudioBridge.ambientGetState(pluginId);
+  }
+
+  async audioPlayerPlay(pluginId: string, spec: PluginAudioPlaySpec): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerPlay(pluginId, spec);
+  }
+
+  async audioPlayerPause(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerPause(pluginId);
+  }
+
+  async audioPlayerResume(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerResume(pluginId);
+  }
+
+  async audioPlayerToggle(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerToggle(pluginId);
+  }
+
+  async audioPlayerStop(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerStop(pluginId);
+  }
+
+  async audioPlayerSeek(pluginId: string, positionMs: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSeek(pluginId, positionMs);
+  }
+
+  async audioPlayerSeekBy(pluginId: string, deltaMs: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSeekBy(pluginId, deltaMs);
+  }
+
+  async audioPlayerNext(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerNext(pluginId);
+  }
+
+  async audioPlayerPrevious(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerPrevious(pluginId);
+  }
+
+  async audioPlayerJumpTo(pluginId: string, index: number, positionMs?: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerJumpTo(pluginId, index, positionMs);
+  }
+
+  async audioPlayerSetQueue(
+    pluginId: string,
+    tracks: PluginAudioTrackResolved[],
+    index?: number
+  ): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSetQueue(pluginId, tracks, index);
+  }
+
+  async audioPlayerSetSpeed(pluginId: string, speed: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSetSpeed(pluginId, speed);
+  }
+
+  async audioPlayerSetTimer(pluginId: string, minutes: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSetTimer(pluginId, minutes);
+  }
+
+  async audioPlayerGetState(pluginId: string): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerGetState(pluginId);
   }
 }

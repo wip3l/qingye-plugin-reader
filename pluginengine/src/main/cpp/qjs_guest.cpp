@@ -358,6 +358,43 @@ const char* kJsPrelude = R"JS(
       getSummary: () => call('eyeTurn.getSummary', {}),
       openRoute: (target) => call('eyeTurn.openRoute', { target: String(target ?? '') })
     }),
+    audio: Object.freeze({
+      ambient: Object.freeze({
+        play: (spec) => call('audio.ambient.play', spec || {}),
+        setVolume: (id, volume) => call('audio.ambient.setVolume', { id: String(id ?? ''), volume: Number(volume) }),
+        setMasterVolume: (volume) => call('audio.ambient.setMasterVolume', { volume: Number(volume) }),
+        pause: () => call('audio.ambient.pause', {}),
+        resume: () => call('audio.ambient.resume', {}),
+        stop: (id) => call('audio.ambient.stop', id === undefined || id === null ? {} : { id: String(id) }),
+        setFollowPrimary: (enabled) => call('audio.ambient.setFollowPrimary', { enabled: Boolean(enabled) }),
+        setTimer: (minutes) => call('audio.ambient.setTimer', { minutes: Number(minutes || 0) }),
+        getState: () => call('audio.ambient.getState', {})
+      }),
+      player: Object.freeze({
+        play: (spec) => call('audio.player.play', spec || {}),
+        pause: () => call('audio.player.pause', {}),
+        resume: () => call('audio.player.resume', {}),
+        toggle: () => call('audio.player.toggle', {}),
+        stop: () => call('audio.player.stop', {}),
+        seek: (positionMs) => call('audio.player.seek', { positionMs: Number(positionMs || 0) }),
+        seekBy: (deltaMs) => call('audio.player.seekBy', { deltaMs: Number(deltaMs || 0) }),
+        next: () => call('audio.player.next', {}),
+        previous: () => call('audio.player.previous', {}),
+        jumpTo: (index, positionMs) => {
+          const meta = { index: Number(index || 0) };
+          if (positionMs !== undefined && positionMs !== null) meta.positionMs = Number(positionMs);
+          return call('audio.player.jumpTo', meta);
+        },
+        setQueue: (tracks, index) => {
+          const meta = { tracks: Array.isArray(tracks) ? tracks : [] };
+          if (index !== undefined && index !== null) meta.index = Number(index);
+          return call('audio.player.setQueue', meta);
+        },
+        setSpeed: (speed) => call('audio.player.setSpeed', { speed: Number(speed || 1) }),
+        setTimer: (minutes) => call('audio.player.setTimer', { minutes: Number(minutes || 0) }),
+        getState: () => call('audio.player.getState', {})
+      })
+    }),
     ui: Object.freeze({
       toast: (message) => call('ui.toast', { message: String(message ?? '') }),
       openPanel: (spec) => call('ui.openPanel', spec || {}),

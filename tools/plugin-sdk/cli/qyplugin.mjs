@@ -34,6 +34,8 @@ const VALID_PERMISSIONS = new Set([
   'annotations.read',
   'annotations.write',
   'tts',
+  'audio.ambient',
+  'audio.playback',
   'book.import',
   'file.export',
   'clipboard.write',

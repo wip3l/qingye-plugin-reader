@@ -64,6 +64,9 @@ export class TtsAvAudioPlayer {
         usage: audio.StreamUsage.STREAM_USAGE_AUDIOBOOK,
         rendererFlags: 0
       };
+      try {
+        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
+      } catch (_) {}
       await player.prepare();
       if (generation !== this.playGeneration) {
         return;

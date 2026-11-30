@@ -250,6 +250,99 @@ export interface PluginShareSpec {
   utd?: string;
 }
 
+export interface PluginResolvedAudioSource {
+  kind: 'file' | 'url';
+  /** 本地绝对路径（assets/... 或 data/... 解析结果）或远程 HTTP(S) URL。 */
+  location: string;
+  headers?: Record<string, string>;
+}
+
+export interface PluginAmbientPlaySpec {
+  id: string;
+  title: string;
+  source: PluginResolvedAudioSource;
+  volume: number;
+  loop: boolean;
+}
+
+export interface PluginAmbientTrackSnapshot {
+  id: string;
+  title: string;
+  volume: number;
+  loop: boolean;
+  state: 'loading' | 'playing' | 'paused' | 'stopped' | 'error';
+  error?: string;
+}
+
+export interface PluginAmbientAudioState {
+  active: boolean;
+  paused: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  masterVolume: number;
+  followPrimary: boolean;
+  timerMinutes: number;
+  timerRemainingSeconds: number;
+  tracks: PluginAmbientTrackSnapshot[];
+}
+
+export interface PluginAudioCoverSpec {
+  kind: 'file' | 'url';
+  location: string;
+  headers?: Record<string, string>;
+}
+
+export interface PluginAudioTrackResolved {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  description: string;
+  durationMs: number;
+  source: PluginResolvedAudioSource;
+  cover?: PluginAudioCoverSpec;
+}
+
+export interface PluginAudioPlaySpec {
+  pluginName: string;
+  tracks: PluginAudioTrackResolved[];
+  index: number;
+  positionMs: number;
+  speed: number;
+  autoNext: boolean;
+  showTitle: string;
+  panel: string;
+  tabId: string;
+}
+
+export interface PluginAudioTrackSummary {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  description: string;
+  durationMs: number;
+}
+
+export interface PluginAudioPlayerState {
+  active: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  state: 'idle' | 'loading' | 'playing' | 'paused' | 'completed' | 'error';
+  index: number;
+  trackCount: number;
+  currentTrack: PluginAudioTrackSummary | null;
+  positionMs: number;
+  durationMs: number;
+  speed: number;
+  autoNext: boolean;
+  timerMinutes: number;
+  timerRemainingSeconds: number;
+  error: string;
+}
+
 export interface PluginEngineHostPort {
   pluginsRootDir(): string;
   tempRootDir(): string;
@@ -357,6 +450,32 @@ export interface PluginEngineHostPort {
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;
   shareContent?(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean>;
   copyToClipboard?(text: string): Promise<boolean>;
+
+  // Hosted background audio: ambient multi-track & primary podcast/audio queue (optional for test mocks)
+  ambientPlayTrack?(pluginId: string, pluginName: string, spec: PluginAmbientPlaySpec): Promise<PluginAmbientAudioState>;
+  ambientSetVolume?(pluginId: string, trackId: string, volume: number): Promise<PluginAmbientAudioState>;
+  ambientSetMasterVolume?(pluginId: string, volume: number): Promise<PluginAmbientAudioState>;
+  ambientPause?(pluginId: string): Promise<PluginAmbientAudioState>;
+  ambientResume?(pluginId: string): Promise<PluginAmbientAudioState>;
+  ambientStop?(pluginId: string, trackId?: string): Promise<PluginAmbientAudioState>;
+  ambientSetFollowPrimary?(pluginId: string, enabled: boolean): Promise<PluginAmbientAudioState>;
+  ambientSetTimer?(pluginId: string, minutes: number): Promise<PluginAmbientAudioState>;
+  ambientGetState?(pluginId: string): Promise<PluginAmbientAudioState>;
+
+  audioPlayerPlay?(pluginId: string, spec: PluginAudioPlaySpec): Promise<PluginAudioPlayerState>;
+  audioPlayerPause?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerResume?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerToggle?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerStop?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerSeek?(pluginId: string, positionMs: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSeekBy?(pluginId: string, deltaMs: number): Promise<PluginAudioPlayerState>;
+  audioPlayerNext?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerPrevious?(pluginId: string): Promise<PluginAudioPlayerState>;
+  audioPlayerJumpTo?(pluginId: string, index: number, positionMs?: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSetQueue?(pluginId: string, tracks: PluginAudioTrackResolved[], index?: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSetSpeed?(pluginId: string, speed: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSetTimer?(pluginId: string, minutes: number): Promise<PluginAudioPlayerState>;
+  audioPlayerGetState?(pluginId: string): Promise<PluginAudioPlayerState>;
 }
 
 export class PluginEngineHost {

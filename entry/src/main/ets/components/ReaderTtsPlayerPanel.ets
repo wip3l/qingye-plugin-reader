@@ -15,6 +15,7 @@ import { AudioSkipRange } from '../utils/AudioSkipRange';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { AudioSubtitleView } from './AudioSubtitleView';
 import { PluginSubtitleBridge } from '../core/plugin/PluginSubtitleBridge';
+import { PluginAmbientAudioService } from '../utils/PluginAmbientAudioService';
 
 /** 顶栏圆形按钮的尺寸。 */
 const PANEL_CONTROL_SIZE: number = 40;
@@ -39,6 +40,8 @@ const SECONDARY_STOP: string = 'stop';
 const SECONDARY_SKIP: string = 'skip';
 // 听视频：回到播放页看画面。
 const SECONDARY_WATCH: string = 'watch';
+// 插件主音频：回到对应插件面板。
+const SECONDARY_PLUGIN: string = 'plugin';
 /** 跳过提示显示的时长。 */
 const SKIP_NOTICE_MS: number = 3000;
 /** 定时最后这么多秒按钮和状态行改用危险色，提醒快停了。 */
@@ -94,6 +97,9 @@ export struct ReaderTtsPlayerPanel {
   @StorageProp('mimoCurrentRole') mimoCurrentRole: string = '';
   @StorageProp('mimoReadingStatus') mimoReadingStatus: string = '';
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  @StorageProp('pluginAmbientActive') pluginAmbientActive: boolean = false;
+  @StorageProp('pluginAmbientPaused') pluginAmbientPaused: boolean = false;
+  @StorageProp('pluginAmbientSummary') pluginAmbientSummary: string = '';
   @Prop sharedMotionId: string = '';
   @Prop darkMode: boolean = false;
   @Prop accentColor: ResourceColor = '#5B8F86';
@@ -272,6 +278,10 @@ export struct ReaderTtsPlayerPanel {
             this.speedOptions()
           } else if (this.optionsPanel === 4 && this.isAudio()) {
             this.skipOptions()
+          }
+
+          if (this.pluginAmbientActive) {
+            this.ambientCompanionBar()
           }
 
           this.secondaryActions()
@@ -604,6 +614,11 @@ export struct ReaderTtsPlayerPanel {
           placeholderColor: this.accentColor, cornerRadius: large ? 14 : 6,
           onReadyCover: (cover: ResourceStr): void => { this.readyBookCover = cover; }
         })
+      } else if (this.globalTtsCover) {
+        Image(this.globalTtsCover)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
       } else {
         Text(this.coverInitial())
           .fontSize(large ? Math.max(16, Math.round(this.audioCoverHeight() * 0.22)) : 16)
@@ -759,8 +774,59 @@ export struct ReaderTtsPlayerPanel {
         .onAction(() => ReaderTtsFloatingSession.stepSentence(direction, false))))
   }
 
+  /** 伴音/白噪音播放中：在听书/朗读面板内提供紧凑的伴音快捷控制条，避免必须退回插件页关闭。 */
+  @Builder
+  ambientCompanionBar() {
+    Row({ space: AppSpacing.SM }) {
+      SymbolGlyph($r('sys.symbol.speaker_wave_2'))
+        .fontSize(15)
+        .fontColor([this.pluginAmbientPaused ? this.subTextColor : this.accentColor])
+
+      Text(this.pluginAmbientPaused
+        ? `伴音已暂停 · ${this.pluginAmbientSummary || '白噪音'}`
+        : `伴音 · ${this.pluginAmbientSummary || '白噪音'}`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.pluginAmbientPaused ? this.subTextColor : this.primaryTextColor)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(this.pluginAmbientPaused ? $r('sys.symbol.play_fill') : $r('sys.symbol.pause_fill'))
+          .fontSize(14)
+          .fontColor([this.primaryTextColor])
+      }
+      .width(28)
+      .height(28)
+      .borderRadius(14)
+      .accessibilityText(this.pluginAmbientPaused ? '恢复伴音' : '暂停伴音')
+      .onClick(() => {
+        PluginAmbientAudioService.get().toggleFromHost().catch(() => {});
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(13)
+          .fontColor([this.subTextColor])
+      }
+      .width(28)
+      .height(28)
+      .borderRadius(14)
+      .accessibilityText('关闭伴音')
+      .onClick(() => {
+        PluginAmbientAudioService.get().stopFromHost().catch(() => {});
+      })
+    }
+    .width('100%')
+    .height(36)
+    .padding({ left: AppSpacing.MD, right: AppSpacing.XS })
+    .borderRadius(18)
+    .backgroundColor(ThemeRuntime.hairlineColor(this.darkMode))
+    .alignItems(VerticalAlign.Center)
+  }
+
   /**
-   * 底部一排：定时、倍速（含音量增益）、[跳过]、目录、停止。跳过只有听书有；
+   * 底部一排：定时、倍速（含音量增益）、[跳过/看画面/回插件]、目录、停止。跳过只有听书有；
    * 在线有声书的下载在顶栏右边，音色统一使用内容下方的整行下拉框。
    */
   @Builder
@@ -770,6 +836,10 @@ export struct ReaderTtsPlayerPanel {
       this.secondaryItem(SECONDARY_SPEED)
       if (this.isVideo()) {
         this.secondaryItem(SECONDARY_WATCH)
+      } else if (this.isPluginAudio()) {
+        if (ReaderTtsFloatingSession.hasPluginTarget()) {
+          this.secondaryItem(SECONDARY_PLUGIN)
+        }
       } else if (this.isAudio()) {
         this.secondaryItem(SECONDARY_SKIP)
       }
@@ -1592,13 +1662,18 @@ export struct ReaderTtsPlayerPanel {
     this.onClose();
   }
 
-  /** 听视频和听书用同一套界面：大封面、进度条、前进后退 15 秒。 */
+  /** 听视频、插件音频和听书用同一套界面：大封面、进度条、前进后退 15 秒。 */
   isAudio(): boolean {
-    return this.hostAudioPage || this.globalTtsMode === 'audio' || this.globalTtsMode === 'video';
+    return this.hostAudioPage || this.globalTtsMode === 'audio' || this.globalTtsMode === 'video' ||
+      this.globalTtsMode === 'plugin_audio';
   }
 
   isVideo(): boolean {
     return !this.hostAudioPage && this.globalTtsMode === 'video';
+  }
+
+  isPluginAudio(): boolean {
+    return !this.hostAudioPage && this.globalTtsMode === 'plugin_audio';
   }
 
   audioChapterTitle(): string {
@@ -1613,7 +1688,8 @@ export struct ReaderTtsPlayerPanel {
   /** 顶栏第二行：章节进度；看字幕时接上章节名（“8/1699 · 007 全区封锁”）。 */
   headerSubtitle(): string {
     if (!this.isAudio()) return '正在朗读';
-    const progress = this.globalTtsChapterProgress || (this.isVideo() ? '正在听视频' : '正在听书');
+    const progress = this.globalTtsChapterProgress || (this.isVideo() ? '正在听视频' :
+      (this.isPluginAudio() ? '正在播放插件音频' : '正在听书'));
     if (!this.chapterInHeader()) return progress;
     const title = this.hostChapterTitle || this.globalTtsChapterTitle;
     if (!title) return progress;
@@ -1703,7 +1779,7 @@ export struct ReaderTtsPlayerPanel {
 
   /** 书源提供了多个音色，或简介里说明了音色代码时才显示音色下拉（里面有“自定义音色代码”）。 */
   showAudioVoiceRow(): boolean {
-    if (this.isVideo()) return false;
+    if (this.isVideo() || this.isPluginAudio()) return false;
     return this.globalTtsVoiceRevision >= 0 &&
       (this.audioVoiceTitles().length > 1 || /音色/.test(this.hostIntro || this.globalTtsContent || ''));
   }
@@ -1793,6 +1869,7 @@ export struct ReaderTtsPlayerPanel {
     if (kind === SECONDARY_CATALOG) return $r('sys.symbol.list_bullet');
     if (kind === SECONDARY_SKIP) return $r('sys.symbol.arrow_right_to_line');
     if (kind === SECONDARY_WATCH) return $r('sys.symbol.video');
+    if (kind === SECONDARY_PLUGIN) return $r('sys.symbol.square_grid_2x2');
     return $r('sys.symbol.stop_circle');
   }
 
@@ -1936,8 +2013,9 @@ export struct ReaderTtsPlayerPanel {
       if (this.skipSeconds(false) > 0) return `片尾${AudioSkipRange.label(this.skipSeconds(false))}`;
       return '跳过';
     }
-    if (kind === SECONDARY_CATALOG) return this.isVideo() ? '选集' : '目录';
+    if (kind === SECONDARY_CATALOG) return (this.isVideo() || this.isPluginAudio()) ? '选集' : '目录';
     if (kind === SECONDARY_WATCH) return '看画面';
+    if (kind === SECONDARY_PLUGIN) return '回插件';
     return '停止';
   }
 
@@ -1971,6 +2049,9 @@ export struct ReaderTtsPlayerPanel {
     } else if (kind === SECONDARY_WATCH) {
       this.close();
       ReaderTtsFloatingSession.watchVideo();
+    } else if (kind === SECONDARY_PLUGIN) {
+      this.close();
+      ReaderTtsFloatingSession.openPlugin();
     } else {
       this.close();
       ReaderTtsFloatingSession.stop();

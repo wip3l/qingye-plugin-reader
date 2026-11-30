@@ -18,6 +18,7 @@ export struct HomeTtsAccessory {
   };
 
   @StorageProp('globalTtsBookUrl') bookUrl: string = '';
+  @StorageProp('globalTtsCover') cover: ResourceStr = '';
   @StorageProp('globalTtsBookName') bookName: string = '';
   @StorageProp('globalTtsChapterTitle') chapterTitle: string = '';
   @StorageProp('globalTtsMode') mode: string = '';
@@ -68,7 +69,7 @@ export struct HomeTtsAccessory {
             }
           }
           Column({ space: 1 }) {
-            Text(this.bookName || (this.isVideo() ? '听视频' : (this.isAudio() ? '听书' : '朗读')))
+            Text(this.bookName || (this.isVideo() ? '听视频' : (this.isPluginAudio() ? '插件音频' : (this.isAudio() ? '听书' : '朗读'))))
               .fontSize(AppFontSize.BODY)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.textColor)
@@ -131,6 +132,11 @@ export struct HomeTtsAccessory {
           decodeWidth: 114,
           decodeHeight: 152
         })
+      } else if (this.cover) {
+        Image(this.cover)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
       } else {
         Text((this.bookName || '书').substring(0, 1))
           .fontSize(AppFontSize.BODY)
@@ -234,18 +240,23 @@ export struct HomeTtsAccessory {
     });
   }
 
-  /** 听视频和听书一样按播放器进度显示进度线。 */
+  /** 听视频、听书和插件主音频按播放器进度显示进度线。 */
   isAudio(): boolean {
-    return this.mode === 'audio' || this.mode === 'video';
+    return this.mode === 'audio' || this.mode === 'video' || this.mode === 'plugin_audio';
   }
 
   isVideo(): boolean {
     return this.mode === 'video';
   }
 
+  isPluginAudio(): boolean {
+    return this.mode === 'plugin_audio';
+  }
+
   subtitle(): string {
     if (this.busy) return '加载中…';
-    const chapter = this.chapterTitle || (this.isVideo() ? '听视频中' : (this.isAudio() ? '听书中' : '朗读中'));
+    const chapter = this.chapterTitle || (this.isVideo() ? '听视频中' :
+      (this.isPluginAudio() ? '播客播放中' : (this.isAudio() ? '听书中' : '朗读中')));
     return this.paused ? `已暂停 · ${chapter}` : chapter;
   }
 

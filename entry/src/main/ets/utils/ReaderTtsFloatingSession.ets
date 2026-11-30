@@ -43,6 +43,11 @@ export class ReaderTtsFloatingSession {
   private static audioSeekByAction: ((deltaMs: number) => void) | null = null;
   private static audioSkipUndoAction: (() => void) | null = null;
   private static watchVideoAction: (() => void) | null = null;
+  private static openPluginAction: (() => void) | null = null;
+  private static beforePrimaryStartHooks: Set<() => Promise<void>> = new Set();
+  private static primaryStateListeners: Set<(active: boolean, paused: boolean) => void> = new Set();
+  private static lastPrimaryActive: boolean = false;
+  private static lastPrimaryPaused: boolean = false;
   private static sentenceStepAction: ((direction: number, paragraph: boolean) => void) | null = null;
   private static sentenceTapAction: ((panelOffset: number, beforeLength: number) => void) | null = null;
   // Chapter catalog for the floating panel. Both reader modes publish one: the
@@ -65,6 +70,7 @@ export class ReaderTtsFloatingSession {
     if (ReaderTtsFloatingSession.ownerId !== ownerId) {
       ReaderTtsFloatingSession.audioOffline = null;
       ReaderTtsFloatingSession.watchVideoAction = null;
+      ReaderTtsFloatingSession.openPluginAction = null;
       ReaderTtsFloatingSession.clearSentenceControl();
       ReaderTtsFloatingSession.resetChapterTimer();
     }
@@ -85,6 +91,7 @@ export class ReaderTtsFloatingSession {
     AppStorage.setOrCreate('globalTtsStatusText', '');
     AppStorage.setOrCreate('globalTtsBusy', false);
     ReaderTtsFloatingSession.notifyChanged();
+    ReaderTtsFloatingSession.emitPrimaryState(true, paused);
     // 没经过 clear 直接换成另一本书时，上一本也算播完了。
     const listener = ReaderTtsFloatingSession.releaseListener;
     if (listener && previousBookUrl && previousBookUrl !== bookUrl) listener(previousBookUrl);
@@ -107,6 +114,7 @@ export class ReaderTtsFloatingSession {
     AppStorage.setOrCreate('globalTtsChapterTitle', nextTitle);
     readStatsTracker.setTtsActive(paused ? '' : AppStorage.get<string>('globalTtsBookUrl') || '');
     ReaderTtsFloatingSession.notifyChanged();
+    ReaderTtsFloatingSession.emitPrimaryState(true, paused);
   }
 
   static configureControls(ownerId: string, previousAction: () => void, nextAction: () => void,
@@ -209,6 +217,61 @@ export class ReaderTtsFloatingSession {
   static watchVideo(): void {
     const action = ReaderTtsFloatingSession.watchVideoAction;
     if (action) action();
+  }
+
+  /**
+   * 插件托管主音频（播客/音乐队列）：面板与悬浮条复用音频形态，提供可选“回插件”入口。
+   */
+  static configurePluginAudioControls(ownerId: string, seekAction: (positionMs: number) => void,
+    seekByAction: (deltaMs: number) => void, openPluginAction: (() => void) | null): void {
+    if (!ReaderTtsFloatingSession.isOwner(ownerId)) return;
+    ReaderTtsFloatingSession.audioSeekAction = seekAction;
+    ReaderTtsFloatingSession.audioSeekByAction = seekByAction;
+    ReaderTtsFloatingSession.openPluginAction = openPluginAction;
+    AppStorage.setOrCreate('globalTtsMode', 'plugin_audio');
+    AppStorage.setOrCreate('globalTtsVoiceCode', '');
+  }
+
+  static hasPluginTarget(): boolean {
+    return ReaderTtsFloatingSession.openPluginAction !== null;
+  }
+
+  static openPlugin(): void {
+    const action = ReaderTtsFloatingSession.openPluginAction;
+    if (action) action();
+  }
+
+  /** 主音频会话启动前触发（如让伴音服务先让出兜底 AVSession，避免单 Ability 媒体会话冲突）。 */
+  static registerBeforePrimaryStart(hook: () => Promise<void>): () => void {
+    ReaderTtsFloatingSession.beforePrimaryStartHooks.add(hook);
+    return (): void => {
+      ReaderTtsFloatingSession.beforePrimaryStartHooks.delete(hook);
+    };
+  }
+
+  /** 订阅主播放会话的激活/暂停状态变化，供伴音服务联动暂停/恢复及接管兜底 AVSession。 */
+  static subscribePrimaryState(listener: (active: boolean, paused: boolean) => void): () => void {
+    ReaderTtsFloatingSession.primaryStateListeners.add(listener);
+    return (): void => {
+      ReaderTtsFloatingSession.primaryStateListeners.delete(listener);
+    };
+  }
+
+  private static emitPrimaryState(active: boolean, paused: boolean): void {
+    if (ReaderTtsFloatingSession.lastPrimaryActive === active &&
+      ReaderTtsFloatingSession.lastPrimaryPaused === paused) {
+      return;
+    }
+    ReaderTtsFloatingSession.lastPrimaryActive = active;
+    ReaderTtsFloatingSession.lastPrimaryPaused = paused;
+    const list = Array.from(ReaderTtsFloatingSession.primaryStateListeners);
+    for (const listener of list) {
+      try {
+        listener(active, paused);
+      } catch (error) {
+        console.warn('[FloatingSession] primary state listener failed:', error);
+      }
+    }
   }
 
   static updateAudioProgress(ownerId: string, positionMs: number, durationMs: number): void {
@@ -522,6 +585,7 @@ export class ReaderTtsFloatingSession {
         readStatsTracker.setTtsActive(
           paused ? '' : AppStorage.get<string>('globalTtsBookUrl') || '');
         ReaderTtsFloatingSession.notifyChanged();
+        ReaderTtsFloatingSession.emitPrimaryState(true, paused);
       }
     }
   }
@@ -730,6 +794,14 @@ export class ReaderTtsFloatingSession {
   }
 
   static async stopOther(ownerId: string): Promise<void> {
+    const hooks = Array.from(ReaderTtsFloatingSession.beforePrimaryStartHooks);
+    for (const hook of hooks) {
+      try {
+        await hook();
+      } catch (error) {
+        console.warn('[FloatingSession] beforePrimaryStart hook failed:', error);
+      }
+    }
     if (!ReaderTtsFloatingSession.isActive() || ReaderTtsFloatingSession.isOwner(ownerId)) {
       return;
     }
@@ -777,6 +849,7 @@ export class ReaderTtsFloatingSession {
     ReaderTtsFloatingSession.audioSeekByAction = null;
     ReaderTtsFloatingSession.audioSkipUndoAction = null;
     ReaderTtsFloatingSession.watchVideoAction = null;
+    ReaderTtsFloatingSession.openPluginAction = null;
     ReaderTtsFloatingSession.clearSentenceControl();
     ReaderTtsFloatingSession.catalogTitleLabels = [];
     ReaderTtsFloatingSession.catalogCachedFlags = [];
@@ -825,6 +898,7 @@ export class ReaderTtsFloatingSession {
     AppStorage.setOrCreate('globalTtsVoiceRevision', 0);
     AppStorage.setOrCreate('globalTtsAudioCatalogReverseOrder', false);
     ReaderTtsFloatingSession.notifyChanged();
+    ReaderTtsFloatingSession.emitPrimaryState(false, false);
     const listener = ReaderTtsFloatingSession.releaseListener;
     if (listener && releasedBookUrl) listener(releasedBookUrl);
   }

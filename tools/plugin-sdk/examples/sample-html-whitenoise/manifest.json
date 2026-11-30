@@ -1,0 +1,43 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.whitenoise",
+  "name": "轻页白噪音伴听",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "纯离线多轨白噪音插件示例：关闭面板与锁屏后由宿主原生后台持续播放，支持与听书/朗读叠加混音及同步暂停。",
+  "runtime": "html",
+  "permissions": [
+    "audio.ambient",
+    "storage"
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "whitenoise_main",
+        "title": "白噪音伴听",
+        "description": "雨声、松风、壁炉与柔和白噪多轨混音，可配合听书后台运行",
+        "panel": "assets/index.html"
+      }
+    ],
+    "homeTabs": [
+      {
+        "id": "whitenoise_tab",
+        "title": "白噪音",
+        "panelTitle": "白噪音伴听",
+        "description": "后台多轨氛围音，支持配合听书与定时关闭",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/index.html"
+      }
+    ],
+    "readerActions": [
+      {
+        "id": "reader_whitenoise",
+        "title": "白噪音伴听",
+        "placement": "menu",
+        "bookTypes": ["text", "epub", "comic", "pdf"],
+        "panel": "assets/index.html"
+      }
+    ]
+  }
+}

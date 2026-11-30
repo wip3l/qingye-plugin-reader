@@ -329,6 +329,77 @@ class _EyeTurnNamespace:
         return _raw_call('eyeTurn.openRoute', {'target': str(target or '')})
     openRoute = open_route
 
+class _AudioAmbientNamespace:
+    def play(self, spec):
+        return _raw_call('audio.ambient.play', spec or {})
+    def set_volume(self, track_id, volume):
+        return _raw_call('audio.ambient.setVolume', {'id': str(track_id or ''), 'volume': float(volume)})
+    setVolume = set_volume
+    def set_master_volume(self, volume):
+        return _raw_call('audio.ambient.setMasterVolume', {'volume': float(volume)})
+    setMasterVolume = set_master_volume
+    def pause(self):
+        return _raw_call('audio.ambient.pause', {})
+    def resume(self):
+        return _raw_call('audio.ambient.resume', {})
+    def stop(self, track_id=None):
+        return _raw_call('audio.ambient.stop', {} if track_id is None else {'id': str(track_id)})
+    def set_follow_primary(self, enabled):
+        return _raw_call('audio.ambient.setFollowPrimary', {'enabled': bool(enabled)})
+    setFollowPrimary = set_follow_primary
+    def set_timer(self, minutes):
+        return _raw_call('audio.ambient.setTimer', {'minutes': int(minutes or 0)})
+    setTimer = set_timer
+    def get_state(self):
+        return _raw_call('audio.ambient.getState', {})
+    getState = get_state
+
+class _AudioPlayerNamespace:
+    def play(self, spec):
+        return _raw_call('audio.player.play', spec or {})
+    def pause(self):
+        return _raw_call('audio.player.pause', {})
+    def resume(self):
+        return _raw_call('audio.player.resume', {})
+    def toggle(self):
+        return _raw_call('audio.player.toggle', {})
+    def stop(self):
+        return _raw_call('audio.player.stop', {})
+    def seek(self, position_ms):
+        return _raw_call('audio.player.seek', {'positionMs': int(position_ms or 0)})
+    def seek_by(self, delta_ms):
+        return _raw_call('audio.player.seekBy', {'deltaMs': int(delta_ms or 0)})
+    seekBy = seek_by
+    def next(self):
+        return _raw_call('audio.player.next', {})
+    def previous(self):
+        return _raw_call('audio.player.previous', {})
+    def jump_to(self, index, position_ms=None):
+        meta = {'index': int(index or 0)}
+        if position_ms is not None:
+            meta['positionMs'] = int(position_ms)
+        return _raw_call('audio.player.jumpTo', meta)
+    jumpTo = jump_to
+    def set_queue(self, tracks, index=None):
+        meta = {'tracks': list(tracks) if tracks else []}
+        if index is not None:
+            meta['index'] = int(index)
+        return _raw_call('audio.player.setQueue', meta)
+    setQueue = set_queue
+    def set_speed(self, speed):
+        return _raw_call('audio.player.setSpeed', {'speed': float(speed or 1.0)})
+    setSpeed = set_speed
+    def set_timer(self, minutes):
+        return _raw_call('audio.player.setTimer', {'minutes': int(minutes or 0)})
+    setTimer = set_timer
+    def get_state(self):
+        return _raw_call('audio.player.getState', {})
+    getState = get_state
+
+class _AudioNamespace:
+    ambient = _AudioAmbientNamespace()
+    player = _AudioPlayerNamespace()
+
 class _UiNamespace:
     def toast(self, message):
         return _raw_call('ui.toast', {'message': str(message or '')})
@@ -387,6 +458,7 @@ class _QingyeModule:
     ai_subtitle = aiSubtitle
     eyeTurn = _EyeTurnNamespace()
     eye_turn = eyeTurn
+    audio = _AudioNamespace()
     ui = _UiNamespace()
     log = _LogNamespace()
 

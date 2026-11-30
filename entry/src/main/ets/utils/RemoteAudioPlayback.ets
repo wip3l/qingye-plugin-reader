@@ -239,6 +239,9 @@ export class RemoteAudioPlayback {
         usage: audio.StreamUsage.STREAM_USAGE_AUDIOBOOK,
         rendererFlags: 0
       };
+      try {
+        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
+      } catch (_) {}
       await player.prepare();
       if (generation !== this.generation) return;
       // 与 setMediaSource 同理：prepare() 返回不保证已经进入 prepared。网络流缓冲较慢时直接 play() 会报

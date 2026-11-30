@@ -1,4 +1,5 @@
 import { router } from '@kit.ArkUI';
+import { PluginRegistry } from '@legado/pluginengine';
 import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../core/plugin/PluginHomeTabBridge';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
@@ -13,6 +14,9 @@ import { syncSystemBars } from '../utils/SystemBars';
 
 interface PluginMiniAppPageParams {
   tabFullId?: string;
+  pluginId?: string;
+  panelPath?: string;
+  panelTitle?: string;
 }
 
 /**
@@ -32,6 +36,10 @@ struct PluginMiniAppPage {
   @StorageProp('pluginHubStateRevision') pluginHubStateRevision: number = 0;
 
   @State tabFullId: string = '';
+  @State directPluginId: string = '';
+  @State directPanelPath: string = '';
+  @State directPanelTitle: string = '';
+  @State directEnabled: boolean = false;
   @State resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
   @State preparing: boolean = false;
@@ -45,6 +53,9 @@ struct PluginMiniAppPage {
     this.alive = true;
     const params = router.getParams() as PluginMiniAppPageParams | undefined;
     this.tabFullId = params && params.tabFullId ? String(params.tabFullId) : '';
+    this.directPluginId = params && params.pluginId ? String(params.pluginId) : '';
+    this.directPanelPath = params && params.panelPath ? String(params.panelPath) : '';
+    this.directPanelTitle = params && params.panelTitle ? String(params.panelTitle) : '';
     syncSystemBars(getContext(this), this.appDarkMode);
     if (this.tabFullId) {
       PluginHubStateStore.recordOpen(getContext(this), this.tabFullId).catch(() => {});
@@ -65,6 +76,21 @@ struct PluginMiniAppPage {
   }
 
   private syncTab(forceReload: boolean): void {
+    if (!this.tabFullId && this.directPluginId && this.directPanelPath) {
+      this.resolvedTab = null;
+      const rec = PluginRegistry.getInstance().getPlugin(this.directPluginId);
+      this.directEnabled = Boolean(rec && rec.enabled);
+      if (rec && !this.directPanelTitle) {
+        this.directPanelTitle = rec.manifest.name;
+      }
+      this.initialDataJson = JSON.stringify({ source: 'pluginMiniAppPage' });
+      this.preparing = false;
+      if (forceReload && this.directEnabled) {
+        this.reloadNonce++;
+      }
+      return;
+    }
+    this.directEnabled = false;
     const tab = PluginHomeTabBridge.getTab(this.tabFullId);
     const sameTarget = !forceReload && this.resolvedTab !== null && tab !== null &&
       this.resolvedTab.fullId === tab.fullId &&
@@ -139,6 +165,24 @@ struct PluginMiniAppPage {
     });
   }
 
+  private activePluginId(): string {
+    return this.resolvedTab ? this.resolvedTab.pluginId : (this.directEnabled ? this.directPluginId : '');
+  }
+
+  private activePanelPath(): string {
+    return this.resolvedTab ? this.resolvedTab.panelPath : (this.directEnabled ? this.directPanelPath : '');
+  }
+
+  private activeTitle(): string {
+    if (this.resolvedTab) return this.resolvedTab.panelTitle;
+    if (this.directEnabled) return this.directPanelTitle || '插件面板';
+    return '轻应用';
+  }
+
+  private hasActivePanel(): boolean {
+    return this.resolvedTab !== null || (this.directEnabled && Boolean(this.directPluginId) && Boolean(this.directPanelPath));
+  }
+
   @Builder
   capsuleMenuContent() {
     Column() {
@@ -146,32 +190,35 @@ struct PluginMiniAppPage {
         this.showCapsuleMenu = false;
         this.syncTab(true);
       })
-      PopupMenuAction(
-        this.isFavorite() ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'),
-        this.isFavorite() ? '取消常用置顶' : '设为常用置顶',
-        this.isFavorite() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
-        () => {
-          this.showCapsuleMenu = false;
-          this.toggleFavorite();
-        }
-      )
-      PopupMenuAction(
-        $r('sys.symbol.pin'),
-        this.isPinnedToBottomBar() ? '恢复底栏为轻应用' : '单独固定到底栏',
-        this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
-        () => {
-          this.showCapsuleMenu = false;
-          this.toggleBottomBarPin();
-        }
-      )
+      if (this.resolvedTab) {
+        PopupMenuAction(
+          this.isFavorite() ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'),
+          this.isFavorite() ? '取消常用置顶' : '设为常用置顶',
+          this.isFavorite() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
+          () => {
+            this.showCapsuleMenu = false;
+            this.toggleFavorite();
+          }
+        )
+        PopupMenuAction(
+          $r('sys.symbol.pin'),
+          this.isPinnedToBottomBar() ? '恢复底栏为轻应用' : '单独固定到底栏',
+          this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
+          () => {
+            this.showCapsuleMenu = false;
+            this.toggleBottomBarPin();
+          }
+        )
+      }
       Divider()
         .strokeWidth(0.5)
         .color(ThemeRuntime.hairlineColor(this.appDarkMode))
         .margin({ left: 12, right: 12, top: 4, bottom: 4 })
       PopupMenuAction($r('sys.symbol.gearshape'), '插件配置', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
         this.showCapsuleMenu = false;
-        if (this.resolvedTab) {
-          router.pushUrl({ url: 'pages/PluginSettings', params: { pluginId: this.resolvedTab.pluginId } }).catch(() => {});
+        const pid = this.activePluginId();
+        if (pid) {
+          router.pushUrl({ url: 'pages/PluginSettings', params: { pluginId: pid } }).catch(() => {});
         }
       })
     }
@@ -196,7 +243,7 @@ struct PluginMiniAppPage {
           router.back();
         })
 
-        Text(this.resolvedTab ? this.resolvedTab.panelTitle : '轻应用')
+        Text(this.activeTitle())
           .fontSize(AppFontSize.TITLE)
           .fontWeight(FontWeight.Bold)
           .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
@@ -206,7 +253,7 @@ struct PluginMiniAppPage {
 
         // 右上角类小程序胶囊：更多操作 | 关闭
         Row() {
-          if (this.resolvedTab) {
+          if (this.hasActivePanel()) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.more'))
                 .fontSize(17)
@@ -257,7 +304,7 @@ struct PluginMiniAppPage {
       .backgroundColor(ThemeRuntime.topBarColor(this.appDarkMode))
       .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
 
-      if (!this.resolvedTab) {
+      if (!this.hasActivePanel()) {
         Column({ space: AppSpacing.MD }) {
           SymbolGlyph($r('sys.symbol.square_grid_2x2'))
             .fontSize(32)
@@ -284,8 +331,8 @@ struct PluginMiniAppPage {
         .justifyContent(FlexAlign.Center)
       } else {
         PluginSandboxWebView({
-          pluginId: this.resolvedTab.pluginId,
-          panelPath: this.resolvedTab.panelPath,
+          pluginId: this.activePluginId(),
+          panelPath: this.activePanelPath(),
           initialDataJson: this.initialDataJson,
           darkMode: this.appDarkMode,
           bottomInset: Math.max(12, this.navBarHeight + 12),

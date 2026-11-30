@@ -105,6 +105,9 @@ async function create(request: PcmThreadRequest): Promise<void> {
   }
   try {
     const renderer = await audio.createAudioRenderer(request.options);
+    try {
+      await renderer.setInterruptMode(audio.InterruptMode.SHARE_MODE);
+    } catch (_) {}
     const output = new ThreadOutput(request.id, renderer);
     output.writeCallback = (data: ArrayBuffer): audio.AudioDataCallbackResult => fill(output, data);
     output.interruptCallback = (event: audio.InterruptEvent): void => {

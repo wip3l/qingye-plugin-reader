@@ -16,12 +16,19 @@ import {
   PluginAiSubtitleRouteTarget,
   PluginAiSuperResRouteTarget,
   PluginAiTranslateRouteTarget,
+  PluginAmbientAudioState,
+  PluginAmbientPlaySpec,
+  PluginAudioCoverSpec,
+  PluginAudioPlaySpec,
+  PluginAudioPlayerState,
+  PluginAudioTrackResolved,
   PluginCastRouteTarget,
   PluginEngineHostPort,
   PluginEyeTurnRouteTarget,
   PluginHttpRequest,
   PluginHttpResponse,
   PluginMimoRouteTarget,
+  PluginResolvedAudioSource,
   PluginSourceRouteTarget,
   PluginSyncRouteTarget
 } from './PluginHostPort';
@@ -101,10 +108,262 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['aiSubtitle.getSummary', 'ai.subtitle.manage'],
   ['aiSubtitle.openRoute', 'ai.subtitle.manage'],
   ['eyeTurn.getSummary', 'ai.eyeturn.manage'],
-  ['eyeTurn.openRoute', 'ai.eyeturn.manage']
+  ['eyeTurn.openRoute', 'ai.eyeturn.manage'],
+  ['audio.ambient.play', 'audio.ambient'],
+  ['audio.ambient.setVolume', 'audio.ambient'],
+  ['audio.ambient.setMasterVolume', 'audio.ambient'],
+  ['audio.ambient.pause', 'audio.ambient'],
+  ['audio.ambient.resume', 'audio.ambient'],
+  ['audio.ambient.stop', 'audio.ambient'],
+  ['audio.ambient.setFollowPrimary', 'audio.ambient'],
+  ['audio.ambient.setTimer', 'audio.ambient'],
+  ['audio.ambient.getState', 'audio.ambient'],
+  ['audio.player.play', 'audio.playback'],
+  ['audio.player.pause', 'audio.playback'],
+  ['audio.player.resume', 'audio.playback'],
+  ['audio.player.toggle', 'audio.playback'],
+  ['audio.player.stop', 'audio.playback'],
+  ['audio.player.seek', 'audio.playback'],
+  ['audio.player.seekBy', 'audio.playback'],
+  ['audio.player.next', 'audio.playback'],
+  ['audio.player.previous', 'audio.playback'],
+  ['audio.player.jumpTo', 'audio.playback'],
+  ['audio.player.setQueue', 'audio.playback'],
+  ['audio.player.setSpeed', 'audio.playback'],
+  ['audio.player.setTimer', 'audio.playback'],
+  ['audio.player.getState', 'audio.playback']
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
+const MAX_AUDIO_QUEUE_TRACKS: number = 200;
+const MAX_AUDIO_TIMER_MINUTES: number = 480;
+const ALLOWED_AUDIO_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  'mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus', 'amr', 'webm'
+]);
+const ALLOWED_COVER_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'
+]);
+
+function fileExtensionOf(relPath: string): string {
+  const dot = relPath.lastIndexOf('.');
+  return dot >= 0 ? relPath.slice(dot + 1).toLowerCase() : '';
+}
+
+function sanitizeAudioHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const rawKey of Object.keys(obj)) {
+    if (count >= 8) break;
+    const key = String(rawKey || '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
+    const val = String(obj[rawKey] ?? '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
+    if (!key || !val) continue;
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) continue;
+    if (/^(?:host|connection|content-length|transfer-encoding|keep-alive|upgrade|te|trailer|proxy-.*|sec-.*|__proto__|constructor|prototype)$/i.test(key)) {
+      continue;
+    }
+    clean[key] = val;
+    count++;
+  }
+  return count > 0 ? clean : undefined;
+}
+
+function extractRawSourceContainer(raw: Record<string, unknown>): Record<string, unknown> {
+  const nested = raw['source'];
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    return nested as Record<string, unknown>;
+  }
+  return raw;
+}
+
+function validateAndParseAudioSource(
+  manifest: PluginManifest,
+  rawContainer: Record<string, unknown>,
+  pluginDir: string,
+  label: string
+): PluginResolvedAudioSource {
+  const src = extractRawSourceContainer(rawContainer);
+  const assetPathRaw = typeof src['assetPath'] === 'string' ? src['assetPath'].trim() : '';
+  const dataPathRaw = typeof src['dataPath'] === 'string' ? src['dataPath'].trim() : '';
+  const urlRaw = typeof src['url'] === 'string' ? src['url'].trim() : '';
+  const providedCount = (assetPathRaw ? 1 : 0) + (dataPathRaw ? 1 : 0) + (urlRaw ? 1 : 0);
+  if (providedCount !== 1) {
+    throw new Error(`${label} 必须在 assetPath / dataPath / url 中精确指定一项音源`);
+  }
+
+  if (assetPathRaw) {
+    const rel = normalizeSafePluginRelPath(assetPathRaw);
+    if (!rel.startsWith('assets/') || rel === 'assets') {
+      throw new Error(`${label} 的 assetPath 必须位于插件 assets/ 目录内`);
+    }
+    const ext = fileExtensionOf(rel);
+    if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
+      throw new Error(`${label} 不支持的本地音频格式: .${ext || '(无扩展名)'}`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (dataPathRaw) {
+    const rel = normalizeSafePluginRelPath(dataPathRaw);
+    if (!rel.startsWith('data/') || rel === 'data') {
+      throw new Error(`${label} 的 dataPath 必须位于插件私有 data/ 目录内`);
+    }
+    if (!manifest.permissions.includes('storage')) {
+      throw new Error(`${label} 播放 data/ 目录音频需要声明 "storage" 权限`);
+    }
+    const ext = fileExtensionOf(rel);
+    if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
+      throw new Error(`${label} 不支持的本地音频格式: .${ext || '(无扩展名)'}`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (!manifest.permissions.includes('network')) {
+    throw new Error(`${label} 播放网络音频流需要声明 "network" 权限与 domains 白名单`);
+  }
+  assertPluginUrlPermitted(manifest, urlRaw);
+  const headers = sanitizeAudioHeaders(src['headers'] ?? rawContainer['headers']);
+  return { kind: 'url', location: urlRaw, headers };
+}
+
+function validateAndParseAudioCover(
+  manifest: PluginManifest,
+  rawTrack: Record<string, unknown>,
+  pluginDir: string,
+  label: string
+): PluginAudioCoverSpec | undefined {
+  const assetRaw = typeof rawTrack['coverAssetPath'] === 'string' ? rawTrack['coverAssetPath'].trim() : '';
+  const dataRaw = typeof rawTrack['coverDataPath'] === 'string' ? rawTrack['coverDataPath'].trim() : '';
+  const urlRaw = typeof rawTrack['coverUrl'] === 'string' ? rawTrack['coverUrl'].trim() : '';
+  if (!assetRaw && !dataRaw && !urlRaw) return undefined;
+
+  if (assetRaw) {
+    const rel = normalizeSafePluginRelPath(assetRaw);
+    if (!rel.startsWith('assets/') || rel === 'assets') {
+      throw new Error(`${label} 的 coverAssetPath 必须位于 assets/ 目录内`);
+    }
+    if (!ALLOWED_COVER_EXTENSIONS.has(fileExtensionOf(rel))) {
+      throw new Error(`${label} 不支持的封面图片格式`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (dataRaw) {
+    const rel = normalizeSafePluginRelPath(dataRaw);
+    if (!rel.startsWith('data/') || rel === 'data') {
+      throw new Error(`${label} 的 coverDataPath 必须位于 data/ 目录内`);
+    }
+    if (!manifest.permissions.includes('storage')) {
+      throw new Error(`${label} 读取 data/ 封面需要声明 "storage" 权限`);
+    }
+    if (!ALLOWED_COVER_EXTENSIONS.has(fileExtensionOf(rel))) {
+      throw new Error(`${label} 不支持的封面图片格式`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (!manifest.permissions.includes('network')) {
+    throw new Error(`${label} 加载网络封面需要声明 "network" 权限与 domains 白名单`);
+  }
+  assertPluginUrlPermitted(manifest, urlRaw);
+  const headers = sanitizeAudioHeaders(rawTrack['coverHeaders']);
+  return { kind: 'url', location: urlRaw, headers };
+}
+
+function normalizeAudioTrackList(
+  manifest: PluginManifest,
+  meta: Record<string, unknown>,
+  pluginDir: string
+): PluginAudioTrackResolved[] {
+  let rawList: unknown[] = [];
+  if (Array.isArray(meta['tracks'])) {
+    rawList = meta['tracks'] as unknown[];
+  } else if (meta['track'] && typeof meta['track'] === 'object' && !Array.isArray(meta['track'])) {
+    rawList = [meta['track']];
+  } else if (meta['source'] || meta['assetPath'] || meta['dataPath'] || meta['url']) {
+    rawList = [meta];
+  }
+  if (rawList.length === 0) {
+    throw new Error('audio.player 必须提供至少 1 条音频曲目（tracks）');
+  }
+  if (rawList.length > MAX_AUDIO_QUEUE_TRACKS) {
+    throw new Error(`audio.player 单次队列最多允许 ${MAX_AUDIO_QUEUE_TRACKS} 条曲目`);
+  }
+
+  const tracks: PluginAudioTrackResolved[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`tracks[${i}] 必须是对象`);
+    }
+    const obj = item as Record<string, unknown>;
+    const label = `tracks[${i}]`;
+    const source = validateAndParseAudioSource(manifest, obj, pluginDir, label);
+    const cover = validateAndParseAudioCover(manifest, obj, pluginDir, label);
+    const rawId = typeof obj['id'] === 'string' ? obj['id'].trim() : '';
+    const title = String(obj['title'] || '').trim().slice(0, 120) || `第 ${i + 1} 集`;
+    const durationRaw = Number(obj['durationMs']);
+    tracks.push({
+      id: (rawId || `track_${i + 1}`).slice(0, 64),
+      title,
+      artist: String(obj['artist'] || '').trim().slice(0, 80),
+      album: String(obj['album'] || '').trim().slice(0, 80),
+      description: String(obj['description'] || '').trim().slice(0, 2000),
+      durationMs: Number.isFinite(durationRaw) && durationRaw > 0 ? Math.floor(durationRaw) : 0,
+      source,
+      cover
+    });
+  }
+  return tracks;
+}
+
+function clampAudioVolume(raw: unknown, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, n));
+}
+
+function clampAudioTimerMinutes(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(MAX_AUDIO_TIMER_MINUTES, Math.round(n));
+}
+
+function defaultAmbientState(pluginId: string): PluginAmbientAudioState {
+  return {
+    active: false,
+    paused: false,
+    isOwner: false,
+    ownerPluginId: '',
+    ownerPluginName: '',
+    masterVolume: 1,
+    followPrimary: false,
+    timerMinutes: 0,
+    timerRemainingSeconds: 0,
+    tracks: []
+  };
+}
+
+function defaultPlayerState(pluginId: string): PluginAudioPlayerState {
+  return {
+    active: false,
+    isOwner: false,
+    ownerPluginId: '',
+    ownerPluginName: '',
+    state: 'idle',
+    index: -1,
+    trackCount: 0,
+    currentTrack: null,
+    positionMs: 0,
+    durationMs: 0,
+    speed: 1,
+    autoNext: true,
+    timerMinutes: 0,
+    timerRemainingSeconds: 0,
+    error: ''
+  };
+}
 
 export function sanitizeExportFileName(raw: string, fallback: string = 'export.txt'): string {
   const cleaned = (raw || '')
@@ -300,6 +559,28 @@ export function assertPluginCallPermitted(
     const text = String(meta['text'] ?? '');
     if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
       throw new Error('剪贴板写入文本超过 1 MiB 字符上限');
+    }
+  }
+
+  if (method === 'audio.ambient.play') {
+    const id = String(meta['id'] || '').trim();
+    if (!id || id.length > 64) {
+      throw new Error('audio.ambient.play 必须提供 1-64 字符的轨道 id');
+    }
+    validateAndParseAudioSource(manifest, meta, '', `audio.ambient.play(${id})`);
+  }
+
+  if (method === 'audio.player.play' || method === 'audio.player.setQueue') {
+    normalizeAudioTrackList(manifest, meta, '');
+    if (method === 'audio.player.play') {
+      const panelRaw = typeof meta['panel'] === 'string' ? meta['panel'].trim() : '';
+      if (panelRaw) {
+        const cleanPanel = normalizeSafePluginRelPath(panelRaw);
+        const ext = fileExtensionOf(cleanPanel);
+        if (cleanPanel.startsWith('data/') || cleanPanel === 'manifest.json' || (ext !== 'html' && ext !== 'htm')) {
+          throw new Error('audio.player.play 的 panel 必须是插件包内 HTML 文件');
+        }
+      }
     }
   }
 }
@@ -1525,6 +1806,260 @@ export class PluginHostDispatcher {
         }
         const ok = await this.port.openEyeTurnRoute(targetRaw as PluginEyeTurnRouteTarget);
         return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'audio.ambient.play': {
+        if (!this.port.ambientPlayTrack) {
+          throw new Error('当前环境不支持插件托管伴音播放');
+        }
+        const id = String(meta['id'] || '').trim().slice(0, 64);
+        const source = validateAndParseAudioSource(manifest, meta, pluginDir, `audio.ambient.play(${id})`);
+        if (source.kind === 'url') {
+          await this.assertResolvedHostPermitted(manifest, source.location);
+        } else if (!(await this.port.exists(source.location))) {
+          throw new Error(`伴音文件不存在: ${String(extractRawSourceContainer(meta)['assetPath'] || extractRawSourceContainer(meta)['dataPath'] || '')}`);
+        }
+        const spec: PluginAmbientPlaySpec = {
+          id,
+          title: String(meta['title'] || id).trim().slice(0, 48) || id,
+          source,
+          volume: clampAudioVolume(meta['volume'], 0.6),
+          loop: meta['loop'] !== false
+        };
+        const state = await this.port.ambientPlayTrack(manifest.id, manifest.name, spec);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.setVolume': {
+        if (!this.port.ambientSetVolume) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const id = String(meta['id'] || '').trim();
+        if (!id) throw new Error('audio.ambient.setVolume 缺少轨道 id');
+        const state = await this.port.ambientSetVolume(manifest.id, id, clampAudioVolume(meta['volume'], 0.6));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.setMasterVolume': {
+        if (!this.port.ambientSetMasterVolume) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientSetMasterVolume(manifest.id, clampAudioVolume(meta['volume'], 1));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.pause': {
+        if (!this.port.ambientPause) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientPause(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.resume': {
+        if (!this.port.ambientResume) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientResume(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.stop': {
+        if (!this.port.ambientStop) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const trackId = typeof meta['id'] === 'string' && meta['id'].trim() ? meta['id'].trim() : undefined;
+        const state = await this.port.ambientStop(manifest.id, trackId);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.setFollowPrimary': {
+        if (!this.port.ambientSetFollowPrimary) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientSetFollowPrimary(manifest.id, Boolean(meta['enabled']));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.setTimer': {
+        if (!this.port.ambientSetTimer) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientSetTimer(manifest.id, clampAudioTimerMinutes(meta['minutes']));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.ambient.getState': {
+        if (!this.port.ambientGetState) {
+          return { metaJson: JSON.stringify(defaultAmbientState(manifest.id)) };
+        }
+        const state = await this.port.ambientGetState(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.play': {
+        if (!this.port.audioPlayerPlay) {
+          throw new Error('当前环境不支持插件托管主音频播放');
+        }
+        const tracks = normalizeAudioTrackList(manifest, meta, pluginDir);
+        const rawIndex = Number(meta['index'] ?? 0);
+        const index = Number.isFinite(rawIndex) ? Math.max(0, Math.min(tracks.length - 1, Math.floor(rawIndex))) : 0;
+        for (let i = 0; i < tracks.length; i++) {
+          const t = tracks[i];
+          if (t.source.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.source.location);
+          } else if (i === index && !(await this.port.exists(t.source.location))) {
+            throw new Error(`音频文件不存在: ${t.title}`);
+          }
+          if (t.cover && t.cover.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.cover.location);
+          }
+        }
+        const rawPos = Number(meta['positionMs'] ?? 0);
+        const rawSpeed = Number(meta['speed'] ?? 1);
+        const panelRaw = typeof meta['panel'] === 'string' ? meta['panel'].trim() : '';
+        const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : '';
+        const tabId = typeof meta['tabId'] === 'string' ? meta['tabId'].trim().slice(0, 64) : '';
+        const spec: PluginAudioPlaySpec = {
+          pluginName: manifest.name,
+          tracks,
+          index,
+          positionMs: Number.isFinite(rawPos) && rawPos > 0 ? Math.floor(rawPos) : 0,
+          speed: Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.5, Math.min(3.0, rawSpeed)) : 1,
+          autoNext: meta['autoNext'] !== false,
+          showTitle: String(meta['showTitle'] || tracks[index].album || manifest.name).trim().slice(0, 80),
+          panel,
+          tabId
+        };
+        const state = await this.port.audioPlayerPlay(manifest.id, spec);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.pause': {
+        if (!this.port.audioPlayerPause) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerPause(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.resume': {
+        if (!this.port.audioPlayerResume) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerResume(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.toggle': {
+        if (!this.port.audioPlayerToggle) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerToggle(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.stop': {
+        if (!this.port.audioPlayerStop) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerStop(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.seek': {
+        if (!this.port.audioPlayerSeek) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const pos = Number(meta['positionMs']);
+        const state = await this.port.audioPlayerSeek(manifest.id, Number.isFinite(pos) && pos > 0 ? Math.floor(pos) : 0);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.seekBy': {
+        if (!this.port.audioPlayerSeekBy) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const delta = Number(meta['deltaMs']);
+        const state = await this.port.audioPlayerSeekBy(manifest.id, Number.isFinite(delta) ? Math.floor(delta) : 0);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.next': {
+        if (!this.port.audioPlayerNext) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerNext(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.previous': {
+        if (!this.port.audioPlayerPrevious) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerPrevious(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.jumpTo': {
+        if (!this.port.audioPlayerJumpTo) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const idxRaw = Number(meta['index']);
+        if (!Number.isFinite(idxRaw) || idxRaw < 0) {
+          throw new Error('audio.player.jumpTo 需要非负整数 index');
+        }
+        const posRaw = meta['positionMs'] !== undefined ? Number(meta['positionMs']) : undefined;
+        const pos = posRaw !== undefined && Number.isFinite(posRaw) && posRaw >= 0 ? Math.floor(posRaw) : undefined;
+        const state = await this.port.audioPlayerJumpTo(manifest.id, Math.floor(idxRaw), pos);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.setQueue': {
+        if (!this.port.audioPlayerSetQueue) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const tracks = normalizeAudioTrackList(manifest, meta, pluginDir);
+        for (const t of tracks) {
+          if (t.source.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.source.location);
+          }
+          if (t.cover && t.cover.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.cover.location);
+          }
+        }
+        const idxRaw = meta['index'] !== undefined ? Number(meta['index']) : undefined;
+        const idx = idxRaw !== undefined && Number.isFinite(idxRaw)
+          ? Math.max(0, Math.min(tracks.length - 1, Math.floor(idxRaw)))
+          : undefined;
+        const state = await this.port.audioPlayerSetQueue(manifest.id, tracks, idx);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.setSpeed': {
+        if (!this.port.audioPlayerSetSpeed) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const spd = Number(meta['speed']);
+        const normalized = Number.isFinite(spd) && spd > 0 ? Math.max(0.5, Math.min(3.0, spd)) : 1;
+        const state = await this.port.audioPlayerSetSpeed(manifest.id, normalized);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.setTimer': {
+        if (!this.port.audioPlayerSetTimer) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerSetTimer(manifest.id, clampAudioTimerMinutes(meta['minutes']));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.getState': {
+        if (!this.port.audioPlayerGetState) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerGetState(manifest.id);
+        return { metaJson: JSON.stringify(state) };
       }
 
       default:

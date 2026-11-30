@@ -11,6 +11,8 @@ export type PluginPermission =
   | 'annotations.read'
   | 'annotations.write'
   | 'tts'
+  | 'audio.ambient'
+  | 'audio.playback'
   | 'book.import'
   | 'file.export'
   | 'clipboard.write'
@@ -37,6 +39,8 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'annotations.read',
   'annotations.write',
   'tts',
+  'audio.ambient',
+  'audio.playback',
   'book.import',
   'file.export',
   'clipboard.write',
@@ -388,6 +392,8 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['annotations.read', '读取当前书籍的划线与笔记'],
   ['annotations.write', '在当前书籍中创建划线或笔记'],
   ['tts', '提供朗读音色，接收待朗读的正文'],
+  ['audio.ambient', '在后台播放白噪音或氛围音，可与听书/朗读叠加混音'],
+  ['audio.playback', '在后台播放播客或音频队列，并接入系统锁屏播控与悬浮条'],
   ['book.import', '导入书籍到书架'],
   ['file.export', '通过系统保存面板或系统分享导出文件'],
   ['clipboard.write', '将文本复制到系统剪贴板'],

@@ -749,7 +749,7 @@ struct Index {
     const ownerId = ReaderTtsFloatingSession.currentOwnerId();
     const bookUrl = AppStorage.get<string>('globalTtsBookUrl') || '';
     // 听视频的选集没有缓存标记；图文书的选集只列视频章，按位置套全部章节的标记也对不上。
-    if (!ownerId || !bookUrl || this.globalTtsMode === 'video') {
+    if (!ownerId || !bookUrl || this.globalTtsMode === 'video' || this.globalTtsMode === 'plugin_audio') {
       this.presentGlobalTtsCatalog();
       return;
     }
@@ -980,7 +980,8 @@ struct Index {
           hostOnShelf: this.globalAudioOffline()?.onShelf ?? true,
           onAddToShelf: () => this.globalAudioOffline()?.addToShelf(),
           onOpenDownload: () => this.globalAudioOffline()?.openDownload(this.getUIContext()),
-          showOpenReader: this.globalTtsMode !== 'audio' && this.globalTtsMode !== 'video',
+          showOpenReader: this.globalTtsMode !== 'audio' && this.globalTtsMode !== 'video' &&
+            this.globalTtsMode !== 'plugin_audio',
           onOpenReader: () => this.openGlobalTtsReader()
         })
       }
