@@ -31,6 +31,11 @@ export class TxtTocRules {
   static readonly KIND_UNINDENTED: string = 'unindented';
   static readonly KIND_WORDS: string = 'words';
   static readonly AUTO_ID: string = 'auto';
+  /**
+   * 智能识别的版本，认法变了就换一个值：之前按智能识别分章的书，目录规则弹窗里会显示“规则已修改”，
+   * 可以按新认法重新分章（见 signature）。
+   */
+  static readonly AUTO_REVISION: string = 'auto@2';
   static readonly WORDS_ID: string = 'words';
   static readonly CUSTOM_PREFIX: string = 'custom-';
   static readonly DEFAULT_MAX_TITLE_LENGTH: number = 50;
@@ -43,6 +48,8 @@ export class TxtTocRules {
   static readonly AUTO_PATTERN: string =
     '^(?:扉页|正文|目录|[序引前楔][言子]?|(?:内容|文章|书籍|作品|作者)?简介|作品相关|后记|尾声|' +
     '卷[首尾末](?:语|总结|感言)|最?[上中下序引终末][章卷篇幕回节册季话集]|' +
+    // 番外后面要有空白或冒号才接标题，免得把「番外寻歌说……」这种人名开头的正文认成标题。
+    '番外\\s*[\\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{0,12}(?:(?:\\s+|[：:、._—-]\\s*).{0,30})?|' +
     '第\\s*[\\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}\\s*' +
     '[章卷页季回幕册话段篇节集部](?:\\s+|[：:、._—-]\\s*)?.{0,30}|' +
     '[\\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}\\s*' +
@@ -50,7 +57,10 @@ export class TxtTocRules {
     '[章卷篇节幕回册话段季集部]\\s*[\\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}' +
     '(?:\\s+|[：:、._—-]\\s*)?.{0,30}|' +
     '[\\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}\\s*[｜、_|：:；;–.·—-]\\s*' +
-    '[^\\s].{0,30}|(?:chapter|part|volume|book)\\s+[0-9ivxlcdm]+(?:\\s+|[：:._—-]\\s*)?.{0,30}|' +
+    '[^\\s].{0,30}|' +
+    // 「三 地灵宝穴」「一零二 逆证先天」：只有中文序号加空白。正文几乎不会这样开头，仍不收以逗号顿号等结尾的半句。
+    '[零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}[ \\t\\u3000]+[^\\s](?:.{0,29}[^\\s，、；：,;:])?|' +
+    '(?:chapter|part|volume|book)\\s+[0-9ivxlcdm]+(?:\\s+|[：:._—-]\\s*)?.{0,30}|' +
     '[-·.–—_*＊~～=]{2,}\\s*.{1,35}\\s*[-·.–—_*＊~～=]{2,})$';
 
   /** 只有标点和空白的行永远不当标题（分隔线、省略号行）。 */
@@ -143,11 +153,11 @@ export class TxtTocRules {
 
   /**
    * 自定义规则内容的指纹，解析时记在书上：之后规则被改过或删掉，指纹就对不上，书内可以重新分章。
-   * 内置规则不会变，返回空串。
+   * 智能识别返回它的版本；其他内置规则不会变，返回空串。
    */
   static signature(resolved: TxtTocResolvedRule): string {
     const rule = resolved.rule;
-    if (rule.builtin) return '';
+    if (rule.builtin) return rule.id === TxtTocRules.AUTO_ID ? TxtTocRules.AUTO_REVISION : '';
     return `${rule.pattern}\n${rule.maxTitleLength}\n${rule.ignoreCase ? 1 : 0}`;
   }
 
@@ -236,12 +246,21 @@ export class TxtChapterMatcher {
   private static readonly UNINDENTED_TRAILING_PUNCTUATION: RegExp =
     /[。，、；：！？…”’」』）)\].,;:!?~～—-]$/;
   private static readonly INDENT: RegExp = /^[\s\u3000\u00A0]/;
+  /** 章与章之间的长分隔线（转换工具常加的 ──── / ==== ）；「* * *」这类短的场景分隔不算。 */
+  private static readonly SEPARATOR_LINE: RegExp = /^[\u2500\u2501\u2550\u2014\u2013=\uFF1D_~\uFF5E*\uFF0A-]{8,}$/;
+  private static readonly SEPARATED_TITLE_BAD_START: RegExp = /^[\u201C"\u300C\u300E\u2018']/;
+  private static readonly SEPARATED_TITLE_BAD_END: RegExp = /[\u3002\uFF0C\u3001\uFF1B\uFF1A,;:\u2026\u201D"\u300D\u300F]$/;
+  private static readonly SEPARATED_TITLE_MAX_LENGTH: number = 30;
+  /** 智能识别：长分隔线后（中间只隔空行）的第一行像标题就当标题，补认「九五四大罗真谛」这种没有格式的标题。 */
+  private readonly followSeparator: boolean;
+  private afterSeparator: boolean = false;
 
   constructor(resolved: TxtTocResolvedRule) {
     const rule = resolved.rule;
     this.kind = rule.kind;
     this.wordsPerChapter = TxtTocRules.normalizeWords(resolved.wordsPerChapter);
     this.maxTitleLength = rule.maxTitleLength > 0 ? rule.maxTitleLength : TxtTocRules.DEFAULT_MAX_TITLE_LENGTH;
+    this.followSeparator = rule.builtin && rule.id === TxtTocRules.AUTO_ID;
     if (rule.kind !== TxtTocRules.KIND_REGEX) {
       this.regex = null;
     } else if (rule.builtin) {
@@ -256,10 +275,33 @@ export class TxtChapterMatcher {
     return this.kind === TxtTocRules.KIND_WORDS;
   }
 
-  /** rawLine 是原始行（已去掉行尾 \r），candidate 是去掉零宽字符和首尾空白后的行。 */
+  /**
+   * rawLine 是原始行（已去掉行尾 \r），candidate 是去掉零宽字符和首尾空白后的行。
+   * 要按顺序把每一行（空行也算）交给它：分隔线后的标题要看前面的行。
+   */
   isTitle(rawLine: string, candidate: string): boolean {
     if (this.kind === TxtTocRules.KIND_WORDS) return false;
-    if (!candidate || candidate.length > this.maxTitleLength || this.punctuationOnly.test(candidate)) return false;
+    if (!candidate) return false;
+    const followsSeparator = this.afterSeparator;
+    this.afterSeparator = this.followSeparator && TxtChapterMatcher.SEPARATOR_LINE.test(candidate);
+    if (candidate.length > this.maxTitleLength || this.punctuationOnly.test(candidate)) return false;
+    if (this.matches(rawLine, candidate)) return true;
+    return followsSeparator && candidate.length <= TxtChapterMatcher.SEPARATED_TITLE_MAX_LENGTH &&
+      !TxtChapterMatcher.SEPARATED_TITLE_BAD_START.test(candidate) &&
+      !TxtChapterMatcher.SEPARATED_TITLE_BAD_END.test(candidate);
+  }
+
+  /** 这一行没经过 isTitle 就直接当了正文（超长行截断后的后半段）。 */
+  noteBodyLine(): void {
+    this.afterSeparator = false;
+  }
+
+  /** 长分隔线行；分章时把章末这样的行去掉，不留在上一章末尾。 */
+  static isSeparatorLine(candidate: string): boolean {
+    return TxtChapterMatcher.SEPARATOR_LINE.test(candidate);
+  }
+
+  private matches(rawLine: string, candidate: string): boolean {
     if (this.kind === TxtTocRules.KIND_UNINDENTED) {
       const line = rawLine.replace(/^[\u200B-\u200D\u2060\uFEFF]+/, '');
       return !TxtChapterMatcher.INDENT.test(line) &&
