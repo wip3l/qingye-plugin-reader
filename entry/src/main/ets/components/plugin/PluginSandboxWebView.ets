@@ -415,7 +415,7 @@ body {
       copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); },
       proxyImageUrl: function(url, headers) {
         var u = String(url || '').trim();
-        if (!/^https?:\/\//i.test(u)) return '';
+        if (!/^https?:\\/\\//i.test(u)) return '';
         var out = ${JSON.stringify(proxyBase)} + '?url=' + encodeURIComponent(u);
         if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
           out += '&headers=' + encodeURIComponent(JSON.stringify(headers));

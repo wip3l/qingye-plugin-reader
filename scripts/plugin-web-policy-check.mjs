@@ -102,4 +102,58 @@ assert.match(
   'PluginSandboxWebView must trigger panel navigation once about:blank finishes'
 );
 
+// 6. Verify injected preamble <script> actually parses and initializes window.qingye cleanly
+{
+  const preambleStart = webViewSource.indexOf('return `<meta');
+  assert.ok(preambleStart >= 0, 'buildInjectedPreamble template literal must exist');
+  const preambleEnd = webViewSource.indexOf('</script>`;', preambleStart);
+  assert.ok(preambleEnd > preambleStart, 'buildInjectedPreamble must terminate with </script>`');
+  const templateExpr = webViewSource.slice(preambleStart + 'return '.length, preambleEnd + '</script>`'.length);
+  const renderedHtml = new Function(
+    'pageBg',
+    'cardBg',
+    'textPrimary',
+    'textSub',
+    'accent',
+    'divider',
+    'safeBottom',
+    'safeBottomRule',
+    'initJson',
+    'proxyBase',
+    `return ${templateExpr.replace(/this\.darkMode/g, 'false')};`
+  )(
+    '#FFFFFF',
+    '#F5F5F5',
+    '#111111',
+    '#666666',
+    '#0A59F7',
+    '#E5E5E5',
+    0,
+    '',
+    '{"summary":{"loggedIn":false}}',
+    'https://plugin.qingye.local/io.qingye.account/__proxy_image'
+  );
+  const scriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Injected preamble must contain a <script> block');
+  const sandboxWindow = {
+    addEventListener: () => {}
+  };
+  const preambleCtx = vm.createContext({
+    window: sandboxWindow,
+    atob,
+    btoa,
+    encodeURIComponent
+  });
+  vm.runInContext(scriptMatch[1], preambleCtx);
+  assert.ok(sandboxWindow.qingye, 'Injected preamble must initialize window.qingye');
+  assert.equal(typeof sandboxWindow.qingye.account.getSummary, 'function');
+  assert.equal(typeof sandboxWindow.qingye.sync.getSummary, 'function');
+  assert.equal(sandboxWindow.qingye.initData.summary.loggedIn, false);
+  assert.equal(
+    sandboxWindow.qingye.ui.proxyImageUrl('https://img.example.com/a.webp'),
+    'https://plugin.qingye.local/io.qingye.account/__proxy_image?url=https%3A%2F%2Fimg.example.com%2Fa.webp'
+  );
+  assert.equal(sandboxWindow.qingye.ui.proxyImageUrl('file:///etc/passwd'), '');
+}
+
 console.log('plugin-web-policy-check passed');
