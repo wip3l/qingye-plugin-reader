@@ -274,6 +274,7 @@ export class AppDataBackupService {
     'reader_replace_rules',
     'reader_ruler',
     'reader_settings',
+    'reader_source_card_pins',
     'reader_text_ruling',
     'reader_title_preview',
     'reading_stats_poster',

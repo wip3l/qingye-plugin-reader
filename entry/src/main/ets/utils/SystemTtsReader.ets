@@ -1440,7 +1440,13 @@ export class SystemTtsReader {
       this.httpReader.startGapFill(SystemTtsReader.SYNTHESIS_WAIT_GAP_FILL_MAX_MS);
     }, SystemTtsReader.SYNTHESIS_WAIT_GAP_FILL_DELAY_MS);
     try {
-      return await job.promise;
+      const result = await job.promise;
+      // 换了一轮（跳句、换章）时输出归新一轮管，别把它刚垫上的静音停掉；同一轮里停止了才收掉。
+      if (this.readGeneration === generation && !this.active) this.httpReader.stopGapFill();
+      return result;
+    } catch (error) {
+      if (this.readGeneration === generation) this.httpReader.stopGapFill();
+      throw error as Error;
     } finally {
       if (gapTimer >= 0) {
         clearTimeout(gapTimer);

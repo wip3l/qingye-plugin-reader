@@ -253,7 +253,7 @@ struct TicketDetailPage {
           Stack() {
             if (this.showBack) {
               ReadingTicketBackFace({
-                ticket: this.ticket as ReadingTicket,
+                ticket: this.ticket ?? new ReadingTicket(),
                 back: this.back,
                 cardWidth: this.cardWidth(),
                 cardHeight: this.frontHeight,
@@ -262,7 +262,7 @@ struct TicketDetailPage {
             } else {
               Column() {
                 ReadingTicketCard({
-                  ticket: this.ticket as ReadingTicket,
+                  ticket: this.ticket ?? new ReadingTicket(),
                   ticketStyle: this.ticketStyle,
                   cardWidth: this.cardWidth(),
                   notchColor: ThemeRuntime.pageColor(this.darkMode)

@@ -120,7 +120,7 @@ export struct ThemeDetailScene {
   shelfScene() {
     Stack({ alignContent: Alignment.Bottom }) {
       if (this.themeFullLook()) {
-        ShelfCustomBackdrop({ look: this.themeFullLook() as ShelfBackdropLook, pageColor: this.variant().colors.pageColor,
+        ShelfCustomBackdrop({ look: this.themeFullLook() ?? ShelfCustomBackdrop.EMPTY, pageColor: this.variant().colors.pageColor,
           dark: this.previewDark })
           .width('100%')
           .height('100%')
@@ -191,9 +191,9 @@ export struct ThemeDetailScene {
     Stack({ alignContent: Alignment.Top }) {
       if (ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(), this.previewDark,
         this.shelfLayout)) {
-        ThemeCroppedImage({ src: this.homeBackdrop() as ResourceStr,
+        ThemeCroppedImage({ src: this.homeBackdrop() ?? '',
           crop: ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(), this.previewDark,
-            this.shelfLayout) as ThemeImageCrop })
+            this.shelfLayout) ?? new ThemeImageCrop() })
           .width('100%')
           .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
       } else {

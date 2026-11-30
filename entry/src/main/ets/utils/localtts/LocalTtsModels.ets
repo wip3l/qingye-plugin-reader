@@ -1,5 +1,6 @@
 import http from '@ohos.net.http';
 import fs from '@ohos.file.fs';
+import { DirTrash } from '../DirTrash';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import util from '@ohos.util';
 import { AccountSessionStore } from '../../account/AccountSessionStore';
@@ -697,24 +698,8 @@ export class LocalTtsModels {
     const dir = LocalTtsModels.modelDir(context, model);
     try { fs.unlinkSync(`${dir}/${LocalTtsModels.MARKER}`); } catch (_) {}
     try { fs.unlinkSync(`${dir}/${LocalTtsModels.USER_MANIFEST}`); } catch (_) {}
-    try {
-      if (dir && fs.accessSync(dir)) {
-        // 移到 user 目录之外的临时目录再后台异步删除，既避免主线程卡死又不干扰 loadUserModels 列表。
-        const trash = `${LocalTtsModels.rootDir(context)}/.trash_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-        try {
-          fs.renameSync(dir, trash);
-          fs.rmdir(trash).catch((error: Error): void => {
-            console.warn('[LocalTts] remove model trash failed:', error);
-          });
-        } catch (_) {
-          fs.rmdir(dir).catch((error: Error): void => {
-            console.warn('[LocalTts] remove model dir failed:', error);
-          });
-        }
-      }
-    } catch (error) {
-      console.warn('[LocalTts] remove model dir failed:', error);
-    }
+    // 挪到 user 目录之外再后台删：不卡主线程，也不会被 loadUserModels 当成模型列出来。
+    DirTrash.discard(dir, LocalTtsModels.rootDir(context), 'LocalTts');
     LocalTtsModels.loadUserModels();
     LocalTtsModels.refreshInstalled(context);
   }

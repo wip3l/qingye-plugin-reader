@@ -71,12 +71,12 @@ export struct HomeThemeBackdrop {
 
   build() {
     if (this.shelfLookFull()) {
-      ShelfCustomBackdrop({ look: this.shelfLook() as ShelfBackdropLook,
+      ShelfCustomBackdrop({ look: this.shelfLook() ?? ShelfCustomBackdrop.EMPTY,
         pageColor: ThemeRuntime.pageColor(this.appDarkMode), dark: this.appDarkMode })
         .width('100%')
         .height('100%')
     } else if (this.shelfLook()) {
-      ShelfCustomBackdrop({ look: this.shelfLook() as ShelfBackdropLook,
+      ShelfCustomBackdrop({ look: this.shelfLook() ?? ShelfCustomBackdrop.EMPTY,
         pageColor: ThemeRuntime.pageColor(this.appDarkMode), dark: this.appDarkMode })
         .width('100%')
     } else if (this.themeBackdrop()) {
@@ -105,7 +105,7 @@ export struct HomeThemeBackdrop {
   @Builder
   layers() {
     if (this.backdropCrop()) {
-      ThemeCroppedImage({ src: this.backdropImage(), crop: this.backdropCrop() as ThemeImageCrop, syncLoad: true })
+      ThemeCroppedImage({ src: this.backdropImage(), crop: this.backdropCrop() ?? new ThemeImageCrop(), syncLoad: true })
         .width('100%')
         .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
         .opacity(this.strength)
