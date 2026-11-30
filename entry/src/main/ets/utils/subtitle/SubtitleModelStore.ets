@@ -151,7 +151,28 @@ export class SubtitleModelStore {
     SubtitleModelStore.cancel();
     const dir = SubtitleModelStore.directory();
     try {
-      if (dir && fs.accessSync(dir)) fs.rmdirSync(dir);
+      if (dir && fs.accessSync(dir)) {
+        // 先原子改名腾出正式目录，避免主线程同步递归删除 422 MB 模型触发卡死，再在后台异步清理。
+        const slash = dir.lastIndexOf('/');
+        const parent = slash > 0 ? dir.substring(0, slash) : '';
+        const trash = parent ? `${parent}/.trash_${Date.now()}_${Math.floor(Math.random() * 100000)}` : '';
+        if (trash) {
+          try {
+            fs.renameSync(dir, trash);
+            fs.rmdir(trash).catch((error: Error): void => {
+              console.warn('[Subtitle] remove model trash failed:', error);
+            });
+          } catch (_) {
+            fs.rmdir(dir).catch((error: Error): void => {
+              console.warn('[Subtitle] remove model failed:', error);
+            });
+          }
+        } else {
+          fs.rmdir(dir).catch((error: Error): void => {
+            console.warn('[Subtitle] remove model failed:', error);
+          });
+        }
+      }
     } catch (error) {
       console.warn('[Subtitle] remove model failed:', error);
     }
