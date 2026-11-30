@@ -369,6 +369,9 @@ export default class EntryAbility extends UIAbility {
     this.homeTabBarBootstrapPromise = HomeTabBarSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复底栏设置失败:', error);
     });
+    if (!AppStorage.has(PluginHubStateStore.KEY_REVISION)) {
+      AppStorage.setOrCreate(PluginHubStateStore.KEY_REVISION, 0);
+    }
     PluginHubStateStore.load(this.context).catch((error: Error) => {
       console.warn('恢复轻应用状态失败:', error);
     });

@@ -11,56 +11,78 @@ import { PluginHubStateStore } from '../../utils/PluginHubStateStore';
  */
 @Component
 export struct PluginHubContent {
+  private static readonly SECTION_RECENT: string = 'recent';
+  private static readonly SECTION_PINNED: string = 'pinned';
+  private static readonly SECTION_ALL: string = 'all';
+
   @Prop compact: boolean = false;
   onOpenTab: (tab: ResolvedPluginHomeTab) => void = (): void => {};
   onOpenPluginManager: () => void = (): void => {};
 
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
-  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
-  @StorageProp('pluginHubStateRevision') pluginHubStateRevision: number = 0;
+  @StorageProp('pluginRegistryRevision') @Watch('syncHubData') pluginRegistryRevision: number = 0;
+  @StorageProp('pluginHubStateRevision') @Watch('syncHubData') pluginHubStateRevision: number = 0;
 
-  private allTabs(): ResolvedPluginHomeTab[] {
-    return this.pluginRegistryRevision >= 0 ? PluginHomeTabBridge.listTabs() : [];
+  @State allTabItems: ResolvedPluginHomeTab[] = [];
+  @State recentTabItems: ResolvedPluginHomeTab[] = [];
+  @State pinnedTabItems: ResolvedPluginHomeTab[] = [];
+
+  aboutToAppear(): void {
+    this.syncHubData();
   }
 
-  private recentTabs(all: ResolvedPluginHomeTab[]): ResolvedPluginHomeTab[] {
-    if (this.pluginHubStateRevision < 0) return [];
+  private syncHubData(): void {
+    const all = PluginHomeTabBridge.listTabs();
     const byId: Map<string, ResolvedPluginHomeTab> = new Map();
     for (const tab of all) {
       byId.set(tab.fullId, tab);
     }
-    const out: ResolvedPluginHomeTab[] = [];
+
+    const recent: ResolvedPluginHomeTab[] = [];
     for (const id of PluginHubStateStore.getRecentIds()) {
       const found = byId.get(id);
-      if (found) out.push(found);
-      if (out.length >= 4) break;
+      if (found) recent.push(found);
+      if (recent.length >= 4) break;
     }
-    return out;
-  }
 
-  private pinnedTabs(all: ResolvedPluginHomeTab[]): ResolvedPluginHomeTab[] {
-    if (this.pluginHubStateRevision < 0) return [];
-    const byId: Map<string, ResolvedPluginHomeTab> = new Map();
-    for (const tab of all) {
-      byId.set(tab.fullId, tab);
-    }
-    const out: ResolvedPluginHomeTab[] = [];
+    const pinned: ResolvedPluginHomeTab[] = [];
     for (const id of PluginHubStateStore.getPinnedIds()) {
       const found = byId.get(id);
-      if (found) out.push(found);
+      if (found) pinned.push(found);
     }
-    return out;
+
+    this.allTabItems = all;
+    this.recentTabItems = recent;
+    this.pinnedTabItems = pinned;
+  }
+
+  private gridItems(section: string): ResolvedPluginHomeTab[] {
+    return section === PluginHubContent.SECTION_RECENT ? this.recentTabItems : this.pinnedTabItems;
+  }
+
+  private sectionCountText(section: string): string {
+    if (section === PluginHubContent.SECTION_RECENT) {
+      return this.recentTabItems.length > 0 ? `${this.recentTabItems.length} 个` : '';
+    }
+    if (section === PluginHubContent.SECTION_PINNED) {
+      return this.pinnedTabItems.length > 0 ? `${this.pinnedTabItems.length} 个` : '';
+    }
+    return `${this.allTabItems.length} 个`;
   }
 
   private isPinned(fullId: string): boolean {
-    return this.pluginHubStateRevision >= 0 && PluginHubStateStore.isPinned(fullId);
+    return this.pluginHubStateRevision >= 0 && this.pinnedTabItems.length >= 0 && PluginHubStateStore.isPinned(fullId);
   }
 
   private togglePin(tab: ResolvedPluginHomeTab): void {
-    PluginHubStateStore.togglePinned(getContext(this), tab.fullId).then((pinned: boolean) => {
+    const togglePromise = PluginHubStateStore.togglePinned(getContext(this), tab.fullId);
+    this.syncHubData();
+    togglePromise.then((pinned: boolean) => {
+      this.syncHubData();
       HdsFeedback.showToast(pinned ? `已将「${tab.title}」置顶到常用` : `已取消「${tab.title}」常用置顶`);
     }).catch(() => {
+      this.syncHubData();
       HdsFeedback.showToast('保存常用状态失败');
     });
   }
@@ -78,15 +100,15 @@ export struct PluginHubContent {
   }
 
   @Builder
-  sectionHeader(title: string, countText: string) {
+  sectionHeader(title: string, section: string) {
     Row() {
       Text(title)
         .fontSize(AppFontSize.CAPTION)
         .fontWeight(FontWeight.Medium)
         .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       Blank()
-      if (countText) {
-        Text(countText)
+      if (this.sectionCountText(section)) {
+        Text(this.sectionCountText(section))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       }
@@ -150,8 +172,8 @@ export struct PluginHubContent {
   }
 
   @Builder
-  iconGridCard(items: ResolvedPluginHomeTab[], emptyHint: string) {
-    if (items.length === 0) {
+  iconGridCard(section: string, emptyHint: string) {
+    if (this.gridItems(section).length === 0) {
       Row() {
         Text(emptyHint)
           .fontSize(AppFontSize.CAPTION)
@@ -165,9 +187,9 @@ export struct PluginHubContent {
       .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
     } else {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Start }) {
-        ForEach(items, (tab: ResolvedPluginHomeTab) => {
+        ForEach(this.gridItems(section), (tab: ResolvedPluginHomeTab) => {
           this.iconTile(tab)
-        }, (tab: ResolvedPluginHomeTab) => `${tab.fullId}_${this.isPinned(tab.fullId) ? '1' : '0'}`)
+        }, (tab: ResolvedPluginHomeTab) => `${section}_${tab.fullId}_${this.pluginRegistryRevision}`)
       }
       .width('100%')
       .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: AppSpacing.SM, bottom: AppSpacing.SM })
@@ -177,7 +199,7 @@ export struct PluginHubContent {
   }
 
   @Builder
-  pluginListRow(tab: ResolvedPluginHomeTab, showDivider: boolean) {
+  pluginListRow(tab: ResolvedPluginHomeTab, index: number) {
     Row({ space: AppSpacing.MD }) {
       Stack({ alignContent: Alignment.Center }) {
         Image(PluginHomeTabBridge.resolveIcon(tab.fullId))
@@ -241,7 +263,7 @@ export struct PluginHubContent {
     .width('100%')
     .padding({ left: AppSpacing.LG, right: AppSpacing.MD, top: AppSpacing.MD, bottom: AppSpacing.MD })
     .border({
-      width: { bottom: showDivider ? 0.5 : 0 },
+      width: { bottom: index < this.allTabItems.length - 1 ? 0.5 : 0 },
       color: ThemeRuntime.hairlineColor(this.appDarkMode)
     })
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
@@ -284,31 +306,29 @@ export struct PluginHubContent {
 
   build() {
     Column({ space: this.compact ? AppSpacing.MD : AppSpacing.LG }) {
-      if (this.allTabs().length === 0) {
+      if (this.allTabItems.length === 0) {
         this.emptyCard()
       } else {
-        if (this.recentTabs(this.allTabs()).length > 0) {
+        if (this.recentTabItems.length > 0) {
           Column({ space: AppSpacing.SM }) {
-            this.sectionHeader('最近使用', `${this.recentTabs(this.allTabs()).length} 个`)
-            this.iconGridCard(this.recentTabs(this.allTabs()), '')
+            this.sectionHeader('最近使用', PluginHubContent.SECTION_RECENT)
+            this.iconGridCard(PluginHubContent.SECTION_RECENT, '')
           }
           .width('100%')
         }
 
         Column({ space: AppSpacing.SM }) {
-          this.sectionHeader('我的常用', this.pinnedTabs(this.allTabs()).length > 0
-            ? `${this.pinnedTabs(this.allTabs()).length} 个`
-            : '')
-          this.iconGridCard(this.pinnedTabs(this.allTabs()), '点击任意轻应用旁的星标即可置顶到常用')
+          this.sectionHeader('我的常用', PluginHubContent.SECTION_PINNED)
+          this.iconGridCard(PluginHubContent.SECTION_PINNED, '点击任意轻应用旁的星标即可置顶到常用')
         }
         .width('100%')
 
         Column({ space: AppSpacing.SM }) {
-          this.sectionHeader('全部轻应用', `${this.allTabs().length} 个`)
+          this.sectionHeader('全部轻应用', PluginHubContent.SECTION_ALL)
           Column() {
-            ForEach(this.allTabs(), (tab: ResolvedPluginHomeTab, index: number) => {
-              this.pluginListRow(tab, index < this.allTabs().length - 1)
-            }, (tab: ResolvedPluginHomeTab) => `${tab.fullId}_${this.isPinned(tab.fullId) ? '1' : '0'}`)
+            ForEach(this.allTabItems, (tab: ResolvedPluginHomeTab, index: number) => {
+              this.pluginListRow(tab, index)
+            }, (tab: ResolvedPluginHomeTab, index: number) => `${tab.fullId}_${index}_${this.pluginRegistryRevision}`)
           }
           .width('100%')
           .borderRadius(ThemeRuntime.cardRadius())

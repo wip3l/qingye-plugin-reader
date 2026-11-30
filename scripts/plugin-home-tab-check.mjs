@@ -145,6 +145,12 @@ const hubContent = readProjectFile('entry/src/main/ets/components/home/PluginHub
 assert.ok(hubContent.includes('PluginHubStateStore'));
 assert.ok(hubContent.includes('最近使用'));
 assert.ok(hubContent.includes('我的常用'));
+assert.ok(hubContent.includes("@StorageProp('pluginHubStateRevision') @Watch('syncHubData')"));
+assert.ok(hubContent.includes('@State pinnedTabItems'));
+assert.ok(hubContent.includes('this.gridItems(section)'));
+assert.ok(hubContent.includes('this.sectionCountText(section)'));
+assert.ok(!hubContent.includes('iconGridCard(items:'), 'iconGridCard must read reactive @State inside @Builder instead of pass-by-value array');
+assert.ok(!hubContent.includes('sectionHeader(title: string, countText: string)'), 'sectionHeader must read reactive count inside @Builder instead of pass-by-value string');
 
 const hubTabPage = readProjectFile('entry/src/main/ets/components/home/PluginHubTabPage.ets');
 assert.ok(hubTabPage.includes('PluginHubContent'));
@@ -166,6 +172,11 @@ const bookshelf = readProjectFile('entry/src/main/ets/components/home/BookshelfP
 assert.ok(bookshelf.includes('shelfPluginHubButton'));
 assert.ok(bookshelf.includes('pluginHubDrawerSheet'));
 assert.ok(bookshelf.includes('pluginMiniAppRunnerSheet'));
+const drawerMatch = bookshelf.match(/@Builder\s+pluginHubDrawerSheet\(\)/);
+assert.ok(drawerMatch && drawerMatch.index !== undefined);
+const drawerSnippet = bookshelf.slice(drawerMatch.index, drawerMatch.index + 2000);
+assert.ok(drawerSnippet.includes('top: AppSpacing.XXL'), 'pluginHubDrawerSheet header should keep comfortable top padding');
+assert.ok(drawerSnippet.includes('.alignItems(VerticalAlign.Center)'), 'pluginHubDrawerSheet header should vertically center title and controls');
 
 const entryAbility = readProjectFile('entry/src/main/ets/entryability/EntryAbility.ets');
 assert.ok(entryAbility.includes('PluginHubStateStore.load'));

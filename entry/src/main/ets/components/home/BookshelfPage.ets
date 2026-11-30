@@ -3284,7 +3284,7 @@ export struct BookshelfPage {
   pluginHubDrawerSheetOptions(): SheetOptions {
     return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: '62%',
-      dragBar: true,
+      dragBar: false,
       showClose: false,
       onWillDismiss: (): void => {
         this.showPluginHubDrawer = false;
@@ -3310,32 +3310,39 @@ export struct BookshelfPage {
   @Builder
   pluginHubDrawerSheet() {
     Column() {
-      Row({ space: AppSpacing.SM }) {
+      Row({ space: AppSpacing.MD }) {
         Text('轻应用')
           .fontSize(AppFontSize.TITLE)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.primaryTextColor())
+          .lineHeight(28)
           .layoutWeight(1)
-        Text('插件中心')
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.accentColor())
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(14)
-          .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
-          .onClick(() => {
-            this.showPluginHubDrawer = false;
-            setTimeout((): void => {
-              router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
-            }, 120);
-          })
+        Row() {
+          Text('插件中心')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentColor())
+        }
+        .height(32)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(16)
+        .alignItems(VerticalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+        .onClick(() => {
+          this.showPluginHubDrawer = false;
+          setTimeout((): void => {
+            router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
+          }, 120);
+        })
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
-            .fontSize(15)
+            .fontSize(16)
             .fontColor([this.subTextColor()])
         }
-        .width(28)
-        .height(28)
-        .borderRadius(14)
+        .width(32)
+        .height(32)
+        .borderRadius(16)
         .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
         .accessibilityText('关闭轻应用抽屉')
         .onClick(() => {
@@ -3343,7 +3350,8 @@ export struct BookshelfPage {
         })
       }
       .width('100%')
-      .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.MD })
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.LG })
 
       Scroll() {
         Column() {
