@@ -26,6 +26,20 @@ const index = read('entry/src/main/ets/pages/Index.ets') + '\n' +
     .map((name) => read(`entry/src/main/ets/components/home/${name}.ets`)).join('\n');
 const reader = read('entry/src/main/ets/pages/ReadBook.ets');
 const paginator = read('entry/src/main/ets/core/reader/ReaderV2Paginator.ets');
+const mediaCencCache = read('entry/src/main/ets/utils/MediaCencCache.ets');
+const audioOfflineStore = read('entry/src/main/ets/core/book/AudioOfflineStore.ts');
+const mp4CencTask = read('entry/src/main/ets/core/concurrency/Mp4CencDecryptTask.ts');
+const mp4CencNative = read('entry/src/main/cpp/mp4_cenc.cpp');
+const subtitleAudioNative = read('entry/src/main/cpp/subtitle_audio.cpp');
+const audioSubtitleService = read('entry/src/main/ets/utils/subtitle/AudioSubtitleService.ets');
+const httpTtsReader = read('entry/src/main/ets/utils/HttpTtsReader.ets');
+const systemTtsReader = read('entry/src/main/ets/utils/SystemTtsReader.ets');
+const mimoReadingSession = read('entry/src/main/ets/utils/mimo/MimoReadingSession.ets');
+const pluginFormatImporter = read('entry/src/main/ets/core/plugin/PluginFormatImporterBridge.ets');
+const pluginSandboxWebView = read('entry/src/main/ets/components/plugin/PluginSandboxWebView.ets');
+const localTtsImport = read('entry/src/main/ets/utils/localtts/LocalTtsImport.ets');
+const subtitleModelStore = read('entry/src/main/ets/utils/subtitle/SubtitleModelStore.ets');
+const localTtsModels = read('entry/src/main/ets/utils/localtts/LocalTtsModels.ets');
 
 assert(scheduler.includes('DEFAULT_UI_SLICE_MS: number = 6'),
   'Cooperative scheduler must keep the UI work slice below one frame');
@@ -86,5 +100,40 @@ assert(reader.includes('schedulePreviousChapterPaginationCompletion') &&
   reader.includes('scheduleNextChapterPaginationCompletion'),
   'Both adjacent chapters must be fully pre-paginated before a boundary switch');
 
+assert(mediaCencCache.includes('await Mp4CencDecryptTask.decryptFile(') &&
+  !mediaCencCache.includes('decryptInPlace'),
+  'MediaCencCache must decrypt CENC media off the UI thread via Mp4CencDecryptTask');
+assert(audioOfflineStore.includes('await Mp4CencDecryptTask.decryptFile(') &&
+  !audioOfflineStore.includes('decryptInPlace'),
+  'AudioOfflineStore must decrypt CENC audio off the UI thread via Mp4CencDecryptTask');
+assert(mp4CencTask.includes('mp4Cenc.decryptFile(') && !mp4CencTask.includes('decryptInPlace'),
+  'Mp4CencDecryptTask must delegate to native async libmp4_cenc without falling back to UI-thread JS decryption');
+assert(mp4CencNative.includes('napi_create_async_work') && mp4CencNative.includes('napi_queue_async_work'),
+  'Native libmp4_cenc must execute file decryption asynchronously on a worker thread');
+
+assert(subtitleAudioNative.includes('ProbeAsyncApi') && subtitleAudioNative.includes('StretchPcm16MonoApi') &&
+  subtitleAudioNative.includes('napi_create_async_work'),
+  'Native libsubtitle_audio must execute audio probe and WSOLA time-stretch asynchronously on a worker thread');
+assert(audioSubtitleService.includes('await subtitleAudio.probeAsync(') &&
+  !audioSubtitleService.includes('subtitleAudio.probe('),
+  'AudioSubtitleService must probe audio duration asynchronously off the UI thread');
+for (const [name, source] of [
+  ['HttpTtsReader', httpTtsReader],
+  ['SystemTtsReader', systemTtsReader],
+  ['MimoReadingSession', mimoReadingSession],
+]) {
+  assert(source.includes('PcmTimeStretch.stretch16BitMonoAsync(') && !source.includes('PcmTimeStretch.stretch16BitMono('),
+    `${name} must run PCM time-stretch asynchronously off the UI thread`);
+}
+assert(pluginFormatImporter.includes('yieldIfBusy') && !pluginFormatImporter.includes('fs.writeSync(') &&
+  !pluginFormatImporter.includes('fs.copyFileSync(') && !pluginFormatImporter.includes('fs.rmdirSync('),
+  'PluginFormatImporterBridge must write imported assets/chapters asynchronously and yield cooperatively');
+assert(!pluginSandboxWebView.includes('fs.readSync('),
+  'PluginSandboxWebView must read local plugin assets asynchronously');
+assert(!localTtsImport.includes('fs.copyDirSync(') && !localTtsImport.includes('fs.rmdirSync('),
+  'LocalTtsImport must copy and clean up large model directories asynchronously');
+assert(!subtitleModelStore.includes('fs.rmdirSync(') && !localTtsModels.includes('fs.rmdirSync('),
+  'Removing large AI subtitle and local TTS model directories must not block the UI thread synchronously');
+
 console.log('Thread-blocking gate passed: rule isolation, cancellation, TaskPool preprocessing, ' +
-  'Web quarantine, bounded pagination and continuous chapter handoff are all connected.');
+  'Web quarantine, bounded pagination, continuous chapter handoff, async native CENC/PCM/probe and non-blocking IO are all connected.');
