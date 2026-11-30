@@ -1,0 +1,6 @@
+{
+  "name": "libmp4_cenc.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "CENC 加密 MP4 / fMP4 后台原生原位解密"
+}

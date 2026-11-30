@@ -24,3 +24,10 @@ target_link_libraries(page_curl PUBLIC
     libhilog_ndk.z.so
     libnative_window.so
     libpixelmap.so)
+
+# CENC 加密 MP4/M4A 媒体：在原生后台线程按 1 MiB 滑动窗口原位解密，避免阻塞主线程。
+add_library(mp4_cenc SHARED mp4_cenc.cpp)
+target_compile_features(mp4_cenc PRIVATE cxx_std_17)
+target_compile_options(mp4_cenc PRIVATE -O3 -Wall -Wextra)
+target_link_libraries(mp4_cenc PUBLIC
+    libace_napi.z.so)

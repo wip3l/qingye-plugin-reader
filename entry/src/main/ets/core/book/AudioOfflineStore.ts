@@ -6,7 +6,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { AppDatabase, appDb, AudioOfflineFile, AudioOfflineUsage } from '../../model/data/AppDatabase';
 import { AudioOfflineEntry, AudioOfflinePolicy, AudioPartialMeta, HlsPlaylist, HlsSegment } from './AudioOfflinePolicy';
 import { MediaDrmSpec } from './MediaDrmRegistry';
-import { Mp4CencDecryptor } from './Mp4CencDecryptor';
+import { Mp4CencDecryptTask } from '../concurrency/Mp4CencDecryptTask';
 import { streamReadTimeout } from '../../platform/HttpTimeouts';
 
 /** 一次下载的参数。 */
@@ -306,20 +306,17 @@ export class AudioOfflineStore {
       }
     }
     if (task.drm && task.drm.algorithm === 'cenc') {
+      if (task.shouldCancel && task.shouldCancel()) throw new Error(AudioOfflineStore.CANCELED);
       const partPath = `${base}.part`;
-      const stat = fs.statSync(partPath);
-      const fd = await fs.open(partPath, fs.OpenMode.READ_WRITE);
+      // 原位解密会改写 .part 文件，先删除续传元信息，避免异常中断后把已解密内容当密文续传。
+      AppDatabase.unlinkFiles([`${base}.part.json`]);
       try {
-        const rawBuf = new ArrayBuffer(stat.size);
-        await fs.read(fd.fd, rawBuf);
-        const view = new Uint8Array(rawBuf);
-        const decRes = Mp4CencDecryptor.decryptInPlace(view, task.drm.keyHex);
-        if (decRes.decrypted) {
-          await fs.write(fd.fd, rawBuf, { offset: 0 });
-          if (!extension || extension === 'bin') extension = 'm4a';
-        }
-      } finally {
-        await fs.close(fd);
+        const decRes = await Mp4CencDecryptTask.decryptFile(partPath, task.drm.keyHex);
+        if (task.shouldCancel && task.shouldCancel()) throw new Error(AudioOfflineStore.CANCELED);
+        if (decRes.decrypted && (!extension || extension === 'bin')) extension = 'm4a';
+      } catch (error) {
+        AppDatabase.unlinkFiles([partPath]);
+        throw error as Error;
       }
     }
     const finalPath = `${base}_${Date.now()}.${extension}`;

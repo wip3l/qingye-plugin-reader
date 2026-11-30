@@ -2,8 +2,9 @@
  * ISO/IEC 23001-7（CENC / AES-128-CTR）MP4 / fMP4 原位解密器。
  *
  * 特性：
- * - 零外部依赖，HarmonyOS / Android / Node 行为完全一致。
- * - 使用 32-bit T-Table AES-128-CTR，无每块堆分配，解密数十 MB 音频/视频只需几十毫秒。
+ * - 零外部依赖的 TypeScript 参考实现，供静态回归测试与纯 JS 环境使用；
+ *   端侧媒体文件解密请使用 `Mp4CencDecryptTask.decryptFile`（底层为 `libmp4_cenc.so` 原生后台异步实现），
+ *   严禁在 UI 主线程直接调用 `decryptInPlace` 解密大视频/音频，以免触发 `THREAD_BLOCK_6S`。
  * - 同时支持普通 MP4（moov/stbl: stsz/stsc/stco/co64 + senc 或 saio/saiz）
  *   与分片 fMP4（moof/traf: tfhd/trun + senc 或 saio/saiz）。
  * - 支持 8 字节与 16 字节 IV、defaultConstantIv 以及 H.264/HEVC subsample 加密。

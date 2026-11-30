@@ -2,7 +2,7 @@ import fs from '@ohos.file.fs';
 import http from '@ohos.net.http';
 import { digestHashHex } from '@legado/sourceengine';
 import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
-import { Mp4CencDecryptor } from '../core/book/Mp4CencDecryptor';
+import { Mp4CencDecryptTask } from '../core/concurrency/Mp4CencDecryptTask';
 import { streamReadTimeout } from '../platform/HttpTimeouts';
 
 const MAX_CACHE_BYTES: number = 256 * 1024 * 1024;
@@ -23,11 +23,12 @@ interface CacheEntryStat {
 
 /**
  * CENC 加密媒体流本机解密缓存：
- * 下载加密 MP4/M4A → 使用 Mp4CencDecryptor 原位解密成标准明文文件 → 供 AVPlayer（fdSrc）直接播放。
+ * 下载加密 MP4/M4A → 通过原生后台线程（Mp4CencDecryptTask）按滑动窗口原位解密成标准明文文件 → 供 AVPlayer（fdSrc）直接播放。
  * 密钥仅在内存中使用，文件名仅含 SHA-256 摘要，不泄露密钥与上游地址；总占用上限 256 MiB，按最久未用清理。
  */
 export class MediaCencCache {
   private static readonly inFlight: Map<string, Promise<string>> = new Map();
+  private static tempSeq: number = 0;
 
   static directory(): string {
     const cacheDir = AppStorage.get<string>('appCacheDir') || '';
@@ -86,31 +87,33 @@ export class MediaCencCache {
     dir: string,
     isCancelled?: () => boolean
   ): Promise<string> {
-    const tmpEncPath = `${targetPath}.${Date.now()}.enc`;
-    const tmpDecPath = `${targetPath}.${Date.now()}.dec`;
+    const seq = ++MediaCencCache.tempSeq;
+    const tmpEncPath = `${targetPath}.${Date.now()}.${seq}.enc`;
     try {
       await MediaCencCache.downloadToFile(url, headers, tmpEncPath, isCancelled);
       if (isCancelled && isCancelled()) {
         throw new Error('媒体加载已取消');
       }
-      const rawBytes = await MediaCencCache.readAllBytes(tmpEncPath);
-      if (rawBytes.byteLength === 0) {
+      const stat = await fs.stat(tmpEncPath);
+      if (stat.size <= 0) {
         throw new Error('媒体文件为空');
       }
+      if (stat.size > MAX_SINGLE_MEDIA_BYTES) {
+        throw new Error('加密媒体文件超过 200 MiB 上限');
+      }
+      // 在原生后台线程直接原位解密临时文件，不阻塞 UI 主线程，也不把整份视频读入 ArkTS 堆内存。
+      await Mp4CencDecryptTask.decryptFile(tmpEncPath, drm.keyHex);
       if (isCancelled && isCancelled()) {
         throw new Error('媒体加载已取消');
       }
-      Mp4CencDecryptor.decryptInPlace(rawBytes, drm.keyHex);
-      await MediaCencCache.writeAllBytes(tmpDecPath, rawBytes);
       if (fs.accessSync(targetPath)) {
         try { fs.unlinkSync(targetPath); } catch (_) {}
       }
-      fs.renameSync(tmpDecPath, targetPath);
+      fs.renameSync(tmpEncPath, targetPath);
       MediaCencCache.evictIfNeeded(dir, targetPath);
       return targetPath;
     } finally {
       MediaCencCache.safeUnlink(tmpEncPath);
-      MediaCencCache.safeUnlink(tmpDecPath);
     }
   }
 
@@ -165,32 +168,6 @@ export class MediaCencCache {
       try { client.off('dataReceive'); } catch (_) {}
       try { client.destroy(); } catch (_) {}
       try { await fs.close(out); } catch (_) {}
-    }
-  }
-
-  private static async readAllBytes(filePath: string): Promise<Uint8Array> {
-    const stat = await fs.stat(filePath);
-    if (stat.size <= 0) return new Uint8Array(0);
-    if (stat.size > MAX_SINGLE_MEDIA_BYTES) {
-      throw new Error('加密媒体文件超过 200 MiB 上限');
-    }
-    const fd = await fs.open(filePath, fs.OpenMode.READ_ONLY);
-    try {
-      const buf = new ArrayBuffer(stat.size);
-      await fs.read(fd.fd, buf);
-      return new Uint8Array(buf);
-    } finally {
-      await fs.close(fd);
-    }
-  }
-
-  private static async writeAllBytes(filePath: string, data: Uint8Array): Promise<void> {
-    const fd = await fs.open(filePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-    try {
-      const copy = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-      await fs.write(fd.fd, copy);
-    } finally {
-      await fs.close(fd);
     }
   }
 
