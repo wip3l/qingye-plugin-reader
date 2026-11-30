@@ -228,6 +228,7 @@ import { TxtTocRuleStore } from '../utils/TxtTocRuleStore';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
 import { ReaderTocPanel, ReaderTocPanelController, ReaderTocRefreshOutcome } from '../components/reader/ReaderTocPanel';
 import { ReaderFloatingMaterialBar, ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
+import { ReaderQuickActionButton } from '../components/reader/ReaderQuickActionButton';
 import { ReaderChromeMotion } from '../components/reader/ReaderChromeMotion';
 import { ReaderContinuousDataSource, ReaderScrollItem, ReaderScrollSegment } from '../core/reader/ReaderDataSources';
 import { ReaderComicImageItem, ReaderComicRetryRegistry, ReaderComicView } from '../components/reader/ReaderComicView';
@@ -304,6 +305,7 @@ import { ReaderBackgroundDisplay, ReaderBackgroundDisplayStore } from '../utils/
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderThemeDecorationLayout } from '../core/reader/ReaderThemeDecorationLayout';
 import { ReaderContinuousLayoutRequest, ReaderContinuousLayoutState } from '../core/reader/ReaderContinuousLayoutRequest';
+import { ReaderChapterRuleHits } from '../core/reader/ReaderChapterRuleHits';
 import { ReaderContinuousLayoutHost } from '../components/reader/ReaderContinuousLayoutHost';
 import {
   ReaderInfoBarConfig, ReaderInfoBarContext, ReaderInfoBarText, ReaderInfoItem, ReaderInfoProgressBar
@@ -346,6 +348,9 @@ const READER_IDLE_PAGINATION_BURST_MS = 10;
 const READER_IDLE_PAGINATION_GAP_MS = 16;
 // 开书排到存档位置时同步排版的每批上限，批与批之间让出一次。
 const READER_RESTORE_SYNC_BURST_MS = 96;
+// 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
+// 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
+const READER_RESTORE_BATCH_GAP_MS = 4;
 // 还没排到存档页时，中间结果最多隔这么久发布一次。
 const READER_RESTORE_PUBLISH_INTERVAL_MS = 400;
 // 上次关书那一页的图：正文没在排存档位置（例如还在取正文）时最多盖这么久；在排存档位置就一直盖到排好。
@@ -976,6 +981,8 @@ struct ReadBookPage {
   // layout.identity -> [chunk start in the chapter source, parsed chunk document]
   private readerContinuousV2Sources: Map<string, number> = new Map<string, number>();
   private readerContinuousV2Documents: Map<string, ReaderV2Document> = new Map<string, ReaderV2Document>();
+  /** 滚动阅读各章整章找出的强调规则命中，见 readerContinuousChunkRegexSlices；只留最近几章。 */
+  private readerContinuousRuleHits: Map<number, ReaderChapterRuleHits> = new Map<number, ReaderChapterRuleHits>();
   private readerContinuousV2Controllers: Map<string, ReaderV2PageNodeController> =
     new Map<string, ReaderV2PageNodeController>();
   private readerV2SelectionExtraGaps: Map<string, number> = new Map<string, number>();
@@ -6487,11 +6494,11 @@ struct ReadBookPage {
 
   @Builder
   readerAutoScrollQuickActionButton() {
-    ImmersiveBackButton({
-      icon: $r('sys.symbol.text_and_arrow_down'), iconOffsetX: 0,
+    ReaderQuickActionButton({
+      icon: $r('sys.symbol.text_and_arrow_down'),
       iconColor: this.readerControlIconColor(), darkMode: this.isReaderThemeDark(),
-      buttonSize: 48, containerWidth: 48, containerHeight: 48, startInset: 0, compactLayout: true,
-      accessibilityLabel: '开始自动滚动', onBack: () => { this.startReaderAutoScroll(); }
+      panelColor: this.readerPanelColor(),
+      accessibilityLabel: '开始自动滚动', onTap: () => { this.startReaderAutoScroll(); }
     })
       .width(48).height(48)
       .position({ x: Math.max(12, this.readerTtsQuickActionLeft() +
@@ -7828,18 +7835,13 @@ struct ReadBookPage {
   @Builder
   readerTtsQuickActionButton() {
     Stack({ alignContent: Alignment.Center }) {
-      ImmersiveBackButton({
+      ReaderQuickActionButton({
         icon: $r('sys.symbol.waveform_1'),
-        iconOffsetX: 0,
         iconColor: this.readerControlIconColor(),
         darkMode: this.isReaderThemeDark(),
-        buttonSize: 48,
-        containerWidth: 48,
-        containerHeight: 48,
-        startInset: 0,
-        compactLayout: true,
+        panelColor: this.readerPanelColor(),
         accessibilityLabel: this.isTtsSpeaking ? '展开朗读控制' : '开始朗读',
-        onBack: () => {
+        onTap: () => {
           this.openTtsQuickPlayer();
         }
       })
@@ -21504,15 +21506,52 @@ ${leading}` : leading;
     return 9;
   }
 
-  buildReaderV2RegexStyles(document: ReaderV2Document): ReaderV2SpanStyleRange[] {
+  /**
+   * 滚动阅读的一块：强调规则按整章找命中，再取落在这块里的部分。滚动阅读按页分块、每块单独解析，
+   * 块里自己找时跨块的【】、跨段对话会被块边界切断。块不是整章源文本的一段时返回 null，按块自己找。
+   */
+  readerContinuousChunkRegexSlices(request: ReaderContinuousLayoutRequest,
+    document: ReaderV2Document): ReadTextSlice[] | null {
+    if (request.sourceStart < 0 || !request.source || this.getEffectiveRegexRules().length === 0) return null;
+    try {
+      const specs = this.getRegexMatchSpecs();
+      let chapter = this.readerContinuousRuleHits.get(request.chapter);
+      if (!chapter || chapter.source !== request.source || chapter.specs !== specs) {
+        const startedAt = Date.now();
+        const whole = ReaderV2DocumentParser.parse(request.source, request.chapter,
+          this.readerLayoutChapterTitle(request.chapter), this.readerV2HeadingHints(request.chapter),
+          ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw), this.readerCommentDisplay());
+        const titleRanges: number[][] = [];
+        for (const block of whole.blocks) {
+          if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
+        }
+        chapter = ReaderChapterRuleHits.build(whole,
+          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges), specs);
+        this.readerContinuousRuleHits.delete(request.chapter);
+        this.readerContinuousRuleHits.set(request.chapter, chapter);
+        while (this.readerContinuousRuleHits.size > 4) {
+          this.readerContinuousRuleHits.delete(this.readerContinuousRuleHits.keys().next().value as number);
+        }
+        CooperativeScheduler.reportSynchronousOperation('reader/continuous-chapter-rule-hits', Date.now() - startedAt,
+          `chapter=${request.chapter},chars=${request.source.length},hits=${chapter.hits.length}`);
+      }
+      return chapter.slicesFor(document, request.sourceStart, request.chunk.length);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** slices 给了就直接用（滚动阅读按整章找好的命中），否则在 document 里自己找。 */
+  buildReaderV2RegexStyles(document: ReaderV2Document, presetSlices: ReadTextSlice[] | null = null):
+    ReaderV2SpanStyleRange[] {
     if (!document.displayText) return [];
     const startedAt = Date.now();
     const titleRanges: number[][] = [];
     for (const block of document.blocks) {
       if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
     }
-    const slices: ReadTextSlice[] = this.getEffectiveRegexRules().length > 0 ?
-      this.getRegexTextSlices(document.displayText, titleRanges) : [];
+    const slices: ReadTextSlice[] = presetSlices ?? (this.getEffectiveRegexRules().length > 0 ?
+      this.getRegexTextSlices(document.displayText, titleRanges) : []);
     const titleStyles = this.buildReaderV2TitleStyles(document);
     const result: ReaderV2SpanStyleRange[] = titleStyles.slice();
     // Every hit of one rule shares the same resolved style. Resolving the theme emphasis per hit cost
@@ -24691,7 +24730,7 @@ ${leading}` : leading;
         document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
       }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
-        this.buildReaderV2RegexStyles(document), valid);
+        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid);
       if (!layout || !valid()) return;
       this.readerContinuousV2Layouts.set(request.key, layout);
       this.readerContinuousV2Documents.set(layout.identity, document);
@@ -24768,6 +24807,7 @@ ${leading}` : leading;
     this.readerContinuousV2Documents.clear();
     this.readerContinuousV2Sources.clear();
     this.readerContinuousV2Controllers.clear();
+    this.readerContinuousRuleHits.clear();
   }
 
   readerContinuousV2ItemHeight(index: number, text: string, chapterIndex: number = -1): number {
@@ -26070,7 +26110,7 @@ ${leading}` : leading;
         this.updateReaderComicPaginationProgress(chapterIndex, result);
         const stillRestoring = !this.readerInitialPageReady;
         const needsAhead = result.pages.length < this.readerPaginationRequiredPageCount;
-        const adaptiveDelay = stillRestoring || (result.v2Session && needsAhead) ? 0 :
+        const adaptiveDelay = stillRestoring ? READER_RESTORE_BATCH_GAP_MS : (result.v2Session && needsAhead) ? 0 :
           (idleBurst ? READER_IDLE_PAGINATION_GAP_MS :
             (batchElapsedMs >= CooperativeScheduler.SLOW_OPERATION_MS ?
               Math.min(240, Math.max(batchDelay, batchElapsedMs * 2)) : batchDelay));
