@@ -148,12 +148,14 @@ struct PluginDebugPage {
       if (!bin.success || bin.data.byteLength === 0) {
         throw new Error(bin.error || `拉取失败 (HTTP ${bin.statusCode})`);
       }
-      const fd = fs.openSync(tempZip, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      const fd = await fs.open(tempZip, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
       try {
-        const ab = bin.data.buffer.slice(bin.data.byteOffset, bin.data.byteOffset + bin.data.byteLength);
-        fs.writeSync(fd.fd, ab);
+        const ab: ArrayBuffer = (bin.data.byteOffset === 0 && bin.data.byteLength === bin.data.buffer.byteLength)
+          ? bin.data.buffer as ArrayBuffer
+          : bin.data.buffer.slice(bin.data.byteOffset, bin.data.byteOffset + bin.data.byteLength) as ArrayBuffer;
+        await fs.write(fd.fd, ab);
       } finally {
-        fs.closeSync(fd);
+        await fs.close(fd);
       }
       const preview = await PluginRegistry.getInstance().prepareInstall(tempZip);
       const rec = await PluginRegistry.getInstance().commitInstall(preview);

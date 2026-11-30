@@ -110,9 +110,29 @@ export class PluginFormatImporterBridge {
     const payload: RawPluginImportResponse = res.data || {};
     const extractRoot = `${context.filesDir}/local_books/${bookId}_${stat.mtime}`;
     try {
-      if (fs.accessSync(extractRoot)) fs.rmdirSync(extractRoot);
+      if (fs.accessSync(extractRoot)) await fs.rmdir(extractRoot);
     } catch (_) {}
-    fs.mkdirSync(extractRoot, true);
+    await fs.mkdir(extractRoot, true);
+
+    let sliceStart = Date.now();
+    const yieldIfBusy = async (): Promise<void> => {
+      if (Date.now() - sliceStart < 16) return;
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 0);
+      });
+      sliceStart = Date.now();
+    };
+    const writeBytesAsync = async (targetPath: string, bytes: Uint8Array): Promise<void> => {
+      const file = await fs.open(targetPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const ab: ArrayBuffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+          ? bytes.buffer as ArrayBuffer
+          : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        if (ab.byteLength > 0) await fs.write(file.fd, ab);
+      } finally {
+        await fs.close(file);
+      }
+    };
 
     const assetsMap = payload.assetsBase64 || {};
     const b64Helper = new util.Base64Helper();
@@ -120,14 +140,8 @@ export class PluginFormatImporterBridge {
       const safeName = relName.replace(/[^a-zA-Z0-9._-]/g, '_');
       if (!safeName) continue;
       const assetBytes = b64Helper.decodeSync(assetsMap[relName]);
-      const targetAsset = `${extractRoot}/${safeName}`;
-      const afd = fs.openSync(targetAsset, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-      try {
-        const slice = assetBytes.buffer.slice(assetBytes.byteOffset, assetBytes.byteOffset + assetBytes.byteLength);
-        fs.writeSync(afd.fd, slice);
-      } finally {
-        fs.closeSync(afd);
-      }
+      await writeBytesAsync(`${extractRoot}/${safeName}`, assetBytes);
+      await yieldIfBusy();
     }
 
     let coverPath = '';
@@ -149,17 +163,18 @@ export class PluginFormatImporterBridge {
       if (Array.isArray(ch.images) && ch.images.length > 0) {
         const resolvedMarkers: string[] = [];
         const chDir = `${extractRoot}/c${String(i + 1).padStart(4, '0')}`;
-        fs.mkdirSync(chDir, true);
+        await fs.mkdir(chDir, true);
         for (const imgRel of ch.images) {
           const safeImg = imgRel.replace(/[^a-zA-Z0-9._-]/g, '_');
           const srcPath = `${extractRoot}/${safeImg}`;
           const dstPath = `${chDir}/${safeImg}`;
           try {
             if (fs.accessSync(srcPath)) {
-              fs.copyFileSync(srcPath, dstPath);
+              await fs.copyFile(srcPath, dstPath);
               resolvedMarkers.push(ReaderImageMarker.create(dstPath));
             }
           } catch (_) {}
+          await yieldIfBusy();
         }
         chapters.push({
           title: chTitle,
@@ -176,13 +191,7 @@ export class PluginFormatImporterBridge {
               .join('')}</body></html>`;
         const chFile = `${extractRoot}/ch_${String(i + 1).padStart(4, '0')}.xhtml`;
         const encoded = encoder.encodeInto(htmlDoc);
-        const cfd = fs.openSync(chFile, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-        try {
-          const ab = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
-          fs.writeSync(cfd.fd, ab);
-        } finally {
-          fs.closeSync(cfd);
-        }
+        await writeBytesAsync(chFile, encoded);
         const converted = EpubHtmlConverter.convert(htmlDoc, (src: string): EpubImageRef | null => {
           const clean = src.replace(/^\.\//, '');
           const abs = `${extractRoot}/${clean}`;
@@ -202,6 +211,7 @@ export class PluginFormatImporterBridge {
           imageOnly: false
         });
       }
+      await yieldIfBusy();
     }
 
     return {

@@ -246,15 +246,14 @@ export class PluginTtsBridge {
     } catch (_) {}
     const ext = fmt === 'wav' ? 'wav' : 'mp3';
     const filePath = `${dir}/ptts_${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
-    const fd = fs.openSync(filePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+    const fd = await fs.open(filePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
     try {
-      const slice = audioBytes.buffer.slice(
-        audioBytes.byteOffset,
-        audioBytes.byteOffset + audioBytes.byteLength
-      );
-      fs.writeSync(fd.fd, slice);
+      const slice: ArrayBuffer = (audioBytes.byteOffset === 0 && audioBytes.byteLength === audioBytes.buffer.byteLength)
+        ? audioBytes.buffer as ArrayBuffer
+        : audioBytes.buffer.slice(audioBytes.byteOffset, audioBytes.byteOffset + audioBytes.byteLength) as ArrayBuffer;
+      if (slice.byteLength > 0) await fs.write(fd.fd, slice);
     } finally {
-      fs.closeSync(fd);
+      await fs.close(fd);
     }
     prunePluginTtsCache(dir, filePath);
     out.filePath = filePath;

@@ -82,6 +82,9 @@ function makeWav({
       openSync: (p) => ({ fd: p }),
       writeSync: (fd, ab) => { writtenFiles.set(fd, new Uint8Array(ab)); },
       closeSync: () => {},
+      open: async (p) => ({ fd: p }),
+      write: async (fd, ab) => { writtenFiles.set(fd, new Uint8Array(ab)); return ab.byteLength; },
+      close: async () => {},
       listFileSync: () => Array.from(writtenFiles.keys()).map((k) => k.split('/').pop()),
       statSync: () => ({ mtime: Date.now() }),
       unlinkSync: (p) => { writtenFiles.delete(p); }
@@ -197,7 +200,7 @@ function makeWav({
     sleepMs: async () => {},
     AppCookies: { getCookie: () => '', setCookies: () => {}, saveAsync: () => {} },
     HdsFeedback: { showToast: () => {} },
-    PcmTimeStretch: { stretch16BitMono: (pcm) => pcm },
+    PcmTimeStretch: { stretch16BitMono: (pcm) => pcm, stretch16BitMonoAsync: async (pcm) => pcm },
     TtsPcmAudioPlayer: class FakePcmPlayer {
       static speedSupported() { return true; }
       async keepOutputRunning() { audioEvents.push('keepOutputRunning'); }

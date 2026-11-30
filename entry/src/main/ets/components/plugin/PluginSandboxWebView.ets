@@ -562,46 +562,56 @@ body {
     }
 
     const absFile = `${record.installDir}/${resolved.relPath}`;
-    try {
-      const stat = fs.statSync(absFile);
-      if (!stat.isFile() || stat.size > 16 * 1024 * 1024) {
-        return deny('Asset unavailable');
-      }
-      const fd = fs.openSync(absFile, fs.OpenMode.READ_ONLY);
-      const buf = new ArrayBuffer(stat.size);
-      try {
-        if (stat.size > 0) fs.readSync(fd.fd, buf);
-      } finally {
-        fs.closeSync(fd);
-      }
-
-      const resp = new WebResourceResponse();
-      resp.setResponseCode(200);
-      resp.setReasonMessage('OK');
-      const semiIdx = resolved.mimeType.indexOf(';');
-      const pureMime = semiIdx >= 0 ? resolved.mimeType.slice(0, semiIdx).trim() : resolved.mimeType;
-      resp.setResponseMimeType(pureMime);
-      if (pureMime.startsWith('text/') || pureMime === 'application/javascript' || pureMime === 'application/json' ||
-        pureMime === 'image/svg+xml') {
-        resp.setResponseEncoding('utf-8');
-      }
-
-      if (isMainFrame && pureMime === 'text/html') {
-        const htmlText = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-        const preamble = this.buildInjectedPreamble();
-        const headClose = htmlText.search(/<\/head>/i);
-        const injected = headClose >= 0
-          ? `${htmlText.slice(0, headClose)}${preamble}${htmlText.slice(headClose)}`
-          : `<!DOCTYPE html><html><head>${preamble}</head><body>${htmlText}</body></html>`;
-        resp.setResponseData(injected);
-      } else {
-        resp.setResponseData(buf);
-      }
+    const resp = new WebResourceResponse();
+    resp.setResponseIsReady(false);
+    const fillDeny = (reason: string): void => {
+      resp.setResponseData('');
+      resp.setResponseCode(403);
+      resp.setReasonMessage(reason);
       resp.setResponseIsReady(true);
-      return resp;
-    } catch (_) {
-      return deny('Failed to read plugin asset');
-    }
+    };
+    (async (): Promise<void> => {
+      try {
+        const stat = await fs.stat(absFile);
+        if (!stat.isFile() || stat.size > 16 * 1024 * 1024) {
+          fillDeny('Asset unavailable');
+          return;
+        }
+        const fd = await fs.open(absFile, fs.OpenMode.READ_ONLY);
+        const buf = new ArrayBuffer(stat.size);
+        try {
+          if (stat.size > 0) await fs.read(fd.fd, buf);
+        } finally {
+          await fs.close(fd);
+        }
+
+        resp.setResponseCode(200);
+        resp.setReasonMessage('OK');
+        const semiIdx = resolved.mimeType.indexOf(';');
+        const pureMime = semiIdx >= 0 ? resolved.mimeType.slice(0, semiIdx).trim() : resolved.mimeType;
+        resp.setResponseMimeType(pureMime);
+        if (pureMime.startsWith('text/') || pureMime === 'application/javascript' || pureMime === 'application/json' ||
+          pureMime === 'image/svg+xml') {
+          resp.setResponseEncoding('utf-8');
+        }
+
+        if (isMainFrame && pureMime === 'text/html') {
+          const htmlText = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+          const preamble = this.buildInjectedPreamble();
+          const headClose = htmlText.search(/<\/head>/i);
+          const injected = headClose >= 0
+            ? `${htmlText.slice(0, headClose)}${preamble}${htmlText.slice(headClose)}`
+            : `<!DOCTYPE html><html><head>${preamble}</head><body>${htmlText}</body></html>`;
+          resp.setResponseData(injected);
+        } else {
+          resp.setResponseData(buf);
+        }
+        resp.setResponseIsReady(true);
+      } catch (_) {
+        fillDeny('Failed to read plugin asset');
+      }
+    })();
+    return resp;
   }
 
   private navigateToPanel(): void {
