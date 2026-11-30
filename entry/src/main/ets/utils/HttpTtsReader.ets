@@ -113,7 +113,7 @@ export class HttpTtsReader {
           pluginAudio.playerSpeed = true;
           return pluginAudio;
         }
-        return this.applyLocalSpeed(pluginAudio, normalizedSpeed);
+        return await this.applyLocalSpeed(pluginAudio, normalizedSpeed);
       } catch (error) {
         if (this.isCancelledError(error as Error) || generation !== this.generation) {
           throw new HttpTtsCancelledError();
@@ -142,7 +142,7 @@ export class HttpTtsReader {
         return audio;
       }
       // 系统渲染器不支持变速时，才在本地做不变调的时间伸缩。
-      return this.applyLocalSpeed(audio, normalizedSpeed);
+      return await this.applyLocalSpeed(audio, normalizedSpeed);
     } catch (error) {
       if (this.isCancelledError(error as Error) || generation !== this.generation) {
         throw new HttpTtsCancelledError();
@@ -868,7 +868,7 @@ export class HttpTtsReader {
     return audio;
   }
 
-  private applyLocalSpeed(audio: HttpTtsAudio, speed: number): HttpTtsAudio {
+  private async applyLocalSpeed(audio: HttpTtsAudio, speed: number): Promise<HttpTtsAudio> {
     const normalizedSpeed = this.normalizeSpeed(speed);
     audio.speed = normalizedSpeed;
     if (Math.abs(normalizedSpeed - 1) < 0.01 || !audio.pcm || audio.pcm.byteLength < 4) {
@@ -878,7 +878,7 @@ export class HttpTtsReader {
     adjusted.sampleRate = audio.sampleRate;
     adjusted.contentType = audio.contentType;
     adjusted.speed = normalizedSpeed;
-    adjusted.pcm = PcmTimeStretch.stretch16BitMono(audio.pcm, audio.sampleRate, normalizedSpeed);
+    adjusted.pcm = await PcmTimeStretch.stretch16BitMonoAsync(audio.pcm, audio.sampleRate, normalizedSpeed);
     return adjusted;
   }
 

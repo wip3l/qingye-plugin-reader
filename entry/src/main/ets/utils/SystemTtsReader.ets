@@ -1530,16 +1530,42 @@ export class SystemTtsReader {
     }
     this.completionPending = true;
     this.clearSpeakWatchdog();
+    const chunk = this.currentFocusChunk;
+    const chunkIndex = this.currentFocusChunkIndex;
+    const sampleRate = this.currentAudioSampleRate;
     const pcm = this.mergeSystemPcmBuffers(
       this.systemCurrentPcmBuffers, this.systemCurrentPcmSequences, this.systemCurrentPcmBytes);
     const normalizedPcm = this.normalizeSystemPcm(
       pcm, this.currentAudioSampleBit, this.currentAudioChannel, this.currentAudioType);
     const trimmedPcm = this.trimSystemPcmSilence(
-      normalizedPcm, this.currentAudioSampleRate, this.currentFocusChunk.text);
-    const fadedPcm = this.fadeSystemPcmEdges(trimmedPcm, this.currentAudioSampleRate);
+      normalizedPcm, sampleRate, chunk.text);
+    const fadedPcm = this.fadeSystemPcmEdges(trimmedPcm, sampleRate);
     const speed = this.getTtsSpeed();
-    const playbackPcm = speed > 2 ?
-      PcmTimeStretch.stretch16BitMono(fadedPcm, this.currentAudioSampleRate, speed / 2) : fadedPcm;
+    if (speed > 2 && fadedPcm.byteLength >= 4) {
+      PcmTimeStretch.stretch16BitMonoAsync(fadedPcm, sampleRate, speed / 2)
+        .then((stretchedPcm: ArrayBuffer): void => {
+          this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, stretchedPcm);
+        })
+        .catch((error: Error): void => {
+          console.warn('[TTS] system pcm time stretch failed:', error);
+          this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, fadedPcm);
+        });
+      return;
+    }
+    this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, fadedPcm);
+  }
+
+  private finalizeSystemPcmChunk(
+    generation: number,
+    requestId: string,
+    chunk: TtsChunk,
+    chunkIndex: number,
+    sampleRate: number,
+    playbackPcm: ArrayBuffer
+  ): void {
+    if (this.readGeneration !== generation || !this.active || requestId !== this.currentRequestId) {
+      return;
+    }
     if (playbackPcm.byteLength === 0) {
       this.completionPending = false;
       this.currentFocusAudioReceived = false;
@@ -1550,14 +1576,14 @@ export class SystemTtsReader {
       return;
     }
     this.systemReadySegments.push({
-      index: this.currentFocusChunkIndex,
-      chunk: this.currentFocusChunk,
+      index: chunkIndex,
+      chunk: chunk,
       pcm: playbackPcm,
-      sampleRate: this.currentAudioSampleRate,
-      focus: this.buildSystemFocusCues(this.currentFocusChunk, playbackPcm, this.currentAudioSampleRate)
+      sampleRate: sampleRate,
+      focus: this.buildSystemFocusCues(chunk, playbackPcm, sampleRate)
     });
     this.systemBufferedSegmentCount++;
-    console.info(`[TTS] system pcm segment ready: index=${this.currentFocusChunkIndex},` +
+    console.info(`[TTS] system pcm segment ready: index=${chunkIndex},` +
       `bytes=${playbackPcm.byteLength},buffered=${this.systemBufferedSegmentCount}`);
     this.resetCurrentSystemRequestState();
     this.pumpSystemPcmPlayback(generation);
