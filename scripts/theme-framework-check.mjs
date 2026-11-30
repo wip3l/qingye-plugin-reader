@@ -84,7 +84,7 @@ const serverThemeCatalog = read('server/migrations/011_theme_catalog.sql') + '\n
 const pages = JSON.parse(read('entry/src/main/resources/base/profile/main_pages.json'));
 
 const expectedThemes = [
-  'plain-default'
+  'plain-default', 'obsidian-archive', 'celestial-vault'
 ];
 assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.PLAIN_DEFAULT/.test(registry),
   'Plain Default must be a free builtin theme');
@@ -92,6 +92,9 @@ for (const themeId of expectedThemes) {
   assert(models.includes(`'${themeId}'`), `Theme id is missing from ThemeModels: ${themeId}`);
   assert(registry.includes(`ThemeIds.`), 'Builtin registry is not using stable ThemeIds');
 }
+assert(models.includes('ThemeIds.OBSIDIAN_ARCHIVE') && models.includes('ThemeIds.CELESTIAL_VAULT') &&
+  /SuperExclusiveThemes[\s\S]*?ThemeIds\.OBSIDIAN_ARCHIVE[\s\S]*?ThemeIds\.CELESTIAL_VAULT/.test(models),
+  'SuperExclusiveThemes must list obsidian-archive and celestial-vault');
 const redeemableThemeIds = [
   'classic-blue', 'warm-paper', 'forest-mist', 'ink-wash', 'neon-night',
   'strawberry-cream', 'crimson-archive', 'plum-tea', 'rose-letter', 'moon-crane', 'sword-frost',
@@ -112,21 +115,36 @@ for (const resourceName of resourceNames) {
   assert(found, `ThemeAssetRegistry references a missing resource: ${resourceName}`);
 }
 
+const expectedExclusiveMedia = /^(?:reader_bg|reader_decor|ic_theme)_(?:obsidian_archive|celestial_vault)_/;
 const backgroundFiles = fs.readdirSync(mediaRoot).filter(fileName => /^reader_bg_.*\.svg$/.test(fileName));
-assert(backgroundFiles.length === 0, 'Non-default builtin reader background SVGs must be removed');
+assert(backgroundFiles.length === 4 && backgroundFiles.every(fileName => expectedExclusiveMedia.test(fileName)),
+  'Only obsidian-archive and celestial-vault reader background SVGs should be bundled');
+for (const fileName of backgroundFiles) {
+  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
+  assert(/viewBox="0 0 1080 1920"/.test(source), `Invalid reader background viewBox: ${fileName}`);
+  assert(/width="1080"/.test(source) && /height="1920"/.test(source),
+    `Invalid reader background dimensions: ${fileName}`);
+}
 
 const readerDecorationFiles = fs.readdirSync(mediaRoot).filter(fileName => /^reader_decor_.*\.(svg|png)$/.test(fileName));
-assert(readerDecorationFiles.length === 0, 'Non-default builtin reader decorations must be removed');
+assert(readerDecorationFiles.length === 8 && readerDecorationFiles.every(fileName => expectedExclusiveMedia.test(fileName)),
+  'Only obsidian-archive and celestial-vault reader decorations should be bundled');
+for (const fileName of readerDecorationFiles.filter(name => name.endsWith('.svg'))) {
+  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
+  assert(/viewBox="0 0 480 480"/.test(source), `Invalid reader decoration viewBox: ${fileName}`);
+  assert(/width="480"/.test(source) && /height="480"/.test(source),
+    `Invalid reader decoration dimensions: ${fileName}`);
+}
 
-// Builtin default and legacy-base themes ship their TTS / audiobook panel artwork in both modes.
+// Builtin default, legacy-base and super-exclusive themes ship their TTS / audiobook panel artwork in both modes.
 const ttsPanelThemeNames = [
-  'plain_default', 'plain_base'
+  'plain_default', 'plain_base', 'obsidian_archive', 'celestial_vault'
 ];
 const ttsPanelStyles = read('entry/src/main/ets/theme/TtsPanelThemeStyles.ets');
 for (const themeName of ttsPanelThemeNames) {
   for (const mode of ['light', 'dark']) {
     const resourceName = `tts_panel_${themeName}_${mode}`;
-    if (themeName === 'plain_default') {
+    if (themeName === 'plain_default' || themeName === 'celestial_vault') {
       const dimensions = jpegDimensions(path.join(mediaRoot, `${resourceName}.jpg`));
       assert(dimensions.width === 720 && dimensions.height === 520, `Invalid TTS bitmap dimensions: ${resourceName}`);
       assert(ttsPanelStyles.includes(`app.media.${resourceName}`), `Unmapped TTS bitmap: ${resourceName}`);
@@ -148,13 +166,24 @@ assert(themePage.includes("this.detailSceneCard(entry, 'listen')") &&
   'Theme previews must include the TTS panel card');
 
 const themedIconFiles = fs.readdirSync(mediaRoot).filter(fileName => /^ic_theme_.*\.(svg|png)$/.test(fileName));
-assert(themedIconFiles.length === 0, 'Non-default themed tab icon packs must be removed');
+assert(themedIconFiles.length === 15 && themedIconFiles.every(fileName => expectedExclusiveMedia.test(fileName)),
+  'Only obsidian-archive and celestial-vault themed tab icon packs should be bundled');
+for (const fileName of themedIconFiles.filter(name => name.endsWith('.svg'))) {
+  const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
+  assert(/viewBox="0 0 24 24"/.test(source), `Invalid themed icon viewBox: ${fileName}`);
+  assert(!/(<script|<image|<use|href=|url\(|<filter)/i.test(source), `Unsafe SVG feature in ${fileName}`);
+  assert(!/stroke=|fill="none"/.test(source), `Exclusive tab icon needs filled outlines for tinting: ${fileName}`);
+}
+assert(fs.existsSync(path.join(mediaRoot, 'ic_theme_celestial_vault_listen_selected.png')) &&
+  fs.existsSync(path.join(mediaRoot, 'ic_theme_celestial_vault_footprint_selected.png')),
+  'Celestial vault needs selected icons for the extra tabs');
 for (const tab of ['bookshelf', 'explore', 'listen', 'footprint', 'mine']) {
   assert(fs.existsSync(path.join(mediaRoot, `ic_tab_${tab}.svg`)), `Default tab icon is missing: ic_tab_${tab}.svg`);
 }
 
 const themeLogoFiles = fs.readdirSync(mediaRoot).filter(fileName => /^theme_logo_.*\.svg$/.test(fileName));
-assert(themeLogoFiles.length === 3, 'Only plain_default, plain_base and custom theme logos should remain');
+assert(themeLogoFiles.length === 5,
+  'Only plain_default, plain_base, custom, obsidian_archive and celestial_vault theme logos should remain');
 for (const fileName of themeLogoFiles) {
   const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
   assert(/viewBox="0 0 64 64"/.test(source), `Invalid theme logo viewBox: ${fileName}`);
@@ -162,12 +191,21 @@ for (const fileName of themeLogoFiles) {
 }
 assert(assets.includes('static themeLogo(themeId: string)'), 'Theme logo resolver is missing');
 
-// 默认主题（素笺）的位图资源；默认主题走系统启动页，没有启动封面。
+// 默认主题（素笺）与两套超级会员专属主题的位图资源。
 for (const [fileName, width, height] of [
   ...Array.from({ length: 4 }, (_, i) => [`theme_cover_plain_default_0${i + 1}.jpg`, 450, 660]),
   ['theme_folder_art_plain_default.jpg', 450, 660],
   ['home_bg_plain_default_light.jpg', 1080, 1350],
-  ['home_bg_plain_default_dark.jpg', 1080, 1350]
+  ['home_bg_plain_default_dark.jpg', 1080, 1350],
+  ...['obsidian_archive', 'celestial_vault'].flatMap(name => [
+    [`theme_startup_${name}.jpg`, 841, 1870],
+    [`home_bg_${name}_light.jpg`, 1080, 1350],
+    [`home_bg_${name}_dark.jpg`, 1080, 1350],
+    [`theme_folder_art_${name}.jpg`, 450, 660],
+    [`theme_folder_art_${name}_light.jpg`, 450, 660],
+    ...Array.from({ length: 6 }, (_, i) => [`theme_cover_${name}_0${i + 1}.jpg`, 450, 660]),
+    ...Array.from({ length: 6 }, (_, i) => [`theme_cover_${name}_light_0${i + 1}.jpg`, 450, 660])
+  ])
 ]) {
   const dimensions = jpegDimensions(path.join(mediaRoot, fileName));
   assert(dimensions.width === width && dimensions.height === height, `Invalid theme artwork dimensions: ${fileName}`);
@@ -177,7 +215,7 @@ assert(fs.existsSync(path.join(mediaRoot, 'theme_chapter_head_plain_default_ligh
   fs.existsSync(path.join(mediaRoot, 'theme_chapter_head_plain_default_dark.webp')),
   'Default theme chapter head artwork is missing');
 
-const bubbleStyles = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon'];
+const bubbleStyles = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon', 'gilded-orbit', 'celestial-orbit'];
 for (const styleId of bubbleStyles) {
   assert(models.includes(`'${styleId}'`), `Bubble style is missing from ThemeModels: ${styleId}`);
   assert(regexModel.includes(`'${styleId}'`), `Bubble resolver/codec is missing style: ${styleId}`);
@@ -463,11 +501,32 @@ assert(moduleConfig.includes('"orientation": "auto_rotation_restricted"'),
   'Entry ability orientation must respect the system rotation lock');
 
 const appScopeMediaFiles = fs.readdirSync(path.join(root, 'AppScope/resources/base/media'));
-assert(!appScopeMediaFiles.some(name => name.startsWith('ic_app_')),
-  'Alternate desktop icon media files must be removed');
+const appIconMediaFiles = appScopeMediaFiles.filter(name => name.startsWith('ic_app_')).sort();
+assert(appIconMediaFiles.length === 2 &&
+  appIconMediaFiles[0] === 'ic_app_theme_celestial_vault.png' &&
+  appIconMediaFiles[1] === 'ic_app_theme_obsidian_archive.png',
+  'Only obsidian-archive and celestial-vault alternate desktop icon media files should be bundled');
 assert(appIconManager.includes("AppIconManager.option('default'") &&
-  !appIconManager.includes('ic_app_'),
-  'AppIconManager must expose only the default desktop icon');
+  appIconManager.includes('static visibleOptions(): AppIconOption[]') &&
+  appIconManager.includes('AccountSessionStore.hasOwnedEntitlement'),
+  'AppIconManager must expose default plus entitlement-gated super-exclusive desktop icons');
+
+// 非超级会员不可见两套专属主题（主题页、自定义配色、正则气泡、排版复制来源、桌面图标），账号同步/退出/停用插件均实时刷新守护。
+assert(themePage.includes("AccountSessionStore.activeMembershipSku() === 'SUPER_LIFETIME'") &&
+  themePage.includes('applyDialogHasIcon'),
+  'ThemeSettings must hide super-exclusive themes and exclusive icon toggles from non-members');
+assert(regexSettings.includes('ThemeAccessPolicy.canUseBubbleStyle') &&
+  themeColorPage.includes('SuperExclusiveThemes.has(theme.id) && !AccountSessionStore.hasOwnedEntitlement(theme.id)') &&
+  read('entry/src/main/ets/utils/ReaderTypographyThemes.ets').includes('SuperExclusiveThemes.has(theme.id) && !AccountSessionStore.hasOwnedEntitlement(theme.id)'),
+  'Bubble styles, theme color sources and typography copy sources must hide unowned super-exclusive themes');
+for (const syncFile of [
+  'entry/src/main/ets/account/CloudSyncCoordinator.ets',
+  'entry/src/main/ets/account/HuaweiAccountService.ets',
+  'entry/src/main/ets/core/plugin/AppPluginHost.ets'
+]) {
+  assert(read(syncFile).includes('MembershipThemeGuard.refresh('),
+    `${syncFile} must refresh MembershipThemeGuard on sync/logout/plugin state changes`);
+}
 
 const requiredFiles = [
   'theme/ThemeModels.ets', 'theme/BuiltinThemeRegistry.ets', 'theme/ThemeRuntime.ets',

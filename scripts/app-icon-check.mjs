@@ -20,6 +20,7 @@ let failSet = false;
 let failSave = false;
 let failQuery = false;
 let deferredSet = null;
+let ownedThemes = new Set();
 const appConfig = JSON.parse(read('AppScope/app.json5')).app;
 const manifest = appConfig.alternateIcons || [];
 const snapshot = () => enabled ? [{ iconName: enabled, iconId: 1, enabled: true }] : [];
@@ -27,13 +28,13 @@ const sandbox = {
   console: { warn() {} },
   $r: (name) => name,
   deviceInfo: { sdkApiVersion: 26 },
-  AccountSessionStore: { hasOwnedEntitlement: () => false },
+  AccountSessionStore: { hasOwnedEntitlement: (themeId) => ownedThemes.has(themeId) },
   ThemeAccessPolicy: { accessibleBubbleStyle: (style) => style || 'qq-soft' },
   ThemePackRegistry: { isPackId: () => false, get: () => null, has: () => false },
   AppIconSettings: class { iconId = 'default'; },
   AppIconSettingsStore: {
     DEFAULT_ICON_ID: 'default',
-    normalizeIconId: () => 'default',
+    normalizeIconId: (id) => ['default', 'theme_obsidian_archive', 'theme_celestial_vault'].includes(id) ? id : 'default',
     applyToStorage: (settings) => { current = settings.iconId; },
     save: async (_, settings) => {
       if (failSave) throw new Error('disk unavailable');
@@ -50,7 +51,7 @@ const sandbox = {
       calls.push(name);
       if (failSet) throw new Error('system rejected switch');
       if (deferredSet) await deferredSet;
-      assert(name === '', 'Only resetting to default icon is allowed');
+      assert(name === '' || manifest.some(item => item.name === name), `Unexpected alternate icon name: ${name}`);
       enabled = name;
     }
   }
@@ -78,16 +79,31 @@ function assertResource(resource, appScopeOnly = true) {
   }
 }
 assertResource(appConfig.icon, true);
-assert.equal(manifest.length, 0);
-assert.equal(manager.OPTIONS.length, 1);
+assert.equal(manifest.length, 2);
+assert.deepEqual(manifest.map((item) => item.name), ['theme_obsidian_archive', 'theme_celestial_vault']);
+for (const item of manifest) assertResource(item.icon, true);
+assert.equal(manager.OPTIONS.length, 3);
 assert.equal(option('default').id, 'default');
+assert.equal(option('theme_obsidian_archive').id, 'theme_obsidian_archive');
+assert.equal(option('theme_celestial_vault').id, 'theme_celestial_vault');
 assert.equal(option('legacy_removed_icon').id, 'default');
 for (const item of manager.OPTIONS) assertResource(item.preview, false);
-assert.equal(sandbox.themes.length, 1);
-assert.equal(sandbox.themes[0].id, 'plain-default');
-for (const theme of sandbox.themes) {
-  assert.equal(manager.optionForTheme(theme.id).id, 'default');
-}
+assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default'],
+  'Non-members must only see the default desktop icon');
+ownedThemes = new Set(['obsidian-archive']);
+assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default', 'theme_obsidian_archive'],
+  'Only owned exclusive theme desktop icons may appear');
+ownedThemes = new Set(['obsidian-archive', 'celestial-vault']);
+assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id),
+  ['default', 'theme_obsidian_archive', 'theme_celestial_vault']);
+ownedThemes = new Set();
+
+assert.equal(sandbox.themes.length, 3);
+assert.deepEqual(Array.from(sandbox.themes, (theme) => theme.id),
+  ['plain-default', 'obsidian-archive', 'celestial-vault']);
+assert.equal(manager.optionForTheme('plain-default').id, 'default');
+assert.equal(manager.optionForTheme('obsidian-archive').id, 'theme_obsidian_archive');
+assert.equal(manager.optionForTheme('celestial-vault').id, 'theme_celestial_vault');
 assert.equal(manager.optionForTheme('custom').title, '默认图标');
 assert.equal(manager.optionForTheme('custom').id, 'default');
 
@@ -125,6 +141,23 @@ assert.equal(calls.length, 0);
 assert.equal(current, 'default');
 sandbox.deviceInfo.sdkApiVersion = 26;
 
+// Exclusive desktop icons require matching entitlement; entitled users can switch and reset.
+await assert.rejects(manager.applyIcon({}, option('theme_obsidian_archive')), /超级会员/);
+await assert.rejects(manager.applyIcon({}, option('theme_celestial_vault')), /超级会员/);
+assert.equal(calls.length, 0);
+ownedThemes = new Set(['obsidian-archive']);
+await manager.applyIcon({}, option('theme_obsidian_archive'));
+assert.equal(enabled, 'theme_obsidian_archive');
+assert.equal(saved, 'theme_obsidian_archive');
+assert.equal(current, 'theme_obsidian_archive');
+await assert.rejects(manager.applyIcon({}, option('theme_celestial_vault')), /超级会员/);
+await manager.applyIcon({}, option('default'));
+assert.equal(enabled, '');
+assert.equal(saved, 'default');
+assert.equal(current, 'default');
+ownedThemes = new Set();
+calls.length = 0;
+
 // Resetting when already default is a no-op; resetting a stale system icon calls setAlternateIcon('').
 await manager.applyIcon({}, option('default'));
 assert.equal(calls.length, 0, 'Resetting the default icon when none is enabled must be a no-op');
@@ -160,9 +193,14 @@ assert.equal(current, 'default', 'Successful system state survives disk failure'
 const page = read('entry/src/main/ets/pages/ThemeSettings.ets');
 assert(page.indexOf("this.themeApplyToggleRow('icon')") > page.indexOf("this.themeApplyToggleRow('cover')"));
 assert(page.includes('this.applyDialogApplyIcon = false;'), 'applying a theme keeps the desktop icon unless the user opts in');
-assert(page.includes('choice.applyIcon = this.applyDialogApplyIcon;'));
+assert(page.includes('choice.applyIcon = this.applyDialogHasIcon && this.applyDialogApplyIcon;'));
 assert(page.includes('if (choice.applyIcon)'));
 assert(page.includes('AppIconManager.optionById(this.appIconId).preview'));
 assert(page.includes('AppIconManager.optionForTheme(theme.id).preview'));
+const iconPage = read('entry/src/main/ets/pages/AppIconSettings.ets');
+assert(iconPage.includes('AppIconManager.visibleOptions()'), 'AppIconSettings must hide unowned exclusive desktop icons');
+assert(iconPage.includes('AppIconManager.DEFAULT_ONLY_ICON_NOTE'));
+const iconStore = read('entry/src/main/ets/utils/AppIconSettingsStore.ets');
+assert(iconStore.includes("'theme_obsidian_archive'") && iconStore.includes("'theme_celestial_vault'"));
 assert(!read('entry/src/main/ets/utils/AppIconManager.ets').includes('@kit.AppGalleryKit'));
-console.log(`App icon checks passed: ${manifest.length} alternate icons, ${sandbox.themes.length} default theme, API gating, reset/reconciliation/concurrency paths.`);
+console.log(`App icon checks passed: ${manifest.length} alternate icons, ${sandbox.themes.length} builtin themes, visibility/entitlement gating, API gating, reset/reconciliation/concurrency paths.`);

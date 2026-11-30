@@ -142,6 +142,8 @@ export class BuiltinThemeRegistry {
     const themes: ThemePack[] = [];
     themes.push(BuiltinThemeRegistry.plainDefault());
     themes.push(BuiltinThemeRegistry.plainBase());
+    themes.push(BuiltinThemeRegistry.obsidianArchive());
+    themes.push(BuiltinThemeRegistry.celestialVault());
     return themes;
   }
 
@@ -211,6 +213,57 @@ export class BuiltinThemeRegistry {
     theme.startup.styleId = ThemeIds.PLAIN_DEFAULT;
     theme.radius = BuiltinThemeRegistry.radius(6, 12, 20, 12, 24, 8);
     theme.readerLayout = BuiltinThemeRegistry.readerLayout(20, 12, 0, 18, 18, 18, 18);
+    return theme;
+  }
+
+  private static obsidianArchive(): ThemePack {
+    const theme = BuiltinThemeRegistry.theme(
+      ThemeIds.OBSIDIAN_ARCHIVE, '曜金藏书',
+      '曜黑藏书，香槟描金。献给把阅读珍藏一生的你。', 'serif', 'obsidian-archive');
+    theme.light = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#F3EFE7', '#FFFCF6', '#EAE3D7', '#242320', '#71685B', '#DCD2C0',
+        '#795A2F', '#75562D', '#A6423C'),
+      BuiltinThemeRegistry.reader('#F5EFE3', 'obsidian-archive-light', '#302C26', '#746B5D', 'light'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.GILDED_ORBIT, '#292620', '#F2DEAE'));
+    theme.dark = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#121418', '#1D2025', '#272A30', '#EFE7D9', '#B4AA99', '#3A3731',
+        '#D6B878', '#80613C', '#E79086'),
+      BuiltinThemeRegistry.reader('#1C1C1B', 'obsidian-archive-dark', '#DED6C8', '#AEA492', 'dark'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.GILDED_ORBIT, '#463B2A', '#F4E3BF'));
+    // 章首装饰：装饰艺术风的书签挂饰（浅色曜黑漆面、深色象牙漆面）和同款藏书印牌。
+    theme.light.regexEmphasis.chapterHead = BuiltinThemeRegistry.chapterHead('obsidian_archive_light', 1.6,
+      '#A07C3A', '#E2C98F', 0.56);
+    theme.dark.regexEmphasis.chapterHead = BuiltinThemeRegistry.chapterHead('obsidian_archive_dark', 1.6,
+      '#C9AE74', '#2A2622', 0.56);
+    theme.radius = BuiltinThemeRegistry.radius(6, 12, 20, 14, 18, 7);
+    theme.readerLayout = BuiltinThemeRegistry.readerLayout(21, 14, 8, 25, 25, 26, 26);
+    theme.glass = BuiltinThemeRegistry.glass(20, 16, 92, 86, 48, 24, 14, 3);
+    return theme;
+  }
+
+  /** 终身超级会员的第二套专属主题：午夜蓝漆面、香槟金浑天仪与星轨，底栏是带选中态的位图图标、不显示文字。 */
+  private static celestialVault(): ThemePack {
+    const theme = BuiltinThemeRegistry.theme(
+      ThemeIds.CELESTIAL_VAULT, '星穹御藏',
+      '午夜蓝穹顶下，香槟金星轨绕着书架缓缓转动。以星为签，此生所读皆珍藏。', 'serif', 'celestial-vault');
+    theme.light = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#F5F0E5', '#FFFCF5', '#EAE2D0', '#1B2340', '#6E6A60', '#DDD3BF',
+        '#8E6E33', '#1E2A4F', '#A6423C'),
+      BuiltinThemeRegistry.reader('#F6F1E6', 'celestial-vault-light', '#22283A', '#6F6B62', 'light'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.CELESTIAL_ORBIT, '#1E2A4F', '#F1E3BF'));
+    theme.dark = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#0E1428', '#161E38', '#212A48', '#EFE6D2', '#A7A190', '#2A3352',
+        '#D8BB7A', '#8A6D38', '#E79086'),
+      BuiltinThemeRegistry.reader('#10162A', 'celestial-vault-dark', '#DCD6C8', '#A39D8D', 'dark'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.CELESTIAL_ORBIT, '#2C3866', '#F4E3BF'));
+    // 章首装饰：浑天仪星杖（浅色午夜蓝珐琅、深色象牙珐琅）和同款星象徽章。
+    theme.light.regexEmphasis.chapterHead = BuiltinThemeRegistry.chapterHead('celestial_vault_light', 1.6,
+      '#A07C3A', '#EAD9A8', 0.54);
+    theme.dark.regexEmphasis.chapterHead = BuiltinThemeRegistry.chapterHead('celestial_vault_dark', 1.6,
+      '#C9B27A', '#1F2A4A', 0.54);
+    theme.radius = BuiltinThemeRegistry.radius(6, 12, 20, 14, 22, 9);
+    theme.readerLayout = BuiltinThemeRegistry.readerLayout(21, 14, 8, 25, 25, 26, 26);
+    theme.glass = BuiltinThemeRegistry.glass(20, 16, 92, 86, 48, 24, 14, 3);
     return theme;
   }
 
@@ -349,6 +402,23 @@ export class BuiltinThemeRegistry {
       source.radius.card, source.radius.button, source.radius.bubble);
     theme.glass = BuiltinThemeRegistry.cloneGlass(source.glass || new ThemeGlassTokens());
     return theme;
+  }
+
+  /**
+   * 内置主题的章首装饰：标题饰图 theme_chapter_head_<key>、首字印章 theme_drop_cap_<key>（都在 media 里，
+   * 写成 media:<资源名>，见 ThemeAssetRegistry.chapterArtwork），饰图在标题左侧，首字占两行。
+   */
+  private static chapterHead(key: string, scale: number, numberColor: string, dropCapColor: string,
+    dropCapRatio: number): ThemePackageChapterHead {
+    const head = new ThemePackageChapterHead();
+    head.image = `media:theme_chapter_head_${key}`;
+    head.scale = scale;
+    head.numberColor = numberColor;
+    head.dropCapLines = 2;
+    head.dropCapImage = `media:theme_drop_cap_${key}`;
+    head.dropCapColor = dropCapColor;
+    head.dropCapRatio = dropCapRatio;
+    return head;
   }
 
   /**

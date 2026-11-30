@@ -15,6 +15,7 @@ struct AppIconSettingsPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('appIconId') appIconId: string = AppIconSettingsStore.DEFAULT_ICON_ID;
+  @StorageLink('accountEntitlementsRevision') accountEntitlementsRevision: number = 0;
   @State configuredIconIds: string[] = [];
   @State loadedAlternateIcons: boolean = false;
   @State applyingIconId: string = '';
@@ -54,19 +55,24 @@ struct AppIconSettingsPage {
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.MD })
 
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-      ForEach(AppIconManager.OPTIONS, (option: AppIconOption) => {
+      ForEach(this.visibleIconOptions(), (option: AppIconOption) => {
         this.iconCard(option)
       }, (option: AppIconOption) => option.id)
     }
     .width('100%')
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
 
-    Text(AppIconManager.THEME_ICON_NOTE)
+    Text(this.visibleIconOptions().length > 1 ? AppIconManager.THEME_ICON_NOTE : AppIconManager.DEFAULT_ONLY_ICON_NOTE)
       .fontSize(AppFontSize.CAPTION)
       .fontColor(this.subTextColor())
       .lineHeight(18)
       .width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.XXL })
+  }
+
+  visibleIconOptions(): AppIconOption[] {
+    const _revision = this.accountEntitlementsRevision;
+    return AppIconManager.visibleOptions();
   }
 
   pageColor(): string {

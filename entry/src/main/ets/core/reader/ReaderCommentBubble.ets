@@ -91,7 +91,14 @@ class ReaderCommentBubbleSpec {
 const PLAIN_SPEC: ReaderCommentBubbleSpec = new ReaderCommentBubbleSpec(false, 0.5, '',
   [0xFF8A9099, 0xFF6F757E, 0xFFFFFFFF, 0, 0], [0xFFC9CDD3, 0xFF9AA0A8, 0xFF2A2E33, 0, 0]);
 
-const COMMENT_BUBBLE_SPECS: Map<string, ReaderCommentBubbleSpec> = new Map<string, ReaderCommentBubbleSpec>([]);
+const COMMENT_BUBBLE_SPECS: Map<string, ReaderCommentBubbleSpec> = new Map<string, ReaderCommentBubbleSpec>([
+  ['gilded-orbit', new ReaderCommentBubbleSpec(false, 0.12, 'folio',
+    [0xFF292620, 0xFFC5A36A, 0xFFF2DEAE, 0xFFC5A36A, 0xFF292620],
+    [0xFFDEC79A, 0xFFAF925E, 0xFF30291E, 0xFFAF925E, 0xFFF7E8C5])],
+  ['celestial-orbit', new ReaderCommentBubbleSpec(false, 0.12, 'folio',
+    [0xFF1E2A4F, 0xFFC9A962, 0xFFF1E3BF, 0xFFC9A962, 0xFF1E2A4F],
+    [0xFFD8C79F, 0xFFA88B55, 0xFF1B2340, 0xFFA88B55, 0xFFF4E8CB])]
+]);
 
 export class ReaderCommentBubbleStyles {
   /** Resolve theme artwork, using the reader's current ink for the default capsule outline. */

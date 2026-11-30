@@ -1,7 +1,8 @@
 import { Context } from '@kit.AbilityKit';
-import { ThemeIds } from '../theme/ThemeModels';
+import { SuperExclusiveThemes, ThemeIds } from '../theme/ThemeModels';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 import { AppThemeSettingsStore } from './AppThemeSettingsStore';
 import { CustomThemeScheme, CustomThemeSchemeStore } from './CustomThemeSchemeStore';
 import { ReaderSettingsStore } from './ReaderSettingsStore';
@@ -26,6 +27,9 @@ export class ReaderTypographyThemes {
     const activeId = ReaderSettingsStore.activeProfileId();
     const candidates: TypographyThemeOption[] = [];
     for (const theme of BuiltinThemeRegistry.all()) {
+      if (SuperExclusiveThemes.has(theme.id) && !AccountSessionStore.hasOwnedEntitlement(theme.id)) {
+        continue;
+      }
       candidates.push(ReaderTypographyThemes.option(ReaderSettingsStore.profileIdFor(theme.id, ''), theme.name));
     }
     for (const scheme of await ReaderTypographyThemes.loadSchemes(context)) {

@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { AccountSessionStore } from './AccountSessionStore';
 import { AccountCommerceApi } from './AccountCommerceApi';
@@ -14,7 +14,7 @@ export class MembershipThemeGuard {
   private static readonly KEY_GRANTED_THEME: string = 'memberGrantedThemeId';
   private static checking: boolean = false;
   private static lastRefreshAttempt: number = 0;
-  static async refresh(context: common.UIAbilityContext): Promise<void> {
+  static async refresh(context: Context): Promise<void> {
     if (MembershipThemeGuard.checking || ThemeTrialManager.isActive()) return;
     MembershipThemeGuard.checking = true;
     try {

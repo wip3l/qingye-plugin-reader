@@ -14,6 +14,7 @@ import {
 } from './AccountCommerceModels';
 import { AccountSessionStore } from './AccountSessionStore';
 import { CloudSyncSettingsStore } from './CloudSyncSettingsStore';
+import { MembershipThemeGuard } from './MembershipThemeGuard';
 
 const DEFAULT_DISPLAY_NAME = '华为用户';
 
@@ -201,6 +202,7 @@ export class HuaweiAccountService {
         error.errorCode === 'SESSION_EXPIRED' && AccountSessionStore.token() === currentToken) {
         await AccountSessionStore.clear(context);
         await CloudSyncSettingsStore.load(context, '');
+        await MembershipThemeGuard.refresh(context).catch(() => {});
       }
       throw new Error(error instanceof Error ? error.message : String(error));
     }
@@ -245,6 +247,7 @@ export class HuaweiAccountService {
   static async clearLocalSession(context: Context): Promise<void> {
     await AccountSessionStore.clear(context);
     await CloudSyncSettingsStore.load(context, '');
+    await MembershipThemeGuard.refresh(context).catch(() => {});
   }
 
   static async logout(context: Context): Promise<void> {
@@ -265,5 +268,6 @@ export class HuaweiAccountService {
     }
     await AccountSessionStore.clear(context);
     await CloudSyncSettingsStore.load(context, '');
+    await MembershipThemeGuard.refresh(context).catch(() => {});
   }
 }

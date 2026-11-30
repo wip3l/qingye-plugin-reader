@@ -11,6 +11,16 @@
     "distributedNotificationEnabled": true,
     "keepAlive": false,
     "minAPIVersion": 20,
-    "targetAPIVersion": 26
+    "targetAPIVersion": 26,
+    "alternateIcons": [
+      {
+        "name": "theme_obsidian_archive",
+        "icon": "$media:ic_app_theme_obsidian_archive"
+      },
+      {
+        "name": "theme_celestial_vault",
+        "icon": "$media:ic_app_theme_celestial_vault"
+      }
+    ]
   }
 }

@@ -1,6 +1,9 @@
 import { bundleManager, Context } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { AppIconSettings, AppIconSettingsStore } from './AppIconSettingsStore';
+import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
+import { SuperExclusiveThemes, ThemeIds } from '../theme/ThemeModels';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 
 export class AppIconOption {
   id: string = '';
@@ -19,12 +22,27 @@ export class AppIconManager {
    */
   static readonly SET_FAILED_CODE: number = 17700310;
   static readonly THEME_ICON_NOTE: string =
+    '若系统主题替换了本应用的桌面图标，将无法在此更换。可在系统设置的主题中换回默认主题后再试。';
+  static readonly DEFAULT_ONLY_ICON_NOTE: string =
     '当前仅提供应用默认桌面图标。';
   static readonly OPTIONS: AppIconOption[] = [
-    AppIconManager.option('default', '默认图标', '应用默认桌面图标', '', $r('app.media.icon'))
+    AppIconManager.option('default', '默认图标', '应用默认桌面图标', '', $r('app.media.icon')),
+    AppIconManager.themeOption(ThemeIds.OBSIDIAN_ARCHIVE, 'theme_obsidian_archive',
+      $r('app.media.ic_app_theme_obsidian_archive')),
+    AppIconManager.themeOption(ThemeIds.CELESTIAL_VAULT, 'theme_celestial_vault',
+      $r('app.media.ic_app_theme_celestial_vault'))
   ];
   private static changeRevision: number = 0;
   private static applying: boolean = false;
+
+  /** 非会员仅返回默认图标；已领取专属主题的终身超级会员同时返回对应专属桌面图标。 */
+  static visibleOptions(): AppIconOption[] {
+    return AppIconManager.OPTIONS.filter((option: AppIconOption): boolean => {
+      const exclusiveTheme = SuperExclusiveThemes.IDS.find(
+        (id: string) => SuperExclusiveThemes.appIconId(id) === option.id);
+      return !exclusiveTheme || AccountSessionStore.hasOwnedEntitlement(exclusiveTheme);
+    });
+  }
 
   static isSupported(): boolean {
     return deviceInfo.sdkApiVersion >= 26;
@@ -53,6 +71,11 @@ export class AppIconManager {
   }
 
   static async applyIcon(context: Context, option: AppIconOption): Promise<void> {
+    const exclusiveTheme = SuperExclusiveThemes.IDS.find(
+      (id: string) => SuperExclusiveThemes.appIconId(id) === option.id);
+    if (exclusiveTheme && !AccountSessionStore.hasOwnedEntitlement(exclusiveTheme)) {
+      throw new Error('请先领取终身超级会员专属主题');
+    }
     if (!AppIconManager.isSupported()) throw new Error(AppIconManager.UNSUPPORTED_MESSAGE);
     if (AppIconManager.applying) throw new Error('桌面图标正在切换，请稍后重试');
     AppIconManager.applying = true;
@@ -110,8 +133,17 @@ export class AppIconManager {
     return matched || AppIconManager.OPTIONS[0];
   }
 
-  static optionForTheme(_themeId: string): AppIconOption {
+  static optionForTheme(themeId: string): AppIconOption {
+    const normalized = (themeId || '').trim();
+    if (SuperExclusiveThemes.has(normalized)) {
+      return AppIconManager.optionById(SuperExclusiveThemes.appIconId(normalized));
+    }
     return AppIconManager.OPTIONS[0];
+  }
+
+  private static themeOption(themeId: string, id: string, preview: Resource): AppIconOption {
+    const name = BuiltinThemeRegistry.findById(themeId).name;
+    return AppIconManager.option(id, name, `${name}主题桌面图标`, id, preview);
   }
 
   private static async rememberIcon(context: Context, iconId: string): Promise<void> {

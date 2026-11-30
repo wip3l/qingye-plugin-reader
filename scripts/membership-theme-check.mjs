@@ -20,7 +20,8 @@ function fixture() {
     AccountCommerceApi: { fetchAccount: (...args) => state.fetch(...args) },
     ThemeTrialManager: { isActive: () => state.trial },
     AppIconManager: { optionById: id => ({ id }), applyIcon: async (_ctx, option) => { icons.push(option.id); } },
-    BuiltinThemeRegistry: { isFree: id => id === 'free' },
+    BuiltinThemeRegistry: { isFree: id => id === 'free', findById: id => ({ id, name: id }) },
+    ThemePackRegistry: { isPackId: () => false, has: () => false, get: () => null },
     AppThemeSettingsStore: { DEFAULT_THEME_ID: 'free', load: () => state.load(),
       activateTheme: (themeId, previous) => ({ ...previous, themeId }),
       save: async (_ctx, settings) => { saved.push(settings); },
@@ -28,19 +29,19 @@ function fixture() {
     ReaderFontBootstrap: { applyApplicationFont: () => {} }
   });
   for (const file of ['theme/ThemeModels.ets', 'account/AccountCommerceModels.ets', 'account/AccountSessionStore.ets',
-    'account/MembershipThemeGuard.ets']) {
+    'account/ThemeAccessPolicy.ets', 'account/MembershipThemeGuard.ets']) {
     const source = fs.readFileSync(new URL('../entry/src/main/ets/' + file, import.meta.url), 'utf8');
     vm.runInContext(stripTypeScriptTypes(source.replace(/^import\s[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, ''),
       { mode: 'strip' }), sandbox);
   }
-  const { store, guard, exclusiveIds } = vm.runInContext(
-    '({store: AccountSessionStore, guard: MembershipThemeGuard, exclusiveIds: SuperExclusiveThemes.IDS})', sandbox);
+  const { store, guard, exclusiveIds, access } = vm.runInContext(
+    '({store: AccountSessionStore, guard: MembershipThemeGuard, exclusiveIds: SuperExclusiveThemes.IDS, access: ThemeAccessPolicy})', sandbox);
   const account = (overrides = {}) => ({ userId: 'a', memberVerifiedAt: now,
     memberThemeIds: ['member-theme'], iapDebtPoints: 0, entitlements: [],
     membership: { active: true, restricted: false, serverNow: now,
       state: { sku: 'MONTHLY', expiresAt: now + hour } }, ...overrides });
   const login = value => store.saveLogin({}, { sessionToken: 'token-' + value.userId, account: value });
-  return { now, state, saved, applied, icons, values, store, guard, exclusiveIds, account, login };
+  return { now, state, saved, applied, icons, values, store, guard, exclusiveIds, access, account, login };
 }
 
 test('member themes follow server expiry, debt, explicit inclusion and bounded offline time', async () => {
@@ -147,8 +148,7 @@ const SUPER = now => ({ active: true, restricted: false, serverNow: now, state: 
 
 function exclusiveFixture() {
   const f = fixture();
-  assert.deepEqual(Array.from(f.exclusiveIds), []);
-  f.exclusiveIds.push(...EXCLUSIVE);
+  assert.deepEqual(Array.from(f.exclusiveIds), EXCLUSIVE);
   return f;
 }
 
@@ -218,5 +218,25 @@ test('valid exclusive annual grant remains applied until expiry', async () => {
     await f.store.clear({});
     await f.guard.refresh({});
     assert.equal(f.saved[0].themeId, 'free');
+  }
+});
+
+test('exclusive bubble styles stay hidden and inaccessible without super membership grant', async () => {
+  const pairs = [
+    ['gilded-orbit', 'obsidian-archive'],
+    ['celestial-orbit', 'celestial-vault']
+  ];
+  for (const [styleId, themeId] of pairs) {
+    const f = exclusiveFixture();
+    assert.equal(f.access.requiredThemeForBubbleStyle(styleId), themeId);
+    assert.equal(f.access.canUseBubbleStyle(styleId), false, 'Logged-out users cannot use exclusive bubble style');
+    assert.equal(f.access.accessibleBubbleStyle(styleId), 'qq-soft');
+    await f.login(f.account({ membership: SUPER(f.now), memberThemeIds: [themeId] }));
+    assert.equal(f.access.canUseBubbleStyle(styleId), false, 'Unclaimed exclusive bubble style stays inaccessible');
+    await f.login(f.account({ membership: SUPER(f.now), entitlements: [{ themeId, expiresAt: f.now + hour }] }));
+    assert.equal(f.access.canUseBubbleStyle(styleId), true);
+    assert.equal(f.access.accessibleBubbleStyle(styleId), styleId);
+    await f.store.clear({});
+    assert.equal(f.access.canUseBubbleStyle(styleId), false);
   }
 });

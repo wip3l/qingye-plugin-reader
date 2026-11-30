@@ -792,7 +792,8 @@ export class ThemeRuntime {
     }
     if (style === ThemeBubbleStyles.QQ_SOFT || style === ThemeBubbleStyles.QQ_SOLID ||
       style === ThemeBubbleStyles.CAPSULE || style === ThemeBubbleStyles.PAPER ||
-      style === ThemeBubbleStyles.NEON) {
+      style === ThemeBubbleStyles.NEON || style === ThemeBubbleStyles.GILDED_ORBIT ||
+      style === ThemeBubbleStyles.CELESTIAL_ORBIT) {
       return style;
     }
     const fallbackStyle = (fallback || '').trim();
@@ -802,7 +803,8 @@ export class ThemeRuntime {
     }
     if (fallbackStyle === ThemeBubbleStyles.QQ_SOFT || fallbackStyle === ThemeBubbleStyles.QQ_SOLID ||
       fallbackStyle === ThemeBubbleStyles.CAPSULE || fallbackStyle === ThemeBubbleStyles.PAPER ||
-      fallbackStyle === ThemeBubbleStyles.NEON) {
+      fallbackStyle === ThemeBubbleStyles.NEON || fallbackStyle === ThemeBubbleStyles.GILDED_ORBIT ||
+      fallbackStyle === ThemeBubbleStyles.CELESTIAL_ORBIT) {
       return fallbackStyle;
     }
     return ThemeBubbleStyles.QQ_SOFT;

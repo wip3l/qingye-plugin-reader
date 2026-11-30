@@ -9,6 +9,7 @@ import display from '@ohos.display';
 import { AccountCommerceApi } from './AccountCommerceApi';
 import { AccountApiError } from './AccountCommerceModels';
 import { AccountSessionStore } from './AccountSessionStore';
+import { MembershipThemeGuard } from './MembershipThemeGuard';
 import { ReadStatsCloudSync } from './ReadStatsCloudSync';
 import { readStatsTracker } from '../core/stats/ReadStatsTracker';
 import {
@@ -38,6 +39,7 @@ import { ReadWorkMergeStore } from '../utils/ReadWorkMergeStore';
 import { ReadWorkMergeState, ReadWorkMergeSync } from '../core/stats/ReadWorkMergeSync';
 import { Book, BookGroup, BookInfoRule, BookTypeSupport, BookListRule, BookSource, Bookmark, ContentRule, ExploreRule, ReadConfig, SearchRule, TocRule } from '@legado/sourceengine';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
+import { ReaderFontBootstrap } from '../utils/ReaderFontBootstrap';
 import { jsonbSafeJson } from '../utils/JsonbSafeText';
 import { ReaderPreferencesSync, ReaderPreferencesSyncPayload } from './ReaderPreferencesSync';
 import {
@@ -1581,6 +1583,8 @@ export class CloudSyncCoordinator {
       themeSettings.customPreviewImagePath = localThemeSettings.customPreviewImagePath;
       await AppThemeSettingsStore.save(context, themeSettings);
       AppThemeSettingsStore.applyToStorage(themeSettings);
+      ReaderFontBootstrap.applyApplicationFont(context, 'cloud-sync');
+      await MembershipThemeGuard.refresh(context);
       entityState.localKey = 'global';
     } else if (entityType === 'appearance_mode') {
       const appearance = JSON.parse(raw) as AppearanceModeSyncPayload;
@@ -1612,6 +1616,7 @@ export class CloudSyncCoordinator {
       const legacySettings = await AppThemeSettingsStore.load(context);
       await CustomThemeSchemeStore.replaceFromSync(
         context, legacySettings, schemesPayload.schemes || []);
+      await MembershipThemeGuard.refresh(context);
       entityState.localKey = 'global';
     }
     entityState.revision = revision;

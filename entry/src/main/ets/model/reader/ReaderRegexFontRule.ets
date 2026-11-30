@@ -313,7 +313,7 @@ export class ReaderRegexFontCodec {
       return value;
     }
     if (value === 'inherit' || value === 'qq-soft' || value === 'qq-solid' || value === 'capsule' ||
-      value === 'paper' || value === 'neon') {
+      value === 'paper' || value === 'neon' || value === 'gilded-orbit' || value === 'celestial-orbit') {
       return value;
     }
     // Compatibility with early theme drafts.
@@ -609,6 +609,22 @@ export class ReaderRegexBubbleStyleResolver {
       result.textColor = ReaderRegexBubbleStyleResolver.contrastTextColor(
         ReaderRegexBubbleStyleResolver.mix(surface, base, context.darkMode ? 0.30 : 0.18));
       ReaderRegexBubbleStyleResolver.setUniformRadius(result, 8);
+      return;
+    }
+    if (result.bubbleStyleId === 'gilded-orbit') {
+      // A dark foil bookplate with folded ribbon caps; the stored style ID stays compatible.
+      result.backgroundColor = result.mode === 'custom' ? base : (context.darkMode ? '#463B2A' : '#292620');
+      result.textColor = result.mode === 'custom' ? ReaderRegexBubbleStyleResolver.contrastTextColor(base) :
+        (context.darkMode ? '#F4E3BF' : '#F2DEAE');
+      ReaderRegexBubbleStyleResolver.setRadii(result, 2, 9, 9, 2);
+      return;
+    }
+    if (result.bubbleStyleId === 'celestial-orbit') {
+      // A midnight enamel plate between two star caps; deeper navy on dark pages.
+      result.backgroundColor = result.mode === 'custom' ? base : (context.darkMode ? '#2C3866' : '#1E2A4F');
+      result.textColor = result.mode === 'custom' ? ReaderRegexBubbleStyleResolver.contrastTextColor(base) :
+        (context.darkMode ? '#F4E3BF' : '#F1E3BF');
+      ReaderRegexBubbleStyleResolver.setUniformRadius(result, 9);
       return;
     }
     if (result.bubbleStyleId === 'qq-solid') {

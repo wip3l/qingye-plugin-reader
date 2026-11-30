@@ -33,6 +33,14 @@ export class TtsPanelThemeStyles {
       return TtsPanelThemeStyles.resolve(pack ? pack.baseTheme : '', darkMode);
     }
     switch ((themeId || '').trim().toLowerCase()) {
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return darkMode ?
+          new TtsPanelThemeStyle($r('app.media.tts_panel_obsidian_archive_dark'), '#24262B', '#121418', '#24D6B878') :
+          new TtsPanelThemeStyle($r('app.media.tts_panel_obsidian_archive_light'), '#EDE4D4', '#F3EFE7', '#26795A2F');
+      case ThemeIds.CELESTIAL_VAULT:
+        return darkMode ?
+          new TtsPanelThemeStyle($r('app.media.tts_panel_celestial_vault_dark'), '#141C36', '#0E1428', '#26D8BB7A') :
+          new TtsPanelThemeStyle($r('app.media.tts_panel_celestial_vault_light'), '#EFE7D6', '#F5F0E5', '#248E6E33');
       // 原默认主题（只给旧方案打底）保留素笺之前的同心圆面板。
       case ThemeIds.PLAIN_BASE:
         return darkMode ?

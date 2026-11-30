@@ -368,6 +368,7 @@ struct ThemeSettingsPage {
   @State applyDialogFirstUse: boolean = false;
   @State applyDialogHasCover: boolean = false;
   @State applyDialogHasFrame: boolean = false;
+  @State applyDialogHasIcon: boolean = false;
   @State applyDialogApplyFrame: boolean = false;
   @State applyDialogApplyLayout: boolean = false;
   @State applyDialogApplyCover: boolean = false;
@@ -423,6 +424,18 @@ struct ThemeSettingsPage {
 
   onEntitlementsChanged(): void {
     this.refreshCustomSchemeLimit();
+    if (this.detailOpen) {
+      const visibleKeys = this.ownedThemeEntries().map((item: ThemeListEntry): string => this.entrySelectKey(item));
+      const hasHiddenExclusive = this.detailKeys.some((key: string): boolean => {
+        if (!key.startsWith('theme:')) return false;
+        const themeId = key.substring('theme:'.length);
+        return SuperExclusiveThemes.has(themeId) && !visibleKeys.includes(key);
+      });
+      if (hasHiddenExclusive) {
+        this.closeDetail();
+        return;
+      }
+    }
     this.syncDetailPages();
   }
 
@@ -2765,8 +2778,9 @@ struct ThemeSettingsPage {
     this.applyDialogThemeName = theme.name;
     this.applyDialogHasCover = this.themeHasBookCover(theme);
     this.applyDialogHasFrame = this.themeHasShelfFrame(theme);
+    this.applyDialogHasIcon = AppIconManager.visibleOptions().length > 1;
     this.applyDialogFirstUse = firstUse;
-    if (!firstUse && !this.applyDialogHasCover && !this.applyDialogHasFrame && AppIconManager.OPTIONS.length <= 1) {
+    if (!firstUse && !this.applyDialogHasCover && !this.applyDialogHasFrame && !this.applyDialogHasIcon) {
       return Promise.resolve(ThemeApplyChoice.preserve());
     }
     if (firstUse) {
@@ -2797,7 +2811,7 @@ struct ThemeSettingsPage {
     choice.usePresetLayout = this.applyDialogFirstUse && this.applyDialogApplyLayout;
     choice.applyCover = this.applyDialogHasCover && this.applyDialogApplyCover;
     choice.applyFrame = this.applyDialogHasFrame && this.applyDialogApplyFrame;
-    choice.applyIcon = this.applyDialogApplyIcon;
+    choice.applyIcon = this.applyDialogHasIcon && this.applyDialogApplyIcon;
     const resolve = this.pendingApplyChoice;
     this.closeThemeApplyDialog();
     if (resolve) {
@@ -2827,6 +2841,7 @@ struct ThemeSettingsPage {
     this.applyDialogFirstUse = false;
     this.applyDialogHasCover = false;
     this.applyDialogHasFrame = false;
+    this.applyDialogHasIcon = false;
   }
 
   async ensureThemeAccess(themeId: string): Promise<boolean> {
@@ -3221,11 +3236,19 @@ struct ThemeSettingsPage {
     return [new ThemeListEntry(BuiltinThemeRegistry.findById(this.appThemeId))];
   }
 
-  /** 免费的默认主题加上有有效权益的主题，排在色块条最前面。 */
+  /** 免费的默认主题加上有有效权益的主题（以及终身超级会员待领取的专属主题）；非会员完全隐藏专属主题。 */
   ownedThemeEntries(): ThemeListEntry[] {
+    const _entitlements = this.accountEntitlementsRevision;
     const entries: ThemeListEntry[] = [new ThemeListEntry(BuiltinThemeRegistry.findById(ThemeIds.PLAIN_DEFAULT))];
     for (const theme of this.purchasedThemes()) {
       entries.push(new ThemeListEntry(theme));
+    }
+    if (AccountSessionStore.activeMembershipSku() === 'SUPER_LIFETIME') {
+      for (const themeId of SuperExclusiveThemes.IDS) {
+        if (!AccountSessionStore.hasOwnedEntitlement(themeId) && BuiltinThemeRegistry.has(themeId)) {
+          entries.push(new ThemeListEntry(BuiltinThemeRegistry.findById(themeId)));
+        }
+      }
     }
     return entries;
   }
@@ -4165,7 +4188,7 @@ struct ThemeSettingsPage {
       if (this.applyDialogHasFrame) {
         this.themeApplyToggleRow('frame')
       }
-      if (AppIconManager.OPTIONS.length > 1) {
+      if (this.applyDialogHasIcon) {
         this.themeApplyToggleRow('icon')
       }
       Row({ space: AppSpacing.LG }) {
@@ -4512,6 +4535,7 @@ struct ThemeSettingsPage {
 
   /** Only themes with a live (unexpired) purchase entitlement belong here. */
   purchasedThemes(): ThemePack[] {
+    const _entitlements = this.accountEntitlementsRevision;
     const themes: ThemePack[] = [];
     for (const theme of BuiltinThemeRegistry.all()) {
       if (AccountSessionStore.hasValidEntitlement(theme.id)) {

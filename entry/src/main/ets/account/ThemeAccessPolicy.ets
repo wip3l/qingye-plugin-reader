@@ -25,7 +25,11 @@ export class ThemeAccessPolicy {
     return activeThemeId === normalized || AccountSessionStore.hasValidEntitlement(normalized);
   }
 
-  static requiredThemeForBubbleStyle(_styleId: string): string {
+  static requiredThemeForBubbleStyle(styleId: string): string {
+    const normalized = (styleId || '').trim();
+    if (ThemePackRegistry.isPackId(normalized)) return '';
+    if (normalized === ThemeBubbleStyles.GILDED_ORBIT) return ThemeIds.OBSIDIAN_ARCHIVE;
+    if (normalized === ThemeBubbleStyles.CELESTIAL_ORBIT) return ThemeIds.CELESTIAL_VAULT;
     return '';
   }
 
@@ -38,7 +42,11 @@ export class ThemeAccessPolicy {
       const pack = ThemePackRegistry.get(normalized);
       return !!pack && pack.hasBubbleForStyle(normalized);
     }
-    return ThemeBubbleStyleLabels.BUILTIN_IDS.indexOf(normalized) >= 0;
+    if (ThemeBubbleStyleLabels.BUILTIN_IDS.indexOf(normalized) < 0) {
+      return false;
+    }
+    const requiredThemeId = ThemeAccessPolicy.requiredThemeForBubbleStyle(normalized);
+    return !requiredThemeId || ThemeAccessPolicy.hasThemeAccess(requiredThemeId);
   }
 
   static accessibleBubbleStyle(styleId: string, inheritedStyleId: string = 'qq-soft'): string {

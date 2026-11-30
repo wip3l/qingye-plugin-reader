@@ -53,6 +53,7 @@ import { ListDissolve } from '../utils/ListDissolve';
 import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/DeleteParticles';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { ThemePackRegistry } from '../theme/ThemePackRegistry';
+import { ThemeAccessPolicy } from '../account/ThemeAccessPolicy';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -140,6 +141,7 @@ export struct ReaderFontSettingsEditor {
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
   @StorageLink('themeRevision') themeRevision: number = 0;
+  @StorageLink('accountEntitlementsRevision') accountEntitlementsRevision: number = 0;
   // 正文排版与阅读字体共用 fontWeight；主题草稿仍只提交到草稿。
   @State readerFontWeight: number = 400;
   @State readerFontSize: number = 20;
@@ -3118,7 +3120,8 @@ export struct ReaderFontSettingsEditor {
   }
 
   accessibleBubbleStyleOptions(): ReaderBubbleStyleOption[] {
-    return [
+    const revision = this.accountEntitlementsRevision;
+    const options: ReaderBubbleStyleOption[] = [
       new ReaderBubbleStyleOption('inherit', '跟随主题'),
       new ReaderBubbleStyleOption('qq-soft', '柔和'),
       new ReaderBubbleStyleOption('qq-solid', '实色'),
@@ -3126,6 +3129,16 @@ export struct ReaderFontSettingsEditor {
       new ReaderBubbleStyleOption('paper', '纸笺'),
       new ReaderBubbleStyleOption('neon', '霓虹')
     ];
+    this.appendAccessibleBubbleStyle(options, 'gilded-orbit', '曜金藏签', revision);
+    this.appendAccessibleBubbleStyle(options, 'celestial-orbit', '星穹御签', revision);
+    return options;
+  }
+
+  private appendAccessibleBubbleStyle(options: ReaderBubbleStyleOption[], styleId: string, label: string,
+    _revision: number): void {
+    if (ThemeAccessPolicy.canUseBubbleStyle(styleId)) {
+      options.push(new ReaderBubbleStyleOption(styleId, label));
+    }
   }
 
   bubbleStyleIndex(styleId: string): number {

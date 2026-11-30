@@ -3,6 +3,8 @@ import { ThemePackageChapterHead, ThemePackageCommentBubble } from './share/Them
 export class ThemeIds {
   static readonly CUSTOM: string = 'custom';
   static readonly PLAIN_DEFAULT: string = 'plain-default';
+  static readonly OBSIDIAN_ARCHIVE: string = 'obsidian-archive';
+  static readonly CELESTIAL_VAULT: string = 'celestial-vault';
   /**
    * 默认主题改成“素笺”之前的样子（灰白、无封面边框、无章首饰图），不在主题列表里出现。
    * 只给改版前做的自定义方案和主题包打底：它们没单独设置的部件原本取自旧默认主题。
@@ -28,8 +30,12 @@ export class DefaultBaseRevision {
   }
 }
 
+/**
+ * 终身超级会员手动领取的专属主题：不进会员主题库，不能点数兑换或试用；
+ * 授权同时要求终身超级会员身份和一年内的领取记录（服务端 theme_catalog.acquisition = SUPER_CLAIM）。
+ */
 export class SuperExclusiveThemes {
-  static readonly IDS: string[] = [];
+  static readonly IDS: string[] = [ThemeIds.OBSIDIAN_ARCHIVE, ThemeIds.CELESTIAL_VAULT];
 
   static has(themeId: string): boolean {
     return SuperExclusiveThemes.IDS.indexOf((themeId || '').trim()) >= 0;
@@ -42,6 +48,7 @@ export class SuperExclusiveThemes {
     return SuperExclusiveThemes.IDS.filter((id: string) => baseThemeId === id || sources.includes(`"${id}"`));
   }
 
+  /** 主题配套的桌面图标选项 ID（AppIconManager / app.json5 的 alternateIcons）。 */
   static appIconId(themeId: string): string {
     return `theme_${themeId.replace(/-/g, '_')}`;
   }
@@ -79,6 +86,8 @@ export class ThemeBubbleStyles {
   static readonly CAPSULE: string = 'capsule';
   static readonly PAPER: string = 'paper';
   static readonly NEON: string = 'neon';
+  static readonly GILDED_ORBIT: string = 'gilded-orbit';
+  static readonly CELESTIAL_ORBIT: string = 'celestial-orbit';
 }
 
 /** 自定义方案对“完整配色”来源的逐项覆盖：空串表示跟随所选主题。 */
@@ -144,11 +153,15 @@ export class ThemeBubbleStyleLabels {
     if (id === 'capsule') return '圆角胶囊';
     if (id === 'paper') return '纸笺';
     if (id === 'neon') return '霓虹';
+    if (id === 'gilded-orbit') return '曜金藏签';
+    if (id === 'celestial-orbit') return '星穹御签';
     return id;
   }
 
-  /** 通用内置气泡，按气泡 ID 列出；主题包的气泡由调用方按已安装包追加。 */
-  static readonly BUILTIN_IDS: string[] = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon'];
+  /** 内置气泡（含专属主题气泡，由 ThemeAccessPolicy.canUseBubbleStyle 按权益过滤），主题包气泡由调用方追加。 */
+  static readonly BUILTIN_IDS: string[] = [
+    'qq-soft', 'qq-solid', 'capsule', 'paper', 'neon', 'gilded-orbit', 'celestial-orbit'
+  ];
 }
 
 export class ThemeColorTokens {

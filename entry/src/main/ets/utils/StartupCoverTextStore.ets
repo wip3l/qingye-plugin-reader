@@ -1,6 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
+import { ThemeIds } from '../theme/ThemeModels';
 
 export class StartupCoverTextEntry {
   themeId: string = '';
@@ -38,7 +39,9 @@ export class StartupCoverTextStore {
     return entry ? entry.subtitle : fallback;
   }
 
-  static defaultSubtitle(_themeId: string): string {
+  static defaultSubtitle(themeId: string): string {
+    if (themeId === ThemeIds.OBSIDIAN_ARCHIVE) return '字里山河，耳畔书声';
+    if (themeId === ThemeIds.CELESTIAL_VAULT) return '以星为签，此生珍藏';
     return '';
   }
 

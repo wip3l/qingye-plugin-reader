@@ -37,7 +37,11 @@ export class AppIconSettingsStore {
     AppStorage.setOrCreate(AppIconSettingsStore.KEY_ICON_ID, normalized.iconId);
   }
 
-  static normalizeIconId(_value: string): string {
+  static normalizeIconId(value: string): string {
+    const text = (value || '').trim();
+    if (text === 'theme_obsidian_archive' || text === 'theme_celestial_vault') {
+      return text;
+    }
     return AppIconSettingsStore.DEFAULT_ICON_ID;
   }
 

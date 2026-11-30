@@ -5,7 +5,15 @@ import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { ThemeAccessPolicy } from '../account/ThemeAccessPolicy';
 
 export class ThemeAssetRegistry {
+  static readonly BACKGROUND_OBSIDIAN_ARCHIVE_LIGHT: string = 'obsidian-archive-light';
+  static readonly BACKGROUND_OBSIDIAN_ARCHIVE_DARK: string = 'obsidian-archive-dark';
+  static readonly BACKGROUND_CELESTIAL_VAULT_LIGHT: string = 'celestial-vault-light';
+  static readonly BACKGROUND_CELESTIAL_VAULT_DARK: string = 'celestial-vault-dark';
+
   static readonly ICON_PACK_CLASSIC: string = 'classic';
+  static readonly ICON_PACK_OBSIDIAN_ARCHIVE: string = 'obsidian-archive';
+  /** 位图图标、带选中态、底栏不显示文字（同主题包的 labels: hidden）。 */
+  static readonly ICON_PACK_CELESTIAL_VAULT: string = 'celestial-vault';
 
   static readonly TAB_BOOKSHELF: string = 'bookshelf';
   static readonly TAB_EXPLORE: string = 'explore';
@@ -50,7 +58,20 @@ export class ThemeAssetRegistry {
   }
 
   static readerBackground(assetId: string): ResourceStr {
-    return ThemeAssetRegistry.readerBackgroundImage(assetId);
+    const packImage = ThemeAssetRegistry.readerBackgroundImage(assetId);
+    if (packImage) return packImage;
+    switch (ThemeAssetRegistry.normalizeBackgroundAssetId(assetId)) {
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_LIGHT:
+        return $r('app.media.reader_bg_obsidian_archive_light');
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_DARK:
+        return $r('app.media.reader_bg_obsidian_archive_dark');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_LIGHT:
+        return $r('app.media.reader_bg_celestial_vault_light');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_DARK:
+        return $r('app.media.reader_bg_celestial_vault_dark');
+      default:
+        return '';
+    }
   }
 
   static readerBackgroundDecoration(assetId: string): ResourceStr {
@@ -59,7 +80,18 @@ export class ThemeAssetRegistry {
       const reader = pack.reader(ThemeAssetRegistry.packReaderDark(assetId));
       return ThemeAssetRegistry.packReaderHasOrnaments(reader) ? reader.leading : '';
     }
-    return '';
+    switch (ThemeAssetRegistry.normalizeBackgroundAssetId(assetId)) {
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_LIGHT:
+        return $r('app.media.reader_decor_obsidian_archive_light');
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_DARK:
+        return $r('app.media.reader_decor_obsidian_archive_dark');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_LIGHT:
+        return $r('app.media.reader_decor_celestial_vault_light');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_DARK:
+        return $r('app.media.reader_decor_celestial_vault_dark');
+      default:
+        return '';
+    }
   }
 
   static readerBackgroundTrailingDecoration(assetId: string): ResourceStr {
@@ -69,15 +101,34 @@ export class ThemeAssetRegistry {
       // 主题包可以只有左上或只有右下一张角饰；空着的那角不画。
       return ThemeAssetRegistry.packReaderHasOrnaments(reader) ? reader.trailing : '';
     }
-    return '';
+    switch (ThemeAssetRegistry.normalizeBackgroundAssetId(assetId)) {
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_LIGHT:
+        return $r('app.media.reader_decor_obsidian_archive_trailing_light');
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_DARK:
+        return $r('app.media.reader_decor_obsidian_archive_trailing_dark');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_LIGHT:
+        return $r('app.media.reader_decor_celestial_vault_trailing_light');
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_DARK:
+        return $r('app.media.reader_decor_celestial_vault_trailing_dark');
+      default:
+        return '';
+    }
   }
 
   /**
-   * 章首装饰的图片（标题饰图、首字印章）给界面上的 Image 用：内置默认主题的 media:<资源名> 换成资源，
+   * 章首装饰的图片（标题饰图、首字印章）给界面上的 Image 用：内置主题的 media:<资源名> 换成资源，
    * 主题包的本机地址原样返回。
    */
   static chapterArtwork(source: string): ResourceStr {
     switch (source) {
+      case 'media:theme_chapter_head_obsidian_archive_light': return $r('app.media.theme_chapter_head_obsidian_archive_light');
+      case 'media:theme_chapter_head_obsidian_archive_dark': return $r('app.media.theme_chapter_head_obsidian_archive_dark');
+      case 'media:theme_drop_cap_obsidian_archive_light': return $r('app.media.theme_drop_cap_obsidian_archive_light');
+      case 'media:theme_drop_cap_obsidian_archive_dark': return $r('app.media.theme_drop_cap_obsidian_archive_dark');
+      case 'media:theme_chapter_head_celestial_vault_light': return $r('app.media.theme_chapter_head_celestial_vault_light');
+      case 'media:theme_chapter_head_celestial_vault_dark': return $r('app.media.theme_chapter_head_celestial_vault_dark');
+      case 'media:theme_drop_cap_celestial_vault_light': return $r('app.media.theme_drop_cap_celestial_vault_light');
+      case 'media:theme_drop_cap_celestial_vault_dark': return $r('app.media.theme_drop_cap_celestial_vault_dark');
       case 'media:theme_chapter_head_plain_default_light': return $r('app.media.theme_chapter_head_plain_default_light');
       case 'media:theme_chapter_head_plain_default_dark': return $r('app.media.theme_chapter_head_plain_default_dark');
       default: return source;
@@ -173,6 +224,12 @@ export class ThemeAssetRegistry {
       }
       return ThemeAssetRegistry.classicNavigationIcon(normalizedTabId);
     }
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) {
+      return ThemeAssetRegistry.celestialNavigationIcon(normalizedTabId, selected);
+    }
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_OBSIDIAN_ARCHIVE) {
+      return ThemeAssetRegistry.obsidianNavigationIcon(normalizedTabId);
+    }
     return ThemeAssetRegistry.classicNavigationIcon(normalizedTabId);
   }
 
@@ -183,6 +240,10 @@ export class ThemeAssetRegistry {
       return $r('app.media.theme_logo_plain_default');
     }
     switch ((themeId || '').trim().toLowerCase()) {
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return $r('app.media.theme_logo_obsidian_archive');
+      case ThemeIds.CELESTIAL_VAULT:
+        return $r('app.media.theme_logo_celestial_vault');
       case ThemeIds.CUSTOM:
         return $r('app.media.theme_logo_custom');
       case ThemeIds.PLAIN_BASE:
@@ -199,7 +260,14 @@ export class ThemeAssetRegistry {
       if (startup && startup.image) return startup.image;
       return '';
     }
-    return '';
+    switch ((themeId || '').trim().toLowerCase()) {
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return $r('app.media.theme_startup_obsidian_archive');
+      case ThemeIds.CELESTIAL_VAULT:
+        return $r('app.media.theme_startup_celestial_vault');
+      default:
+        return '';
+    }
   }
 
   /** 主题包设的书架背景全屏显示方式；内置主题、没设或设成顶部淡出时为 null。 */
@@ -219,7 +287,21 @@ export class ThemeAssetRegistry {
       return fallback && !ThemePackRegistry.isPackId(fallback) && ThemeAccessPolicy.hasThemeAccess(fallback) ?
         ThemeAssetRegistry.homeBackdrop(fallback, darkMode) : null;
     }
+    // 两套超级会员专属主题的背景带一段循环动图（*_anim.webp）；“播放动图”关闭时退回同一画面的静图。
+    const animated = AnimatedImagePolicy.enabled();
     switch ((themeId || '').trim().toLowerCase()) {
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        if (animated) {
+          return darkMode ? $r('app.media.home_bg_obsidian_archive_dark_anim') :
+            $r('app.media.home_bg_obsidian_archive_light_anim');
+        }
+        return darkMode ? $r('app.media.home_bg_obsidian_archive_dark') : $r('app.media.home_bg_obsidian_archive_light');
+      case ThemeIds.CELESTIAL_VAULT:
+        if (animated) {
+          return darkMode ? $r('app.media.home_bg_celestial_vault_dark_anim') :
+            $r('app.media.home_bg_celestial_vault_light_anim');
+        }
+        return darkMode ? $r('app.media.home_bg_celestial_vault_dark') : $r('app.media.home_bg_celestial_vault_light');
       case ThemeIds.PLAIN_DEFAULT:
         return darkMode ? $r('app.media.home_bg_plain_default_dark') : $r('app.media.home_bg_plain_default_light');
       default:
@@ -254,15 +336,50 @@ export class ThemeAssetRegistry {
       }
       return covers;
     }
+    if (darkMode) {
+      const dark = ThemeAssetRegistry.builtinDarkBookCovers(assetId);
+      if (dark.length > 0) return dark;
+    }
     switch ((assetId || '').trim().toLowerCase()) {
       case '':
       case ThemeIds.PLAIN_BASE:
         return [];
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return [
+          $r('app.media.theme_cover_obsidian_archive_light_01'), $r('app.media.theme_cover_obsidian_archive_light_02'),
+          $r('app.media.theme_cover_obsidian_archive_light_03'), $r('app.media.theme_cover_obsidian_archive_light_04'),
+          $r('app.media.theme_cover_obsidian_archive_light_05'), $r('app.media.theme_cover_obsidian_archive_light_06')
+        ];
+      case ThemeIds.CELESTIAL_VAULT:
+        return [
+          $r('app.media.theme_cover_celestial_vault_light_01'), $r('app.media.theme_cover_celestial_vault_light_02'),
+          $r('app.media.theme_cover_celestial_vault_light_03'), $r('app.media.theme_cover_celestial_vault_light_04'),
+          $r('app.media.theme_cover_celestial_vault_light_05'), $r('app.media.theme_cover_celestial_vault_light_06')
+        ];
       default:
         return [
           $r('app.media.theme_cover_plain_default_01'), $r('app.media.theme_cover_plain_default_02'),
           $r('app.media.theme_cover_plain_default_03'), $r('app.media.theme_cover_plain_default_04')
         ];
+    }
+  }
+
+  private static builtinDarkBookCovers(assetId: string): ResourceStr[] {
+    switch ((assetId || '').trim().toLowerCase()) {
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return [
+          $r('app.media.theme_cover_obsidian_archive_01'), $r('app.media.theme_cover_obsidian_archive_02'),
+          $r('app.media.theme_cover_obsidian_archive_03'), $r('app.media.theme_cover_obsidian_archive_04'),
+          $r('app.media.theme_cover_obsidian_archive_05'), $r('app.media.theme_cover_obsidian_archive_06')
+        ];
+      case ThemeIds.CELESTIAL_VAULT:
+        return [
+          $r('app.media.theme_cover_celestial_vault_01'), $r('app.media.theme_cover_celestial_vault_02'),
+          $r('app.media.theme_cover_celestial_vault_03'), $r('app.media.theme_cover_celestial_vault_04'),
+          $r('app.media.theme_cover_celestial_vault_05'), $r('app.media.theme_cover_celestial_vault_06')
+        ];
+      default:
+        return [];
     }
   }
 
@@ -278,6 +395,12 @@ export class ThemeAssetRegistry {
       case '':
       case ThemeIds.PLAIN_BASE:
         return '';
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return darkMode ? $r('app.media.theme_frame_obsidian_archive') :
+          $r('app.media.theme_frame_obsidian_archive_light');
+      case ThemeIds.CELESTIAL_VAULT:
+        return darkMode ? $r('app.media.theme_frame_celestial_vault_dark') :
+          $r('app.media.theme_frame_celestial_vault');
       default:
         return $r('app.media.theme_frame_plain_default');
     }
@@ -295,6 +418,12 @@ export class ThemeAssetRegistry {
       case '':
       case ThemeIds.PLAIN_BASE:
         return '';
+      case ThemeIds.OBSIDIAN_ARCHIVE:
+        return darkMode ? $r('app.media.theme_folder_art_obsidian_archive') :
+          $r('app.media.theme_folder_art_obsidian_archive_light');
+      case ThemeIds.CELESTIAL_VAULT:
+        return darkMode ? $r('app.media.theme_folder_art_celestial_vault') :
+          $r('app.media.theme_folder_art_celestial_vault_light');
       default:
         return $r('app.media.theme_folder_art_plain_default');
     }
@@ -305,7 +434,16 @@ export class ThemeAssetRegistry {
       const pack = ThemePackRegistry.get(styleId);
       return pack ? pack.bubbleForStyle(styleId, darkMode).frame : '';
     }
-    return '';
+    switch ((styleId || '').trim().toLowerCase()) {
+      case 'gilded-orbit':
+        return darkMode ? $r('app.media.regex_frame_gilded_orbit_dark') :
+          $r('app.media.regex_frame_gilded_orbit');
+      case 'celestial-orbit':
+        return darkMode ? $r('app.media.regex_frame_celestial_orbit_dark') :
+          $r('app.media.regex_frame_celestial_orbit');
+      default:
+        return '';
+    }
   }
 
   static hasRegexBubbleFrame(styleId: string, darkMode: boolean = false): boolean {
@@ -317,7 +455,16 @@ export class ThemeAssetRegistry {
       const pack = ThemePackRegistry.get(styleId);
       return pack ? pack.bubbleForStyle(styleId, darkMode).cap : '';
     }
-    return '';
+    switch ((styleId || '').trim().toLowerCase()) {
+      case 'gilded-orbit':
+        return darkMode ? $r('app.media.regex_cap_gilded_orbit_dark') :
+          $r('app.media.regex_cap_gilded_orbit');
+      case 'celestial-orbit':
+        return darkMode ? $r('app.media.regex_cap_celestial_orbit_dark') :
+          $r('app.media.regex_cap_celestial_orbit');
+      default:
+        return '';
+    }
   }
 
   static hasRegexBubbleCap(styleId: string, darkMode: boolean = false): boolean {
@@ -328,19 +475,34 @@ export class ThemeAssetRegistry {
     if (ThemePackRegistry.isPackId(assetId)) {
       return ThemePackRegistry.has(assetId) ? assetId.trim() : '';
     }
-    return '';
+    const normalized = (assetId || '').trim().toLowerCase();
+    switch (normalized) {
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_LIGHT:
+      case ThemeAssetRegistry.BACKGROUND_OBSIDIAN_ARCHIVE_DARK:
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_LIGHT:
+      case ThemeAssetRegistry.BACKGROUND_CELESTIAL_VAULT_DARK:
+        return normalized;
+      default:
+        return '';
+    }
   }
 
   static normalizeIconPackId(iconPackId: string): string {
     if (ThemePackRegistry.isPackId(iconPackId)) {
       return ThemePackRegistry.has(iconPackId) ? iconPackId.trim() : ThemeAssetRegistry.ICON_PACK_CLASSIC;
     }
+    const normalized = (iconPackId || '').trim().toLowerCase();
+    if (normalized === ThemeAssetRegistry.ICON_PACK_OBSIDIAN_ARCHIVE ||
+      normalized === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) {
+      return normalized;
+    }
     return ThemeAssetRegistry.ICON_PACK_CLASSIC;
   }
 
-  /** 主题包带了选中态图标；没有时底栏不必在切换页签时重设图标。 */
+  /** 主题包或内置图标包带了选中态图标；没有时底栏不必在切换页签时重设图标。 */
   static navigationHasSelectedIcons(iconPackId: string): boolean {
     const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) return true;
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
     return !!pack && pack.hasAnyNavigation() && (!!(pack.navBookshelfSelected || pack.navExploreSelected ||
@@ -357,9 +519,10 @@ export class ThemeAssetRegistry {
     return !!pack && pack.hasAnyNavigation() && pack.navDark.size > 0;
   }
 
-  /** 主题包要求底栏只显示图标。 */
+  /** 主题包或内置图标包要求底栏只显示图标。 */
   static navigationHidesLabels(iconPackId: string): boolean {
     const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) return true;
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
     return !!pack && pack.hasAnyNavigation() && pack.navHideLabels;
@@ -372,6 +535,41 @@ export class ThemeAssetRegistry {
       return normalized;
     }
     return ThemeAssetRegistry.TAB_BOOKSHELF;
+  }
+
+  private static celestialNavigationIcon(tabId: string, selected: boolean): Resource {
+    switch (tabId) {
+      case ThemeAssetRegistry.TAB_EXPLORE:
+        return selected ? $r('app.media.ic_theme_celestial_vault_explore_selected') :
+          $r('app.media.ic_theme_celestial_vault_explore');
+      case ThemeAssetRegistry.TAB_LISTEN:
+        return selected ? $r('app.media.ic_theme_celestial_vault_listen_selected') :
+          $r('app.media.ic_theme_celestial_vault_listen');
+      case ThemeAssetRegistry.TAB_FOOTPRINT:
+        return selected ? $r('app.media.ic_theme_celestial_vault_footprint_selected') :
+          $r('app.media.ic_theme_celestial_vault_footprint');
+      case ThemeAssetRegistry.TAB_MINE:
+        return selected ? $r('app.media.ic_theme_celestial_vault_mine_selected') :
+          $r('app.media.ic_theme_celestial_vault_mine');
+      default:
+        return selected ? $r('app.media.ic_theme_celestial_vault_bookshelf_selected') :
+          $r('app.media.ic_theme_celestial_vault_bookshelf');
+    }
+  }
+
+  private static obsidianNavigationIcon(tabId: string): Resource {
+    switch (tabId) {
+      case ThemeAssetRegistry.TAB_EXPLORE:
+        return $r('app.media.ic_theme_obsidian_archive_explore');
+      case ThemeAssetRegistry.TAB_LISTEN:
+        return $r('app.media.ic_theme_obsidian_archive_listen');
+      case ThemeAssetRegistry.TAB_FOOTPRINT:
+        return $r('app.media.ic_theme_obsidian_archive_footprint');
+      case ThemeAssetRegistry.TAB_MINE:
+        return $r('app.media.ic_theme_obsidian_archive_mine');
+      default:
+        return $r('app.media.ic_theme_obsidian_archive_bookshelf');
+    }
   }
 
   private static classicNavigationIcon(tabId: string): Resource {
