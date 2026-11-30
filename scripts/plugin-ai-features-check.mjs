@@ -437,4 +437,17 @@ assert.ok(readEntry('pages/PluginManager.ets').includes('PluginAiFeaturesBridge.
 assert.ok(readEntry('components/home/SettingsSearchLayer.ets').includes('entry.requiresAiSuperResManager'));
 assert.ok(readEntry('components/home/SettingsSearchLayer.ets').includes('entry.requiresEyeTurnManager'));
 
+const pyGuestSrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
+const pyExportBlock = /for\s*\(\s*const char\*\s*attrName\s*:\s*\{([\s\S]*?)\}\s*\)/.exec(pyGuestSrc);
+assert.ok(pyExportBlock, 'PocketPy qyMod export list not found');
+for (const attr of [
+  'aiSuperRes', 'ai_super_res',
+  'aiColor', 'ai_color',
+  'aiTranslate', 'ai_translate',
+  'aiSubtitle', 'ai_subtitle',
+  'eyeTurn', 'eye_turn'
+]) {
+  assert.ok(pyExportBlock[1].includes(`"${attr}"`), `PocketPy qyMod export list missing "${attr}"`);
+}
+
 console.log('plugin-ai-features-check passed');

@@ -523,7 +523,13 @@ public:
             for (const char* attrName : {
                      "raw_call", "env", "config", "secrets", "kv", "fs",
                      "http", "parser", "crypto", "reader", "source", "sync",
-                     "account", "mimo", "cast", "ui", "log" }) {
+                     "account", "mimo", "cast",
+                     "aiSuperRes", "ai_super_res",
+                     "aiColor", "ai_color",
+                     "aiTranslate", "ai_translate",
+                     "aiSubtitle", "ai_subtitle",
+                     "eyeTurn", "eye_turn",
+                     "audio", "ui", "log" }) {
                 qyMod->attr().set(attrName, vm_->getattr(inst, attrName));
             }
         } catch (const pkpy::Exception& e) {

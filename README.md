@@ -425,7 +425,7 @@ for f in harmony-book-source-engine/scripts/*-check.mjs; do node --experimental-
 ## 文档
 
 - [更新日志](CHANGELOG.md)：版本更新内容及可用于应用商店的更新说明。
-- [插件开发指南](docs/plugin-development.md)：`.qyplugin` 插件包规范、四种运行时（`js` / `python` / `html` / `declarative`）、`qingye.*` 宿主 API、11 类扩展点契约与 `qyplugin` CLI 工具说明。
+- [插件开发指南](docs/plugin-development.md)：`.qyplugin` 插件包规范、四种运行时（`js` / `python` / `html` / `declarative`）、`qingye.*` 宿主 API（含后台播客队列与听书伴音托管）、全部扩展点契约与 `qyplugin` CLI 工具说明。
 - [票夹自定义票面样式插件开发指南](docs/ticket-style-plugin.md)：零代码声明式票夹样式（`contributes.ticketStyles`）的模板布局、外廓裁切、颜色令牌与变量插值规范。
 - [使用说明书](docs/manual/index.html)：面向用户的功能说明，纯静态页面，可直接部署；应用内「我的 → 帮助」是原生页面，正文由 `node scripts/build-help-data.mjs` 从这份说明书生成到 `entry/src/main/resources/rawfile/manual/help.json`，改完说明书后重新运行即可。
 - [书源开发入口](docs/book-source-development.md)：轻页的宿主接入、原生 JS 开发路线与排错；完整规范在子模块的[公共书源开发文档](harmony-book-source-engine/docs/book-source-development.md)统一维护。

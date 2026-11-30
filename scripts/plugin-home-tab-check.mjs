@@ -95,7 +95,7 @@ try {
 }
 
 // 3. Example plugins expose homeTabs and pass CLI validation
-for (const sample of ['sample-html-pomodoro', 'sample-js-dict']) {
+for (const sample of ['sample-html-pomodoro', 'sample-js-dict', 'sample-html-whitenoise', 'sample-js-podcast', 'sample-js-reading-bgm']) {
   const dir = path.join(projectRoot, 'tools/plugin-sdk/examples', sample);
   const res = validatePluginDirectory(dir);
   assert.equal(res.valid, true, `${sample} failed: ${res.errors.join('; ')}`);

@@ -324,6 +324,55 @@ try {
   assert.ok(preview2.trustNotes.some((n) => n.includes('都未签名')));
   const installDir2 = await PluginPackageInstaller.commitPreview(preview2, hostPort);
   assert.equal(fs.readFileSync(path.join(installDir2, 'data', 'user_state.txt'), 'utf8'), 'keep_me');
+
+  // 6. Verify prebuilt podcast & reading-bgm .qyplugin packages through full installer preview
+  {
+    const podcastDist = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', 'dist', '轻页播客收音机.qyplugin').replaceAll('\\', '/');
+    const podPreview = await PluginPackageInstaller.prepareFromZipFile(podcastDist, hostPort, new Map());
+    assert.equal(podPreview.manifest.id, 'io.qingye.sample.podcast');
+    assert.ok(podPreview.contributionLabels.some((l) => l.includes('首页轻应用')), 'podcast preview missing homeTabs label');
+    assert.ok(podPreview.highRiskNotes.some((n) => n.includes('audio.playback')), 'podcast preview missing audio.playback note');
+    await PluginPackageInstaller.discardPreview(podPreview, hostPort);
+
+    const bgmDist = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', 'dist', '听书朗读背景音.qyplugin').replaceAll('\\', '/');
+    const bgmPreview = await PluginPackageInstaller.prepareFromZipFile(bgmDist, hostPort, new Map());
+    assert.equal(bgmPreview.manifest.id, 'io.qingye.sample.readingbgm');
+    assert.equal(bgmPreview.requiresWebParse, false);
+    assert.ok(bgmPreview.contributionLabels.some((l) => l.includes('首页轻应用')), 'readingbgm preview missing homeTabs label');
+    assert.ok(bgmPreview.contributionLabels.some((l) => l.includes('阅读事件监听')), 'readingbgm preview missing readerEvents label');
+    assert.ok(bgmPreview.highRiskNotes.some((n) => n.includes('audio.ambient')), 'readingbgm preview missing audio.ambient note');
+    await PluginPackageInstaller.discardPreview(bgmPreview, hostPort);
+  }
+
+  // 7. Missing homeTabs panel or icon must be rejected by PluginPackageInstaller
+  {
+    const brokenZipPath = path.join(tmpRoot, 'missing-hometab-icon.qyplugin').replaceAll('\\', '/');
+    fs.writeFileSync(
+      brokenZipPath,
+      createZipBuffer([
+        {
+          relPath: 'manifest.json',
+          data: Buffer.from(JSON.stringify({
+            format: 'qyplugin',
+            formatVersion: 1,
+            id: 'io.qingye.test.badhometab',
+            name: 'BadHomeTab',
+            version: '1.0.0',
+            runtime: 'html',
+            permissions: [],
+            contributes: {
+              homeTabs: [{ id: 'tab1', title: '测试', icon: 'assets/missing.svg', panel: 'assets/index.html' }]
+            }
+          }))
+        },
+        { relPath: 'assets/index.html', data: Buffer.from('<html></html>') }
+      ])
+    );
+    await assert.rejects(
+      () => PluginPackageInstaller.prepareFromZipFile(brokenZipPath, hostPort, new Map()),
+      /图标文件不存在/
+    );
+  }
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

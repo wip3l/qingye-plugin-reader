@@ -1,0 +1,99 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.podcast",
+  "name": "轻页播客收音机",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "播客示例插件：基于 audio.playback 宿主主音频队列，支持 RSS 2.0 播客订阅、离线体验电台、断点续播、倍速定时与锁屏/悬浮条原生播控。",
+  "icon": "assets/cover_demo.png",
+  "runtime": "js",
+  "main": "src/index.js",
+  "minAppVersion": "1.0.4",
+  "permissions": [
+    "audio.playback",
+    "storage",
+    "network"
+  ],
+  "domains": [
+    "*"
+  ],
+  "settings": [
+    {
+      "key": "defaultSpeed",
+      "type": "select",
+      "label": "默认播客倍速",
+      "description": "开始新节目队列时使用的默认播放倍速",
+      "default": "1.0",
+      "options": [
+        { "label": "0.75x", "value": "0.75" },
+        { "label": "1.0x（原速）", "value": "1.0" },
+        { "label": "1.25x", "value": "1.25" },
+        { "label": "1.5x", "value": "1.5" },
+        { "label": "2.0x", "value": "2.0" }
+      ]
+    },
+    {
+      "key": "skipSeconds",
+      "type": "number",
+      "label": "快进 / 快退步长（秒）",
+      "description": "播客界面快进与快退按钮的单次跳转秒数",
+      "default": 15,
+      "min": 5,
+      "max": 60,
+      "step": 5
+    },
+    {
+      "key": "autoResumeProgress",
+      "type": "boolean",
+      "label": "自动记录并断点续播",
+      "description": "按单集保存上次收听进度，下次点击继续收听",
+      "default": true
+    },
+    {
+      "key": "maxEpisodesPerFeed",
+      "type": "number",
+      "label": "单档订阅最多保留集数",
+      "description": "解析 RSS 订阅源时保留的最新单集数量上限",
+      "default": 50,
+      "min": 10,
+      "max": 200,
+      "step": 10
+    }
+  ],
+  "actions": [
+    {
+      "id": "refresh_all_feeds",
+      "label": "刷新已订阅播客",
+      "handler": "refreshAllFeedsAction"
+    },
+    {
+      "id": "stop_podcast",
+      "label": "停止当前播客播放",
+      "handler": "stopPodcastAction"
+    }
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "podcast_hub",
+        "title": "轻页播客",
+        "description": "RSS 播客订阅与离线体验电台，接入悬浮条与锁屏播控",
+        "panel": "assets/index.html",
+        "handler": "getInitialState"
+      }
+    ],
+    "homeTabs": [
+      {
+        "id": "podcast_tab",
+        "title": "播客",
+        "panelTitle": "轻页播客收音机",
+        "description": "后台播客队列播放，支持 RSS 订阅、断点续播与锁屏播控",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/index.html",
+        "handler": "getInitialState",
+        "presentation": "page"
+      }
+    ]
+  }
+}

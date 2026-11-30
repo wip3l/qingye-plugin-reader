@@ -35,9 +35,12 @@
   - [6.7 `catalogConnectors`（远程书库目录连接器）](#67-catalogconnectors远程书库目录连接器)
   - [6.8 `contentSource` / `contentSources`（在线内容源）](#68-contentsource--contentsources在线内容源)
   - [6.9 `sourceManager`（书源管理与在线阅读模块）](#69-sourcemanager书源管理与在线阅读模块)
-  - [6.10 `tools`（独立工具面板）](#610-tools独立工具面板)
-  - [6.10.1 `homeTabs`（首页底栏快捷面板）](#6101-hometabs首页底栏快捷面板)
+  - [6.9.1 官方可选功能管理模块（云同步 / 账号 / 朗读 / AI 扩展）](#691-syncmanager官方云同步模块)
+  - [6.10 `tools`（独立工具面板）与 `homeTabs`（首页底栏 / 轻应用）](#610-tools独立工具面板)
   - [6.11 `ticketStyles`（票夹自定义票面样式）](#611-ticketstyles票夹自定义票面样式)
+  - [6.12 `exporters`（受控单书导出器）](#612-exporters受控单书导出器)
+  - [6.13 `readerEvents`（低频阅读生命周期事件）](#613-readerevents低频阅读生命周期事件)
+  - [6.14 `subtitle`（外挂字幕数据源）](#614-subtitle外挂字幕数据源)
 - [7. CLI 工具、真机联调与参考示例](#7-cli-工具真机联调与参考示例)
   - [7.1 `qyplugin` 命令行工具](#71-qyplugin-命令行工具)
   - [7.2 应用内插件调试台与热重载](#72-应用内插件调试台与热重载)
@@ -66,7 +69,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `js` | 独立 C++ 线程 QuickJS（ES2020） | 必填 | 全部扩展点（可附带 HTML 面板） | 词典、翻译、在线内容源、书源管理、TTS、工具面板 |
 | `python` | 独立 C++ 线程 PocketPy v1.4.6 | 必填 | 全部扩展点（可附带 HTML 面板） | 文本排版净化、二进制格式解析（如 `.fb2`）、内容源与算法处理 |
-| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`homeTabs`、`sourceManager`（不可带 `preprocessImportHandler`）、`ticketStyles` | 番茄钟、离线读书随记、纯前端阅读工具 |
+| `html` | 离线强隔离 ArkWeb 面板 | 不可填后台入口 | 仅界面类：`readerActions`（须带 `panel`）、`tools`、`homeTabs`、`ticketStyles` 及官方管理模块面板（`sourceManager` 不可带 `preprocessImportHandler`） | 番茄钟、后台白噪音伴听、离线读书随记、纯前端轻应用 |
 | `declarative` | 原生 ArkUI 声明式渲染 | 不可填 | 仅 `ticketStyles` | 零代码、零权限自定义票夹票面样式 |
 
 ### 1.2 五分钟上手
@@ -121,8 +124,8 @@ my-plugin.qyplugin (ZIP)
 
 | 限制项 | 上限 | 说明 |
 | --- | --- | --- |
-| `.qyplugin` 压缩包体积 | `32 MiB` | `qyplugin pack` 与安装预检同步校验 |
-| 解压后总体积 | `64 MiB` | 防止 ZIP 炸弹 |
+| `.qyplugin` 压缩包体积 | `64 MiB` | `qyplugin pack` 与安装预检同步校验 |
+| 解压后总体积 | `128 MiB` | 防止 ZIP 炸弹 |
 | 包内最大文件数 | `256` | 不含目录条目；禁止符号链接、`..`、绝对路径、盘符 `:` 与空字节 |
 | 单脚本模块文件体积 | `8 MiB` | QuickJS / PocketPy 模块加载器强制限制 |
 | 单次调用 / 返回二进制载荷 | `32 MiB` | `Uint8Array` / `ArrayBuffer` / Python `bytes` |
@@ -279,6 +282,11 @@ my-plugin.qyplugin (ZIP)
 | `account.manage` | 挂载 `accountManager`、调用 `qingye.account.getSummary()`、`qingye.account.openRoute()` 与 `qingye.account.logout()` |
 | `mimo.manage` | 挂载 `mimoManager`、调用 `qingye.mimo.getSummary()`、`qingye.mimo.openRoute()`、`qingye.mimo.setEnabled()` 与 `qingye.mimo.clearCache()` |
 | `cast.manage` | 挂载 `castManager`、调用 `qingye.cast.getSummary()`、`qingye.cast.openRoute()` 与 `qingye.cast.setEnabled()` |
+| `ai.superres.manage` | 挂载 `aiSuperResManager`、调用 `qingye.aiSuperRes.getSummary()` 与 `qingye.aiSuperRes.openRoute()` |
+| `ai.color.manage` | 挂载 `aiColorManager`、调用 `qingye.aiColor.getSummary()` 与 `qingye.aiColor.openRoute()` |
+| `ai.translate.manage` | 挂载 `aiTranslateManager`、调用 `qingye.aiTranslate.getSummary()` 与 `qingye.aiTranslate.openRoute()` |
+| `ai.subtitle.manage` | 挂载 `aiSubtitleManager`、调用 `qingye.aiSubtitle.getSummary()` 与 `qingye.aiSubtitle.openRoute()` |
+| `ai.eyeturn.manage` | 挂载 `eyeTurnManager`、调用 `qingye.eyeTurn.getSummary()` 与 `qingye.eyeTurn.openRoute()` |
 
 #### 扩展点必需权限表
 
@@ -299,6 +307,11 @@ my-plugin.qyplugin (ZIP)
 | `accountManager` | `account.manage` |
 | `mimoManager` | `mimo.manage` |
 | `castManager` | `cast.manage` |
+| `aiSuperResManager` | `ai.superres.manage` |
+| `aiColorManager` | `ai.color.manage` |
+| `aiTranslateManager` | `ai.translate.manage` |
+| `aiSubtitleManager` | `ai.subtitle.manage` |
+| `eyeTurnManager` | `ai.eyeturn.manage` |
 
 #### 阅读上下文按权限裁剪
 
@@ -372,27 +385,28 @@ my-plugin.qyplugin (ZIP)
     default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none';
     ```
   - 同时注入与应用浅/深色主题同步的 CSS 变量与 `color-scheme`：
-    - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）
-- **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**，与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
+    - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）、`--qy-safe-bottom`（底栏/导航条安全避让高度）
+- **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**（`ui.proxyImageUrl` 与 `onMessage` / `onStateChange` 注册本身除外），与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
 
 | 方法 / 属性 | 说明 |
 | --- | --- |
 | `window.qingye.initData` | 打开面板时由宿主或前置 `handler` 传入的初始 JSON 数据（同 `window.__QINGYE_INIT__`） |
 | `window.qingye.callPlugin(handler, payload?)` | 调用同插件的 JS / Python 后台导出函数（`runtime: "html"` 不可用） |
-| `window.qingye.onMessage(listener)` | 监听后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
+| `window.qingye.onMessage(listener)` | 监听宿主或后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
 | `window.qingye.env.info()` | 获取宿主平台、主题深浅色与插件版本信息 |
 | `window.qingye.config.get(key?)` / `set(key, value)` | 读写插件设置项 |
 | `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询 |
-| `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes` / `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
+| `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes`（支持 `Uint8Array`/`ArrayBuffer`）/ `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
 | `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` / `batch(requests, opts?)` / `all(...)` | 经宿主权限与域名白名单代发单个或受控并发 HTTP(S) 请求（需 `network`） |
-| `window.qingye.reader.getBookContext()` / `getAnnotations(chapterIndex?)` / `addAnnotation(spec)` | 阅读上下文与划线笔记（需对应 `bookshelf.read` / `annotations.*`） |
-| `window.qingye.source.getSummary()` / `openRoute(target)` | 书源统计与受控页面跳转（需 `source.manage`） |
-| `window.qingye.audio.ambient.*` | 后台白噪音/伴音多轨托管：`play` / `setVolume` / `setMasterVolume` / `pause` / `resume` / `stop` / `setFollowPrimary` / `setTimer` / `getState` / `onStateChange`（需 `audio.ambient`） |
+| `window.qingye.reader.*` | `getBookContext()`、`getAnnotations(chapterIndex?)`、`addAnnotation(spec)`、`deleteAnnotation(id)`、`getBookmarks()`、`addBookmark(spec)`（需对应 `bookshelf.read` / `annotations.*`） |
+| `window.qingye.source.*` / `sync.*` / `account.*` / `mimo.*` / `cast.*` / `aiSuperRes.*` / `aiColor.*` / `aiTranslate.*` / `aiSubtitle.*` / `eyeTurn.*` | 官方可选功能管理桥接（需对应 `*.manage` 权限） |
+| `window.qingye.audio.ambient.*` | 后台白噪音/听书伴音多轨托管：`play` / `setVolume` / `setMasterVolume` / `pause` / `resume` / `stop` / `setFollowPrimary` / `setTimer` / `getState` / `onStateChange`（需 `audio.ambient`） |
 | `window.qingye.audio.player.*` | 后台主音频/播客队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setTimer` / `getState` / `onStateChange`（需 `audio.playback`） |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
-| `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，无需 Base64 往返） |
+| `window.qingye.ui.saveFile(spec, bytes?)` / `share(spec, bytes?)` / `copyText(text)` | 系统保存面板、系统分享（需 `file.export`）与只写剪贴板（需 `clipboard.write`） |
+| `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
 | `window.qingye.close()` | 关闭当前面板 |
-| `window.qingye.invoke(method, payload?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `fs.readText`、`parser.css` 等） |
+| `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `parser.css`、`crypto.hash` 等） |
 
 ### 4.4 声明式资源运行时（`runtime: "declarative"`）
 
@@ -513,31 +527,158 @@ my-plugin.qyplugin (ZIP)
 
 ### 后台音频托管（`qingye.audio`）
 
-所有后台音频均由宿主进程级原生播放器托管，**关闭插件面板或锁屏后持续播放**；停用或卸载插件时由宿主自动停止归属音轨。
+万象轻页在宿主进程层原生托管两类互不冲突的后台音频能力，彻底解决 WebView 面板关闭或锁屏后断音的问题：
 
-**统一音源对象 `source`**（三选一，也支持直接平铺在入参顶层）：
-- `assetPath`：插件包内音频文件（如 `"assets/rain.mp3"`，仅需对应 `audio.*` 权限，支持 `mp3/wav/ogg/m4a/aac/flac/opus/amr/webm`）
-- `dataPath`：插件私有目录音频文件（如 `"data/sounds/rain.wav"`，另需 `"storage"` 权限）
-- `url`（可选 `headers`）：远程 HTTP(S) 音频流（另需 `"network"` 权限与 `domains` 白名单，经 SSRF/LAN 守卫校验）
+- **`audio.ambient`（听书 / 朗读背景音与白噪音伴音）**：
+  - 由宿主 `PluginAmbientAudioService` 托管，最多同时叠加 **4** 条 `AVPlayer` 循环音轨，在 `SHARE_MODE` 混音模式下与宿主听书、TTS 朗读、听视频及插件播客**自然叠音不抢焦点**。
+  - 独立持有 `BackgroundPermit`（退后台/锁屏保活）；无主播放时自动注册兜底 `AVSession`，一旦听书/朗读/播客启动则通过 `beforePrimaryStart` 钩子平滑让出唯一 `AVSession` 而不中断自身声音，主播放停止后再自动收回兜底会话。
+  - 伴音开启期间，宿主原生听书/朗读播放面板（`ReaderTtsPlayerPanel`）底部会自动显示紧凑的**伴音快捷控制条**（暂停/恢复与一键关闭），无需切回插件页面即可调控。
+  - 开启 `followPrimary: true` 后，伴音会自动跟随听书 / 朗读 / 播客的暂停与恢复同步启停；同时响应系统来电/微信语音打断与耳机拔出自动暂停。
+- **`audio.playback`（主音频 / 播客队列托管）**：
+  - 由宿主 `PluginAudioSession` 复用进程级 `RemoteAudioPlayback` 托管，支持最多 **200** 条曲目的播放队列、倍速（`0.5–3.0`）、定时关闭（`0–480` 分钟）、打断恢复与耳机拔出暂停。
+  - 起播时自动停止当前听书 / 朗读 / 听视频（保持伴音继续混音），接入系统锁屏/通知栏 `AVSession`（支持快进/快退 `±15s`、切集、封面展示）、首页底部悬浮播控条与原生播放详情面板，且**不会污染书架阅读时长与书架书籍统计**。
+  - 若 `play()` 传入了 `panel` 或 `tabId`，原生播放面板底部会自动呈现**「回插件」**快捷按钮，点击即可回到播客插件页面。
+- **生命周期与归属隔离**：
+  - `ambient` 与 `player` 各自维护单一当前归属插件（`ownerPluginId`）；非归属插件调用 `pause`/`resume`/`stop` 等操作会被安全忽略并返回 `isOwner: false`。
+  - 当插件在「插件管理」中被**停用或卸载**时，宿主自动监听 `PluginRegistry` 并停止归属该插件的全部伴音与主音频。
 
-| API | 必需权限 | 说明 |
+#### 统一音源对象 `source` 与封面规则
+
+每条音轨/曲目必须在以下三项中**精确指定一项**（可嵌套在 `source: { ... }` 中，也可直接平铺在入参顶层）：
+
+| 来源字段 | 额外权限要求 | 校验与说明 |
 | --- | --- | --- |
-| `qingye.audio.ambient.play({ id, title?, source, volume?, loop? })` | `audio.ambient` | 启动或更新一条循环伴音轨（最多 4 轨同时叠音，可与听书/朗读/播客共存） |
-| `qingye.audio.ambient.setVolume(id, volume)` / `setMasterVolume(volume)` | `audio.ambient` | 调节单轨或总音量（`0.0–1.0`） |
-| `qingye.audio.ambient.pause()` / `resume()` / `stop(id?)` | `audio.ambient` | 暂停、恢复全部伴音，或停止单轨/全部伴音 |
-| `qingye.audio.ambient.setFollowPrimary(enabled)` | `audio.ambient` | 是否跟随听书/朗读/播客同步暂停与恢复 |
-| `qingye.audio.ambient.setTimer(minutes)` / `getState()` | `audio.ambient` | 独立定时关闭（`0–480` 分钟）与状态查询；HTML 面板另有 `onStateChange(fn)` |
-| `qingye.audio.player.play({ tracks, index?, positionMs?, speed?, autoNext?, showTitle?, panel?, tabId? })` | `audio.playback` | 启动单曲或播客队列（自动停止当前听书/朗读并接入悬浮条与锁屏播控；提供 `panel`/`tabId` 后原生播控面板显示「回插件」入口） |
-| `qingye.audio.player.pause()` / `resume()` / `toggle()` / `stop()` | `audio.playback` | 主音频播放控制 |
-| `qingye.audio.player.seek(positionMs)` / `seekBy(deltaMs)` | `audio.playback` | 定位或相对快进/快退（如 `±15000`） |
-| `qingye.audio.player.next()` / `previous()` / `jumpTo(index, positionMs?)` / `setQueue(tracks, index?)` | `audio.playback` | 队列切集与不断音更新播放列表 |
-| `qingye.audio.player.setSpeed(speed)` / `setTimer(minutes)` / `getState()` | `audio.playback` | 倍速（`0.5–3.0`）、定时关闭与状态查询；HTML 面板另有 `onStateChange(fn)` |
+| `assetPath` | 无（仅需对应 `audio.*`） | 插件包内 `assets/...` 相对路径，允许扩展名：`mp3`、`wav`、`ogg`、`m4a`、`aac`、`flac`、`opus`、`amr`、`webm` |
+| `dataPath` | `storage` | 插件私有 `data/...` 相对路径（适合离线合成 WAV 或已缓存的本地播客单集），同上扩展名校验 |
+| `url`（可选 `headers`） | `network` + `domains`（内网另需 `network.lan`） | `http://` / `https://` 远程音频流；走域名白名单、私网字面量与异步 DNS 重绑定校验，最多保留 8 个安全请求头（自动过滤 `Host`/`Proxy-*`/`Sec-*` 等危险头） |
+
+`audio.player` 单集还支持可选封面字段（三选一）：`coverAssetPath`（`assets/...`）、`coverDataPath`（`data/...`，需 `storage`）或 `coverUrl`（可配 `coverHeaders`，需 `network` + `domains` + DNS 校验）；本地封面支持 `png`/`jpg`/`jpeg`/`webp`/`gif`/`svg`（建议 `png`/`jpg` 以便系统锁屏卡片最佳解码）。
+
+#### `qingye.audio.ambient` 接口（需 `audio.ambient` 权限）
+
+| API | 参数与说明 |
+| --- | --- |
+| `play(spec)` | 启动或更新一条伴音轨：`{ id, title?, source \| assetPath \| dataPath \| url, headers?, volume?, loop? }`（`volume` 默认 `0.6`，`loop` 默认 `true`，最多 4 轨同时活跃；同 `id` 同音源会无缝更新音量与循环设置） |
+| `setVolume(id, volume)` | 调节指定轨道音量（`0.0–1.0`） |
+| `setMasterVolume(volume)` | 调节伴音总音量（`0.0–1.0`，与单轨音量相乘生效） |
+| `pause()` / `resume()` | 暂停或恢复全部伴音轨 |
+| `stop(id?)` | 传入 `id` 仅停止单轨；省略 `id` 停止全部伴音并释放后台保活许可 |
+| `setFollowPrimary(enabled)` | 开启/关闭「跟随听书 / 朗读 / 播客同步暂停与恢复」 |
+| `setTimer(minutes)` | 设置独立定时关闭（`0` 取消定时，上限 `480` 分钟） |
+| `getState()` | 返回当前 `QingyeAmbientAudioState` 快照 |
+| `onStateChange(listener)` | **仅 HTML 面板**（`window.qingye.audio.ambient.onStateChange`）：实时接收宿主推送的状态变更（如用户在听书面板点击暂停伴音或定时倒计时更新），返回取消订阅函数 |
+
+**状态快照 `QingyeAmbientAudioState`**：
+```json
+{
+  "active": true,
+  "paused": false,
+  "isOwner": true,
+  "ownerPluginId": "io.qingye.sample.readingbgm",
+  "ownerPluginName": "听书朗读背景音",
+  "masterVolume": 0.45,
+  "followPrimary": true,
+  "timerMinutes": 30,
+  "timerRemainingSeconds": 1785,
+  "tracks": [
+    { "id": "rain", "title": "夜雨", "volume": 0.55, "loop": true, "state": "playing" }
+  ]
+}
+```
+
+#### `qingye.audio.player` 接口（需 `audio.playback` 权限）
+
+| API | 参数与说明 |
+| --- | --- |
+| `play(spec)` | 启动单曲或播客队列：`{ tracks \| track, index?, positionMs?, speed?, autoNext?, showTitle?, panel?, tabId? }`（单集字段：`id?, title, artist?, album?, description?, durationMs?, assetPath \| dataPath \| url, headers?, coverAssetPath \| coverDataPath \| coverUrl, coverHeaders?`） |
+| `pause()` / `resume()` / `toggle()` / `stop()` | 暂停、恢复、切换播放态、停止播放并释放锁屏与悬浮条 |
+| `seek(positionMs)` / `seekBy(deltaMs)` | 精准跳转到毫秒位置，或相对快进/快退（如 `seekBy(15000)` / `seekBy(-15000)`） |
+| `next()` / `previous()` / `jumpTo(index, positionMs?)` | 切下一集、上一集或跳转到队列指定索引（可选指定起播进度） |
+| `setQueue(tracks, index?)` | 不断音更新播放队列（未传 `index` 时按当前曲目 `id` 自动保持索引对齐） |
+| `setSpeed(speed)` | 设置倍速（宿主自动钳位至 `0.5–3.0`） |
+| `setTimer(minutes)` | 设置定时关闭（`0–480` 分钟） |
+| `getState()` | 返回当前 `QingyeAudioPlayerState` 快照 |
+| `onStateChange(listener)` | **仅 HTML 面板**（`window.qingye.audio.player.onStateChange`）：实时接收播放状态、进度（约 1 秒节流推送）、切集与错误信息，返回取消订阅函数 |
+
+**状态快照 `QingyeAudioPlayerState`**：
+```json
+{
+  "active": true,
+  "isOwner": true,
+  "ownerPluginId": "io.qingye.sample.podcast",
+  "ownerPluginName": "轻页播客收音机",
+  "state": "playing",
+  "index": 0,
+  "trackCount": 12,
+  "currentTrack": {
+    "id": "ep-01",
+    "title": "第 1 期：声音里的书房",
+    "artist": "轻页电台",
+    "album": "轻页夜读电台",
+    "description": "本期聊聊有声阅读与播客...",
+    "durationMs": 1820000
+  },
+  "positionMs": 42500,
+  "durationMs": 1820000,
+  "speed": 1.25,
+  "autoNext": true,
+  "timerMinutes": 0,
+  "timerRemainingSeconds": 0,
+  "error": ""
+}
+```
+
+#### 播客与听书背景音典型写法示例
+
+```js
+// 示例 A：在播客 HTML 面板中启动节目队列，并绑定原生面板「回插件」入口
+await window.qingye.audio.player.play({
+  showTitle: '轻页夜读电台',
+  panel: 'assets/index.html',
+  tabId: 'podcast_tab',
+  index: 0,
+  positionMs: savedPositionMs,
+  speed: 1.25,
+  autoNext: true,
+  tracks: episodes.map((ep) => ({
+    id: ep.id,
+    title: ep.title,
+    artist: ep.author,
+    album: feed.title,
+    description: ep.shownotes,
+    durationMs: ep.durationMs,
+    url: ep.audioUrl,          // 或本地 dataPath / assetPath
+    coverUrl: ep.coverUrl      // 或本地 coverAssetPath / coverDataPath
+  }))
+});
+
+// 示例 B：在听书/朗读背景音插件中开启柔和双轨伴音并联动主播放
+await window.qingye.audio.ambient.setFollowPrimary(true);
+await window.qingye.audio.ambient.setMasterVolume(0.45);
+await window.qingye.audio.ambient.play({
+  id: 'rain',
+  title: '细雨',
+  dataPath: 'data/sounds/rain.wav',
+  volume: 0.55,
+  loop: true
+});
+await window.qingye.audio.ambient.play({
+  id: 'fire',
+  title: '壁炉',
+  dataPath: 'data/sounds/fire.wav',
+  volume: 0.4,
+  loop: true
+});
+```
+
+> [!TIP]
+> 编写**播客插件**时，如果只对接固定的播客平台/自建 RSS 域名，请尽量在 `manifest.json` 的 `domains` 中填精确域名（如 `["feeds.example.com", "cdn.example.com"]`），这样**不会**触发《在线内容扩展使用须知》；通用 RSS 订阅器如需访问任意用户输入的地址，则声明 `"domains": ["*"]`。编写**听书/朗读背景音插件**时，优先将轻量化音频放入 `assets/` 或离线生成至 `data/`，无需 `network` 权限即可纯离线零门槛安装使用。
 
 ---
 
 ## 6. 扩展点契约详解（`contributes`）
 
-一个插件可以在 `contributes` 中同时声明多个扩展点。以下列出全部 **11** 类扩展点的精确清单格式、入参、返回值与超时预算。
+一个插件可以在 `contributes` 中同时声明多个扩展点。以下列出全部 **14** 类通用扩展点以及官方可选功能管理模块的精确清单格式、入参、返回值与超时预算。
 
 ### 6.1 `translation`（翻译引擎）
 
@@ -880,6 +1021,18 @@ my-plugin.qyplugin (ZIP)
 - **必需权限**：`cast.manage`（不触发《在线内容扩展使用须知》）。
 - **配套宿主 API**：`qingye.cast.getSummary()`（仅返回配置摘要，绝不暴露分析接口密钥）、`qingye.cast.openRoute(target)`（`CastReading` / `CastAnalysisModel` / `CastVoiceTags` / `CastBookRoles` / `MimoBooks`）、`qingye.cast.setEnabled(enabled)`。
 
+### 6.9.5 官方 AI 增强管理模块（`aiSuperResManager` / `aiColorManager` / `aiTranslateManager` / `aiSubtitleManager` / `eyeTurnManager`）
+
+用于按需挂载本机/云端 AI 增强与交互模块（不触发《在线内容扩展使用须知》），均遵循 `{ id?, title?, panel? }` 清单结构，停用后保留本地已下载模型与设置：
+
+| 扩展点 | 必需权限 | 宿主 API 命名空间 | `openRoute(target)` 可选目标 |
+| --- | --- | --- | --- |
+| `aiSuperResManager` | `ai.superres.manage` | `qingye.aiSuperRes`（`getSummary` / `openRoute`） | `ComicSettings` / `PdfSettings` / `TicketAlbum` |
+| `aiColorManager` | `ai.color.manage` | `qingye.aiColor`（`getSummary` / `openRoute`） | `ComicSettings` |
+| `aiTranslateManager` | `ai.translate.manage` | `qingye.aiTranslate`（`getSummary` / `openRoute`） | `ComicSettings` |
+| `aiSubtitleManager` | `ai.subtitle.manage` | `qingye.aiSubtitle`（`getSummary` / `openRoute`） | `AudioBookSettings` |
+| `eyeTurnManager` | `ai.eyeturn.manage` | `qingye.eyeTurn`（`getSummary` / `openRoute`） | `NovelSettings` |
+
 ### 6.10 `tools`（独立工具面板）
 
 在「我的 › 插件管理」卡片上提供一键打开的独立 HTML 工具面板入口。
@@ -1039,14 +1192,22 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 
 打包好的 `.qyplugin` 文件支持三种安装途径，都会进入同一份安装与权限审核预览：
 
-1. 在应用内「我的 › 插件管理」选择本地 `.qyplugin` 文件，或通过局域网 / HTTPS 链接安装；
+1. 在应用内「我的 › 插件管理」选择本地 `.qyplugin` 文件（支持一次多选最多 **50** 个安装包依次确认安装），或通过局域网 / HTTPS 链接安装；
 2. 在系统文件管理、聊天应用中直接点开 `.qyplugin`，打开方式选择「万象轻页」；
 3. 在其他应用中将 `.qyplugin` 分享给「万象轻页」。
 
-仓库提供 **6** 个完整可打包运行的官方参考示例：
+仓库在 [tools/plugin-sdk/examples](../tools/plugin-sdk/examples) 提供 **18** 个完整可打包运行的参考示例（含官方可选功能模块与社区开发示例）：
 
 | 示例目录 | `runtime` | 演示能力与扩展点 |
 | --- | --- | --- |
+| [sample-js-podcast](../tools/plugin-sdk/examples/sample-js-podcast) | `js` | 播客收音机示例（`io.qingye.sample.podcast`）：`audio.playback` 主音频队列、RSS 2.0 订阅解析、离线体验电台、断点续播、倍速/快进快退/定时、锁屏播控、首页悬浮条与原生面板「回插件」 |
+| [sample-js-reading-bgm](../tools/plugin-sdk/examples/sample-js-reading-bgm) | `js` | 听书/朗读背景音示例（`io.qingye.sample.readingbgm`）：纯离线 `audio.ambient` 多轨混音、阅读场景预设、默认跟随听书/朗读同步启停、`readerEvents` 按书自动匹配背景音、自定义混音方案与阅读器菜单快捷呼出 |
+| [sample-html-whitenoise](../tools/plugin-sdk/examples/sample-html-whitenoise) | `html` | 极简纯前端后台白噪音示例（`io.qingye.sample.whitenoise`）：纯 HTML 面板直接调用 `window.qingye.audio.ambient` 四轨混音、关闭面板/锁屏保活与独立定时 |
+| [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`homeTabs`、`kv` 与 `annotations.write` |
+| [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
+| [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、`homeTabs`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |
+| [classic-ticket-styles](../tools/plugin-sdk/examples/classic-ticket-styles) | `declarative` | 官方经典票夹样式包（`io.qingye.ticket.classic`）：藏书卡、借书卡、车票三套纸质票面 |
+| [sample-ticket-boarding](../tools/plugin-sdk/examples/sample-ticket-boarding) | `declarative` | 零代码零权限社区票样示例：登机牌与拍立得两套票面，演示自定义设置联动与 SVG 图标着色 |
 | [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |
 | [official-cloud-sync](../tools/plugin-sdk/examples/official-cloud-sync) | `js` | 官方云同步可选插件（`io.qingye.cloudsync`）：`syncManager`、`actions`、`tools` 云同步工作台面板、`qingye.sync.*` |
 | [official-account-login](../tools/plugin-sdk/examples/official-account-login) | `js` | 官方账号登录可选插件（`io.qingye.account`）：`accountManager`、`actions`、`tools` 账号中心工作台面板、`qingye.account.*` |
@@ -1057,12 +1218,6 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | [official-ai-translation](../tools/plugin-sdk/examples/official-ai-translation) | `js` | 官方 AI 翻译可选插件（`io.qingye.aitranslate`）：`aiTranslateManager`、`actions`、`tools` 工作台面板、`qingye.aiTranslate.*` |
 | [official-ai-subtitle](../tools/plugin-sdk/examples/official-ai-subtitle) | `js` | 官方 AI 字幕可选插件（`io.qingye.aisubtitle`）：`aiSubtitleManager`、`actions`、`tools` 工作台面板、`qingye.aiSubtitle.*` |
 | [official-eye-turn](../tools/plugin-sdk/examples/official-eye-turn) | `js` | 官方眼动翻页可选插件（`io.qingye.eyeturn`）：`eyeTurnManager`、`actions`、`tools` 工作台面板、`qingye.eyeTurn.*` |
-| [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`kv` 与 `annotations.write` |
-| [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
-| [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |
-| [sample-html-whitenoise](../tools/plugin-sdk/examples/sample-html-whitenoise) | `html` | 后台伴音白噪音微应用：`audio.ambient` 多轨混音、关闭面板/锁屏保活、配合听书联动与独立定时 |
-| [classic-ticket-styles](../tools/plugin-sdk/examples/classic-ticket-styles) | `declarative` | 官方经典票夹样式包（`io.qingye.ticket.classic`）：藏书卡、借书卡、车票三套纸质票面 |
-| [sample-ticket-boarding](../tools/plugin-sdk/examples/sample-ticket-boarding) | `declarative` | 零代码零权限社区票样示例：登机牌与拍立得两套票面，演示自定义设置联动与 SVG 图标着色 |
 
 ---
 
@@ -1076,6 +1231,9 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | JS 报错 `Promise remained pending without timers` | QuickJS 沙箱无定时器事件循环。`qingye.*` 本身是同步 API，无需包装异步等待；若使用了 `async`，请确保函数内所有 Promise 都能在微任务队列内立即完成。 |
 | HTML 面板里 `localStorage` 报错或数据刷新后丢失 | 沙箱 WebView 已关闭 `domStorageAccess`，请改用 `await window.qingye.kv.get/set(...)`（记得声明 `"storage"` 权限）。 |
 | HTML 面板引入的 CSS/JS/图片报 403 | 静态资源必须放在 `assets/` 目录内（且扩展名在允许列表内、单文件 ≤ 16 MiB），不要引用外部 CDN、不要尝试通过相对路径访问 `data/` 或 `src/`。 |
+| 在 HTML 面板用 `<audio>` 播放音频，关闭面板或锁屏后声音立刻中断 | WebView 销毁后会释放页面音频。请改用宿主原生托管接口 `window.qingye.audio.ambient.*`（背景音/白噪音）或 `window.qingye.audio.player.*`（播客/主音频），并在页面中监听 `onStateChange` 同步 UI。 |
+| `audio.ambient.play` 报错「最多支持 4 条轨道」或「精确指定一项音源」 | 伴音同时最多叠放 4 条轨道，超出前请先调用 `stop(trackId)`；此外每条音轨的 `assetPath` / `dataPath` / `url` 必须三选一，不能同时传入多项。 |
+| 播客播放后原生播放面板没有显示「回插件」按钮 | 调用 `audio.player.play` 时需同时传入包内 `panel` 路径（如 `"assets/index.html"`）或 `tabId`（对应 `contributes.homeTabs` 中的 `id`）。 |
 | 并发搜索/抓图时模块全局变量丢失或互相看不到 | 并发调用会触发独立的临时溢出会话并在调用后销毁；跨调用持久化请始终使用 `qingye.kv` 或 `qingye.fs`（`data/`）。 |
 | 升级时提示「签名者不同」或「不能降级」 | 已签名插件升级必须用同一私钥且版本号不低于当前已安装版本；开发阶段请保持签名方式一致，或在手机上先卸载旧版。 |
 | `contentProcessor` 运行后章节里的插图或段评气泡消失 | 宿主用 `\uE000QYM_<idx>_\uE001` 保护内部标记，请勿使用过于宽泛的正则（如清除所有非打印/私有区字符）误删 `\uE000`–`\uE001`。 |

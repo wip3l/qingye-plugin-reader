@@ -62,8 +62,20 @@ function summarizeContributions(manifest: PluginManifest): string[] {
     labels.push(`在线内容源（${contentSources.map((s) => s.name).join(' / ')}）`);
   }
   if (c.tools && c.tools.length > 0) labels.push(`独立工具页（${c.tools.length} 个）`);
+  if (c.homeTabs && c.homeTabs.length > 0) {
+    labels.push(`首页轻应用（${c.homeTabs.map((t) => t.title).join('、')}）`);
+  }
   if (c.ticketStyles && c.ticketStyles.length > 0) {
     labels.push(`票夹样式（${c.ticketStyles.map((s) => s.name).join('、')}）`);
+  }
+  if (c.exporters && c.exporters.length > 0) {
+    labels.push(`单书导出器（${c.exporters.map((e) => e.name).join('、')}）`);
+  }
+  if (c.readerEvents && c.readerEvents.events.length > 0) {
+    labels.push(`阅读事件监听（${c.readerEvents.events.join(' / ')}）`);
+  }
+  if (c.subtitle) {
+    labels.push(`外挂字幕源（${c.subtitle.name}）`);
   }
   return labels;
 }
@@ -89,7 +101,11 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'ai.subtitle.manage',
   'ai.eyeturn.manage',
   'book.import',
-  'tts'
+  'file.export',
+  'clipboard.write',
+  'tts',
+  'audio.ambient',
+  'audio.playback'
 ];
 
 export function computeRiskNotes(manifest: PluginManifest): string[] {
@@ -247,6 +263,14 @@ export class PluginPackageInstaller {
     if (manifest.contributes.tools) {
       for (const tool of manifest.contributes.tools) {
         panels.push(tool.panel);
+      }
+    }
+    if (manifest.contributes.homeTabs) {
+      for (const tab of manifest.contributes.homeTabs) {
+        panels.push(tab.panel);
+        if (tab.icon && !(await port.exists(`${packageRootDir}/${tab.icon}`))) {
+          throw new Error(`首页轻应用 "${tab.title}" 声明的图标文件不存在: ${tab.icon}`);
+        }
       }
     }
     for (const p of panels) {

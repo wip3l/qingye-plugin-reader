@@ -599,9 +599,215 @@ assert.ok(qjsSrc.includes("call('audio.player.play'"), 'QuickJS prelude missing 
 const pySrc = readProjectFile('pluginengine/src/main/cpp/py_guest.cpp');
 assert.ok(pySrc.includes("_raw_call('audio.ambient.play'"), 'PocketPy prelude missing audio.ambient');
 assert.ok(pySrc.includes("_raw_call('audio.player.play'"), 'PocketPy prelude missing audio.player');
+const pyExportMatch = /for\s*\(\s*const char\*\s*attrName\s*:\s*\{([\s\S]*?)\}\s*\)/.exec(pySrc);
+assert.ok(pyExportMatch && pyExportMatch[1].includes('"audio"'), 'PocketPy qyMod export list missing "audio"');
 
-const sampleDir = path.join(projectRoot, 'tools/plugin-sdk/examples/sample-html-whitenoise');
-const sampleRes = validatePluginDirectory(sampleDir);
-assert.equal(sampleRes.valid, true, `sample-html-whitenoise invalid: ${sampleRes.errors.join('; ')}`);
+for (const sampleName of ['sample-html-whitenoise', 'sample-js-podcast', 'sample-js-reading-bgm']) {
+  const sampleDir = path.join(projectRoot, 'tools/plugin-sdk/examples', sampleName);
+  const sampleRes = validatePluginDirectory(sampleDir);
+  assert.equal(sampleRes.valid, true, `${sampleName} invalid: ${sampleRes.errors.join('; ')}`);
+  const runtimeParsed = validatePluginManifest(sampleRes.manifest);
+  assert.equal(runtimeParsed.id, sampleRes.manifest.id);
+}
+
+// 3b. Functional check for sample-js-podcast (RSS parser + demo audio + playback orchestration)
+{
+  const podcastRssMod = await import(
+    'file://' + path.join(projectRoot, 'tools/plugin-sdk/examples/sample-js-podcast/src/rss.js').replace(/\\/g, '/')
+  );
+  const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+      <title><![CDATA[示例播客 &amp; 书房]]></title>
+      <itunes:author>轻页主播</itunes:author>
+      <itunes:image href="https://cdn.example.com/show.jpg"/>
+      <description>&lt;p&gt;一档关于阅读的播客&lt;/p&gt;</description>
+      <item>
+        <title>第一期：从纸书到听书</title>
+        <guid>ep-001</guid>
+        <pubDate>Mon, 16 Nov 2026 08:00:00 GMT</pubDate>
+        <itunes:duration>01:02:05</itunes:duration>
+        <description><![CDATA[<p>第一段</p><p>第二段</p>]]></description>
+        <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="123456"/>
+      </item>
+    </channel>
+  </rss>`;
+  const parsedFeed = podcastRssMod.parsePodcastRss(sampleXml, 'https://feeds.example.com/rss.xml', 20);
+  assert.equal(parsedFeed.title, '示例播客 & 书房');
+  assert.equal(parsedFeed.author, '轻页主播');
+  assert.equal(parsedFeed.coverUrl, 'https://cdn.example.com/show.jpg');
+  assert.equal(parsedFeed.episodes.length, 1);
+  assert.equal(parsedFeed.episodes[0].durationMs, (3600 + 120 + 5) * 1000);
+  assert.equal(parsedFeed.episodes[0].url, 'https://cdn.example.com/ep1.mp3');
+  assert.equal(podcastRssMod.parseDurationMs('45:30'), 2730000);
+  assert.equal(podcastRssMod.parseDurationMs('180'), 180000);
+
+  const podcastDemoMod = await import(
+    'file://' + path.join(projectRoot, 'tools/plugin-sdk/examples/sample-js-podcast/src/demo_audio.js').replace(/\\/g, '/')
+  );
+  const wav = podcastDemoMod.synthesizeDemoWav(podcastDemoMod.DEMO_EPISODES[0]);
+  assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...wav.slice(8, 12)), 'WAVE');
+  assert.ok(wav.byteLength > 100000);
+
+  // Run sample-js-podcast src/index.js against mock qingye host
+  const kvStore = new Map();
+  const fsFiles = new Map();
+  let lastPlayerCall = null;
+  const prevQingye = globalThis.qingye;
+  globalThis.qingye = {
+    config: { get: () => ({ defaultSpeed: '1.25', skipSeconds: 15, autoResumeProgress: true, maxEpisodesPerFeed: 50 }) },
+    kv: {
+      get: (k, fb) => (kvStore.has(k) ? kvStore.get(k) : fb),
+      set: (k, v) => { kvStore.set(k, v); return true; }
+    },
+    fs: {
+      stat: (p) => ({ exists: fsFiles.has(p), isDirectory: false, size: fsFiles.has(p) ? fsFiles.get(p).byteLength : 0, mtimeMs: 0 }),
+      writeBytes: (p, b) => { fsFiles.set(p, b); return true; }
+    },
+    http: {
+      get: (url) => ({ status: 200, headers: {}, text: sampleXml, finalUrl: url })
+    },
+    audio: {
+      player: {
+        getState: () => ({ active: Boolean(lastPlayerCall), isOwner: Boolean(lastPlayerCall), speed: lastPlayerCall ? lastPlayerCall.speed : 1 }),
+        play: (spec) => { lastPlayerCall = spec; return { active: true, isOwner: true, state: 'playing', index: spec.index, trackCount: spec.tracks.length, speed: spec.speed }; },
+        stop: () => { lastPlayerCall = null; return { active: false, isOwner: false, state: 'idle' }; }
+      }
+    },
+    log: { info() {}, warn() {}, error() {} }
+  };
+  try {
+    const podcastMod = await import(
+      'file://' + path.join(projectRoot, 'tools/plugin-sdk/examples/sample-js-podcast/src/index.js').replace(/\\/g, '/')
+    );
+    const boot = podcastMod.getInitialState();
+    assert.equal(boot.feeds.length, 1);
+    assert.equal(boot.feeds[0].episodes.length, 3);
+
+    podcastMod.saveEpisodeProgress({ episodeId: 'demo_ep_01', positionMs: 8500, durationMs: 24000 });
+    const playRes = podcastMod.playEpisode({ feedId: boot.feeds[0].id, episodeId: 'demo_ep_01' });
+    assert.equal(playRes.playerState.state, 'playing');
+    assert.equal(lastPlayerCall.panel, 'assets/index.html');
+    assert.equal(lastPlayerCall.tabId, 'podcast_tab');
+    assert.equal(lastPlayerCall.positionMs, 8500, 'Should auto-resume saved episode progress');
+    assert.equal(lastPlayerCall.speed, 1.25);
+    assert.equal(fsFiles.size, 3, 'Should materialize all 3 offline demo WAV tracks');
+
+    const subRes = podcastMod.subscribeFeed({ url: 'https://feeds.example.com/rss.xml' });
+    assert.equal(subRes.feeds.length, 2);
+    assert.equal(subRes.feed.title, '示例播客 & 书房');
+    const rmRes = podcastMod.removeFeed({ feedId: subRes.feed.id });
+    assert.equal(rmRes.feeds.length, 1);
+  } finally {
+    globalThis.qingye = prevQingye;
+  }
+}
+
+// 3c. Functional check for sample-js-reading-bgm (offline scenes, 4-track cap, bookOpen/bookClose binding)
+{
+  const bgmManifest = validatePluginManifest(
+    JSON.parse(readProjectFile('tools/plugin-sdk/examples/sample-js-reading-bgm/manifest.json'))
+  );
+  assert.equal(requiresWebParseGate(bgmManifest), false, 'Offline reading BGM plugin must not require web-parse gate');
+
+  const kvStore = new Map();
+  const fsFiles = new Map();
+  const activeTracks = new Map();
+  let followPrimary = false;
+  let masterVol = 1;
+  const prevQingye = globalThis.qingye;
+  const snap = () => ({
+    active: activeTracks.size > 0,
+    paused: false,
+    isOwner: activeTracks.size > 0,
+    masterVolume: masterVol,
+    followPrimary,
+    timerMinutes: 0,
+    timerRemainingSeconds: 0,
+    tracks: Array.from(activeTracks.values())
+  });
+  globalThis.qingye = {
+    config: {
+      get: () => ({
+        defaultFollowPrimary: true,
+        voiceSafeMasterVolume: 42,
+        autoApplyBookScene: true,
+        autoStopOnBookClose: true
+      })
+    },
+    kv: {
+      get: (k, fb) => (kvStore.has(k) ? kvStore.get(k) : fb),
+      set: (k, v) => { kvStore.set(k, v); return true; }
+    },
+    fs: {
+      stat: (p) => ({ exists: fsFiles.has(p), isDirectory: false, size: fsFiles.has(p) ? fsFiles.get(p).byteLength : 0, mtimeMs: 0 }),
+      writeBytes: (p, b) => { fsFiles.set(p, b); return true; }
+    },
+    reader: {
+      getBookContext: () => ({
+        bookUrl: 'local://demo-book',
+        name: '雨夜书话',
+        author: '测试作者',
+        origin: 'local',
+        chapterIndex: 0,
+        chapterTitle: '第一章'
+      })
+    },
+    audio: {
+      ambient: {
+        getState: () => snap(),
+        setFollowPrimary: (en) => { followPrimary = Boolean(en); return snap(); },
+        setMasterVolume: (v) => { masterVol = Number(v); return snap(); },
+        play: (spec) => {
+          assert.ok(activeTracks.has(spec.id) || activeTracks.size < 4, 'Must never exceed 4 ambient tracks');
+          activeTracks.set(spec.id, { id: spec.id, title: spec.title, volume: spec.volume, loop: spec.loop, state: 'playing' });
+          return snap();
+        },
+        stop: (id) => {
+          if (id) activeTracks.delete(id);
+          else activeTracks.clear();
+          return snap();
+        }
+      }
+    },
+    log: { info() {}, warn() {}, error() {} }
+  };
+  try {
+    const bgmMod = await import(
+      'file://' + path.join(projectRoot, 'tools/plugin-sdk/examples/sample-js-reading-bgm/src/index.js').replace(/\\/g, '/')
+    );
+    const boot = bgmMod.getInitialState();
+    assert.equal(boot.layers.length, 6);
+    assert.equal(boot.scenes.length, 5);
+
+    const applied = bgmMod.applyScene({ sceneId: 'zen_temple' });
+    assert.equal(applied.ambientState.tracks.length, 3);
+    assert.equal(applied.ambientState.followPrimary, true);
+    assert.ok(fsFiles.size >= 3);
+
+    const saved = bgmMod.saveCustomScene({ name: '我的禅意书房' });
+    assert.equal(saved.scenes.length, 6);
+
+    const bound = bgmMod.bindSceneToBook({ sceneId: 'study_rain' });
+    assert.equal(bound.boundSceneId, 'study_rain');
+
+    // Stop, then trigger bookOpen -> should auto-apply study_rain; then bookClose -> should auto-stop!
+    bgmMod.stopAllBgmAction();
+    assert.equal(activeTracks.size, 0);
+
+    const openRes = bgmMod.onReaderEvent({ event: 'bookOpen', bookUrl: 'local://demo-book' });
+    assert.equal(openRes.handled, true);
+    assert.equal(openRes.sceneId, 'study_rain');
+    assert.equal(activeTracks.size, 2);
+
+    const closeRes = bgmMod.onReaderEvent({ event: 'bookClose', bookUrl: 'local://demo-book' });
+    assert.equal(closeRes.handled, true);
+    assert.equal(closeRes.stopped, true);
+    assert.equal(activeTracks.size, 0);
+  } finally {
+    globalThis.qingye = prevQingye;
+  }
+}
 
 console.log('plugin-audio-check passed');

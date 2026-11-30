@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>听书朗读背景音</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <!-- 顶部主控卡片 -->
+    <section class="card hero">
+      <div class="hero-top">
+        <div>
+          <div class="title">听书 / 朗读背景音</div>
+          <div id="statusText" class="sub">未开启 · 可与听书、TTS 朗读、播客叠加混音</div>
+        </div>
+        <div class="hero-actions">
+          <button id="btnToggle" class="btn primary" disabled>暂停</button>
+          <button id="btnStopAll" class="btn ghost" disabled>关闭</button>
+        </div>
+      </div>
+
+      <div class="slider-row">
+        <span class="label">总音量</span>
+        <input id="masterVolume" type="range" min="0" max="100" value="42" />
+        <span id="masterVal" class="val">42%</span>
+      </div>
+      <div class="vol-tip" id="voiceTip">推荐保持 30%–50%，让朗读人声与有声书对白更清晰</div>
+
+      <label class="toggle-row">
+        <div>
+          <div class="label">跟随听书 / 朗读同步启停</div>
+          <div class="sub">暂停或恢复朗读、有声书与播客时，背景音自动同步</div>
+        </div>
+        <input id="chkFollow" type="checkbox" checked />
+      </label>
+
+      <div class="timer-row">
+        <span class="label">定时关闭</span>
+        <div class="chips" id="timerChips">
+          <button class="chip active" data-min="0">不定时</button>
+          <button class="chip" data-min="15">15分</button>
+          <button class="chip" data-min="30">30分</button>
+          <button class="chip" data-min="60">60分</button>
+        </div>
+        <span id="timerRemain" class="val"></span>
+      </div>
+    </section>
+
+    <!-- 当前阅读书籍按书绑定卡片 -->
+    <section class="card book-card hidden" id="bookCard">
+      <div class="book-row">
+        <div class="book-info">
+          <div class="book-label">当前在读</div>
+          <div class="book-title" id="bookTitle"></div>
+          <div class="sub" id="bookBindStatus">未绑定专属背景音场景</div>
+        </div>
+        <div class="book-ops">
+          <button id="btnBindBook" class="btn primary sm">绑定当前场景</button>
+          <button id="btnUnbindBook" class="btn ghost sm hidden">取消绑定</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 一键阅读场景预设 -->
+    <section class="card section">
+      <div class="section-head">
+        <div>
+          <div class="section-title">一键阅读场景</div>
+          <div class="sub">人声友好混音配比，点按即切</div>
+        </div>
+        <button id="btnToggleSave" class="btn ghost sm">+ 存为自定义</button>
+      </div>
+
+      <div class="save-box hidden" id="saveSceneBox">
+        <input id="sceneNameInput" type="text" maxlength="16" placeholder="输入场景名称（如：深夜悬疑）" />
+        <div class="save-actions">
+          <button id="btnSaveScene" class="btn primary sm">保存当前混音</button>
+          <button id="btnCancelSave" class="btn ghost sm">取消</button>
+        </div>
+      </div>
+
+      <div class="scene-list" id="sceneList"></div>
+    </section>
+
+    <!-- 自由 4 轨调音台 -->
+    <section class="card section">
+      <div class="section-head">
+        <div>
+          <div class="section-title">自由混音台</div>
+          <div class="sub" id="trackQuota">已开启 0 / 4 条音轨（支持任意组合）</div>
+        </div>
+      </div>
+      <div class="grid" id="layerGrid"></div>
+    </section>
+
+    <p class="hint">纯离线运行：关闭面板或锁屏后由宿主原生后台保活，在听书/朗读播放面板底部可直接快捷暂停或关闭伴音。</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

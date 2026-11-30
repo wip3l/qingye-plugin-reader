@@ -239,6 +239,12 @@ export function validatePluginDirectory(pluginDir) {
     if (!isSafeRelPath(manifest.main)) errors.push('main 路径不合法');
   }
 
+  if (manifest.icon !== undefined && manifest.icon !== '') {
+    if (!isSafeRelPath(manifest.icon) || !fs.existsSync(path.join(absRoot, manifest.icon))) {
+      errors.push(`图标文件不存在: ${manifest.icon}`);
+    }
+  }
+
   const perms = new Set();
   const rawPerms = Array.isArray(manifest.permissions) ? manifest.permissions : [];
   for (const p of rawPerms) {
@@ -904,7 +910,7 @@ if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(file
   try {
     if (cmd === 'init') {
       const dir = rest[0];
-      if (!dir) throw new Error('用法: qyplugin init <dir> [--runtime js|python|html] [--id io.example.demo]');
+      if (!dir) throw new Error('用法: qyplugin init <dir> [--runtime js|python|html|declarative] [--id io.example.demo]');
       const rtIdx = rest.indexOf('--runtime');
       const idIdx = rest.indexOf('--id');
       const runtime = rtIdx >= 0 && rest[rtIdx + 1] ? rest[rtIdx + 1] : 'js';
@@ -951,7 +957,7 @@ if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(file
       if (!keyPath) throw new Error('用法: qyplugin fingerprint <key.pem>');
       console.log(signerFingerprintOf(keyPath));
     } else {
-      console.log('用法:\n  qyplugin init <dir> [--runtime js|python|html] [--id io.example.demo]\n  qyplugin validate <dir>\n  qyplugin pack <dir> [out.qyplugin] [--sign key.pem]\n  qyplugin serve <dir> [--port 8765] [--sign key.pem]\n  qyplugin keygen <out-dir>\n  qyplugin fingerprint <key.pem>');
+      console.log('用法:\n  qyplugin init <dir> [--runtime js|python|html|declarative] [--id io.example.demo]\n  qyplugin validate <dir>\n  qyplugin pack <dir> [out.qyplugin] [--sign key.pem]\n  qyplugin serve <dir> [--port 8765] [--sign key.pem]\n  qyplugin keygen <out-dir>\n  qyplugin fingerprint <key.pem>');
       if (cmd) process.exit(1);
     }
   } catch (e) {

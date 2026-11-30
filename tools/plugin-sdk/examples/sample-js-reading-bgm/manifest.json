@@ -1,0 +1,101 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.readingbgm",
+  "name": "听书朗读背景音",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "听书与朗读专属纯离线背景音示例插件：基于 audio.ambient 四轨混音，内置五套人声友好阅读氛围场景，默认跟随听书/朗读同步暂停恢复，并支持按书绑定自动启停。",
+  "icon": "assets/icon.png",
+  "runtime": "js",
+  "main": "src/index.js",
+  "minAppVersion": "1.0.4",
+  "permissions": [
+    "audio.ambient",
+    "storage",
+    "bookshelf.read"
+  ],
+  "domains": [],
+  "settings": [
+    {
+      "key": "defaultFollowPrimary",
+      "type": "boolean",
+      "label": "默认跟随听书 / 朗读启停",
+      "description": "开启场景时自动打开「跟随主播放」，暂停听书或朗读时背景音同步暂停",
+      "default": true
+    },
+    {
+      "key": "voiceSafeMasterVolume",
+      "type": "number",
+      "label": "人声优先默认总音量（%）",
+      "description": "一键切换场景时的默认总音量，建议保持在 30%–50% 以保证朗读人声清晰",
+      "default": 42,
+      "min": 10,
+      "max": 100,
+      "step": 2
+    },
+    {
+      "key": "autoApplyBookScene",
+      "type": "boolean",
+      "label": "打开书籍时自动开启已绑定背景音",
+      "description": "在阅读器中为某本书绑定场景后，下次打开该书自动启动对应氛围背景音",
+      "default": true
+    },
+    {
+      "key": "autoStopOnBookClose",
+      "type": "boolean",
+      "label": "退出阅读器时自动停止自动开启的背景音",
+      "description": "仅停止由「按书绑定」自动拉起的背景音，不影响手动开启的伴听",
+      "default": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "quick_study_rain",
+      "label": "一键开启「书房雨夜」伴听",
+      "handler": "quickStartRainAction"
+    },
+    {
+      "id": "stop_all_bgm",
+      "label": "关闭当前背景音",
+      "handler": "stopAllBgmAction"
+    }
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "reading_bgm_hub",
+        "title": "听书朗读背景音",
+        "description": "人声友好阅读场景预设、多轨氛围调音与按书绑定",
+        "panel": "assets/index.html",
+        "handler": "getInitialState"
+      }
+    ],
+    "homeTabs": [
+      {
+        "id": "bgm_tab",
+        "title": "伴听音",
+        "panelTitle": "听书朗读背景音",
+        "description": "听书与朗读专属离线背景音，支持阅读场景预设与同步启停",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/index.html",
+        "handler": "getInitialState",
+        "presentation": "sheet"
+      }
+    ],
+    "readerActions": [
+      {
+        "id": "reader_bgm_mixer",
+        "title": "听书背景音",
+        "placement": "menu",
+        "bookTypes": ["text", "epub", "comic", "pdf"],
+        "handler": "getInitialState",
+        "panel": "assets/index.html"
+      }
+    ],
+    "readerEvents": {
+      "events": ["bookOpen", "bookClose"],
+      "handler": "onReaderEvent"
+    }
+  }
+}

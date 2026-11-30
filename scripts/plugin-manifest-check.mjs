@@ -509,7 +509,7 @@ assert.throws(
 // 5. Validate & pack all SDK sample plugins against both CLI and runtime validator
 const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-pack-test-'));
 try {
-  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'official-mimo-reading', 'official-cast-reading', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'classic-ticket-styles', 'sample-ticket-boarding']) {
+  for (const sample of ['online-booksource', 'official-cloud-sync', 'official-account-login', 'official-mimo-reading', 'official-cast-reading', 'sample-js-dict', 'sample-py-fb2', 'sample-html-pomodoro', 'sample-html-whitenoise', 'sample-js-podcast', 'sample-js-reading-bgm', 'classic-ticket-styles', 'sample-ticket-boarding']) {
     const dir = path.join(projectRoot, 'tools', 'plugin-sdk', 'examples', sample);
     const v = validatePluginDirectory(dir);
     assert.equal(v.valid, true, `${sample} CLI validation failed: ${v.errors.join('; ')}`);

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>轻页播客收音机</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="wrap">
+    <!-- 顶部正在播放主控卡 -->
+    <section class="card player-card" id="playerCard">
+      <div class="now-row">
+        <img id="nowCover" class="cover" src="cover_demo.png" alt="封面" />
+        <div class="now-meta">
+          <div class="badge-row">
+            <span class="pill" id="stateBadge">空闲</span>
+            <span class="sub" id="queuePos"></span>
+          </div>
+          <div class="now-title" id="nowTitle">点击下方任意单集开始收听</div>
+          <div class="sub now-sub" id="nowSub">关闭面板或锁屏后由宿主原生后台继续播放</div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <input id="seekRange" type="range" min="0" max="1000" value="0" disabled />
+        <div class="time-row">
+          <span id="timePos">00:00</span>
+          <span id="timeDur">00:00</span>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button id="btnPrev" class="icon-btn" title="上一集" disabled>上一集</button>
+        <button id="btnBack" class="icon-btn" title="快退" disabled>-15s</button>
+        <button id="btnPlayToggle" class="btn primary play-main" disabled>播放</button>
+        <button id="btnFwd" class="icon-btn" title="快进" disabled>+15s</button>
+        <button id="btnNext" class="icon-btn" title="下一集" disabled>下一集</button>
+      </div>
+
+      <div class="sub-controls">
+        <div class="ctrl-group">
+          <span class="ctrl-label">倍速</span>
+          <div class="chips" id="speedChips">
+            <button class="chip" data-speed="0.75">0.75x</button>
+            <button class="chip active" data-speed="1">1.0x</button>
+            <button class="chip" data-speed="1.25">1.25x</button>
+            <button class="chip" data-speed="1.5">1.5x</button>
+            <button class="chip" data-speed="2">2.0x</button>
+          </div>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">定时</span>
+          <div class="chips" id="timerChips">
+            <button class="chip active" data-min="0">关闭</button>
+            <button class="chip" data-min="15">15分</button>
+            <button class="chip" data-min="30">30分</button>
+            <button class="chip" data-min="60">60分</button>
+          </div>
+          <span id="timerRemain" class="sub mono"></span>
+        </div>
+
+        <div class="ctrl-actions">
+          <button id="btnShownotes" class="btn ghost sm" disabled>单集简介</button>
+          <button id="btnStop" class="btn ghost sm" disabled>停止播放</button>
+        </div>
+      </div>
+
+      <div class="shownotes hidden" id="shownotesBox"></div>
+    </section>
+
+    <!-- 节目订阅栏 -->
+    <section class="card feed-section">
+      <div class="section-head">
+        <div class="section-title">播客节目单</div>
+        <button id="btnToggleAdd" class="btn ghost sm">+ 订阅 RSS</button>
+      </div>
+
+      <div class="add-box hidden" id="addFeedBox">
+        <input id="rssInput" type="url" placeholder="粘贴 RSS 2.0 播客订阅地址 (https://...)" />
+        <div class="add-actions">
+          <button id="btnSubscribe" class="btn primary sm">拉取并订阅</button>
+          <button id="btnCancelAdd" class="btn ghost sm">取消</button>
+        </div>
+        <div class="sub">提示：支持标准 RSS 2.0 / iTunes Podcast 订阅源；网络流经宿主 domains 白名单与 SSRF 安全校验。</div>
+      </div>
+
+      <div class="feed-tabs" id="feedTabs"></div>
+
+      <div class="feed-info" id="feedInfo">
+        <div class="feed-info-text">
+          <div class="feed-name" id="feedName">轻页夜读电台</div>
+          <div class="sub" id="feedDesc"></div>
+        </div>
+        <div class="feed-info-ops">
+          <button id="btnRefreshFeed" class="btn ghost sm hidden">刷新</button>
+          <button id="btnRemoveFeed" class="btn ghost sm danger hidden">退订</button>
+        </div>
+      </div>
+
+      <div class="ep-list" id="episodeList"></div>
+    </section>
+
+    <p class="hint">由宿主 PluginAudioSession 托管：自动接入锁屏播控、首页悬浮条与原生播控面板，可与听书背景音插件同时叠音。</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
