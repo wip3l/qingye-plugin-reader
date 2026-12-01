@@ -28,6 +28,7 @@ import { CoverGalleryStore } from '../utils/CoverGalleryStore';
 import { CoverFailureStore } from '../utils/CoverFailureStore';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
 import { ShelfPreload } from '../utils/ShelfPreload';
+import { ContinueReadingLaunchGuard } from '../utils/ContinueReadingLaunchGuard';
 import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
@@ -492,7 +493,7 @@ export default class EntryAbility extends UIAbility {
     if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
       ReadingContinuation.accept(this.context, want);
     }
-    this.handleLaunchWant(want);
+    const launchTarget = this.handleLaunchWant(want);
     if (this.needsSharedFileLookup(want)) {
       let timer = -1;
       const timeout = new Promise<void>((resolve) => {
@@ -502,6 +503,11 @@ export default class EntryAbility extends UIAbility {
         hilog.warn(0x0000, 'testTag', 'Read shared file failed: %{public}s', JSON.stringify(e));
       });
       this.launchSharePromise = Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
+    } else if (launchParam.launchReason === AbilityConstant.LaunchReason.START_ABILITY && !launchTarget &&
+      // 书架设置“继续阅读”只管从桌面图标的普通冷启动；卡片、快捷方式、接续、小艺意图、分享和外部文件按各自入口打开。
+      !this.externalFileUri(want) && Object.keys(this.getLaunchParams(want)).length === 0 &&
+      !RecentReadShortcut.isPending()) {
+      ShelfPreload.markPlainLaunch();
     }
   }
 
@@ -747,6 +753,8 @@ export default class EntryAbility extends UIAbility {
     ComicColorizer.setAppForeground(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
     CrashContextTrail.flush();
+    // 能正常退到后台，说明“继续阅读”这次自动开书没有卡死。
+    ContinueReadingLaunchGuard.disarm(this.context);
     readStatsTracker.setAppForeground(false);
     // Page.onPageShow is shared by real route returns and a simple Home/lock-screen resume. Publish a
     // background revision so retained pages do not treat the foreground transition as a settings change.
