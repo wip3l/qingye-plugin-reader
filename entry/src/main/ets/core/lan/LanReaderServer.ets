@@ -646,7 +646,7 @@ export class LanReaderServer {
     const sources = await appDb.getEnabledBookSourcesForSearch();
     const result: LanSourceDto[] = [];
     for (const source of sources) {
-      if (!source.bookSourceUrl || !source.bookSourceName || !source.searchUrl || !source.searchRule?.bookList) continue;
+      if (!SearchCoordinator.isSearchableSource(source)) continue;
       const dto = new LanSourceDto();
       dto.name = source.bookSourceName; dto.url = source.bookSourceUrl;
       dto.group = (source.bookSourceGroup || '').trim(); dto.search = true;

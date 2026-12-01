@@ -358,7 +358,7 @@ export struct SearchPage {
       await BookSourceGroupStore.loadOrder(getContext(this));
       const sources = await db.getEnabledBookSourcesForSearch();
       const searchable = sources.filter((source: BookSource): boolean =>
-        !!(source.bookSourceUrl && source.bookSourceName && source.searchUrl && source.searchRule?.bookList));
+        SearchCoordinator.isSearchableSource(source));
       this.rebuildSearchSourceIndex(searchable);
       this.searchableSources = searchable;
       this.sourceGroups = this.searchSourceGroupOrder.slice();

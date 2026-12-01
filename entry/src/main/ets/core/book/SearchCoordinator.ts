@@ -228,6 +228,17 @@ class SearchTextMatch {
 
 export class SearchCoordinator {
   private static stageRuntimeOwnerSerial: number = 0;
+
+  /**
+   * 书源能不能参与搜索。插件影子书源（plugin://）由插件 search 处理器负责，原生书源只存搜索标记，
+   * 两者都没有 searchRule.bookList，不能按 Legado 规则书源的字段判断。
+   */
+  static isSearchableSource(source: BookSource | null | undefined): boolean {
+    if (!source || !source.bookSourceUrl || !source.bookSourceName) return false;
+    if (PluginContentSourceBridge.isPluginSource(source)) return true;
+    if (!source.searchUrl) return false;
+    return NativeSourceService.isNative(source) || !!source.searchRule?.bookList;
+  }
   private http: HttpClient;
   private concurrency: number;
   private cancelled: boolean = false;

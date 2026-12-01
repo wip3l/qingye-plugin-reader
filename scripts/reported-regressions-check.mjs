@@ -210,4 +210,20 @@ assert.match(read('core/book/ReadBookEngine.ts'),
 assert.match(read(shelfFile), /let engine = ReadBookEngine\.createShelfRefreshWorker\(\);/);
 assert.equal((webBookSource.match(/this\.rejectIncompleteCatalog\(/g) || []).length, 4,
   'every page failure / verification stop in getChapterList rejects an incomplete catalog');
-console.log('PASS: recent-update ordering and persistence, current discovery group, declined trials keep playing and are removed after playback, shelf catalog checks fail instead of keeping a partial or missing catalog');
+
+// 插件书源（plugin://）和原生书源没有 searchRule.bookList，也要算可搜索书源；
+// 否则从全局搜索返回后，发现页当前的插件书源在搜索范围里显示“当前书源不支持搜索”。
+const Searchable = compile(`class Searchable { ${method('core/book/SearchCoordinator.ts', 'isSearchableSource')} }; Searchable`, {
+  PluginContentSourceBridge: { isPluginSource: s => !!s?.bookSourceUrl?.startsWith('plugin://') },
+  NativeSourceService: { isNative: s => s?.jsLib === 'native' },
+});
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'plugin://demo/text', bookSourceName: '插件源' }), true);
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'native://a', bookSourceName: 'n', searchUrl: '@native',
+  jsLib: 'native' }), true);
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'native://b', bookSourceName: 'n', searchUrl: '',
+  jsLib: 'native' }), false, 'native source without a search definition');
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://a', bookSourceName: 'a', searchUrl: '/s?k={{key}}',
+  searchRule: { bookList: '.item' } }), true);
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://b', bookSourceName: 'b', searchUrl: '/s' }), false);
+assert.match(method('components/home/SearchPage.ets', 'loadSearchableSources'), /SearchCoordinator\.isSearchableSource\(source\)/);
+console.log('PASS: recent-update ordering and persistence, current discovery group, declined trials keep playing and are removed after playback, shelf catalog checks fail instead of keeping a partial or missing catalog, plugin/native sources count as searchable');
