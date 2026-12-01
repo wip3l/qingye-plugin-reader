@@ -207,40 +207,120 @@ assert.throws(() => assertPluginCallPermitted(podcastManifest, 'audio.player.pla
 // ==================== 2. Native Services: Ambient + Primary + Single AVSession Handoff ====================
 const storageMap = new Map();
 const createdPlayers = [];
+const avPlayerStateViolations = [];
 const avSessions = [];
 const activeAvSessions = new Set();
 const permits = new Set();
 const hintListeners = new Set();
 const outputLostListeners = new Set();
 const audioSessionOwners = new Set();
+let deferPrepareDelayMs = 0;
+let autoCompleteOnPlay = false;
+const PREPARED_LIKE_STATES = new Set(['prepared', 'playing', 'paused', 'completed']);
 
 function createMockAvPlayer() {
   const callbacks = new Map();
+  const reportStateViolation = (op, state, message) => {
+    const errMsg = `5400102 Operate Not Permit: ${message} (op=${op}, state=${state})`;
+    avPlayerStateViolations.push(errMsg);
+    const errFn = callbacks.get('error');
+    if (errFn) errFn(new Error(errMsg));
+  };
   const p = {
     state: 'idle',
-    loop: false,
+    _loop: false,
     volume: 1,
     speed: 1,
     duration: 180000,
-    audioRendererInfo: null,
-    audioInterruptMode: -1,
+    _audioRendererInfo: null,
+    _audioInterruptMode: -1,
+    playedOnce: false,
+    audioInterruptModeSetState: '',
+    audioInterruptModeSetBeforeFirstPlay: false,
     _fdSrc: null,
     _mediaSource: null,
+    get loop() {
+      return this._loop;
+    },
+    set loop(val) {
+      if (!PREPARED_LIKE_STATES.has(this.state)) {
+        reportStateViolation('loop', this.state, 'current state is not prepared/playing/paused/completed');
+        return;
+      }
+      this._loop = Boolean(val);
+    },
+    get audioRendererInfo() {
+      return this._audioRendererInfo;
+    },
+    set audioRendererInfo(val) {
+      if (this.state !== 'initialized') {
+        reportStateViolation('audioRendererInfo', this.state, 'current state is not initialized');
+        return;
+      }
+      this._audioRendererInfo = val;
+    },
+    get audioInterruptMode() {
+      return this._audioInterruptMode;
+    },
+    set audioInterruptMode(val) {
+      if (!PREPARED_LIKE_STATES.has(this.state)) {
+        reportStateViolation(
+          'audioInterruptMode',
+          this.state,
+          'current state is not prepared/playing/paused/completed, unsupport audio interrupt operation'
+        );
+        return;
+      }
+      this._audioInterruptMode = val;
+      this.audioInterruptModeSetState = this.state;
+      if (!this.playedOnce && this.state === 'prepared') {
+        this.audioInterruptModeSetBeforeFirstPlay = true;
+      }
+    },
     set fdSrc(val) {
       this._fdSrc = val;
       this.state = 'initialized';
+      const fn = callbacks.get('stateChange');
+      if (fn) fn('initialized');
     },
     async setMediaSource(src) {
       this._mediaSource = src;
       this.state = 'initialized';
+      const fn = callbacks.get('stateChange');
+      if (fn) fn('initialized');
     },
     async prepare() {
+      const delay = deferPrepareDelayMs;
+      if (delay > 0) {
+        setTimeout(() => {
+          if (this.state !== 'initialized') return;
+          this.state = 'prepared';
+          const fn = callbacks.get('stateChange');
+          if (fn) fn('prepared');
+        }, delay);
+        return;
+      }
       this.state = 'prepared';
+      const fn = callbacks.get('stateChange');
+      if (fn) fn('prepared');
     },
     async play() {
+      if (!PREPARED_LIKE_STATES.has(this.state)) {
+        reportStateViolation('play', this.state, 'Play operation only supports prepared/paused/completed');
+        throw new Error(`5400102 Play operation invalid in state=${this.state}`);
+      }
+      this.playedOnce = true;
       this.state = 'playing';
       const fn = callbacks.get('stateChange');
       if (fn) fn('playing');
+      if (autoCompleteOnPlay) {
+        setTimeout(() => {
+          if (this.state !== 'playing') return;
+          this.state = 'completed';
+          const doneFn = callbacks.get('stateChange');
+          if (doneFn) doneFn('completed');
+        }, 5);
+      }
     },
     async pause() {
       this.state = 'paused';
@@ -250,13 +330,29 @@ function createMockAvPlayer() {
     async stop() {
       this.state = 'stopped';
     },
+    async reset() {
+      this.state = 'idle';
+      this.playedOnce = false;
+      this._audioRendererInfo = null;
+      this._audioInterruptMode = -1;
+      this.audioInterruptModeSetState = '';
+      this.audioInterruptModeSetBeforeFirstPlay = false;
+    },
     async release() {
       this.state = 'released';
     },
     setVolume(v) {
+      if (!PREPARED_LIKE_STATES.has(this.state)) {
+        reportStateViolation('setVolume', this.state, 'current state is not prepared/playing/paused/completed');
+        return;
+      }
       this.volume = v;
     },
     setPlaybackRate(s) {
+      if (!PREPARED_LIKE_STATES.has(this.state)) {
+        reportStateViolation('setPlaybackRate', this.state, 'current state is not prepared/playing/paused/completed');
+        return;
+      }
       this.speed = s;
     },
     seek(pos) {
@@ -291,7 +387,7 @@ const runtimeSandbox = vm.createContext({
     get(k) { return storageMap.get(k); }
   },
   readStatsTracker: { setTtsActive() {} },
-  PlaybackLoudnessGain: { AUDIO: 'audio', trackAvPlayer() {}, untrackAvPlayer() {} },
+  PlaybackLoudnessGain: { AUDIO: 'audio', TTS: 'tts', trackAvPlayer() {}, untrackAvPlayer() {} },
   MediaCencCache: { async prepareFile(u) { return u; } },
   audio: {
     StreamUsage: {
@@ -381,6 +477,7 @@ const runtimeSandbox = vm.createContext({
     removeHintListener(fn) { hintListeners.delete(fn); },
     addOutputLostListener(fn) { outputLostListeners.add(fn); },
     removeOutputLostListener(fn) { outputLostListeners.delete(fn); },
+    outputLostRecently() { return false; },
     async waitForOtherAudioToEnd() { return false; }
   },
   fs: {
@@ -411,18 +508,21 @@ for (const rel of [
   'entry/src/main/ets/utils/PlaybackSpeed.ts',
   'entry/src/main/ets/utils/ReaderTtsFloatingSession.ets',
   'entry/src/main/ets/utils/RemoteAudioPlayback.ets',
+  'entry/src/main/ets/utils/TtsAvAudioPlayer.ets',
   'entry/src/main/ets/utils/PluginAmbientAudioService.ets',
   'entry/src/main/ets/utils/PluginAudioSession.ets'
 ]) {
   vm.runInContext(stripImportsAndExports(readProjectFile(rel)), runtimeSandbox);
 }
 vm.runInContext(
-  'globalThis.rt = { ReaderTtsFloatingSession, RemoteAudioPlayback, PluginAmbientAudioService, PluginAudioSession };',
+  'globalThis.rt = { ReaderTtsFloatingSession, RemoteAudioPlayback, TtsAvAudioPlayer, PluginAmbientAudioService, PluginAudioSession };',
   runtimeSandbox
 );
 
 const {
   ReaderTtsFloatingSession,
+  RemoteAudioPlayback,
+  TtsAvAudioPlayer,
   PluginAmbientAudioService,
   PluginAudioSession
 } = runtimeSandbox.rt;
@@ -584,6 +684,116 @@ assert.equal(ambient.getState('io.qingye.sample.whitenoise').active, false);
 assert.equal(storageMap.get('pluginAmbientActive'), false);
 assert.equal(permits.size, 0, 'All BackgroundPermits must be released when audio stops');
 assert.equal(activeAvSessions.size, 0, 'All AVSessions must be destroyed when audio stops');
+
+// 2h. AVPlayer state-machine ordering (5400102 regression guard across all 3 host players)
+{
+  assert.deepEqual(
+    avPlayerStateViolations,
+    [],
+    `No AVPlayer state-machine violation allowed: ${avPlayerStateViolations.join('; ')}`
+  );
+  const playedPlayers = createdPlayers.filter((p) => p.playedOnce);
+  assert.ok(playedPlayers.length > 0, 'Expected at least one AVPlayer to have played');
+  for (const p of playedPlayers) {
+    assert.ok(p.audioRendererInfo !== null, 'audioRendererInfo must be configured in initialized state');
+    assert.equal(p.audioInterruptMode, 0, 'audioInterruptMode must be SHARE_MODE');
+    assert.equal(
+      p.audioInterruptModeSetBeforeFirstPlay,
+      true,
+      'audioInterruptMode must be configured in prepared state before first play()'
+    );
+  }
+
+  // Delayed prepare() race: prepare() resolves while player is still initialized, then transitions to prepared.
+  deferPrepareDelayMs = 20;
+  try {
+    // (1) RemoteAudioPlayback
+    const beforeRemote = createdPlayers.length;
+    await RemoteAudioPlayback.get().play(
+      'book://race',
+      0,
+      'https://cdn.podcast.example.com/race.mp3',
+      {},
+      0,
+      1.25
+    );
+    const remoteMock = createdPlayers[beforeRemote];
+    assert.equal(remoteMock.audioInterruptMode, 0);
+    assert.equal(remoteMock.audioInterruptModeSetBeforeFirstPlay, true);
+    await RemoteAudioPlayback.get().stop();
+
+    // (2) PluginAmbientAudioService: also verify setVolume/setMasterVolume/sameSource playTrack during loading
+    const beforeAmbient = createdPlayers.length;
+    const loadingPromise = ambient.playTrack('io.qingye.sample.whitenoise', '白噪音', {
+      id: 'race_rain',
+      title: '异步缓冲雨声',
+      source: { kind: 'url', location: 'https://cdn.podcast.example.com/rain.mp3' },
+      volume: 0.4,
+      loop: true
+    });
+    await flush();
+    // While still initialized/loading, adjusting volume/loop must not call AVPlayer APIs out of state.
+    await ambient.setVolume('io.qingye.sample.whitenoise', 'race_rain', 0.8);
+    await ambient.setMasterVolume('io.qingye.sample.whitenoise', 0.5);
+    await ambient.playTrack('io.qingye.sample.whitenoise', '白噪音', {
+      id: 'race_rain',
+      title: '异步缓冲雨声',
+      source: { kind: 'url', location: 'https://cdn.podcast.example.com/rain.mp3' },
+      volume: 0.8,
+      loop: false
+    });
+    await loadingPromise;
+    const ambientMock = createdPlayers[beforeAmbient];
+    assert.equal(ambientMock.audioInterruptMode, 0);
+    assert.equal(ambientMock.audioInterruptModeSetBeforeFirstPlay, true);
+    assert.equal(ambientMock.loop, false, 'Updated loop value must take effect once prepared');
+    assert.equal(ambientMock.volume, 0.4, 'Updated track * master volume must take effect once prepared');
+    await ambient.stopIfOwnedBy('io.qingye.sample.whitenoise');
+    await flush();
+
+    // (3) TtsAvAudioPlayer: first play + resident player reuse after reset()
+    autoCompleteOnPlay = true;
+    const ttsPlayer = new TtsAvAudioPlayer();
+    const beforeTts = createdPlayers.length;
+    let chunk1Duration = 0;
+    let chunk1InterruptModeOk = false;
+    await ttsPlayer.play('/tmp/tts-chunk-1.mp3', 1.25, (d) => {
+      chunk1Duration = d;
+      const mock = createdPlayers[beforeTts];
+      chunk1InterruptModeOk = Boolean(
+        mock && mock.audioInterruptMode === 0 && mock.audioInterruptModeSetBeforeFirstPlay
+      );
+    });
+    assert.equal(createdPlayers.length, beforeTts + 1);
+    assert.ok(chunk1Duration > 0, 'TtsAvAudioPlayer chunk 1 must report duration');
+    assert.equal(chunk1InterruptModeOk, true, 'TtsAvAudioPlayer chunk 1 must set SHARE_MODE in prepared before play()');
+
+    // Second chunk reuses the resident AVPlayer after reset() -> idle -> initialized -> prepared
+    let chunk2Duration = 0;
+    let chunk2InterruptModeOk = false;
+    await ttsPlayer.play('/tmp/tts-chunk-2.mp3', 1.0, (d) => {
+      chunk2Duration = d;
+      const mock = createdPlayers[beforeTts];
+      chunk2InterruptModeOk = Boolean(
+        mock && mock.audioInterruptMode === 0 && mock.audioInterruptModeSetBeforeFirstPlay
+      );
+    });
+    assert.equal(createdPlayers.length, beforeTts + 1, 'TtsAvAudioPlayer should reuse resident AVPlayer');
+    assert.ok(chunk2Duration > 0, 'TtsAvAudioPlayer chunk 2 must report duration');
+    assert.equal(chunk2InterruptModeOk, true, 'TtsAvAudioPlayer chunk 2 must set SHARE_MODE in prepared before play()');
+    ttsPlayer.release();
+    await flush();
+  } finally {
+    deferPrepareDelayMs = 0;
+    autoCompleteOnPlay = false;
+  }
+
+  assert.deepEqual(
+    avPlayerStateViolations,
+    [],
+    `Delayed prepare / TTS reuse triggered AVPlayer state-machine violation: ${avPlayerStateViolations.join('; ')}`
+  );
+}
 
 // ==================== 3. Cross-layer wiring & sample plugin validation ====================
 const webViewSrc = readProjectFile('entry/src/main/ets/components/plugin/PluginSandboxWebView.ets');

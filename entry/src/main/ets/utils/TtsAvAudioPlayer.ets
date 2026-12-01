@@ -64,18 +64,18 @@ export class TtsAvAudioPlayer {
         usage: audio.StreamUsage.STREAM_USAGE_AUDIOBOOK,
         rendererFlags: 0
       };
-      try {
-        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
-      } catch (_) {}
       await player.prepare();
       if (generation !== this.playGeneration) {
         return;
       }
-      PlaybackLoudnessGain.trackAvPlayer(PlaybackLoudnessGain.TTS, player);
+      await this.waitForPrepared(player, generation);
+      if (generation !== this.playGeneration) {
+        return;
+      }
       const ended = new Promise<void>((resolve, reject) => {
-        // The initialized waiter has already settled, so its listeners can go now. Clearing
-        // everything first also keeps a resident player from accumulating one set of listeners
-        // per chunk.
+        // The initialized/prepared waiters have already settled, so their listeners can go now.
+        // Clearing everything first also keeps a resident player from accumulating one set of
+        // listeners per chunk.
         this.detachListeners(player);
         player.on('stateChange', (state: string) => {
           if (generation !== this.playGeneration) {
@@ -99,6 +99,12 @@ export class TtsAvAudioPlayer {
           this.handleAudioInterrupt(player, generation, event);
         });
       });
+      // audioInterruptMode 只能在 prepared/playing/paused/completed 状态设置，且需在首次 play() 前生效；
+      // 提前在 initialized 赋值会触发原生 5400102 异步 error 回调。
+      try {
+        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
+      } catch (_) {}
+      PlaybackLoudnessGain.trackAvPlayer(PlaybackLoudnessGain.TTS, player);
       const rateApplied = this.applyPlaybackRate(player, normalizedSpeed);
       await this.waitUntilResumed();
       if (generation !== this.playGeneration) {
@@ -462,6 +468,52 @@ export class TtsAvAudioPlayer {
       await this.releasePlayer(player);
     }
     this.closeFile(sourceFile);
+  }
+
+  private isPreparedLikeState(state: string): boolean {
+    return state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed';
+  }
+
+  private waitForPrepared(player: media.AVPlayer, generation: number): Promise<void> {
+    if (generation !== this.playGeneration || this.isPreparedLikeState(player.state || '')) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timeoutId);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      this.detachListeners(player);
+      const timeoutId = setTimeout(() => {
+        if (generation !== this.playGeneration) {
+          finish();
+        } else {
+          finish(new Error('音频播放器准备超时'));
+        }
+      }, 10000);
+      player.on('stateChange', (state: string) => {
+        if (generation !== this.playGeneration || this.isPreparedLikeState(state)) {
+          finish();
+        } else if (state === 'released' || state === 'error') {
+          finish(new Error(`音频播放器准备失败：${state}`));
+        }
+      });
+      player.on('error', (error: Error) => {
+        finish(error);
+      });
+      if (this.isPreparedLikeState(player.state || '')) {
+        finish();
+      }
+    });
   }
 
   private waitForInitialized(player: media.AVPlayer, generation: number): Promise<void> {

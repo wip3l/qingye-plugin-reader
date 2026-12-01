@@ -239,16 +239,18 @@ export class RemoteAudioPlayback {
         usage: audio.StreamUsage.STREAM_USAGE_AUDIOBOOK,
         rendererFlags: 0
       };
-      try {
-        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
-      } catch (_) {}
       await player.prepare();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || player !== this.player) return;
       // 与 setMediaSource 同理：prepare() 返回不保证已经进入 prepared。网络流缓冲较慢时直接 play() 会报
       // "The current state is initialized. Play operation only supports prepared/paused/completed"。
       await this.waitForPrepared(player, generation);
       timing.mark('prepared');
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || player !== this.player) return;
+      // audioInterruptMode 只能在 prepared/playing/paused/completed 状态设置，且需在首次 play() 前生效；
+      // 提前在 initialized 赋值会触发原生 5400102 异步 error 回调。
+      try {
+        player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
+      } catch (_) {}
       this.durationMs = Math.max(0, player.duration || this.durationMs);
       this.applySpeed(player, this.speed);
       PlaybackLoudnessGain.trackAvPlayer(PlaybackLoudnessGain.AUDIO, player);

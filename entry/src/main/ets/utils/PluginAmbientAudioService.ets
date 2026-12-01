@@ -172,7 +172,9 @@ export class PluginAmbientAudioService {
       existing.volume = this.clampVolume(spec.volume);
       existing.loop = spec.loop;
       if (sameSource && existing.player && existing.state !== 'error' && existing.state !== 'stopped') {
-        try { existing.player.loop = existing.loop; } catch (_) {}
+        if (this.isPlayerConfigurableState(existing.player.state || '')) {
+          try { existing.player.loop = existing.loop; } catch (_) {}
+        }
         this.applyTrackVolume(existing);
         if (existing.state === 'paused') {
           await this.resumeAllTracks();
@@ -537,20 +539,23 @@ export class PluginAmbientAudioService {
     }
 
     await this.waitForInitialized(player, entry, gen);
-    if (!this.tracks.has(entry.id) || entry.generation !== gen) return;
+    if (!this.tracks.has(entry.id) || entry.generation !== gen || entry.player !== player) return;
 
     player.audioRendererInfo = {
       usage: audio.StreamUsage.STREAM_USAGE_MUSIC,
       rendererFlags: 0
     };
+
+    await player.prepare();
+    if (!this.tracks.has(entry.id) || entry.generation !== gen || entry.player !== player) return;
+    await this.waitForPrepared(player, entry, gen);
+    if (!this.tracks.has(entry.id) || entry.generation !== gen || entry.player !== player) return;
+
+    // audioInterruptMode 只能在 prepared/playing/paused/completed 状态设置，且需在首次 play() 前生效；
+    // 提前在 initialized 赋值会触发原生 5400102 异步 error 回调。
     try {
       player.audioInterruptMode = audio.InterruptMode.SHARE_MODE;
     } catch (_) {}
-
-    await player.prepare();
-    await this.waitForPrepared(player, entry, gen);
-    if (!this.tracks.has(entry.id) || entry.generation !== gen) return;
-
     try {
       player.loop = entry.loop;
     } catch (_) {}
@@ -623,17 +628,19 @@ export class PluginAmbientAudioService {
     });
   }
 
+  private isPlayerConfigurableState(state: string): boolean {
+    return state === 'prepared' || state === 'playing' || state === 'paused' || state === 'completed';
+  }
+
   private waitForPrepared(player: media.AVPlayer, entry: AmbientTrackEntry, gen: number): Promise<void> {
-    const isReady = (st: string): boolean =>
-      st === 'prepared' || st === 'playing' || st === 'paused' || st === 'completed';
-    if (entry.generation !== gen || isReady(player.state || '')) {
+    if (entry.generation !== gen || this.isPlayerConfigurableState(player.state || '')) {
       return Promise.resolve();
     }
     return new Promise<void>((resolve, reject) => {
       const startedAt = Date.now();
       const pollId = setInterval((): void => {
         const st = player.state || '';
-        if (entry.generation !== gen || entry.player !== player || isReady(st)) {
+        if (entry.generation !== gen || entry.player !== player || this.isPlayerConfigurableState(st)) {
           clearInterval(pollId);
           resolve();
         } else if (st === 'released' || st === 'error') {
@@ -649,7 +656,7 @@ export class PluginAmbientAudioService {
 
   private applyTrackVolume(entry: AmbientTrackEntry): void {
     const player = entry.player;
-    if (!player) return;
+    if (!player || !this.isPlayerConfigurableState(player.state || '')) return;
     const eff = this.clampVolume(entry.volume * this.masterVolume * (this.ducked ? 0.35 : 1));
     try {
       player.setVolume(eff);
