@@ -213,6 +213,7 @@ export interface QingyeAudioPlayerPlaySpec {
   index?: number;
   positionMs?: number;
   speed?: number;
+  /** 默认 true：播完自动下一集；某集加载失败时也自动跳到相邻一集（url 连续失败最多跳 3 集） */
   autoNext?: boolean;
   showTitle?: string;
   /** 可选：点击原生播放面板「回插件」时打开的 HTML 面板路径 */

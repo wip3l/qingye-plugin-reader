@@ -284,6 +284,7 @@ function createMockAvPlayer() {
       if (fn) fn('initialized');
     },
     async setMediaSource(src) {
+      if (String(src.url).includes('broken')) throw new Error('network unreachable');
       this._mediaSource = src;
       this.state = 'initialized';
       const fn = callbacks.get('stateChange');
@@ -482,7 +483,10 @@ const runtimeSandbox = vm.createContext({
   },
   fs: {
     OpenMode: { READ_ONLY: 0 },
-    openSync(p) { return { fd: 42, path: p }; },
+    openSync(p) {
+      if (String(p).includes('missing')) throw new Error('No such file or directory');
+      return { fd: 42, path: p };
+    },
     statSync() { return { size: 4096 }; },
     closeSync() {}
   },
@@ -658,6 +662,51 @@ assert.equal(speedState.speed, 1.5);
 
 // 2e. Turn off followPrimary, stop podcast -> ambient re-acquires fallback AVSession!
 await ambient.setFollowPrimary('io.qingye.sample.whitenoise', false);
+
+// 2d-2. 加载失败的一集自动跳过：本地缺失文件不限次数，网络地址连续失败最多跳 3 集
+{
+  const PID = 'io.qingye.sample.podcast';
+  const fileTrack = (id) => ({
+    id, title: id, artist: '', album: '', description: '', durationMs: 0,
+    source: { kind: 'file', location: `/plugins/podcast/data/${id}.mp3` }
+  });
+  const urlTrack = (id) => ({
+    id, title: id, artist: '', album: '', description: '', durationMs: 0,
+    source: { kind: 'url', location: `https://cdn.podcast.example.com/${id}.mp3` }
+  });
+
+  await player.setQueue(PID, ['ok0', 'missing1', 'missing2', 'ok3'].map(fileTrack), 0);
+  await player.jumpTo(PID, 0);
+  let st = await player.next(PID);
+  assert.equal(st.index, 3, 'next must skip consecutive missing local files');
+  assert.equal(st.state, 'playing');
+  assert.ok(playerEvents.some((e) => e.st.state === 'error' && e.st.index === 1),
+    'plugin must be told which track failed before it is skipped');
+
+  st = await player.previous(PID);
+  assert.equal(st.index, 0, 'previous must skip missing files backwards');
+  assert.equal(st.state, 'playing');
+
+  await player.setQueue(PID, ['ok0', 'missing1'].map(fileTrack), 0);
+  st = await player.jumpTo(PID, 1);
+  assert.equal(st.index, 1, 'last track failure has nowhere to skip to');
+  assert.equal(st.state, 'error');
+
+  const urlQueue = ['broken0', 'broken1', 'broken2', 'broken3', 'broken4', 'broken5', 'ok6'].map(urlTrack);
+  await player.setQueue(PID, urlQueue, 0);
+  st = await player.jumpTo(PID, 0);
+  assert.equal(st.index, 3, 'url failures stop after 3 consecutive skips');
+  assert.equal(st.state, 'error');
+
+  st = await player.resume(PID);
+  assert.equal(st.index, 3, 'retrying a failed track must not skip it');
+  assert.equal(st.state, 'error');
+
+  st = await player.next(PID);
+  assert.equal(st.index, 6, 'manual next resets the url failure budget');
+  assert.equal(st.state, 'playing');
+}
+
 await player.stop('io.qingye.sample.podcast');
 await flush();
 assert.equal(player.getState('io.qingye.sample.podcast').active, false);

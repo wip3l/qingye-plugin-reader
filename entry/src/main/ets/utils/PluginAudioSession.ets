@@ -22,6 +22,9 @@ const AV_POSITION_STEP_MS: number = 5000;
 const PANEL_PUSH_STEP_MS: number = 1000;
 const KEEP_ALIVE_MS: number = 30000;
 const SEEK_STEP_MS: number = 15000;
+// 一集还没出声就加载失败（文件缺失、损坏、地址打不开）时自动跳到相邻一集。网络地址连续失败多半是断网，
+// 跳几集就停，免得把整个队列一口气刷成失败；本地文件失败与网络无关，不计数。
+const MAX_URL_FAILURE_SKIPS: number = 3;
 
 export type PluginAudioStateChangeListener = (pluginId: string, state: PluginAudioPlayerState) => void;
 export type PluginAudioContextProvider = () => common.UIAbilityContext | null;
@@ -70,6 +73,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private lastAvPositionAt: number = 0;
   private lastPanelPushAt: number = 0;
   private playSerial: number = 0;
+  private urlFailureSkips: number = 0;
   private coverSerial: number = 0;
   private coverUri: string = '';
   private coverPixelMap: image.PixelMap | null = null;
@@ -162,6 +166,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.durationMs = this.currentTrack()?.durationMs || 0;
     this.errorText = '';
     this.statusText = '正在缓冲…';
+    this.urlFailureSkips = 0;
     this.active = true;
 
     this.playback.claim(this, false);
@@ -169,7 +174,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.startKeepAlive();
     this.enqueueBackground((): Promise<void> => this.ensureBackground());
     this.loadCurrentTrackCover();
-    await this.startCurrentTrack(this.positionMs);
+    await this.startCurrentTrack(this.positionMs, 1);
     this.notifyPluginState(true);
     return this.getState(pluginId);
   }
@@ -225,7 +230,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   async previous(pluginId: string): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
-    await this.playTrackAt(this.currentIndex - 1, 0);
+    await this.playTrackAt(this.currentIndex - 1, 0, -1);
     return this.getState(pluginId);
   }
 
@@ -280,6 +285,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     if (state === 'playing') {
       this.errorText = '';
       this.statusText = '';
+      this.urlFailureSkips = 0;
       this.enqueueBackground((): Promise<void> => this.ensureBackground());
     } else if (state === 'loading' || state === 'initialized' || state === 'prepared') {
       this.statusText = '正在缓冲…';
@@ -386,8 +392,11 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.updateAvState();
   }
 
-  private async playTrackAt(index: number, startMs: number): Promise<void> {
+  /** direction：这一集加载失败时往哪边跳（1 下一集，-1 上一集）。viaSkip 为 true 表示本身就是失败后的自动跳集。 */
+  private async playTrackAt(index: number, startMs: number, direction: number = 1,
+    viaSkip: boolean = false): Promise<void> {
     if (!this.active || index < 0 || index >= this.tracks.length) return;
+    if (!viaSkip) this.urlFailureSkips = 0;
     this.currentIndex = index;
     this.positionMs = Math.max(0, startMs);
     this.durationMs = this.currentTrack()?.durationMs || 0;
@@ -397,11 +406,12 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.loadCurrentTrackCover();
     this.publishDetails();
     this.updateAvState();
-    await this.startCurrentTrack(this.positionMs);
+    await this.startCurrentTrack(this.positionMs, direction);
     this.notifyPluginState(true);
   }
 
-  private async startCurrentTrack(startMs: number): Promise<void> {
+  /** skipDirection 为 0 时加载失败就停在这一集（如用户对出错的一集点播放重试）。 */
+  private async startCurrentTrack(startMs: number, skipDirection: number = 0): Promise<void> {
     const track = this.currentTrack();
     if (!this.active || !track) return;
     const serial = ++this.playSerial;
@@ -428,8 +438,22 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       this.statusText = this.errorText;
       this.publishDetails();
       this.updateAvState();
+      // 先把这一集的 error 推给插件，插件据此知道哪一集被跳过。
       this.notifyPluginState(true);
+      if (skipDirection !== 0) await this.skipFailedTrack(track, skipDirection);
     }
+  }
+
+  private async skipFailedTrack(failed: PluginAudioTrackResolved, direction: number): Promise<void> {
+    if (!this.active || !this.autoNext) return;
+    const target = this.currentIndex + direction;
+    if (target < 0 || target >= this.tracks.length) return;
+    if (failed.source.kind === 'url') {
+      if (this.urlFailureSkips >= MAX_URL_FAILURE_SKIPS) return;
+      this.urlFailureSkips++;
+    }
+    console.warn(`[PluginAudio] track ${this.currentIndex} failed, skipping to ${target}: ${this.errorText}`);
+    await this.playTrackAt(target, 0, direction, true);
   }
 
   private seekTo(positionMs: number): void {
@@ -561,7 +585,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     );
     ReaderTtsFloatingSession.configureControls(
       OWNER_ID,
-      (): void => { this.playTrackAt(this.currentIndex - 1, 0).catch((): void => {}); },
+      (): void => { this.playTrackAt(this.currentIndex - 1, 0, -1).catch((): void => {}); },
       (): void => { this.playTrackAt(this.currentIndex + 1, 0).catch((): void => {}); },
       (value: number): void => this.applySpeed(value),
       (minutes: number): void => this.applyTimer(minutes)
@@ -804,7 +828,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
         this.playTrackAt(this.currentIndex + 1, 0).catch((): void => {});
       });
       session.on('playPrevious', (): void => {
-        this.playTrackAt(this.currentIndex - 1, 0).catch((): void => {});
+        this.playTrackAt(this.currentIndex - 1, 0, -1).catch((): void => {});
       });
       session.on('seek', (time: number): void => this.seekTo(time));
       session.on('fastForward', (time?: number): void => {
