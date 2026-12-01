@@ -218,6 +218,7 @@ const Searchable = compile(`class Searchable { ${method('core/book/SearchCoordin
   NativeSourceService: { isNative: s => s?.jsLib === 'native' },
 });
 assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'plugin://demo/text', bookSourceName: '插件源' }), true);
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'plugin://demo/text', bookSourceName: '   ' }), false);
 assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'native://a', bookSourceName: 'n', searchUrl: '@native',
   jsLib: 'native' }), true);
 assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'native://b', bookSourceName: 'n', searchUrl: '',
@@ -225,5 +226,57 @@ assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'native://b', bookSo
 assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://a', bookSourceName: 'a', searchUrl: '/s?k={{key}}',
   searchRule: { bookList: '.item' } }), true);
 assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://b', bookSourceName: 'b', searchUrl: '/s' }), false);
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://c', bookSourceName: 'c', searchUrl: '   ',
+  searchRule: { bookList: '.item' } }), false, 'whitespace-only searchUrl is not searchable');
+assert.equal(Searchable.isSearchableSource({ bookSourceUrl: 'https://d', bookSourceName: 'd', searchUrl: '/s',
+  searchRule: { bookList: '   ' } }), false, 'whitespace-only bookList is not searchable');
 assert.match(method('components/home/SearchPage.ets', 'loadSearchableSources'), /SearchCoordinator\.isSearchableSource\(source\)/);
-console.log('PASS: recent-update ordering and persistence, current discovery group, declined trials keep playing and are removed after playback, shelf catalog checks fail instead of keeping a partial or missing catalog, plugin/native sources count as searchable');
+assert.match(method('core/lan/LanReaderServer.ets', 'searchSourcesResponse'), /SearchCoordinator\.isSearchableSource\(source\)/);
+
+// 插件影子书源增删改及书源启停后，搜索页在同会话内再次激活时必须刷新可搜索书源集合，
+// 避免沿用旧缓存把新启用的插件书源误判为“当前书源不支持搜索”。
+assert.match(method('core/plugin/AppPluginHost.ets', 'syncShadowBookSource'), /ExploreResultCache\.invalidateSources\(/);
+assert.match(method('core/plugin/AppPluginHost.ets', 'removeShadowBookSource'), /ExploreResultCache\.invalidateSources\(/);
+assert.match(method('pages/BookSource.ets', 'toggleSourceEnabled'), /ExploreResultCache\.invalidateSources\(/);
+assert.match(method('pages/BookSource.ets', 'batchSetEnabled'), /ExploreResultCache\.invalidateSources\(/);
+const searchPageSource = read('components/home/SearchPage.ets');
+assert.match(searchPageSource, /@StorageProp\('exploreSourceCacheRevision'\)\s+@Watch\('onSearchSourcesRevisionChanged'\)/);
+assert.match(searchPageSource, /@StorageProp\('bookSourceOrderRevision'\)\s+@Watch\('onSearchSourcesRevisionChanged'\)/);
+const SearchRefresh = compile(`class SearchRefresh { ${['onSearchSourcesRevisionChanged', 'refreshSearchableSourcesIfDirty']
+  .map(n => method('components/home/SearchPage.ets', n)).join('\n')} }; SearchRefresh`);
+const refreshPage = new SearchRefresh();
+refreshPage.hasInitialized = false;
+refreshPage.isActive = false;
+refreshPage.searchableSourcesDirty = false;
+refreshPage.searchableSourcesRefreshing = false;
+let searchReloadCount = 0;
+let searchScopeSyncCount = 0;
+let releaseFirstReload = null;
+refreshPage.loadSearchableSources = async () => {
+  refreshPage.searchableSourcesDirty = false;
+  searchReloadCount++;
+  if (searchReloadCount === 2) {
+    await new Promise(resolve => { releaseFirstReload = resolve; });
+  }
+};
+refreshPage.syncCurrentScopeWithExplore = () => { searchScopeSyncCount++; };
+refreshPage.onSearchSourcesRevisionChanged();
+assert.equal(refreshPage.searchableSourcesDirty, false, 'ignores revisions before initial load');
+refreshPage.hasInitialized = true;
+refreshPage.onSearchSourcesRevisionChanged();
+assert.equal(refreshPage.searchableSourcesDirty, true);
+assert.equal(searchReloadCount, 0, 'defers reload while search layer is inactive');
+await refreshPage.refreshSearchableSourcesIfDirty();
+assert.equal(searchReloadCount, 1);
+assert.equal(searchScopeSyncCount, 1);
+refreshPage.isActive = true;
+refreshPage.onSearchSourcesRevisionChanged();
+refreshPage.onSearchSourcesRevisionChanged();
+assert.equal(searchReloadCount, 2, 'coalesces overlapping reload requests');
+assert.equal(refreshPage.searchableSourcesDirty, true, 'marks follow-up pass when invalidated mid-load');
+releaseFirstReload();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(searchReloadCount, 3, 'runs follow-up reload once in-flight load finishes');
+assert.equal(refreshPage.searchableSourcesDirty, false);
+assert.equal(searchScopeSyncCount, 2);
+console.log('PASS: recent-update ordering and persistence, current discovery group, declined trials keep playing and are removed after playback, shelf catalog checks fail instead of keeping a partial or missing catalog, plugin/native sources count as searchable and refresh on source revisions');

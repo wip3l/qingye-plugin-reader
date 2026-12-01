@@ -71,6 +71,7 @@ import { BookAnnotation } from '../../model/reader/BookAnnotation';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
+import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
@@ -805,31 +806,51 @@ export class AppPluginHost implements PluginEngineHostPort {
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
     const activeUrls: Set<string> = new Set();
+    const changedUrls: string[] = [];
     const now = Date.now();
     for (const entry of entries) {
       const cs = entry.contribution;
       const url = entry.shadowUrl;
       activeUrls.add(url);
       const existing = await db.getBookSource(url);
+      const nextName = cs.name || manifest.name;
+      const nextGroup = cs.group || '插件';
+      const nextComment = `[${manifest.runtime.toUpperCase()} 插件 v${manifest.version}] ${manifest.description}`;
+      // 与 NativeSourceSpec.bookSourceType 一致：1=有声、2=漫画、0=文本/视频（3 在 Legado 中是 WEB_FILE，非视频；视频通过书籍变量 tab="video" 识别）。
+      const nextType = cs.mediaType === 'audio' ? 1 : (cs.mediaType === 'comic' ? 2 : 0);
+      const nextEnabledExplore = Boolean(enabled && cs.hasExplore);
+      const nextExploreUrl = cs.hasExplore ? '插件分类::plugin://explore' : '';
+      const changed = !existing ||
+        existing.bookSourceName !== nextName ||
+        existing.bookSourceGroup !== nextGroup ||
+        existing.bookSourceComment !== nextComment ||
+        existing.bookSourceType !== nextType ||
+        existing.enabled !== enabled ||
+        existing.enabledExplore !== nextEnabledExplore ||
+        existing.exploreUrl !== nextExploreUrl;
       const source = existing || new BookSource();
       source.bookSourceUrl = url;
-      source.bookSourceName = cs.name || manifest.name;
-      source.bookSourceGroup = cs.group || '插件';
-      source.bookSourceComment = `[${manifest.runtime.toUpperCase()} 插件 v${manifest.version}] ${manifest.description}`;
-      // 与 NativeSourceSpec.bookSourceType 一致：1=有声、2=漫画、0=文本/视频（3 在 Legado 中是 WEB_FILE，非视频；视频通过书籍变量 tab="video" 识别）。
-      source.bookSourceType = cs.mediaType === 'audio' ? 1 : (cs.mediaType === 'comic' ? 2 : 0);
+      source.bookSourceName = nextName;
+      source.bookSourceGroup = nextGroup;
+      source.bookSourceComment = nextComment;
+      source.bookSourceType = nextType;
       source.enabled = enabled;
-      source.enabledExplore = Boolean(enabled && cs.hasExplore);
-      source.exploreUrl = cs.hasExplore ? '插件分类::plugin://explore' : '';
+      source.enabledExplore = nextEnabledExplore;
+      source.exploreUrl = nextExploreUrl;
       source.lastUpdateTime = now;
       await db.insertBookSource(source);
+      if (changed) changedUrls.push(url);
     }
     const allSources = await db.getAllBookSources();
     for (const existing of allSources) {
       const parsed = parsePluginShadowSourceUrl(existing.bookSourceUrl || '');
       if (parsed.pluginId === manifest.id && !activeUrls.has(existing.bookSourceUrl)) {
         await db.deleteBookSource(existing.bookSourceUrl);
+        changedUrls.push(existing.bookSourceUrl);
       }
+    }
+    if (changedUrls.length > 0) {
+      await ExploreResultCache.invalidateSources(this.context, changedUrls);
     }
   }
 
@@ -837,16 +858,22 @@ export class AppPluginHost implements PluginEngineHostPort {
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
     const allSources = await db.getAllBookSources();
-    let removedAny = false;
+    const removedUrls: string[] = [];
     for (const existing of allSources) {
       const parsed = parsePluginShadowSourceUrl(existing.bookSourceUrl || '');
       if (parsed.pluginId === pluginId) {
         await db.deleteBookSource(existing.bookSourceUrl);
-        removedAny = true;
+        removedUrls.push(existing.bookSourceUrl);
       }
     }
-    if (!removedAny) {
-      await db.deleteBookSource(AppPluginHost.shadowBookSourceUrl(pluginId));
+    if (removedUrls.length === 0) {
+      const fallbackUrl = AppPluginHost.shadowBookSourceUrl(pluginId);
+      const existingFallback = await db.getBookSource(fallbackUrl);
+      await db.deleteBookSource(fallbackUrl);
+      if (existingFallback) removedUrls.push(fallbackUrl);
+    }
+    if (removedUrls.length > 0) {
+      await ExploreResultCache.invalidateSources(this.context, removedUrls);
     }
   }
 

@@ -234,10 +234,10 @@ export class SearchCoordinator {
    * 两者都没有 searchRule.bookList，不能按 Legado 规则书源的字段判断。
    */
   static isSearchableSource(source: BookSource | null | undefined): boolean {
-    if (!source || !source.bookSourceUrl || !source.bookSourceName) return false;
+    if (!source || !(source.bookSourceUrl || '').trim() || !(source.bookSourceName || '').trim()) return false;
     if (PluginContentSourceBridge.isPluginSource(source)) return true;
-    if (!source.searchUrl) return false;
-    return NativeSourceService.isNative(source) || !!source.searchRule?.bookList;
+    if (!(source.searchUrl || '').trim()) return false;
+    return NativeSourceService.isNative(source) || !!(source.searchRule?.bookList || '').trim();
   }
   private http: HttpClient;
   private concurrency: number;
