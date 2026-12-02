@@ -106,6 +106,7 @@ export struct ReaderTtsPlayerPanel {
   @StorageProp('pluginAmbientPaused') pluginAmbientPaused: boolean = false;
   @StorageProp('pluginAmbientSummary') pluginAmbientSummary: string = '';
   @Prop sharedMotionId: string = '';
+  @StorageProp('themeRevision') themeRevision: number = 0;
   @Prop darkMode: boolean = false;
   @Prop accentColor: ResourceColor = '#5B8F86';
   @Prop playButtonColor: ResourceColor = '#5B8F86';
@@ -632,7 +633,16 @@ export struct ReaderTtsPlayerPanel {
     .height(large ? this.audioCoverHeight() : 56)
     .borderRadius(large ? 14 : 6)
     .clip(true)
-    .backgroundColor(this.accentColor)
+    .backgroundColor(this.coverBackdropColor())
+  }
+
+  /**
+   * 有封面时垫输入框色：透明底的封面图会透出这层，强调色太亮太抢；
+   * 没有封面时显示的是首字占位，白字要配强调色底。
+   */
+  private coverBackdropColor(): ResourceColor {
+    if (this.themeRevision < 0 || !this.coverBookUrl()) return this.accentColor;
+    return ThemeRuntime.inputColor(this.darkMode);
   }
 
   @Builder
