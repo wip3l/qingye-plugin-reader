@@ -91,6 +91,10 @@ assert.ok(webViewSource.includes("connect-src 'none'"), 'PluginSandboxWebView mu
 assert.ok(webViewSource.includes('MAX_PANEL_RPC_CHARS'), 'PluginSandboxWebView must enforce panel RPC payload limit');
 assert.ok(webViewSource.includes('serveProxiedImage'), 'PluginSandboxWebView must support controlled image proxy');
 assert.ok(webViewSource.includes('proxyImageUrl:'), 'window.qingye.ui must expose proxyImageUrl');
+// onlineImageAccess(false) makes ArkWeb defer every <img> (assets, __proxy_image, data:) forever;
+// external images are refused by onInterceptRequest + blockNetwork + CSP instead.
+assert.ok(!/\.(online)?[iI]mageAccess\(\s*false\s*\)/.test(webViewSource), 'PluginSandboxWebView must not disable image loading');
+assert.ok(webViewSource.includes('.onlineImageAccess(true)'), 'PluginSandboxWebView must keep onlineImageAccess enabled');
 assert.match(
   webViewSource,
   /if\s*\(\s*!this\.attached\s*\|\|\s*!this\.blankReady/,

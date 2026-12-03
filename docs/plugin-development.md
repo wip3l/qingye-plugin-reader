@@ -375,9 +375,10 @@ my-plugin.qyplugin (ZIP)
 无论是纯前端 `runtime: "html"` 插件，还是 `js`/`python` 插件通过 `panel` 字段打开的半模态/工具界面，都运行在同一个离线强隔离 ArkWeb 容器中：
 
 - **强隔离网络与虚拟源**：
-  - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`onlineImageAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
+  - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
   - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统文件选择器后把内容交给面板（见下表）。
   - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
+  - 图片加载（`imageAccess` / `onlineImageAccess`）保持开启，`<img>` 可显示包内 `assets/` 图片、`ui.proxyImageUrl()` 代理地址与 `data:image/...` 内联图片；其余外链图片在 `onInterceptRequest` 中直接返回 403（触发 `onerror`），不会真正发起网络请求。
 - **静态资源访问策略**：
   - 允许读取 `assets/` 目录下的资源以及包根目录 `.html`/`.htm` 文件；**禁止**读取 `data/` 与 `manifest.json`。
   - 支持的扩展名：`html`、`htm`、`css`、`js`、`mjs`、`json`、`svg`、`png`、`jpg`、`jpeg`、`webp`、`gif`、`woff2`、`woff`、`ttf`、`txt`（以及内联图片 `data:image/png|jpeg|webp|gif|svg+xml;` URL）。

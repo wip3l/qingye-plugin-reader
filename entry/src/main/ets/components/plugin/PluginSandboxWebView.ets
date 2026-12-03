@@ -667,7 +667,11 @@ body {
           .domStorageAccess(false)
           .databaseAccess(false)
           .geolocationAccess(false)
-          .onlineImageAccess(false)
+          // Must stay enabled: with onlineImageAccess(false) ArkWeb defers every <img> forever (no onload/onerror),
+          // including https://plugin.qingye.local assets, __proxy_image and data: URLs. The security boundary is
+          // onInterceptRequest below (virtual origin + proxy only, everything else 403) plus blockNetwork(true).
+          .imageAccess(true)
+          .onlineImageAccess(true)
           .multiWindowAccess(false)
           .allowWindowOpenMethod(false)
           .onPermissionRequest((event: OnPermissionRequestEvent): void => event.request.deny())
