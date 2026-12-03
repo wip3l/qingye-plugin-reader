@@ -805,7 +805,7 @@ struct PluginManagerPage {
       .padding({ left: AppSpacing.XS, top: AppSpacing.XS })
   }
 
-  /** 卡片右下角唯一的主按钮：有工具面板或底栏面板时打开面板，有票夹样式时去票夹，都没有返回空串不显示。 */
+  /** 卡片点按的主动作：有工具面板或底栏面板时打开面板，有票夹样式时去票夹；都没有（或已停用）返回空串，点按改为进配置。 */
   private mainActionLabel(rec: InstalledPluginRecord): string {
     if (!rec.enabled) return '';
     const c = rec.manifest.contributes;
@@ -1036,24 +1036,6 @@ struct PluginManagerPage {
           .layoutWeight(1)
           .opacity(rec.enabled ? 1 : 0.6)
 
-        if (this.mainActionLabel(rec)) {
-          Button({ type: ButtonType.Capsule }) {
-            Text(this.mainActionLabel(rec))
-              .fontSize(12)
-              .fontColor('#FFFFFF')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .height(28)
-          .padding({ left: 12, right: 12 })
-          .constraintSize({ maxWidth: 140 })
-          .flexShrink(0)
-          .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
-          .onClick(() => {
-            this.runMainAction(rec);
-          })
-        }
-
         Stack() {
           SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
             .fontSize(16)
@@ -1082,7 +1064,12 @@ struct PluginManagerPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
     .onClick(() => {
-      this.openPluginSettings(rec.manifest.id);
+      // 点卡片优先进插件主页（工具面板 / 底栏面板 / 票夹）；没有主页或已停用时回落到配置页。
+      if (this.mainActionLabel(rec)) {
+        this.runMainAction(rec);
+      } else {
+        this.openPluginSettings(rec.manifest.id);
+      }
     })
   }
 
