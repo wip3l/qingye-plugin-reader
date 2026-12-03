@@ -645,6 +645,8 @@ export interface QingyeHostNamespace {
   readonly source: {
     getSummary(): QingyeSourceSummary;
     openRoute(target: QingyeSourceRouteTarget): boolean;
+    /** 带关键词打开宿主全网搜索。无需权限；仅限用户前台交互（后台管道调用会被拦截），关键词 1-100 字符。 */
+    openSearch(keyword: string): boolean;
   };
   readonly sync: {
     getSummary(): QingyeSyncSummary;
@@ -783,6 +785,8 @@ export interface QingyeWebPanelBridge {
   readonly source: {
     getSummary(): Promise<QingyeSourceSummary>;
     openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
+    /** 带关键词打开宿主全网搜索。无需权限；必须在用户点击等交互中调用，关键词 1-100 字符。 */
+    openSearch(keyword: string): Promise<boolean>;
   };
   readonly sync: {
     getSummary(): Promise<QingyeSyncSummary>;

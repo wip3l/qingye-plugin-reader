@@ -315,7 +315,8 @@ const char* kJsPrelude = R"JS(
     }),
     source: Object.freeze({
       getSummary: () => call('source.getSummary', {}),
-      openRoute: (target) => call('source.openRoute', { target: String(target ?? '') })
+      openRoute: (target) => call('source.openRoute', { target: String(target ?? '') }),
+      openSearch: (keyword) => call('source.openSearch', { keyword: String(keyword ?? '') })
     }),
     sync: Object.freeze({
       getSummary: () => call('sync.getSummary', {}),

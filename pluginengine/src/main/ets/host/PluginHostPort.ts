@@ -430,6 +430,8 @@ export interface PluginEngineHostPort {
   // Online reading & book source manager bridge hooks (optional for test mocks)
   getSourceSummary?(): Promise<PluginSourceSummary>;
   openSourceRoute?(target: PluginSourceRouteTarget): Promise<boolean>;
+  /** 用关键词打开宿主全网搜索（关键词已由 normalizePluginSearchKeyword 清洗）。 */
+  openGlobalSearch?(keyword: string): Promise<boolean>;
 
   // Official cloud sync manager bridge hooks (optional for test mocks)
   getSyncSummary?(): Promise<PluginSyncSummary>;

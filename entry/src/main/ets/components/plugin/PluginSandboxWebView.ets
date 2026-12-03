@@ -365,7 +365,14 @@ body {
     }),
     source: Object.freeze({
       getSummary: function() { return invoke('source.getSummary', {}); },
-      openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); }
+      openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); },
+      openSearch: function(keyword) {
+        var ua = navigator.userActivation;
+        if (ua && !ua.isActive) {
+          return Promise.reject(new Error('source.openSearch 必须在用户点击等交互中调用'));
+        }
+        return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
+      }
     }),
     sync: Object.freeze({
       getSummary: function() { return invoke('sync.getSummary', {}); },

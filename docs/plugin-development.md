@@ -576,6 +576,7 @@ HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约�
 | `qingye.reader.addBookmark(spec)` | `annotations.write` | 为当前书籍创建书签：`{ chapterIndex?, chapterTitle?, pageIndex?, startPos?, endPos?, content? }`，返回 `boolean` |
 | `qingye.source.getSummary()` | `source.manage` | 返回 `{ totalSources, enabledSources, nativeSources, compatSources, pluginSources, groupCount, onlineBooks }` |
 | `qingye.source.openRoute(target)` | `source.manage` | 受控打开宿主页面，`target` 仅限 `"BookSource"` \| `"SearchExploreSettings"` \| `"LegadoBackupImport"` \| `"WebParseNotice"` |
+| `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
 | `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }` |
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
@@ -1143,6 +1144,13 @@ await window.qingye.audio.ambient.play({
 - `handler`（可选）：仅 `js`/`python` 生效（`runtime: "html"` 会忽略）；切入页签或呼出面板前先调用 `handler({ tabId, source })`，并将返回值注入 `window.qingye.initData`。
 - `presentation`（可选）：从「轻应用」页签或书架半屏抽屉打开时的默认呈现形态，支持 `"sheet"`（默认，约 88% 高占比沉浸弹层，右上角胶囊支持一键全屏展开）与 `"page"`（直接推入带右上角胶囊的独立全屏页）。
 - 兼容 `runtime: "html" | "js" | "python"`，不支持 `runtime: "declarative"`；插件被关闭或卸载后，底栏页签与轻应用收纳项会自动隐藏且不影响首页其它页签。
+- **榜单 / 发现类轻应用**：面板自己抓取榜单展示，用户点中某本书或某部剧时调用 `window.qingye.source.openSearch(name)`，宿主会收起轻应用 Sheet，带关键词打开全网搜索。搜索用的是用户已启用的书源，结果不回传给插件，因此无需申请 `source.manage`：
+
+  ```js
+  card.addEventListener('click', () => {
+    window.qingye.source.openSearch(item.title).catch((e) => window.qingye.ui.toast(e.message));
+  });
+  ```
 
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 

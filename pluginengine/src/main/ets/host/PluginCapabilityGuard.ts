@@ -161,6 +161,20 @@ export function normalizePickFileAccept(raw: unknown): string[] {
   }
   return out;
 }
+export const MAX_PLUGIN_SEARCH_KEYWORD_CHARS: number = 100;
+
+/** source.openSearch 的关键词：控制字符与换行折成空格、合并空白；空词或超长直接报错，不静默截断。 */
+export function normalizePluginSearchKeyword(raw: unknown): string {
+  const text = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) {
+    throw new Error('source.openSearch 的关键词不能为空');
+  }
+  if (text.length > MAX_PLUGIN_SEARCH_KEYWORD_CHARS) {
+    throw new Error(`source.openSearch 的关键词最多 ${MAX_PLUGIN_SEARCH_KEYWORD_CHARS} 个字符`);
+  }
+  return text;
+}
+
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
 const MAX_AUDIO_TIMER_MINUTES: number = 480;
 const ALLOWED_AUDIO_EXTENSIONS: ReadonlySet<string> = new Set<string>([
@@ -603,6 +617,14 @@ export function assertPluginCallPermitted(
         throw new Error('从 data/ 目录导出文件需要声明 "storage" 权限');
       }
     }
+  }
+
+  if (method === 'source.openSearch') {
+    // 只跳转到宿主搜索页、不回传任何书源数据，因此不要求权限；但后台管道不得借此抢占用户界面。
+    if (options && options.interactive === false) {
+      throw new Error(`${method} 仅允许在用户前台交互中调用`);
+    }
+    normalizePluginSearchKeyword(meta['keyword']);
   }
 
   if (method === 'ui.copyText') {
@@ -1560,6 +1582,15 @@ export class PluginHostDispatcher {
           return { metaJson: 'false' };
         }
         const ok = await this.port.openSourceRoute(targetRaw as PluginSourceRouteTarget);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'source.openSearch': {
+        const keyword = normalizePluginSearchKeyword(meta['keyword']);
+        if (!this.port.openGlobalSearch) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openGlobalSearch(keyword);
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 

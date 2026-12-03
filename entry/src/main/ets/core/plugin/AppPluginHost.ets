@@ -887,6 +887,10 @@ export class AppPluginHost implements PluginEngineHostPort {
     return PluginOnlineReadingBridge.openSourceRoute(target);
   }
 
+  async openGlobalSearch(keyword: string): Promise<boolean> {
+    return PluginOnlineReadingBridge.openGlobalSearch(keyword);
+  }
+
   async getSyncSummary(): Promise<PluginSyncSummary> {
     return PluginCloudSyncBridge.getSyncSummary(this.context);
   }

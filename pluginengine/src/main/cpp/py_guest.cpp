@@ -242,6 +242,9 @@ class _SourceNamespace:
     def open_route(self, target):
         return _raw_call('source.openRoute', {'target': str(target or '')})
     openRoute = open_route
+    def open_search(self, keyword):
+        return _raw_call('source.openSearch', {'keyword': '' if keyword is None else str(keyword)})
+    openSearch = open_search
 
 class _SyncNamespace:
     def get_summary(self):

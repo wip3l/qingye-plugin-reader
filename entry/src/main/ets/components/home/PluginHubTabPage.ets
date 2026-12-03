@@ -32,6 +32,8 @@ export struct PluginHubTabPage {
   @State headerBackdropReveal: number = 0;
   @State activeMiniAppTabId: string = '';
   @State showMiniAppSheet: boolean = false;
+  /** 插件调用 source.openSearch 等发起全网搜索时，首页要切到搜索层，盖在上面的轻应用 Sheet 先收起。 */
+  @StorageProp('globalSearchPendingNonce') @Watch('onGlobalSearchRequested') globalSearchPendingNonce: number = 0;
 
   private scroller: Scroller = new Scroller();
 
@@ -39,6 +41,10 @@ export struct PluginHubTabPage {
     const color = ThemeRuntime.accentColor(this.appDarkMode);
     return /^#[0-9A-Fa-f]{6}$/.test(color) ? `#${alpha}${color.substring(1)}` :
       ThemeRuntime.hairlineColor(this.appDarkMode);
+  }
+
+  onGlobalSearchRequested(): void {
+    if (this.showMiniAppSheet) this.showMiniAppSheet = false;
   }
 
   private openPluginManager(): void {

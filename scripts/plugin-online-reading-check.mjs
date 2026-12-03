@@ -132,6 +132,7 @@ try {
 
   let persistedRegistry = '';
   let lastOpenedRoute = '';
+  let lastSearchKeyword = '';
 
   const mockPort = {
     pluginsRootDir: () => pluginsRoot,
@@ -176,6 +177,10 @@ try {
     }),
     openSourceRoute: async (target) => {
       lastOpenedRoute = target;
+      return true;
+    },
+    openGlobalSearch: async (keyword) => {
+      lastSearchKeyword = keyword;
       return true;
     }
   };
@@ -254,6 +259,40 @@ try {
     () => dispatcher.dispatch(booksourceManifest, pluginsRoot, 'source.openRoute', JSON.stringify({ target: 'Settings' })),
     /不支持的书源管理目标页面/
   );
+
+  // source.openSearch：无需权限，只跳转宿主搜索页；关键词清洗，空词/超长/后台管道调用一律拦截
+  assert.doesNotThrow(() => assertPluginCallPermitted(unprivileged, 'source.openSearch', { keyword: '庆余年' }, true));
+  const searchRes = await dispatcher.dispatch(
+    unprivileged,
+    pluginsRoot,
+    'source.openSearch',
+    JSON.stringify({ keyword: '  请勿高考时\n渡劫\u0000 ' }),
+    undefined,
+    { interactive: true }
+  );
+  assert.equal(searchRes.metaJson, 'true');
+  assert.equal(lastSearchKeyword, '请勿高考时 渡劫');
+  await assert.rejects(
+    () => dispatcher.dispatch(unprivileged, pluginsRoot, 'source.openSearch', JSON.stringify({ keyword: '   ' })),
+    /关键词不能为空/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(unprivileged, pluginsRoot, 'source.openSearch', JSON.stringify({ keyword: 'a'.repeat(101) })),
+    /最多 100 个字符/
+  );
+  lastSearchKeyword = '';
+  await assert.rejects(
+    () => dispatcher.dispatch(
+      unprivileged,
+      pluginsRoot,
+      'source.openSearch',
+      JSON.stringify({ keyword: '庆余年' }),
+      undefined,
+      { interactive: false }
+    ),
+    /前台交互/
+  );
+  assert.equal(lastSearchKeyword, '');
 
   // Disabling plugin automatically hides online reading & book source manager
   await reg.setPluginEnabled('io.qingye.booksource', false);

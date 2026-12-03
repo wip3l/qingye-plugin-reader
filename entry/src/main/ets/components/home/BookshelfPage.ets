@@ -608,6 +608,9 @@ export struct BookshelfPage {
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   @State showPluginHubDrawer: boolean = false;
   @State showPluginMiniAppSheet: boolean = false;
+  /** 插件调用 source.openSearch 等发起全网搜索时，首页要切到搜索层，书架上的轻应用 Sheet 先收起。 */
+  @StorageProp('globalSearchPendingNonce') @Watch('onGlobalSearchRequestedForMiniApp')
+  globalSearchPendingNonce: number = 0;
   @State activePluginMiniAppTabId: string = '';
   @State bookMarkSheetFocused: boolean = false;
   private bookMarkDraft: BookMark = new BookMark();
@@ -3269,6 +3272,10 @@ export struct BookshelfPage {
       if (!this.shelfComponentActive) return;
       this.showPluginMiniAppSheet = true;
     }, 140);
+  }
+
+  onGlobalSearchRequestedForMiniApp(): void {
+    if (this.showPluginMiniAppSheet) this.showPluginMiniAppSheet = false;
   }
 
   expandShelfMiniAppToPage(fullId: string): void {

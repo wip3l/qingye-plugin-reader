@@ -7,6 +7,7 @@ import {
   PluginSourceSummary
 } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
+import { AppIntentActions } from '../../utils/AppIntentActions';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginContentSourceBridge } from './PluginContentSourceBridge';
 
@@ -156,5 +157,18 @@ export class PluginOnlineReadingBridge {
       return true;
     }
     return false;
+  }
+
+  /**
+   * 插件面板带关键词打开全网搜索：沿用书籍详情「搜作者」与小艺意图的 AppStorage 通道，
+   * 先收起插件面板，首页再切到发现页签并打开搜索层。
+   */
+  static async openGlobalSearch(keyword: string): Promise<boolean> {
+    if (!WebParseSettingsStore.enabled()) {
+      throw new Error('请先启用在线阅读扩展插件');
+    }
+    PluginOnlineReadingBridge.requestClosePanels();
+    AppIntentActions.search(keyword);
+    return true;
   }
 }
