@@ -148,7 +148,11 @@ export struct NativeCommentPageView {
           .domStorageAccess(false)
           .databaseAccess(false)
           .geolocationAccess(false)
-          .onlineImageAccess(false)
+          // Must stay enabled: onlineImageAccess(false) makes ArkWeb defer every <img> forever, data: included.
+          // onInterceptRequest (host document + data:image only, everything else 403) and blockNetwork(true)
+          // remain the boundary.
+          .imageAccess(true)
+          .onlineImageAccess(true)
           .multiWindowAccess(false)
           .allowWindowOpenMethod(false)
           .onPermissionRequest((event: OnPermissionRequestEvent): void => event.request.deny())
