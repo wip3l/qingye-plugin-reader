@@ -30,6 +30,7 @@ import {
   PluginMimoRouteTarget,
   PluginResolvedAudioSource,
   PluginSourceRouteTarget,
+  PluginSourceSearchRequest,
   PluginSyncRouteTarget
 } from './PluginHostPort';
 
@@ -87,6 +88,11 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['ui.copyText', 'clipboard.write'],
   ['source.getSummary', 'source.manage'],
   ['source.openRoute', 'source.manage'],
+  ['source.list', 'source.read'],
+  ['source.exploreMenus', 'source.read'],
+  ['source.explore', 'source.read'],
+  ['source.search', 'source.read'],
+  ['source.openBook', 'source.read'],
   ['sync.getSummary', 'sync.manage'],
   ['sync.openRoute', 'sync.manage'],
   ['sync.syncNow', 'sync.manage'],
@@ -163,17 +169,89 @@ export function normalizePickFileAccept(raw: unknown): string[] {
 }
 export const MAX_PLUGIN_SEARCH_KEYWORD_CHARS: number = 100;
 
-/** source.openSearch 的关键词：控制字符与换行折成空格、合并空白；空词或超长直接报错，不静默截断。 */
-export function normalizePluginSearchKeyword(raw: unknown): string {
+/** source.openSearch / source.search 的关键词：控制字符与换行折成空格、合并空白；空词或超长直接报错，不静默截断。 */
+export function normalizePluginSearchKeyword(raw: unknown, method: string = 'source.openSearch'): string {
   const text = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) {
-    throw new Error('source.openSearch 的关键词不能为空');
+    throw new Error(`${method} 的关键词不能为空`);
   }
   if (text.length > MAX_PLUGIN_SEARCH_KEYWORD_CHARS) {
-    throw new Error(`source.openSearch 的关键词最多 ${MAX_PLUGIN_SEARCH_KEYWORD_CHARS} 个字符`);
+    throw new Error(`${method} 的关键词最多 ${MAX_PLUGIN_SEARCH_KEYWORD_CHARS} 个字符`);
   }
   return text;
 }
+
+const PLUGIN_SOURCE_TOKEN_RE: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_PLUGIN_SOURCE_SEARCH_SOURCES: number = 64;
+export const MAX_PLUGIN_SOURCE_SEARCH_LIMIT: number = 200;
+export const DEFAULT_PLUGIN_SOURCE_SEARCH_LIMIT: number = 60;
+export const DEFAULT_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS: number = 30000;
+const MIN_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS: number = 3000;
+const MAX_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS: number = 60000;
+const MAX_PLUGIN_SOURCE_PAGE: number = 999;
+
+/** source.read 各方法传入的书源 / 菜单 / 条目 id：都是宿主发出的不透明令牌，格式不对直接拒绝。 */
+export function normalizePluginSourceToken(raw: unknown, label: string): string {
+  const text = String(raw ?? '').trim();
+  if (!PLUGIN_SOURCE_TOKEN_RE.test(text)) {
+    throw new Error(`${label} 无效，请使用宿主返回的 id`);
+  }
+  return text;
+}
+
+export function normalizePluginSourcePage(raw: unknown, method: string): number {
+  if (raw === undefined || raw === null || raw === '') return 1;
+  const page = Number(raw);
+  if (!Number.isInteger(page) || page < 1 || page > MAX_PLUGIN_SOURCE_PAGE) {
+    throw new Error(`${method} 的 page 必须是 1-${MAX_PLUGIN_SOURCE_PAGE} 的整数`);
+  }
+  return page;
+}
+
+/** source.search 的选项：sourceIds 限定书源（省略则搜全部已启用书源），limit 截断条数，timeoutMs 到点返回已有结果。 */
+export function normalizePluginSourceSearchRequest(meta: Record<string, unknown>): PluginSourceSearchRequest {
+  const keyword = normalizePluginSearchKeyword(meta['keyword'], 'source.search');
+  const sourceIds: string[] = [];
+  const rawIds = meta['sourceIds'];
+  if (rawIds !== undefined && rawIds !== null) {
+    if (!Array.isArray(rawIds)) {
+      throw new Error('source.search 的 sourceIds 必须是书源 id 数组');
+    }
+    if (rawIds.length > MAX_PLUGIN_SOURCE_SEARCH_SOURCES) {
+      throw new Error(`source.search 单次最多指定 ${MAX_PLUGIN_SOURCE_SEARCH_SOURCES} 个书源`);
+    }
+    for (const item of rawIds) {
+      const id = normalizePluginSourceToken(item, 'source.search 的 sourceIds 项');
+      if (!sourceIds.includes(id)) sourceIds.push(id);
+    }
+  }
+  let limit = DEFAULT_PLUGIN_SOURCE_SEARCH_LIMIT;
+  if (meta['limit'] !== undefined && meta['limit'] !== null) {
+    limit = Number(meta['limit']);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PLUGIN_SOURCE_SEARCH_LIMIT) {
+      throw new Error(`source.search 的 limit 必须是 1-${MAX_PLUGIN_SOURCE_SEARCH_LIMIT} 的整数`);
+    }
+  }
+  let timeoutMs = DEFAULT_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS;
+  if (meta['timeoutMs'] !== undefined && meta['timeoutMs'] !== null) {
+    const raw = Number(meta['timeoutMs']);
+    if (!Number.isFinite(raw)) {
+      throw new Error('source.search 的 timeoutMs 必须是数字（毫秒）');
+    }
+    timeoutMs = Math.round(Math.max(MIN_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS, Math.min(MAX_PLUGIN_SOURCE_SEARCH_TIMEOUT_MS, raw)));
+  }
+  return {
+    keyword,
+    sourceIds,
+    page: normalizePluginSourcePage(meta['page'], 'source.search'),
+    limit,
+    timeoutMs
+  };
+}
+
+const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
+  'source.list', 'source.exploreMenus', 'source.explore', 'source.search', 'source.openBook'
+]);
 
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
 const MAX_AUDIO_TIMER_MINUTES: number = 480;
@@ -625,6 +703,26 @@ export function assertPluginCallPermitted(
       throw new Error(`${method} 仅允许在用户前台交互中调用`);
     }
     normalizePluginSearchKeyword(meta['keyword']);
+  }
+
+  if (PLUGIN_SOURCE_READ_METHODS.has(method)) {
+    // 借用户书源联网抓取、或推页面打开书籍，都只能由用户在插件界面里触发；正文处理、阅读事件等后台管道一律拦截。
+    if (options && options.interactive === false) {
+      throw new Error(`${method} 仅允许在用户前台交互中调用`);
+    }
+    if (method === 'source.exploreMenus' || method === 'source.explore') {
+      normalizePluginSourceToken(meta['sourceId'], `${method} 的 sourceId`);
+    }
+    if (method === 'source.explore') {
+      normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
+      normalizePluginSourcePage(meta['page'], method);
+    }
+    if (method === 'source.search') {
+      normalizePluginSourceSearchRequest(meta);
+    }
+    if (method === 'source.openBook') {
+      normalizePluginSourceToken(meta['itemId'], 'source.openBook 的 itemId');
+    }
   }
 
   if (method === 'ui.copyText') {
@@ -1591,6 +1689,52 @@ export class PluginHostDispatcher {
           return { metaJson: 'false' };
         }
         const ok = await this.port.openGlobalSearch(keyword);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'source.list': {
+        if (!this.port.listPluginSources) {
+          return { metaJson: '[]' };
+        }
+        const sources = await this.port.listPluginSources(manifest.id);
+        return { metaJson: JSON.stringify(sources) };
+      }
+
+      case 'source.exploreMenus': {
+        const sourceId = normalizePluginSourceToken(meta['sourceId'], 'source.exploreMenus 的 sourceId');
+        if (!this.port.getPluginSourceExploreMenus) {
+          return { metaJson: '[]' };
+        }
+        const menus = await this.port.getPluginSourceExploreMenus(manifest.id, sourceId);
+        return { metaJson: JSON.stringify(menus) };
+      }
+
+      case 'source.explore': {
+        const sourceId = normalizePluginSourceToken(meta['sourceId'], 'source.explore 的 sourceId');
+        const menuId = normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
+        const page = normalizePluginSourcePage(meta['page'], 'source.explore');
+        if (!this.port.explorePluginSource) {
+          return { metaJson: JSON.stringify({ items: [], notice: '', finished: true }) };
+        }
+        const result = await this.port.explorePluginSource(manifest.id, sourceId, menuId, page);
+        return { metaJson: JSON.stringify(result) };
+      }
+
+      case 'source.search': {
+        const request = normalizePluginSourceSearchRequest(meta);
+        if (!this.port.searchPluginSources) {
+          return { metaJson: JSON.stringify({ items: [], notice: '', finished: true }) };
+        }
+        const result = await this.port.searchPluginSources(manifest.id, request);
+        return { metaJson: JSON.stringify(result) };
+      }
+
+      case 'source.openBook': {
+        const itemId = normalizePluginSourceToken(meta['itemId'], 'source.openBook 的 itemId');
+        if (!this.port.openPluginSourceBook) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openPluginSourceBook(manifest.id, itemId);
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 

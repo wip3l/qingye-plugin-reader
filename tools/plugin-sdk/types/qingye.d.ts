@@ -439,6 +439,60 @@ export interface QingyeSourceSummary {
   onlineBooks: number;
 }
 
+/** `source.list()` 的一项（需 `source.read`）：只有展示字段，`id` 是按插件生成的稳定不透明标识。 */
+export interface QingyeSourceInfo {
+  id: string;
+  name: string;
+  group: string;
+  mediaType: 'novel' | 'comic' | 'audio' | 'video' | 'file';
+  canSearch: boolean;
+  canExplore: boolean;
+  isPlugin: boolean;
+}
+
+export interface QingyeSourceExploreMenu {
+  id: string;
+  title: string;
+  /** 书源发现菜单里的分组标题，没有分组时为空串。 */
+  group: string;
+}
+
+/** 搜索 / 发现结果条目；书籍地址与变量留在宿主，凭 `id` 调 `source.openBook`。 */
+export interface QingyeSourceItem {
+  id: string;
+  name: string;
+  author: string;
+  intro: string;
+  kind: string;
+  status: string;
+  latestChapter: string;
+  wordCount: string;
+  updateTime: string;
+  mediaType: 'novel' | 'comic' | 'audio' | 'video';
+  /** 宿主代理的封面地址，只能在本插件 HTML 面板的 `<img>` / CSS 中使用；没有封面时为空串。 */
+  coverUrl: string;
+  sourceId: string;
+  sourceName: string;
+}
+
+export interface QingyeSourceItemPage {
+  items: QingyeSourceItem[];
+  /** 书源给出的提示（需要变量、需要人机验证、加载失败等）；没有时为空串。 */
+  notice: string;
+  /** search：是否在时限内跑完所有书源；explore 恒为 true。 */
+  finished: boolean;
+}
+
+export interface QingyeSourceSearchOptions {
+  /** 只用这些书源搜索；省略时搜全部已启用书源。最多 64 个。 */
+  sourceIds?: string[];
+  page?: number;
+  /** 返回条数上限，1-200，默认 60。 */
+  limit?: number;
+  /** 到点返回已有结果，钳位到 3000-60000，默认 30000。 */
+  timeoutMs?: number;
+}
+
 export type QingyeSyncRouteTarget =
   | 'DataSync'
   | 'CloudFiles'
@@ -647,6 +701,13 @@ export interface QingyeHostNamespace {
     openRoute(target: QingyeSourceRouteTarget): boolean;
     /** 带关键词打开宿主全网搜索。无需权限；仅限用户前台交互（后台管道调用会被拦截），关键词 1-100 字符。 */
     openSearch(keyword: string): boolean;
+    /** 已启用书源列表（需 `source.read`，以下同）。 */
+    list(): QingyeSourceInfo[];
+    exploreMenus(sourceId: string): QingyeSourceExploreMenu[];
+    explore(sourceId: string, menuId: string, page?: number): QingyeSourceItemPage;
+    search(keyword: string, options?: QingyeSourceSearchOptions): QingyeSourceItemPage;
+    /** 推入宿主书籍详情页。 */
+    openBook(itemId: string): boolean;
   };
   readonly sync: {
     getSummary(): QingyeSyncSummary;
@@ -787,6 +848,13 @@ export interface QingyeWebPanelBridge {
     openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
     /** 带关键词打开宿主全网搜索。无需权限；必须在用户点击等交互中调用，关键词 1-100 字符。 */
     openSearch(keyword: string): Promise<boolean>;
+    /** 已启用书源列表（需 `source.read`，以下同）。 */
+    list(): Promise<QingyeSourceInfo[]>;
+    exploreMenus(sourceId: string): Promise<QingyeSourceExploreMenu[]>;
+    explore(sourceId: string, menuId: string, page?: number): Promise<QingyeSourceItemPage>;
+    search(keyword: string, options?: QingyeSourceSearchOptions): Promise<QingyeSourceItemPage>;
+    /** 推入宿主书籍详情页；必须在用户点击等交互中调用。 */
+    openBook(itemId: string): Promise<boolean>;
   };
   readonly sync: {
     getSummary(): Promise<QingyeSyncSummary>;

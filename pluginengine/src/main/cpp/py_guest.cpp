@@ -245,6 +245,30 @@ class _SourceNamespace:
     def open_search(self, keyword):
         return _raw_call('source.openSearch', {'keyword': '' if keyword is None else str(keyword)})
     openSearch = open_search
+    def list(self):
+        return _raw_call('source.list', {})
+    def explore_menus(self, source_id):
+        return _raw_call('source.exploreMenus', {'sourceId': str(source_id or '')})
+    exploreMenus = explore_menus
+    def explore(self, source_id, menu_id, page=None):
+        meta = {'sourceId': str(source_id or ''), 'menuId': str(menu_id or '')}
+        if page is not None:
+            meta['page'] = int(page)
+        return _raw_call('source.explore', meta)
+    def search(self, keyword, opts=None):
+        o = opts if isinstance(opts, dict) else {}
+        meta = {'keyword': '' if keyword is None else str(keyword)}
+        ids = o.get('sourceIds', o.get('source_ids'))
+        if isinstance(ids, list) or isinstance(ids, tuple):
+            meta['sourceIds'] = [str(i or '') for i in ids]
+        for key, alias in (('page', 'page'), ('limit', 'limit'), ('timeoutMs', 'timeout_ms')):
+            val = o.get(key, o.get(alias))
+            if val is not None:
+                meta[key] = int(val)
+        return _raw_call('source.search', meta)
+    def open_book(self, item_id):
+        return _raw_call('source.openBook', {'itemId': str(item_id or '')})
+    openBook = open_book
 
 class _SyncNamespace:
     def get_summary(self):

@@ -18,6 +18,7 @@ export type PluginPermission =
   | 'file.export'
   | 'clipboard.write'
   | 'webview.verify'
+  | 'source.read'
   | 'source.manage'
   | 'sync.manage'
   | 'account.manage'
@@ -47,6 +48,7 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'file.export',
   'clipboard.write',
   'webview.verify',
+  'source.read',
   'source.manage',
   'sync.manage',
   'account.manage',
@@ -401,6 +403,7 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['file.export', '通过系统保存面板或系统分享导出文件'],
   ['clipboard.write', '将文本复制到系统剪贴板'],
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
+  ['source.read', '查看已启用书源的名称与分组，并用这些书源搜索、浏览发现内容（拿不到书源规则、账号与 Cookie）'],
   ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计'],
   ['sync.manage', '启用官方云同步管理，读取同步状态、触发同步与打开同步管理页面'],
   ['account.manage', '启用账号登录与账号中心，读取登录状态与打开账号管理页面'],
@@ -1442,6 +1445,7 @@ export function requiresWebParseGate(manifest: PluginManifest): boolean {
   if (manifest.contributes.sourceManager !== undefined) return true;
   if (getManifestContentSources(manifest).length > 0) return true;
   if (manifest.permissions.includes('source.manage')) return true;
+  if (manifest.permissions.includes('source.read')) return true;
   if (manifest.permissions.includes('webview.verify')) return true;
   if (manifest.domains.includes('*')) return true;
   return false;

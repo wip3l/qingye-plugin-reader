@@ -95,6 +95,59 @@ export interface PluginSourceSummary {
   onlineBooks: number;
 }
 
+/** source.read 交给插件的书源条目：只有展示字段，书源地址换成按插件生成的不透明 id。 */
+export interface PluginSourceInfo {
+  id: string;
+  name: string;
+  group: string;
+  /** novel | comic | audio | video | file */
+  mediaType: string;
+  canSearch: boolean;
+  canExplore: boolean;
+  isPlugin: boolean;
+}
+
+export interface PluginSourceExploreMenu {
+  id: string;
+  title: string;
+  group: string;
+}
+
+/** 搜索 / 发现结果条目：bookUrl、目录地址与书籍变量留在宿主，插件凭 id 调 openBook。 */
+export interface PluginSourceItem {
+  id: string;
+  name: string;
+  author: string;
+  intro: string;
+  kind: string;
+  status: string;
+  latestChapter: string;
+  wordCount: string;
+  updateTime: string;
+  /** novel | comic | audio | video */
+  mediaType: string;
+  /** 宿主代理的封面地址（仅在本插件 HTML 面板内可加载）；没有封面时为空串。 */
+  coverUrl: string;
+  sourceId: string;
+  sourceName: string;
+}
+
+export interface PluginSourceItemPage {
+  items: PluginSourceItem[];
+  /** 书源给出的提示（需要变量、需要验证、加载失败等），没有时为空串。 */
+  notice: string;
+  /** search 是否在时限内跑完全部书源。 */
+  finished: boolean;
+}
+
+export interface PluginSourceSearchRequest {
+  keyword: string;
+  sourceIds: string[];
+  page: number;
+  limit: number;
+  timeoutMs: number;
+}
+
 export type PluginSyncRouteTarget =
   | 'DataSync'
   | 'CloudFiles'
@@ -432,6 +485,12 @@ export interface PluginEngineHostPort {
   openSourceRoute?(target: PluginSourceRouteTarget): Promise<boolean>;
   /** 用关键词打开宿主全网搜索（关键词已由 normalizePluginSearchKeyword 清洗）。 */
   openGlobalSearch?(keyword: string): Promise<boolean>;
+  // source.read：插件借用户已启用的书源搜索、浏览发现；参数已由能力守卫校验
+  listPluginSources?(pluginId: string): Promise<PluginSourceInfo[]>;
+  getPluginSourceExploreMenus?(pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]>;
+  explorePluginSource?(pluginId: string, sourceId: string, menuId: string, page: number): Promise<PluginSourceItemPage>;
+  searchPluginSources?(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage>;
+  openPluginSourceBook?(pluginId: string, itemId: string): Promise<boolean>;
 
   // Official cloud sync manager bridge hooks (optional for test mocks)
   getSyncSummary?(): Promise<PluginSyncSummary>;

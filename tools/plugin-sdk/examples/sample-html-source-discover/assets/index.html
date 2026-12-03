@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>书源榜单</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="title">书源榜单</div>
+    <button id="btnRefresh" class="icon-btn" aria-label="刷新">↻</button>
+  </header>
+
+  <!-- 首页：轮播 + 书源切换 + 分区 -->
+  <main id="homeView">
+    <section id="hero" class="hero" hidden>
+      <div id="heroTrack" class="hero-track"></div>
+      <div id="heroDots" class="hero-dots"></div>
+    </section>
+
+    <nav id="sourceChips" class="chips"></nav>
+
+    <div id="status" class="status">正在读取书源…</div>
+    <div id="sections"></div>
+  </main>
+
+  <!-- 完整榜单 -->
+  <main id="listView" hidden>
+    <div class="list-head">
+      <button id="btnBack" class="icon-btn" aria-label="返回">‹</button>
+      <div id="listTitle" class="list-title"></div>
+    </div>
+    <div id="listGrid" class="grid"></div>
+    <div id="listStatus" class="status"></div>
+    <button id="btnMore" class="more" hidden>加载更多</button>
+  </main>
+
+  <!-- 书籍卡片 -->
+  <div id="sheetMask" class="sheet-mask" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-cover"><img id="sheetCover" alt=""></div>
+      <button id="sheetClose" class="sheet-close" aria-label="关闭">×</button>
+      <div class="sheet-body">
+        <div id="sheetName" class="sheet-name"></div>
+        <div class="sheet-meta">
+          <span id="sheetAuthor"></span>
+          <span id="sheetSource"></span>
+        </div>
+        <div id="sheetTags" class="sheet-tags"></div>
+        <div id="sheetIntro" class="sheet-intro clamp"></div>
+        <button id="sheetExpand" class="link">点击展开</button>
+        <div class="sheet-actions">
+          <button id="sheetSearch" class="ghost">全网搜索</button>
+          <button id="sheetOpen" class="primary">打开详情</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

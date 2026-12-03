@@ -90,6 +90,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'secrets',
   'network.lan',
   'webview.verify',
+  'source.read',
   'source.manage',
   'sync.manage',
   'account.manage',

@@ -41,6 +41,7 @@ const VALID_PERMISSIONS = new Set([
   'file.export',
   'clipboard.write',
   'webview.verify',
+  'source.read',
   'source.manage',
   'sync.manage',
   'account.manage',

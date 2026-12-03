@@ -1,0 +1,27 @@
+{
+  "format": "qyplugin",
+  "formatVersion": 1,
+  "id": "io.qingye.sample.source_discover",
+  "name": "书源榜单发现页",
+  "version": "1.0.0",
+  "author": "QingYe SDK",
+  "description": "source.read 示例：用你已启用书源的发现菜单拼出自定义榜单页（轮播、分区封面条、完整榜单），点书可打开详情或全网搜索。",
+  "runtime": "html",
+  "permissions": [
+    "source.read",
+    "storage"
+  ],
+  "contributes": {
+    "homeTabs": [
+      {
+        "id": "discover_tab",
+        "title": "榜单",
+        "panelTitle": "书源榜单",
+        "description": "用已启用书源的发现菜单拼成榜单首页",
+        "icon": "assets/tab_icon.svg",
+        "panel": "assets/index.html",
+        "presentation": "page"
+      }
+    ]
+  }
+}

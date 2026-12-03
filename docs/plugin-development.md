@@ -37,6 +37,7 @@
   - [6.9 `sourceManager`（书源管理与在线阅读模块）](#69-sourcemanager书源管理与在线阅读模块)
   - [6.9.1 官方可选功能管理模块（云同步 / 账号 / 朗读 / AI 扩展）](#691-syncmanager官方云同步模块)
   - [6.10 `tools`（独立工具面板）与 `homeTabs`（首页底栏 / 轻应用）](#610-tools独立工具面板)
+  - [6.10.2 借用户书源做发现页（`source.read`）](#6102-借用户书源做发现页sourceread)
   - [6.11 `ticketStyles`（票夹自定义票面样式）](#611-ticketstyles票夹自定义票面样式)
   - [6.12 `exporters`（受控单书导出器）](#612-exporters受控单书导出器)
   - [6.13 `readerEvents`（低频阅读生命周期事件）](#613-readerevents低频阅读生命周期事件)
@@ -278,6 +279,7 @@ my-plugin.qyplugin (ZIP)
 | `file.export` | 通过系统保存面板或系统分享导出文件（`qingye.ui.saveFile`、`qingye.ui.share`、`contributes.exporters`） |
 | `clipboard.write` | 通过 `qingye.ui.copyText` 将文本复制到系统剪贴板（只写不读） |
 | `webview.verify` | 调用 `qingye.ui.verifyWeb()` 打开受控人机验证网页窗口 |
+| `source.read` | 调用 `qingye.source.list()`、`exploreMenus()`、`explore()`、`search()` 与 `openBook()`：借用户已启用的书源搜索、浏览发现并打开书籍详情（拿不到书源规则、变量、请求头与 Cookie） |
 | `source.manage` | 挂载 `sourceManager`、调用 `qingye.source.getSummary()` 与 `qingye.source.openRoute()` |
 | `sync.manage` | 挂载 `syncManager`、调用 `qingye.sync.getSummary()`、`qingye.sync.openRoute()` 与 `qingye.sync.syncNow()` |
 | `account.manage` | 挂载 `accountManager`、调用 `qingye.account.getSummary()`、`qingye.account.openRoute()` 与 `qingye.account.logout()` |
@@ -576,6 +578,11 @@ HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约�
 | `qingye.reader.addBookmark(spec)` | `annotations.write` | 为当前书籍创建书签：`{ chapterIndex?, chapterTitle?, pageIndex?, startPos?, endPos?, content? }`，返回 `boolean` |
 | `qingye.source.getSummary()` | `source.manage` | 返回 `{ totalSources, enabledSources, nativeSources, compatSources, pluginSources, groupCount, onlineBooks }` |
 | `qingye.source.openRoute(target)` | `source.manage` | 受控打开宿主页面，`target` 仅限 `"BookSource"` \| `"SearchExploreSettings"` \| `"LegadoBackupImport"` \| `"WebParseNotice"` |
+| `qingye.source.list()` | `source.read` | 已启用书源 `[{ id, name, group, mediaType, canSearch, canExplore, isPlugin }]`；`id` 是按插件生成的稳定不透明标识，可存进 `kv` 下次直接用。详见 [6.10.2](#6102-借用户书源做发现页sourceread) |
+| `qingye.source.exploreMenus(sourceId)` | `source.read` | 该书源的发现菜单 `[{ id, title, group }]` |
+| `qingye.source.explore(sourceId, menuId, page?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished }` |
+| `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }` |
+| `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
 | `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
 | `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }` |
@@ -1152,6 +1159,29 @@ await window.qingye.audio.ambient.play({
   });
   ```
 
+#### 6.10.2 借用户书源做发现页（`source.read`）
+
+声明 `source.read` 后，插件可以拿用户**已启用**的书源搜索、浏览发现菜单，用自己的 HTML 布局拼出榜单 / 发现首页（轮播、分区封面条、完整榜单等），点中条目再交给宿主打开详情页阅读或播放。完整示例见 [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover)。
+
+```js
+// manifest.json: "runtime": "html", "permissions": ["source.read", "storage"]
+const sources = (await qingye.source.list()).filter((s) => s.canExplore);
+const menus = await qingye.source.exploreMenus(sources[0].id);       // [{ id, title, group }]
+const page = await qingye.source.explore(sources[0].id, menus[0].id, 1);
+for (const item of page.items) {
+  img.src = item.coverUrl;                                           // 宿主代理封面
+  card.onclick = () => qingye.source.openBook(item.id);              // 必须在点击回调里调用
+}
+const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs: 20000 });
+```
+
+- **插件拿到什么**：书源只有名称、分组、`mediaType`（`novel` / `comic` / `audio` / `video` / `file`，插件内容源取其声明的形态）与能否搜索 / 发现；条目只有书名、作者、简介、分类、状态、最新章节、字数、更新时间、`mediaType`（含 `video`）、封面与所属书源。书源地址、规则、`jsLib`、书源变量、请求头、Cookie 与登录信息一律不交给插件。
+- **id 规则**：书源与菜单 `id` 是按插件生成的稳定哈希，同一插件跨重启不变；条目 `id` 是随机令牌，每个插件最多保留最近 1500 条、6 小时，过期后 `openBook` 会提示重新加载列表。
+- **封面**：`coverUrl` 是宿主代理地址（`https://plugin.qingye.local/<插件 id>/__source_cover?item=…`），由宿主按书源规则下载并解密，直接用于本插件 HTML 面板的 `<img>` 或 CSS 背景即可；不受插件 `domains` 白名单约束，也无法在别的插件里加载。
+- **search**：默认搜全部已启用书源，`sourceIds` 可限定（最多 64 个）；`limit` 1-200（默认 60），凑够即停；`timeoutMs` 钳位到 3-60 秒（默认 30 秒），到点返回已有结果并置 `finished: false`。同一插件新发起的搜索会取消上一次。
+- **explore**：每个插件同时最多跑 4 页发现，其余排队；空结果时 `notice` 给出书源提示（需要填写书源变量、加载失败等）。
+- **限制**：五个方法都只能由用户前台交互触发，正文处理、阅读事件等后台管道调用会被拦截；HTML 面板里的 `openBook` 还必须在点击等手势回调中调用。声明 `source.read` 的插件与 `source.manage` 一样需要用户确认在线解析须知，未启用在线阅读时抛错。
+
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 
 为「票夹」新增声明式自定义票面，零权限运行，自动复用封面 AI 超分、动态取色（`@accent`）、3D 翻面与高清透明底存图。详细字段与模板节点语法请见 [票夹自定义票面样式插件开发指南](ticket-style-plugin.md)。
@@ -1278,6 +1308,7 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`homeTabs`、`kv` 与 `annotations.write` |
 | [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
 | [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、`homeTabs`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |
+| [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover) | `html` | `source.read` 自定义榜单发现页：`homeTabs`（`page`）、书源切换、发现菜单分区封面条、轮播、完整榜单分页、`openBook` 与 `openSearch` |
 | [classic-ticket-styles](../tools/plugin-sdk/examples/classic-ticket-styles) | `declarative` | 官方经典票夹样式包（`io.qingye.ticket.classic`）：藏书卡、借书卡、车票三套纸质票面 |
 | [sample-ticket-boarding](../tools/plugin-sdk/examples/sample-ticket-boarding) | `declarative` | 零代码零权限社区票样示例：登机牌与拍立得两套票面，演示自定义设置联动与 SVG 图标着色 |
 | [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |

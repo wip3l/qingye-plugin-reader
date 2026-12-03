@@ -4,6 +4,7 @@ import fs from '@ohos.file.fs';
 import { PluginRegistry } from '@legado/pluginengine';
 import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
+import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebRuntimeAvailability } from '../../utils/WebRuntimeAvailability';
 
@@ -372,6 +373,29 @@ body {
           return Promise.reject(new Error('source.openSearch 必须在用户点击等交互中调用'));
         }
         return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
+      },
+      list: function() { return invoke('source.list', {}); },
+      exploreMenus: function(sourceId) { return invoke('source.exploreMenus', { sourceId: String(sourceId || '') }); },
+      explore: function(sourceId, menuId, page) {
+        var meta = { sourceId: String(sourceId || ''), menuId: String(menuId || '') };
+        if (page !== undefined && page !== null) meta.page = Number(page);
+        return invoke('source.explore', meta);
+      },
+      search: function(keyword, opts) {
+        var o = (opts && typeof opts === 'object') ? opts : {};
+        var meta = { keyword: String(keyword == null ? '' : keyword) };
+        if (Array.isArray(o.sourceIds)) meta.sourceIds = o.sourceIds.map(function(id) { return String(id || ''); });
+        if (o.page !== undefined && o.page !== null) meta.page = Number(o.page);
+        if (o.limit !== undefined && o.limit !== null) meta.limit = Number(o.limit);
+        if (o.timeoutMs !== undefined && o.timeoutMs !== null) meta.timeoutMs = Number(o.timeoutMs);
+        return invoke('source.search', meta);
+      },
+      openBook: function(itemId) {
+        var ua = navigator.userActivation;
+        if (ua && !ua.isActive) {
+          return Promise.reject(new Error('source.openBook 必须在用户点击等交互中调用'));
+        }
+        return invoke('source.openBook', { itemId: String(itemId || '') });
       }
     }),
     sync: Object.freeze({
@@ -517,6 +541,36 @@ body {
       return 'image/webp';
     }
     return '';
+  }
+
+  /** source.read 结果里的封面：宿主按书源规则下载（必要时解密），不经插件 domains 白名单，也不把原地址交给面板。 */
+  private serveSourceCover(url: string): WebResourceResponse | null {
+    const itemId = PluginSourceAccessBridge.parseCoverProxyUrl(url, this.pluginId);
+    if (!itemId) return null;
+    const resp = new WebResourceResponse();
+    resp.setResponseIsReady(false);
+    const fail = (): void => {
+      resp.setResponseData('');
+      resp.setResponseCode(404);
+      resp.setReasonMessage('Cover unavailable');
+      resp.setResponseIsReady(true);
+    };
+    PluginSourceAccessBridge.loadCoverBytes(getContext(this), this.pluginId, itemId)
+      .then((bytes: Uint8Array | null) => {
+        const mime = bytes && bytes.byteLength <= MAX_PROXY_IMAGE_BYTES ? PluginSandboxWebView.detectImageMime(bytes) : '';
+        if (!bytes || !mime) {
+          fail();
+          return;
+        }
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        resp.setResponseCode(200);
+        resp.setReasonMessage('OK');
+        resp.setResponseMimeType(mime);
+        resp.setResponseData(buf);
+        resp.setResponseIsReady(true);
+      })
+      .catch(() => fail());
+    return resp;
   }
 
   private serveProxiedImage(url: string): WebResourceResponse | null {
@@ -716,6 +770,8 @@ body {
             }
             const isMainFrame = event?.request?.isMainFrame() === true;
             if (!isMainFrame) {
+              const sourceCover = this.serveSourceCover(url);
+              if (sourceCover) return sourceCover;
               const proxied = this.serveProxiedImage(url);
               if (proxied) return proxied;
             }

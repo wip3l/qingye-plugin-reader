@@ -182,8 +182,29 @@ try {
     openGlobalSearch: async (keyword) => {
       lastSearchKeyword = keyword;
       return true;
+    },
+    listPluginSources: async (pluginId) => {
+      sourceCalls.push(['list', pluginId]);
+      return [{ id: 'aaaabbbbccccdddd', name: '起点', group: '榜单', mediaType: 'novel', canSearch: true, canExplore: true, isPlugin: false }];
+    },
+    getPluginSourceExploreMenus: async (pluginId, sourceId) => {
+      sourceCalls.push(['menus', pluginId, sourceId]);
+      return [{ id: 'm1', title: '月票榜', group: '' }];
+    },
+    explorePluginSource: async (pluginId, sourceId, menuId, page) => {
+      sourceCalls.push(['explore', pluginId, sourceId, menuId, page]);
+      return { items: [], notice: '', finished: true };
+    },
+    searchPluginSources: async (pluginId, request) => {
+      sourceCalls.push(['search', pluginId, request]);
+      return { items: [], notice: '', finished: true };
+    },
+    openPluginSourceBook: async (pluginId, itemId) => {
+      sourceCalls.push(['openBook', pluginId, itemId]);
+      return true;
     }
   };
+  const sourceCalls = [];
 
   PluginRegistry.resetForTests();
   PluginEngineHost.install(mockPort);
@@ -293,6 +314,89 @@ try {
     /前台交互/
   );
   assert.equal(lastSearchKeyword, '');
+
+  // source.read：列书源 / 发现菜单 / 浏览 / 搜索 / 打开书籍，权限、参数校验与前台交互限制
+  const readerManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.source_reader',
+    name: 'SourceReader',
+    version: '1.0.0',
+    runtime: 'html',
+    permissions: ['source.read', 'storage'],
+    contributes: { homeTabs: [{ id: 'rank', title: '榜单', panel: 'assets/index.html' }] }
+  });
+  assert.ok(readerManifest.permissions.includes('source.read'));
+  for (const method of ['source.list', 'source.exploreMenus', 'source.explore', 'source.search', 'source.openBook']) {
+    assert.throws(() => assertPluginCallPermitted(unprivileged, method, {}, true), /source\.read/, method);
+  }
+  // source.read 与 source.manage 一样要求在线解析须知已确认
+  assert.throws(() => assertPluginCallPermitted(readerManifest, 'source.list', {}, false), /在线网页内容解析/);
+
+  const fg = { interactive: true };
+  const listRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.list', '{}', undefined, fg);
+  assert.equal(JSON.parse(listRes.metaJson)[0].name, '起点');
+  assert.deepEqual(sourceCalls.at(-1), ['list', 'io.qingye.test.source_reader']);
+
+  const menusRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.exploreMenus',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd' }), undefined, fg);
+  assert.equal(JSON.parse(menusRes.metaJson)[0].title, '月票榜');
+
+  await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1' }), undefined, fg);
+  assert.deepEqual(sourceCalls.at(-1), ['explore', 'io.qingye.test.source_reader', 'aaaabbbbccccdddd', 'm1', 1]);
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+      JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1', page: 0 }), undefined, fg),
+    /page 必须是/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.exploreMenus',
+      JSON.stringify({ sourceId: 'https://evil.example/../x' }), undefined, fg),
+    /sourceId 无效/
+  );
+
+  await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.search',
+    JSON.stringify({ keyword: ' 诡秘\n之主 ', sourceIds: ['s1', 's1', 's2'], timeoutMs: 999999 }), undefined, fg);
+  const searchCall = sourceCalls.at(-1);
+  assert.equal(searchCall[0], 'search');
+  assert.equal(searchCall[2].keyword, '诡秘 之主');
+  assert.deepEqual(Array.from(searchCall[2].sourceIds), ['s1', 's2']);
+  assert.equal(searchCall[2].page, 1);
+  assert.equal(searchCall[2].limit, 60);
+  assert.equal(searchCall[2].timeoutMs, 60000);
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.search',
+      JSON.stringify({ keyword: '诡秘', limit: 500 }), undefined, fg),
+    /limit 必须是/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.search',
+      JSON.stringify({ keyword: '诡秘', sourceIds: 'abc' }), undefined, fg),
+    /sourceIds 必须是/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.search', JSON.stringify({ keyword: '' }), undefined, fg),
+    /source\.search 的关键词不能为空/
+  );
+
+  const openRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.openBook',
+    JSON.stringify({ itemId: '0123456789abcdef0123456789abcdef' }), undefined, fg);
+  assert.equal(openRes.metaJson, 'true');
+
+  const callsBefore = sourceCalls.length;
+  for (const [method, meta] of [
+    ['source.list', {}],
+    ['source.search', { keyword: '诡秘' }],
+    ['source.openBook', { itemId: 'abc' }]
+  ]) {
+    await assert.rejects(
+      () => dispatcher.dispatch(readerManifest, pluginsRoot, method, JSON.stringify(meta), undefined, { interactive: false }),
+      /前台交互/,
+      method
+    );
+  }
+  assert.equal(sourceCalls.length, callsBefore);
 
   // Disabling plugin automatically hides online reading & book source manager
   await reg.setPluginEnabled('io.qingye.booksource', false);

@@ -61,7 +61,11 @@ import {
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
+  PluginSourceExploreMenu,
+  PluginSourceInfo,
+  PluginSourceItemPage,
   PluginSourceRouteTarget,
+  PluginSourceSearchRequest,
   PluginSourceSummary,
   PluginSyncRouteTarget,
   PluginSyncRunResult,
@@ -83,6 +87,7 @@ import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
 import { PluginOnlineReadingBridge } from './PluginOnlineReadingBridge';
+import { PluginSourceAccessBridge } from './PluginSourceAccessBridge';
 import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 
@@ -126,6 +131,8 @@ export class AppPluginHost implements PluginEngineHostPort {
     AppStorage.setOrCreate('pluginRegistryRevision', 1);
     PluginRegistry.getInstance().subscribe((rev: number) => {
       AppStorage.setOrCreate('pluginRegistryRevision', rev);
+      // 停用或卸载的插件，丢掉它手里的书源映射、进行中的搜索与结果令牌。
+      PluginSourceAccessBridge.pruneDisabledPlugins();
     });
     PluginOnlineReadingBridge.install();
     PluginAccountBridge.install();
@@ -889,6 +896,27 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async openGlobalSearch(keyword: string): Promise<boolean> {
     return PluginOnlineReadingBridge.openGlobalSearch(keyword);
+  }
+
+  async listPluginSources(pluginId: string): Promise<PluginSourceInfo[]> {
+    return PluginSourceAccessBridge.listSources(this.context, pluginId);
+  }
+
+  async getPluginSourceExploreMenus(pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]> {
+    return PluginSourceAccessBridge.exploreMenus(this.context, pluginId, sourceId);
+  }
+
+  async explorePluginSource(pluginId: string, sourceId: string, menuId: string,
+    page: number): Promise<PluginSourceItemPage> {
+    return PluginSourceAccessBridge.explore(this.context, pluginId, sourceId, menuId, page);
+  }
+
+  async searchPluginSources(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage> {
+    return PluginSourceAccessBridge.search(this.context, pluginId, request);
+  }
+
+  async openPluginSourceBook(pluginId: string, itemId: string): Promise<boolean> {
+    return PluginSourceAccessBridge.openBook(pluginId, itemId);
   }
 
   async getSyncSummary(): Promise<PluginSyncSummary> {

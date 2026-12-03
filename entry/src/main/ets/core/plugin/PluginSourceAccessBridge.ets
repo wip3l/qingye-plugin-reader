@@ -1,0 +1,471 @@
+import { Context } from '@kit.AbilityKit';
+import { router } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
+import fs from '@ohos.file.fs';
+import { BookSource, BookTypeSupport, SearchBook } from '@legado/sourceengine';
+import {
+  parsePluginShadowSourceUrl,
+  PluginRegistry,
+  PluginSourceExploreMenu,
+  PluginSourceInfo,
+  PluginSourceItem,
+  PluginSourceItemPage,
+  PluginSourceSearchRequest,
+  resolveManifestContentSource
+} from '@legado/pluginengine';
+import { AppDatabase } from '../../model/data/AppDatabase';
+import { BookCoverCache } from '../../utils/BookCoverCache';
+import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
+import { ExploreCoordinator, ExploreEntry } from '../book/ExploreCoordinator';
+import { SearchCoordinator, SearchProgress } from '../book/SearchCoordinator';
+import { PluginContentSourceBridge } from './PluginContentSourceBridge';
+import { PLUGIN_VIRTUAL_ORIGIN } from './PluginWebAssetPolicy';
+
+/** 宿主替插件记住的一条结果：真实 SearchBook 只留在这里，插件拿到的是随机 id。 */
+class SourceItemRecord {
+  pluginId: string = '';
+  book: SearchBook = new SearchBook();
+  sourceId: string = '';
+  sourceName: string = '';
+  touchedAt: number = 0;
+}
+
+/** 某个插件看到的书源 id ↔ 书源地址，以及发现菜单 id ↔ 菜单条目。 */
+class PluginSourceScope {
+  sourceUrls: Map<string, string> = new Map<string, string>();
+  sourceListAt: number = 0;
+  menus: Map<string, ExploreEntry> = new Map<string, ExploreEntry>();
+  explore: ExploreCoordinator = new ExploreCoordinator();
+  activeExplores: number = 0;
+  exploreWaiters: Array<() => void> = [];
+  search: SearchCoordinator | null = null;
+  searchSerial: number = 0;
+}
+
+const SOURCE_COVER_SEGMENT: string = '__source_cover';
+const SOURCE_LIST_TTL_MS: number = 30000;
+const MAX_ITEMS_PER_PLUGIN: number = 1500;
+const MAX_ITEM_AGE_MS: number = 6 * 60 * 60 * 1000;
+const MAX_CONCURRENT_EXPLORES: number = 4;
+const MAX_EXPLORE_ITEMS: number = 200;
+const MAX_COVER_BYTES: number = 16 * 1024 * 1024;
+const SEARCH_CONCURRENCY: number = 8;
+
+/**
+ * source.read 的宿主实现：插件借用户已启用的书源列出书源、读取发现菜单、浏览发现、搜索，并凭条目 id 打开书籍详情。
+ *
+ * 插件拿不到书源地址、规则、变量、请求头或 Cookie：书源和菜单 id 是按插件做的稳定哈希，结果条目 id 是随机令牌，
+ * 封面也换成只在本插件 HTML 面板里能加载的宿主代理地址，由宿主按书源规则（含封面解密）下载。
+ */
+export class PluginSourceAccessBridge {
+  private static scopes: Map<string, PluginSourceScope> = new Map<string, PluginSourceScope>();
+  private static items: Map<string, SourceItemRecord> = new Map<string, SourceItemRecord>();
+
+  private static scope(pluginId: string): PluginSourceScope {
+    let scope = PluginSourceAccessBridge.scopes.get(pluginId);
+    if (!scope) {
+      scope = new PluginSourceScope();
+      PluginSourceAccessBridge.scopes.set(pluginId, scope);
+    }
+    return scope;
+  }
+
+  /** 插件被停用或卸载时丢掉它的书源映射、搜索与结果令牌。 */
+  static forgetPlugin(pluginId: string): void {
+    const scope = PluginSourceAccessBridge.scopes.get(pluginId);
+    if (scope && scope.search) scope.search.cancel();
+    if (scope) scope.explore.cancelPending();
+    PluginSourceAccessBridge.scopes.delete(pluginId);
+    const stale: string[] = [];
+    PluginSourceAccessBridge.items.forEach((record: SourceItemRecord, id: string) => {
+      if (record.pluginId === pluginId) stale.push(id);
+    });
+    for (const id of stale) PluginSourceAccessBridge.items.delete(id);
+  }
+
+  static pruneDisabledPlugins(): void {
+    const registry = PluginRegistry.getInstance();
+    const gone: string[] = [];
+    PluginSourceAccessBridge.scopes.forEach((_scope: PluginSourceScope, pluginId: string) => {
+      const record = registry.getPlugin(pluginId);
+      if (!record || !record.enabled) gone.push(pluginId);
+    });
+    PluginSourceAccessBridge.items.forEach((record: SourceItemRecord) => {
+      const plugin = registry.getPlugin(record.pluginId);
+      if ((!plugin || !plugin.enabled) && !gone.includes(record.pluginId)) gone.push(record.pluginId);
+    });
+    for (const pluginId of gone) PluginSourceAccessBridge.forgetPlugin(pluginId);
+  }
+
+  private static assertOnlineReading(): void {
+    if (!WebParseSettingsStore.enabled()) {
+      throw new Error('请先启用在线阅读扩展插件');
+    }
+  }
+
+  // ---------- 不透明 id ----------
+
+  private static hash32(text: string, seed: number): number {
+    let hash = seed >>> 0;
+    for (let i = 0; i < text.length; i++) {
+      hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+    }
+    return hash >>> 0;
+  }
+
+  /** 同一插件、同一书源始终得到同一个 id（插件可以存起来下次用），不同插件拿到的 id 不同。 */
+  static stableId(pluginId: string, kind: string, value: string): string {
+    const text = `${kind}\n${pluginId}\n${value}`;
+    const a = PluginSourceAccessBridge.hash32(text, 0x811c9dc5).toString(16).padStart(8, '0');
+    const b = PluginSourceAccessBridge.hash32(text, 0x9e3779b9).toString(16).padStart(8, '0');
+    return `${a}${b}`;
+  }
+
+  private static randomItemId(): string {
+    return util.generateRandomUUID(false).replace(/-/g, '');
+  }
+
+  // ---------- 书源 ----------
+
+  private static mediaTypeOfSource(source: BookSource): string {
+    if (PluginContentSourceBridge.isPluginSource(source)) {
+      const parsed = parsePluginShadowSourceUrl(source.bookSourceUrl);
+      const record = PluginRegistry.getInstance().getPlugin(parsed.pluginId);
+      const entry = record ? resolveManifestContentSource(record.manifest, parsed.sourceId) : null;
+      if (entry) {
+        const type = entry.contribution.mediaType;
+        return type === 'text' ? 'novel' : type;
+      }
+      return 'novel';
+    }
+    const bits = BookTypeSupport.typeFromSource(source);
+    if ((bits & BookTypeSupport.AUDIO) !== 0) return 'audio';
+    if ((bits & BookTypeSupport.IMAGE) !== 0) return 'comic';
+    if ((bits & BookTypeSupport.WEB_FILE) !== 0) return 'file';
+    return 'novel';
+  }
+
+  private static async enabledSources(context: Context): Promise<BookSource[]> {
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(context);
+    const all: BookSource[] = await db.getAllBookSources();
+    return all.filter((source: BookSource): boolean => source.enabled && !!(source.bookSourceUrl || '').trim());
+  }
+
+  static async listSources(context: Context, pluginId: string): Promise<PluginSourceInfo[]> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    const sources = await PluginSourceAccessBridge.enabledSources(context);
+    scope.sourceUrls.clear();
+    const out: PluginSourceInfo[] = [];
+    for (const source of sources) {
+      const id = PluginSourceAccessBridge.stableId(pluginId, 'source', source.bookSourceUrl);
+      scope.sourceUrls.set(id, source.bookSourceUrl);
+      const info: PluginSourceInfo = {
+        id: id,
+        name: source.bookSourceName || '',
+        group: (source.bookSourceGroup || '').trim(),
+        mediaType: PluginSourceAccessBridge.mediaTypeOfSource(source),
+        canSearch: SearchCoordinator.isSearchableSource(source),
+        canExplore: source.enabledExplore && !!(source.exploreUrl || '').trim(),
+        isPlugin: PluginContentSourceBridge.isPluginSource(source)
+      };
+      out.push(info);
+    }
+    scope.sourceListAt = Date.now();
+    return out;
+  }
+
+  /** 书源 id → 书源；映射过期或没见过这个 id 时重新扫一遍（插件可能把上次的 id 存在 kv 里）。 */
+  private static async resolveSource(context: Context, pluginId: string, sourceId: string): Promise<BookSource> {
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    if (!scope.sourceUrls.has(sourceId) || Date.now() - scope.sourceListAt > SOURCE_LIST_TTL_MS) {
+      await PluginSourceAccessBridge.listSources(context, pluginId);
+    }
+    const url = scope.sourceUrls.get(sourceId) || '';
+    const source = url ? await AppDatabase.getInstance().getBookSource(url) : null;
+    if (!source || !source.enabled) {
+      throw new Error('书源不存在或已停用');
+    }
+    return source;
+  }
+
+  // ---------- 发现 ----------
+
+  private static menuId(pluginId: string, entry: ExploreEntry): string {
+    return PluginSourceAccessBridge.stableId(pluginId, 'menu',
+      `${entry.sourceUrl}\n${entry.groupTitle || ''}\n${entry.title}\n${entry.url}`);
+  }
+
+  static async exploreMenus(context: Context, pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
+    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+      return [];
+    }
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    const entries = await PluginSourceAccessBridge.withExploreSlot(scope,
+      (): Promise<ExploreEntry[]> => scope.explore.getEntries('', source.bookSourceUrl));
+    const out: PluginSourceExploreMenu[] = [];
+    for (const entry of entries) {
+      // 没有地址的项是分组标题，ExploreCoordinator 已经把它写进后续条目的 groupTitle。
+      if (!entry.url) continue;
+      const id = PluginSourceAccessBridge.menuId(pluginId, entry);
+      scope.menus.set(id, entry);
+      const menu: PluginSourceExploreMenu = {
+        id: id,
+        title: entry.title || '',
+        group: entry.groupTitle || ''
+      };
+      out.push(menu);
+    }
+    return out;
+  }
+
+  static async explore(context: Context, pluginId: string, sourceId: string, menuId: string,
+    page: number): Promise<PluginSourceItemPage> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    let entry = scope.menus.get(menuId);
+    if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
+      await PluginSourceAccessBridge.exploreMenus(context, pluginId, sourceId);
+      entry = scope.menus.get(menuId);
+    }
+    if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
+      throw new Error('发现菜单不存在，请重新调用 source.exploreMenus');
+    }
+    const target: ExploreEntry = entry;
+    const books = await PluginSourceAccessBridge.withExploreSlot(scope,
+      (): Promise<SearchBook[]> => scope.explore.explore(target, page, MAX_EXPLORE_ITEMS));
+    const result: PluginSourceItemPage = {
+      items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, MAX_EXPLORE_ITEMS)),
+      notice: books.length === 0 ? scope.explore.getNoticeMessage() : '',
+      finished: true
+    };
+    return result;
+  }
+
+  /** 每个插件同时最多跑几页发现，其余排队：榜单页一口气请求十几个分区时不至于把书源站点打爆。 */
+  private static async withExploreSlot<T>(scope: PluginSourceScope, task: () => Promise<T>): Promise<T> {
+    while (scope.activeExplores >= MAX_CONCURRENT_EXPLORES) {
+      await new Promise<void>((resolve: () => void) => {
+        scope.exploreWaiters.push(resolve);
+      });
+    }
+    scope.activeExplores++;
+    try {
+      return await task();
+    } finally {
+      scope.activeExplores--;
+      const next = scope.exploreWaiters.shift();
+      if (next) next();
+    }
+  }
+
+  // ---------- 搜索 ----------
+
+  static async search(context: Context, pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    const targets: BookSource[] = [];
+    for (const id of request.sourceIds) {
+      const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, id);
+      if (SearchCoordinator.isSearchableSource(source)) targets.push(source);
+    }
+    if (request.sourceIds.length > 0 && targets.length === 0) {
+      const empty: PluginSourceItemPage = { items: [], notice: '指定的书源都不支持搜索', finished: true };
+      return empty;
+    }
+    // 同一插件新发起的搜索顶掉上一次，和搜索框连续输入一样。
+    if (scope.search) scope.search.cancel();
+    const coordinator = new SearchCoordinator(SEARCH_CONCURRENCY);
+    scope.search = coordinator;
+    const serial = ++scope.searchSerial;
+
+    let latest: SearchBook[] = [];
+    let verificationNeeded = false;
+    let finished = false;
+    const run = coordinator.search(request.keyword, (progress: SearchProgress): void => {
+      latest = progress.sortedResults || progress.results || latest;
+      if (progress.needVerification) verificationNeeded = true;
+      if (progress.finished) finished = true;
+    }, {
+      page: request.page,
+      targetSources: targets.length > 0 ? targets : undefined,
+      maxTotalResults: request.limit,
+      stopAfterResults: request.limit
+    });
+    let timer = -1;
+    const deadline = new Promise<SearchBook[] | null>((resolve: (value: SearchBook[] | null) => void) => {
+      timer = setTimeout(() => resolve(null), request.timeoutMs);
+    });
+    let books: SearchBook[] | null = null;
+    try {
+      books = await Promise.race<SearchBook[] | null>([run, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (books === null) {
+      coordinator.cancel();
+      books = latest;
+    } else {
+      finished = true;
+    }
+    if (scope.search === coordinator) scope.search = null;
+    if (serial !== scope.searchSerial) {
+      const superseded: PluginSourceItemPage = { items: [], notice: '搜索已被新的搜索取代', finished: false };
+      return superseded;
+    }
+    let notice = '';
+    if (verificationNeeded) {
+      notice = '部分书源需要人机验证，可在应用内搜索完成验证后重试';
+    } else if (books.length === 0) {
+      notice = coordinator.getLastFailureReason();
+    }
+    const result: PluginSourceItemPage = {
+      items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, request.limit)),
+      notice: notice,
+      finished: finished
+    };
+    return result;
+  }
+
+  // ---------- 结果条目 ----------
+
+  private static toItems(pluginId: string, books: SearchBook[]): PluginSourceItem[] {
+    const now = Date.now();
+    const out: PluginSourceItem[] = [];
+    for (const book of books) {
+      if (!book || !book.bookUrl || !book.origin) continue;
+      const record = new SourceItemRecord();
+      record.pluginId = pluginId;
+      record.book = book;
+      record.sourceId = PluginSourceAccessBridge.stableId(pluginId, 'source', book.origin);
+      record.sourceName = book.originName || '';
+      record.touchedAt = now;
+      const id = PluginSourceAccessBridge.randomItemId();
+      PluginSourceAccessBridge.items.set(id, record);
+      const item: PluginSourceItem = {
+        id: id,
+        name: book.name || '',
+        author: book.author || '',
+        intro: book.intro || '',
+        kind: book.kind || '',
+        status: book.status || '',
+        latestChapter: book.latestChapterTitle || '',
+        wordCount: book.wordCount || '',
+        updateTime: book.updateTime || '',
+        mediaType: BookTypeSupport.mediaCategoryOf(book),
+        coverUrl: book.coverUrl ? PluginSourceAccessBridge.coverProxyUrl(pluginId, id) : '',
+        sourceId: record.sourceId,
+        sourceName: record.sourceName
+      };
+      out.push(item);
+    }
+    PluginSourceAccessBridge.pruneItems(pluginId, now);
+    return out;
+  }
+
+  /** 每个插件最多留 MAX_ITEMS_PER_PLUGIN 条，最久没用的先丢；太旧的令牌一并清掉。 */
+  private static pruneItems(pluginId: string, now: number): void {
+    const own: string[] = [];
+    const expired: string[] = [];
+    PluginSourceAccessBridge.items.forEach((record: SourceItemRecord, id: string) => {
+      if (now - record.touchedAt > MAX_ITEM_AGE_MS) {
+        expired.push(id);
+      } else if (record.pluginId === pluginId) {
+        own.push(id);
+      }
+    });
+    for (const id of expired) PluginSourceAccessBridge.items.delete(id);
+    // Map 按插入顺序遍历，前面的就是最早发出的令牌。
+    const overflow = own.length - MAX_ITEMS_PER_PLUGIN;
+    for (let i = 0; i < overflow; i++) PluginSourceAccessBridge.items.delete(own[i]);
+  }
+
+  private static lookupItem(pluginId: string, itemId: string): SourceItemRecord | null {
+    const record = PluginSourceAccessBridge.items.get(itemId);
+    if (!record || record.pluginId !== pluginId) return null;
+    record.touchedAt = Date.now();
+    return record;
+  }
+
+  static async openBook(pluginId: string, itemId: string): Promise<boolean> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const record = PluginSourceAccessBridge.lookupItem(pluginId, itemId);
+    if (!record) {
+      throw new Error('条目已过期，请重新加载列表后再打开');
+    }
+    const book = record.book;
+    const promptOnBack = AppStorage.get<boolean>('searchExplorePromptAddToShelfOnBack') !== false;
+    await router.pushUrl({
+      url: 'pages/SearchBookDetail',
+      params: {
+        sharedCoverId: '',
+        bookUrl: book.bookUrl,
+        tocUrl: book.tocUrl,
+        origin: book.origin,
+        originName: book.originName,
+        name: book.name,
+        author: book.author,
+        kind: book.kind,
+        status: book.status,
+        coverUrl: book.coverUrl,
+        intro: book.intro,
+        latestChapterTitle: book.latestChapterTitle,
+        updateTime: book.updateTime,
+        wordCount: book.wordCount,
+        type: String(book.type || 0),
+        variable: book.variable || '',
+        promptAddToShelfOnBack: promptOnBack ? 'true' : 'false',
+        autoStartRead: 'false'
+      }
+    });
+    return true;
+  }
+
+  // ---------- 封面代理 ----------
+
+  static coverProxyUrl(pluginId: string, itemId: string): string {
+    return `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(pluginId)}/${SOURCE_COVER_SEGMENT}?item=${encodeURIComponent(itemId)}`;
+  }
+
+  /** 面板里的封面代理地址 → 条目 id；不是本插件的代理地址返回空串。 */
+  static parseCoverProxyUrl(url: string, expectedPluginId: string): string {
+    const prefix = `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(expectedPluginId)}/${SOURCE_COVER_SEGMENT}?`;
+    if (!expectedPluginId || !url || !url.startsWith(prefix)) return '';
+    let query = url.slice(prefix.length);
+    const hashIdx = query.indexOf('#');
+    if (hashIdx >= 0) query = query.slice(0, hashIdx);
+    for (const seg of query.split('&')) {
+      if (!seg.startsWith('item=')) continue;
+      try {
+        const id = decodeURIComponent(seg.slice('item='.length));
+        return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '';
+      } catch (_) {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  /** 按书源规则下载（必要时解密）封面并读出字节；条目不属于该插件、没有封面或下载失败时返回 null。 */
+  static async loadCoverBytes(context: Context, pluginId: string, itemId: string): Promise<Uint8Array | null> {
+    if (!WebParseSettingsStore.enabled()) return null;
+    const record = PluginSourceAccessBridge.lookupItem(pluginId, itemId);
+    if (!record || !record.book.coverUrl) return null;
+    const path = await BookCoverCache.prepareCoverFile(context, record.book.coverUrl);
+    if (!path) return null;
+    const stat = await fs.stat(path);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_BYTES) return null;
+    const file = await fs.open(path, fs.OpenMode.READ_ONLY);
+    try {
+      const buf = new ArrayBuffer(stat.size);
+      await fs.read(file.fd, buf);
+      return new Uint8Array(buf);
+    } finally {
+      await fs.close(file);
+    }
+  }
+}

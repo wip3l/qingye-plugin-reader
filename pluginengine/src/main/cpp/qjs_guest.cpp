@@ -316,7 +316,24 @@ const char* kJsPrelude = R"JS(
     source: Object.freeze({
       getSummary: () => call('source.getSummary', {}),
       openRoute: (target) => call('source.openRoute', { target: String(target ?? '') }),
-      openSearch: (keyword) => call('source.openSearch', { keyword: String(keyword ?? '') })
+      openSearch: (keyword) => call('source.openSearch', { keyword: String(keyword ?? '') }),
+      list: () => call('source.list', {}),
+      exploreMenus: (sourceId) => call('source.exploreMenus', { sourceId: String(sourceId ?? '') }),
+      explore: (sourceId, menuId, page) => {
+        const meta = { sourceId: String(sourceId ?? ''), menuId: String(menuId ?? '') };
+        if (page !== undefined && page !== null) meta.page = Number(page);
+        return call('source.explore', meta);
+      },
+      search: (keyword, opts) => {
+        const o = (opts && typeof opts === 'object') ? opts : {};
+        const meta = { keyword: String(keyword ?? '') };
+        if (Array.isArray(o.sourceIds)) meta.sourceIds = o.sourceIds.map((id) => String(id ?? ''));
+        if (o.page !== undefined && o.page !== null) meta.page = Number(o.page);
+        if (o.limit !== undefined && o.limit !== null) meta.limit = Number(o.limit);
+        if (o.timeoutMs !== undefined && o.timeoutMs !== null) meta.timeoutMs = Number(o.timeoutMs);
+        return call('source.search', meta);
+      },
+      openBook: (itemId) => call('source.openBook', { itemId: String(itemId ?? '') })
     }),
     sync: Object.freeze({
       getSummary: () => call('sync.getSummary', {}),
