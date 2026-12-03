@@ -457,6 +457,17 @@ export interface QingyeSourceExploreMenu {
   group: string;
 }
 
+/**
+ * 书源发现的平台 / 筛选项。`kind: 'platform'` 是平台切换（如 起点 / 番茄 / 七猫），`'filter'` 是普通筛选。
+ * 切换后菜单会变，需重新调用 `exploreMenus`。
+ */
+export interface QingyeSourceExploreFilter {
+  title: string;
+  options: string[];
+  selected: string;
+  kind: 'platform' | 'filter';
+}
+
 /** 搜索 / 发现结果条目；书籍地址与变量留在宿主，凭 `id` 调 `source.openBook`。 */
 export interface QingyeSourceItem {
   id: string;
@@ -704,6 +715,9 @@ export interface QingyeHostNamespace {
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): QingyeSourceInfo[];
     exploreMenus(sourceId: string): QingyeSourceExploreMenu[];
+    exploreFilters(sourceId: string): QingyeSourceExploreFilter[];
+    /** 切换平台或筛选（写入书源变量，与发现页共用），返回切换后的平台 / 筛选项。 */
+    setExploreFilter(sourceId: string, title: string, option: string): QingyeSourceExploreFilter[];
     explore(sourceId: string, menuId: string, page?: number): QingyeSourceItemPage;
     search(keyword: string, options?: QingyeSourceSearchOptions): QingyeSourceItemPage;
     /** 推入宿主书籍详情页。 */
@@ -851,6 +865,9 @@ export interface QingyeWebPanelBridge {
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): Promise<QingyeSourceInfo[]>;
     exploreMenus(sourceId: string): Promise<QingyeSourceExploreMenu[]>;
+    exploreFilters(sourceId: string): Promise<QingyeSourceExploreFilter[]>;
+    /** 切换平台或筛选（写入书源变量，与发现页共用）；必须在用户点击等交互中调用。返回切换后的平台 / 筛选项。 */
+    setExploreFilter(sourceId: string, title: string, option: string): Promise<QingyeSourceExploreFilter[]>;
     explore(sourceId: string, menuId: string, page?: number): Promise<QingyeSourceItemPage>;
     search(keyword: string, options?: QingyeSourceSearchOptions): Promise<QingyeSourceItemPage>;
     /** 推入宿主书籍详情页；必须在用户点击等交互中调用。 */

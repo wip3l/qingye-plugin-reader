@@ -250,6 +250,16 @@ class _SourceNamespace:
     def explore_menus(self, source_id):
         return _raw_call('source.exploreMenus', {'sourceId': str(source_id or '')})
     exploreMenus = explore_menus
+    def explore_filters(self, source_id):
+        return _raw_call('source.exploreFilters', {'sourceId': str(source_id or '')})
+    exploreFilters = explore_filters
+    def set_explore_filter(self, source_id, title, option):
+        return _raw_call('source.setExploreFilter', {
+            'sourceId': str(source_id or ''),
+            'title': '' if title is None else str(title),
+            'option': '' if option is None else str(option)
+        })
+    setExploreFilter = set_explore_filter
     def explore(self, source_id, menu_id, page=None):
         meta = {'sourceId': str(source_id or ''), 'menuId': str(menu_id or '')}
         if page is not None:

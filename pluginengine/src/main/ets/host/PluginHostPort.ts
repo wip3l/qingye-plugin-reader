@@ -113,6 +113,14 @@ export interface PluginSourceExploreMenu {
   group: string;
 }
 
+/** 书源发现的平台 / 筛选项：kind 为 platform 的是平台切换（如 起点 / 番茄 / 七猫），其余是普通筛选。 */
+export interface PluginSourceExploreFilter {
+  title: string;
+  options: string[];
+  selected: string;
+  kind: string;
+}
+
 /** 搜索 / 发现结果条目：bookUrl、目录地址与书籍变量留在宿主，插件凭 id 调 openBook。 */
 export interface PluginSourceItem {
   id: string;
@@ -488,6 +496,9 @@ export interface PluginEngineHostPort {
   // source.read：插件借用户已启用的书源搜索、浏览发现；参数已由能力守卫校验
   listPluginSources?(pluginId: string): Promise<PluginSourceInfo[]>;
   getPluginSourceExploreMenus?(pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]>;
+  getPluginSourceExploreFilters?(pluginId: string, sourceId: string): Promise<PluginSourceExploreFilter[]>;
+  setPluginSourceExploreFilter?(pluginId: string, sourceId: string, title: string,
+    option: string): Promise<PluginSourceExploreFilter[]>;
   explorePluginSource?(pluginId: string, sourceId: string, menuId: string, page: number): Promise<PluginSourceItemPage>;
   searchPluginSources?(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage>;
   openPluginSourceBook?(pluginId: string, itemId: string): Promise<boolean>;

@@ -91,6 +91,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   font-size: 14px;
 }
 .chip.on { color: var(--qy-accent); border-color: var(--qy-accent); font-weight: 600; }
+.chips.tabs { padding-top: 2px; }
+.tabs .chip { border-color: transparent; background: transparent; padding: 6px 12px; color: var(--qy-subtext); }
+.tabs .chip.on { background: var(--qy-card-bg); border-color: var(--qy-divider); color: var(--qy-accent); }
+.tabs .chip[disabled] { opacity: .5; }
 
 .status { padding: 24px 16px; text-align: center; color: var(--qy-subtext); font-size: 13px; }
 

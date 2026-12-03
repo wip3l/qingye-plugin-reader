@@ -376,6 +376,18 @@ body {
       },
       list: function() { return invoke('source.list', {}); },
       exploreMenus: function(sourceId) { return invoke('source.exploreMenus', { sourceId: String(sourceId || '') }); },
+      exploreFilters: function(sourceId) { return invoke('source.exploreFilters', { sourceId: String(sourceId || '') }); },
+      setExploreFilter: function(sourceId, title, option) {
+        var ua = navigator.userActivation;
+        if (ua && !ua.isActive) {
+          return Promise.reject(new Error('source.setExploreFilter 必须在用户点击等交互中调用'));
+        }
+        return invoke('source.setExploreFilter', {
+          sourceId: String(sourceId || ''),
+          title: String(title == null ? '' : title),
+          option: String(option == null ? '' : option)
+        });
+      },
       explore: function(sourceId, menuId, page) {
         var meta = { sourceId: String(sourceId || ''), menuId: String(menuId || '') };
         if (page !== undefined && page !== null) meta.page = Number(page);

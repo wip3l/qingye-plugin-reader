@@ -13,6 +13,7 @@
   const statusEl = $('status');
   const sectionsEl = $('sections');
   const chipsEl = $('sourceChips');
+  const tabsEl = $('tabChips');
   const heroEl = $('hero');
   const heroTrack = $('heroTrack');
   const heroDots = $('heroDots');
@@ -99,13 +100,32 @@
 
   async function selectSource(sourceId) {
     currentSourceId = sourceId;
-    const seq = ++loadSeq;
     qy.kv.set(LAST_SOURCE_KEY, sourceId).catch(() => {});
+    tabsEl.hidden = true;
+    tabsEl.replaceChildren();
+    const seq = beginLoad('正在读取发现菜单…');
+    // 先读平台：聚合榜单书源的「平台 / 来源」决定了菜单是哪一家的榜单。
+    let filters = [];
+    try {
+      filters = await qy.source.exploreFilters(sourceId);
+    } catch (_) {
+      filters = [];
+    }
+    if (seq !== loadSeq) return;
+    await loadMenus(sourceId, seq, (filters || []).find((f) => f.kind === 'platform') || null);
+  }
+
+  function beginLoad(text) {
+    const seq = ++loadSeq;
     if (sectionObserver) sectionObserver.disconnect();
     sectionsEl.replaceChildren();
     resetHero();
     statusEl.hidden = false;
-    statusEl.textContent = '正在读取发现菜单…';
+    statusEl.textContent = text;
+    return seq;
+  }
+
+  async function loadMenus(sourceId, seq, platform) {
     let menus = [];
     try {
       menus = await qy.source.exploreMenus(sourceId);
@@ -116,10 +136,71 @@
     if (seq !== loadSeq) return;
     if (!menus || menus.length === 0) {
       statusEl.textContent = '这个书源没有发现菜单';
+      renderTabs(platform, [], null);
       return;
     }
     statusEl.hidden = true;
+    renderTabs(platform, menus, seq);
     renderSections(menus.slice(0, MAX_SECTIONS), seq);
+  }
+
+  // ---------- 平台 / 分组标签 ----------
+
+  /**
+   * 书源带平台选择时，标签就是平台（切换会执行书源脚本，换一整套菜单）；
+   * 否则菜单有两个以上分组（男频 / 女频 …）时，按分组在本地筛选分区。
+   */
+  function renderTabs(platform, menus, seq) {
+    tabsEl.replaceChildren();
+    if (platform && platform.options.length > 1) {
+      for (const option of platform.options) {
+        const tab = el('button', 'chip' + (option === platform.selected ? ' on' : ''), option);
+        tab.addEventListener('click', () => switchPlatform(platform, option));
+        tabsEl.appendChild(tab);
+      }
+      tabsEl.hidden = false;
+      return;
+    }
+    const groups = [];
+    for (const menu of menus) if (menu.group && !groups.includes(menu.group)) groups.push(menu.group);
+    if (groups.length < 2 || seq === null) {
+      tabsEl.hidden = true;
+      return;
+    }
+    const addTab = (label, filter) => {
+      const tab = el('button', 'chip' + (label === '全部' ? ' on' : ''), label);
+      tab.addEventListener('click', () => {
+        Array.from(tabsEl.children).forEach((node) => node.classList.toggle('on', node === tab));
+        const picked = filter ? menus.filter((m) => m.group === filter) : menus;
+        const nextSeq = beginLoad('');
+        statusEl.hidden = true;
+        renderSections(picked.slice(0, MAX_SECTIONS), nextSeq);
+      });
+      tabsEl.appendChild(tab);
+    };
+    addTab('全部', '');
+    for (const group of groups) addTab(group, group);
+    tabsEl.hidden = false;
+  }
+
+  function switchPlatform(platform, option) {
+    if (option === platform.selected) return;
+    const sourceId = currentSourceId;
+    Array.from(tabsEl.children).forEach((node) => {
+      node.disabled = true;
+      node.classList.toggle('on', node.textContent === option);
+    });
+    const seq = beginLoad('正在切换到 ' + option + '…');
+    // setExploreFilter 要求在点击回调里直接调用（宿主校验用户手势），所以不能先 await 别的。
+    qy.source.setExploreFilter(sourceId, platform.title, option).then((filters) => {
+      if (seq !== loadSeq) return;
+      const next = (filters || []).find((f) => f.kind === 'platform') || platform;
+      return loadMenus(sourceId, seq, next);
+    }).catch((e) => {
+      if (seq !== loadSeq) return;
+      toast(e && e.message ? e.message : '切换失败');
+      loadMenus(sourceId, seq, platform);
+    });
   }
 
   // ---------- 分区 ----------

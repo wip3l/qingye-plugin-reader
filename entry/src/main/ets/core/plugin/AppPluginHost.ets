@@ -61,6 +61,7 @@ import {
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
+  PluginSourceExploreFilter,
   PluginSourceExploreMenu,
   PluginSourceInfo,
   PluginSourceItemPage,
@@ -904,6 +905,15 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async getPluginSourceExploreMenus(pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]> {
     return PluginSourceAccessBridge.exploreMenus(this.context, pluginId, sourceId);
+  }
+
+  async getPluginSourceExploreFilters(pluginId: string, sourceId: string): Promise<PluginSourceExploreFilter[]> {
+    return PluginSourceAccessBridge.exploreFilters(this.context, pluginId, sourceId);
+  }
+
+  async setPluginSourceExploreFilter(pluginId: string, sourceId: string, title: string,
+    option: string): Promise<PluginSourceExploreFilter[]> {
+    return PluginSourceAccessBridge.setExploreFilter(this.context, pluginId, sourceId, title, option);
   }
 
   async explorePluginSource(pluginId: string, sourceId: string, menuId: string,

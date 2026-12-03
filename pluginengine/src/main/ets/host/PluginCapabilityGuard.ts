@@ -90,6 +90,8 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['source.openRoute', 'source.manage'],
   ['source.list', 'source.read'],
   ['source.exploreMenus', 'source.read'],
+  ['source.exploreFilters', 'source.read'],
+  ['source.setExploreFilter', 'source.read'],
   ['source.explore', 'source.read'],
   ['source.search', 'source.read'],
   ['source.openBook', 'source.read'],
@@ -249,8 +251,18 @@ export function normalizePluginSourceSearchRequest(meta: Record<string, unknown>
   };
 }
 
+/** source.setExploreFilter 的筛选项标题与选项：书源脚本给出的显示文字，只做非空与长度校验。 */
+export function normalizePluginSourceFilterText(raw: unknown, label: string, maxLen: number): string {
+  const text = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!text || text.length > maxLen) {
+    throw new Error(`${label} 必须是 1-${maxLen} 个字符的文字`);
+  }
+  return text;
+}
+
 const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
-  'source.list', 'source.exploreMenus', 'source.explore', 'source.search', 'source.openBook'
+  'source.list', 'source.exploreMenus', 'source.exploreFilters', 'source.setExploreFilter',
+  'source.explore', 'source.search', 'source.openBook'
 ]);
 
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
@@ -710,8 +722,13 @@ export function assertPluginCallPermitted(
     if (options && options.interactive === false) {
       throw new Error(`${method} 仅允许在用户前台交互中调用`);
     }
-    if (method === 'source.exploreMenus' || method === 'source.explore') {
+    if (method === 'source.exploreMenus' || method === 'source.explore' ||
+      method === 'source.exploreFilters' || method === 'source.setExploreFilter') {
       normalizePluginSourceToken(meta['sourceId'], `${method} 的 sourceId`);
+    }
+    if (method === 'source.setExploreFilter') {
+      normalizePluginSourceFilterText(meta['title'], 'source.setExploreFilter 的 title', 64);
+      normalizePluginSourceFilterText(meta['option'], 'source.setExploreFilter 的 option', 128);
     }
     if (method === 'source.explore') {
       normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
@@ -1707,6 +1724,26 @@ export class PluginHostDispatcher {
         }
         const menus = await this.port.getPluginSourceExploreMenus(manifest.id, sourceId);
         return { metaJson: JSON.stringify(menus) };
+      }
+
+      case 'source.exploreFilters': {
+        const sourceId = normalizePluginSourceToken(meta['sourceId'], 'source.exploreFilters 的 sourceId');
+        if (!this.port.getPluginSourceExploreFilters) {
+          return { metaJson: '[]' };
+        }
+        const filters = await this.port.getPluginSourceExploreFilters(manifest.id, sourceId);
+        return { metaJson: JSON.stringify(filters) };
+      }
+
+      case 'source.setExploreFilter': {
+        const sourceId = normalizePluginSourceToken(meta['sourceId'], 'source.setExploreFilter 的 sourceId');
+        const title = normalizePluginSourceFilterText(meta['title'], 'source.setExploreFilter 的 title', 64);
+        const option = normalizePluginSourceFilterText(meta['option'], 'source.setExploreFilter 的 option', 128);
+        if (!this.port.setPluginSourceExploreFilter) {
+          throw new Error('当前宿主不支持切换书源发现平台');
+        }
+        const filters = await this.port.setPluginSourceExploreFilter(manifest.id, sourceId, title, option);
+        return { metaJson: JSON.stringify(filters) };
       }
 
       case 'source.explore': {

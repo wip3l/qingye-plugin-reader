@@ -191,6 +191,14 @@ try {
       sourceCalls.push(['menus', pluginId, sourceId]);
       return [{ id: 'm1', title: '月票榜', group: '' }];
     },
+    getPluginSourceExploreFilters: async (pluginId, sourceId) => {
+      sourceCalls.push(['filters', pluginId, sourceId]);
+      return [{ title: '平台', options: ['起点', '番茄'], selected: '起点', kind: 'platform' }];
+    },
+    setPluginSourceExploreFilter: async (pluginId, sourceId, title, option) => {
+      sourceCalls.push(['setFilter', pluginId, sourceId, title, option]);
+      return [{ title, options: ['起点', '番茄'], selected: option, kind: 'platform' }];
+    },
     explorePluginSource: async (pluginId, sourceId, menuId, page) => {
       sourceCalls.push(['explore', pluginId, sourceId, menuId, page]);
       return { items: [], notice: '', finished: true };
@@ -327,7 +335,8 @@ try {
     contributes: { homeTabs: [{ id: 'rank', title: '榜单', panel: 'assets/index.html' }] }
   });
   assert.ok(readerManifest.permissions.includes('source.read'));
-  for (const method of ['source.list', 'source.exploreMenus', 'source.explore', 'source.search', 'source.openBook']) {
+  for (const method of ['source.list', 'source.exploreMenus', 'source.exploreFilters', 'source.setExploreFilter',
+    'source.explore', 'source.search', 'source.openBook']) {
     assert.throws(() => assertPluginCallPermitted(unprivileged, method, {}, true), /source\.read/, method);
   }
   // source.read 与 source.manage 一样要求在线解析须知已确认
@@ -341,6 +350,25 @@ try {
   const menusRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.exploreMenus',
     JSON.stringify({ sourceId: 'aaaabbbbccccdddd' }), undefined, fg);
   assert.equal(JSON.parse(menusRes.metaJson)[0].title, '月票榜');
+
+  // 平台切换：读平台 / 筛选项，按标题与选项切换，返回切换后的状态
+  const filtersRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.exploreFilters',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd' }), undefined, fg);
+  assert.equal(JSON.parse(filtersRes.metaJson)[0].kind, 'platform');
+  const switchRes = await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.setExploreFilter',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd', title: ' 平台 ', option: '番茄' }), undefined, fg);
+  assert.equal(JSON.parse(switchRes.metaJson)[0].selected, '番茄');
+  assert.deepEqual(sourceCalls.at(-1), ['setFilter', 'io.qingye.test.source_reader', 'aaaabbbbccccdddd', '平台', '番茄']);
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.setExploreFilter',
+      JSON.stringify({ sourceId: 'aaaabbbbccccdddd', title: '平台', option: '' }), undefined, fg),
+    /option 必须是/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.setExploreFilter',
+      JSON.stringify({ sourceId: 'aaaabbbbccccdddd', title: 'x'.repeat(65), option: '番茄' }), undefined, fg),
+    /title 必须是/
+  );
 
   await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
     JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1' }), undefined, fg);
@@ -388,6 +416,7 @@ try {
   for (const [method, meta] of [
     ['source.list', {}],
     ['source.search', { keyword: '诡秘' }],
+    ['source.setExploreFilter', { sourceId: 'aaaabbbbccccdddd', title: '平台', option: '番茄' }],
     ['source.openBook', { itemId: 'abc' }]
   ]) {
     await assert.rejects(

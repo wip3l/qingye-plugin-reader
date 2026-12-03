@@ -569,6 +569,38 @@ export class ExploreCoordinator {
     return selector ? selector.labels.slice() : [];
   }
 
+  /**
+   * 单个书源的登录脚本平台列表（loginUrl 里的 sourceList）；getExploreSources 对全部书源做的是同一件事。
+   * 发现脚本里的平台选择器要等 getEntries 跑过脚本才会捕获。
+   */
+  preparePlatformSelector(source: BookSource): void {
+    if (PluginContentSourceBridge.isPluginSource(source) || NativeSourceService.isNative(source)) return;
+    if (this.usesNativeExploreFilters(source)) return;
+    const loginSelector = this.parseLoginPlatformSelector(source);
+    if (loginSelector.labels.length > 0) this.platformSelectors[source.bookSourceUrl] = loginSelector;
+  }
+
+  /** 书源当前的平台选择：标题（登录脚本平台列表没有标题，记为“平台”）、全部选项与当前选项；没有平台选择器时返回 null。 */
+  getPlatformSelection(sourceUrl: string): ExploreFilterGroup | null {
+    const selector = this.platformSelectors[sourceUrl];
+    if (!selector || selector.labels.length === 0) return null;
+    return {
+      title: selector.parameter || '平台',
+      options: selector.labels.slice(),
+      selected: selector.currentLabel || selector.labels[0]
+    };
+  }
+
+  /** 切换平台：执行书源自己的切换脚本，选择会写进书源变量，与发现页的平台切换是同一份状态。 */
+  async selectPlatform(sourceUrl: string, platform: string): Promise<boolean> {
+    const selector = this.platformSelectors[sourceUrl];
+    if (!selector || selector.labels.indexOf(platform) < 0) return false;
+    if (selector.currentLabel === platform) return true;
+    const source = await appDb.getBookSource(sourceUrl);
+    if (!source) return false;
+    return await this.executeExploreSelector(source, selector, platform);
+  }
+
   getDiscoveredFilters(sourceUrl: string): ExploreFilterGroup[] {
     const selectors = this.filterSelectors[sourceUrl] || [];
     return selectors.map((selector: ExplorePlatformSelector): ExploreFilterGroup => ({

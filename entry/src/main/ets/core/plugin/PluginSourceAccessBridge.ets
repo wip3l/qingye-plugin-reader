@@ -6,6 +6,7 @@ import { BookSource, BookTypeSupport, SearchBook } from '@legado/sourceengine';
 import {
   parsePluginShadowSourceUrl,
   PluginRegistry,
+  PluginSourceExploreFilter,
   PluginSourceExploreMenu,
   PluginSourceInfo,
   PluginSourceItem,
@@ -16,7 +17,7 @@ import {
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { BookCoverCache } from '../../utils/BookCoverCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
-import { ExploreCoordinator, ExploreEntry } from '../book/ExploreCoordinator';
+import { ExploreCoordinator, ExploreEntry, ExploreFilterGroup } from '../book/ExploreCoordinator';
 import { SearchCoordinator, SearchProgress } from '../book/SearchCoordinator';
 import { PluginContentSourceBridge } from './PluginContentSourceBridge';
 import { PLUGIN_VIRTUAL_ORIGIN } from './PluginWebAssetPolicy';
@@ -220,6 +221,106 @@ export class PluginSourceAccessBridge {
       out.push(menu);
     }
     return out;
+  }
+
+  /**
+   * 书源的平台与筛选项。平台来自登录脚本的 sourceList 或发现脚本里的平台/来源选择器，筛选来自发现脚本或原生书源变量；
+   * 与发现页一样要先跑一遍菜单才能捕获脚本里的选择器。
+   */
+  static async exploreFilters(context: Context, pluginId: string, sourceId: string): Promise<PluginSourceExploreFilter[]> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
+    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+      return [];
+    }
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    return await PluginSourceAccessBridge.withExploreSlot(scope, async (): Promise<PluginSourceExploreFilter[]> => {
+      await PluginSourceAccessBridge.captureSelectors(scope, source);
+      return PluginSourceAccessBridge.collectFilters(scope, source.bookSourceUrl);
+    });
+  }
+
+  /**
+   * 切换平台或筛选：执行书源自己的切换脚本（原生书源直接改变量），选择写进书源变量，
+   * 与发现页里的切换是同一份状态。返回切换后的平台 / 筛选项；菜单会变，插件需重新调用 exploreMenus。
+   */
+  static async setExploreFilter(context: Context, pluginId: string, sourceId: string, title: string,
+    option: string): Promise<PluginSourceExploreFilter[]> {
+    PluginSourceAccessBridge.assertOnlineReading();
+    const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
+    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+      throw new Error('这个书源没有发现');
+    }
+    const url = source.bookSourceUrl;
+    const scope = PluginSourceAccessBridge.scope(pluginId);
+    return await PluginSourceAccessBridge.withExploreSlot(scope, async (): Promise<PluginSourceExploreFilter[]> => {
+      await PluginSourceAccessBridge.captureSelectors(scope, source);
+      const group = PluginSourceAccessBridge.collectFilters(scope, url)
+        .find((item: PluginSourceExploreFilter): boolean => item.title === title);
+      if (!group) {
+        throw new Error(`这个书源没有「${title}」这个平台或筛选项`);
+      }
+      if (group.options.indexOf(option) < 0) {
+        throw new Error(`「${title}」没有「${option}」这个选项`);
+      }
+      if (group.selected !== option) {
+        const isScriptFilter = scope.explore.getDiscoveredFilters(url)
+          .some((item: ExploreFilterGroup): boolean => item.title === title);
+        const ok = isScriptFilter ? await scope.explore.applyExploreFilter(url, title, option) :
+          await scope.explore.selectPlatform(url, option);
+        if (!ok) {
+          throw new Error(scope.explore.getNoticeMessage() || `切换到「${option}」失败，书源脚本没有执行成功`);
+        }
+        scope.explore.clearExploreMenuCache();
+        // 菜单换了一套，旧的菜单 id 不再指向当前平台的内容。
+        PluginSourceAccessBridge.forgetMenus(scope, url);
+        // 切换后再跑一遍菜单，拿到书源脚本联动出的新选项与当前选择。
+        await PluginSourceAccessBridge.captureSelectors(scope, source);
+      }
+      return PluginSourceAccessBridge.collectFilters(scope, url);
+    });
+  }
+
+  private static async captureSelectors(scope: PluginSourceScope, source: BookSource): Promise<void> {
+    const fresh = await AppDatabase.getInstance().getBookSource(source.bookSourceUrl);
+    scope.explore.preparePlatformSelector(fresh || source);
+    await scope.explore.getEntries('', source.bookSourceUrl);
+  }
+
+  private static collectFilters(scope: PluginSourceScope, sourceUrl: string): PluginSourceExploreFilter[] {
+    const platform = scope.explore.getPlatformSelection(sourceUrl);
+    const out: PluginSourceExploreFilter[] = [];
+    let platformListed = false;
+    for (const group of scope.explore.getDiscoveredFilters(sourceUrl)) {
+      // 发现脚本里的平台/来源选择器同时也在筛选列表里，标成 platform 而不是再列一遍。
+      const isPlatform = platform !== null && group.title === platform.title;
+      if (isPlatform) platformListed = true;
+      const item: PluginSourceExploreFilter = {
+        title: group.title,
+        options: group.options.slice(),
+        selected: group.selected,
+        kind: isPlatform ? 'platform' : 'filter'
+      };
+      out.push(item);
+    }
+    if (platform !== null && !platformListed) {
+      const item: PluginSourceExploreFilter = {
+        title: platform.title,
+        options: platform.options.slice(),
+        selected: platform.selected,
+        kind: 'platform'
+      };
+      out.unshift(item);
+    }
+    return out.filter((item: PluginSourceExploreFilter): boolean => item.options.length > 0);
+  }
+
+  private static forgetMenus(scope: PluginSourceScope, sourceUrl: string): void {
+    const stale: string[] = [];
+    scope.menus.forEach((entry: ExploreEntry, id: string) => {
+      if (entry.sourceUrl === sourceUrl) stale.push(id);
+    });
+    for (const id of stale) scope.menus.delete(id);
   }
 
   static async explore(context: Context, pluginId: string, sourceId: string, menuId: string,

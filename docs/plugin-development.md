@@ -580,6 +580,8 @@ HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约�
 | `qingye.source.openRoute(target)` | `source.manage` | 受控打开宿主页面，`target` 仅限 `"BookSource"` \| `"SearchExploreSettings"` \| `"LegadoBackupImport"` \| `"WebParseNotice"` |
 | `qingye.source.list()` | `source.read` | 已启用书源 `[{ id, name, group, mediaType, canSearch, canExplore, isPlugin }]`；`id` 是按插件生成的稳定不透明标识，可存进 `kv` 下次直接用。详见 [6.10.2](#6102-借用户书源做发现页sourceread) |
 | `qingye.source.exploreMenus(sourceId)` | `source.read` | 该书源的发现菜单 `[{ id, title, group }]` |
+| `qingye.source.exploreFilters(sourceId)` | `source.read` | 该书源的平台与筛选项 `[{ title, options, selected, kind: "platform" \| "filter" }]`；没有时为空数组 |
+| `qingye.source.setExploreFilter(sourceId, title, option)` | `source.read` | 切换平台或筛选（写入书源变量，与应用发现页共用同一份选择），返回切换后的平台与筛选项；菜单随之变化，需重新调用 `exploreMenus` |
 | `qingye.source.explore(sourceId, menuId, page?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished }` |
 | `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }` |
 | `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
@@ -1180,7 +1182,18 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
 - **封面**：`coverUrl` 是宿主代理地址（`https://plugin.qingye.local/<插件 id>/__source_cover?item=…`），由宿主按书源规则下载并解密，直接用于本插件 HTML 面板的 `<img>` 或 CSS 背景即可；不受插件 `domains` 白名单约束，也无法在别的插件里加载。
 - **search**：默认搜全部已启用书源，`sourceIds` 可限定（最多 64 个）；`limit` 1-200（默认 60），凑够即停；`timeoutMs` 钳位到 3-60 秒（默认 30 秒），到点返回已有结果并置 `finished: false`。同一插件新发起的搜索会取消上一次。
 - **explore**：每个插件同时最多跑 4 页发现，其余排队；空结果时 `notice` 给出书源提示（需要填写书源变量、加载失败等）。
-- **限制**：五个方法都只能由用户前台交互触发，正文处理、阅读事件等后台管道调用会被拦截；HTML 面板里的 `openBook` 还必须在点击等手势回调中调用。声明 `source.read` 的插件与 `source.manage` 一样需要用户确认在线解析须知，未启用在线阅读时抛错。
+- **平台切换**：聚合榜单类书源常带「平台 / 来源」选择（起点、番茄、七猫……）。`exploreFilters(sourceId)` 返回 `kind: "platform"` 的平台项与 `kind: "filter"` 的普通筛选（排序、频道等），来源包括登录脚本里的 `sourceList`、发现脚本的选择控件与原生书源的变量筛选。`setExploreFilter(sourceId, title, option)` 执行书源自己的切换脚本并写入书源变量，所以它和应用「发现」页的切换是**同一份状态**：插件切过去，发现页打开这个书源时也是这个平台，反之亦然。切换后旧菜单 `id` 作废，请重新 `exploreMenus` 再加载分区：
+
+  ```js
+  const platform = (await qingye.source.exploreFilters(id)).find((f) => f.kind === 'platform');
+  chip.onclick = async () => {                       // 必须在点击回调里调用
+    await qingye.source.setExploreFilter(id, platform.title, '番茄');
+    renderSections(await qingye.source.exploreMenus(id));
+  };
+  ```
+
+  没有平台项、但菜单带 `group`（如「男频 / 女频」）的书源，可以直接按 `group` 在本地分组展示，不需要切换。
+- **限制**：以上方法都只能由用户前台交互触发，正文处理、阅读事件等后台管道调用会被拦截；HTML 面板里的 `openBook` 与 `setExploreFilter` 还必须在点击等手势回调中调用。声明 `source.read` 的插件与 `source.manage` 一样需要用户确认在线解析须知，未启用在线阅读时抛错。
 
 ### 6.11 `ticketStyles`（票夹自定义票面样式）
 
@@ -1308,7 +1321,7 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | [sample-js-dict](../tools/plugin-sdk/examples/sample-js-dict) | `js` | 多文件 ES Module + HTML 卡片：`translation`、`readerActions`（`selection` & `menu`）、`tools`、`homeTabs`、`kv` 与 `annotations.write` |
 | [sample-py-fb2](../tools/plugin-sdk/examples/sample-py-fb2) | `python` | 多文件 PocketPy 沙箱：`formatImporters`（`.fb2` 二进制解析）与 `contentProcessor`（中西文盘古排版） |
 | [sample-html-pomodoro](../tools/plugin-sdk/examples/sample-html-pomodoro) | `html` | 纯离线 HTML 沙箱微应用：`tools`、`homeTabs`、主题 CSS 变量自适应、`window.qingye.kv` 与 `reader.addAnnotation` |
-| [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover) | `html` | `source.read` 自定义榜单发现页：`homeTabs`（`page`）、书源切换、发现菜单分区封面条、轮播、完整榜单分页、`openBook` 与 `openSearch` |
+| [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover) | `html` | `source.read` 自定义榜单发现页：`homeTabs`（`page`）、书源切换、平台切换 / 菜单分组标签、发现菜单分区封面条、轮播、完整榜单分页、`openBook` 与 `openSearch` |
 | [classic-ticket-styles](../tools/plugin-sdk/examples/classic-ticket-styles) | `declarative` | 官方经典票夹样式包（`io.qingye.ticket.classic`）：藏书卡、借书卡、车票三套纸质票面 |
 | [sample-ticket-boarding](../tools/plugin-sdk/examples/sample-ticket-boarding) | `declarative` | 零代码零权限社区票样示例：登机牌与拍立得两套票面，演示自定义设置联动与 SVG 图标着色 |
 | [online-booksource](../tools/plugin-sdk/examples/online-booksource) | `js` | 官方在线阅读与书源管理插件（`io.qingye.booksource`）：`sourceManager`、`preprocessImportHandler`、`actions`、`tools` 仪表盘面板、`qingye.source.*` |
