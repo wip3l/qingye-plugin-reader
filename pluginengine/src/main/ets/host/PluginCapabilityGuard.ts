@@ -81,6 +81,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['reader.getBookmarks', 'annotations.read'],
   ['reader.addBookmark', 'annotations.write'],
   ['ui.verifyWeb', 'webview.verify'],
+  ['ui.pickFile', 'file.import'],
   ['ui.saveFile', 'file.export'],
   ['ui.share', 'file.export'],
   ['ui.copyText', 'clipboard.write'],
@@ -135,6 +136,31 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
+/** ui.pickFile 读入内存的上限：面板 RPC 以 Base64 回传，16 MiB 字符约合 12 MiB 原始字节，留出余量。 */
+export const MAX_PICK_FILE_INLINE_BYTES: number = 10 * 1024 * 1024;
+/** ui.pickFile 通过 saveTo 直接复制到 data/ 的上限。 */
+export const MAX_PICK_FILE_SAVE_BYTES: number = 64 * 1024 * 1024;
+const MAX_PICK_FILE_EXTENSIONS: number = 32;
+
+/** 把 accept 规范成小写、不带点的扩展名列表；非法项直接报错，避免静默放宽过滤。 */
+export function normalizePickFileAccept(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error('ui.pickFile 的 accept 必须是扩展名数组，例如 [".json", ".zip"]');
+  }
+  if (raw.length > MAX_PICK_FILE_EXTENSIONS) {
+    throw new Error(`ui.pickFile 的 accept 最多 ${MAX_PICK_FILE_EXTENSIONS} 项`);
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    const ext = String(item ?? '').trim().toLowerCase().replace(/^\*?\./, '');
+    if (!/^[a-z0-9][a-z0-9_-]{0,15}$/.test(ext)) {
+      throw new Error(`ui.pickFile 的 accept 项 "${String(item)}" 不是合法扩展名（仅支持 ".ext" 形式）`);
+    }
+    if (!out.includes(ext)) out.push(ext);
+  }
+  return out;
+}
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
 const MAX_AUDIO_TIMER_MINUTES: number = 480;
 const ALLOWED_AUDIO_EXTENSIONS: ReadonlySet<string> = new Set<string>([
@@ -536,6 +562,30 @@ export function assertPluginCallPermitted(
         throw new Error(`http.batch.requests[${i}] 必须是请求对象`);
       }
       assertPluginUrlPermitted(manifest, String((item as Record<string, unknown>)['url'] || ''));
+    }
+  }
+
+  if (method === 'ui.pickFile') {
+    if (options && options.interactive === false) {
+      throw new Error(`${method} 仅允许在用户前台交互中调用`);
+    }
+    normalizePickFileAccept(meta['accept']);
+    const asRaw = meta['as'];
+    if (asRaw !== undefined && asRaw !== null && asRaw !== 'bytes' && asRaw !== 'text') {
+      throw new Error('ui.pickFile 的 as 只能是 "bytes" 或 "text"');
+    }
+    const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
+    if (meta['saveTo'] !== undefined && meta['saveTo'] !== null && !saveToRaw) {
+      throw new Error('ui.pickFile 的 saveTo 必须是 data/ 下的文件路径');
+    }
+    if (saveToRaw) {
+      const rel = normalizeSafePluginRelPath(saveToRaw);
+      if (!rel.startsWith('data/') || rel === 'data') {
+        throw new Error('ui.pickFile 的 saveTo 仅限于插件私有 data/ 目录');
+      }
+      if (!manifest.permissions.includes('storage')) {
+        throw new Error('ui.pickFile 使用 saveTo 需要声明 "storage" 权限');
+      }
     }
   }
 
@@ -1362,6 +1412,43 @@ export class PluginHostDispatcher {
           callbackUrlPrefix: rawPrefix || undefined
         });
         return { metaJson: JSON.stringify(body) };
+      }
+
+      case 'ui.pickFile': {
+        if (!this.port.pickImportFile) {
+          throw new Error('当前环境不支持选择本地文件');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有系统文件选择、导出或分享弹窗正在打开，请稍后再试');
+        }
+        const extensions = normalizePickFileAccept(meta['accept']);
+        const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
+        const destAbsPath = saveToRaw ? this.resolvePluginPath(pluginDir, saveToRaw) : undefined;
+        const readAs: 'bytes' | 'text' = meta['as'] === 'text' ? 'text' : 'bytes';
+        this.interactiveDialogActive = true;
+        try {
+          const picked = await this.port.pickImportFile(manifest.id, {
+            extensions,
+            as: readAs,
+            maxBytes: destAbsPath ? MAX_PICK_FILE_SAVE_BYTES : MAX_PICK_FILE_INLINE_BYTES,
+            destAbsPath
+          });
+          if (!picked) {
+            return { metaJson: 'null' };
+          }
+          const out: Record<string, unknown> = { name: picked.name, size: picked.size };
+          if (destAbsPath) {
+            out['dataPath'] = normalizeSafePluginRelPath(saveToRaw);
+            return { metaJson: JSON.stringify(out) };
+          }
+          if (readAs === 'text') {
+            out['text'] = picked.text ?? '';
+            return { metaJson: JSON.stringify(out) };
+          }
+          return { metaJson: JSON.stringify(out), bytes: picked.bytes ?? new Uint8Array(0) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
       }
 
       case 'ui.saveFile': {

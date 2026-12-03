@@ -467,6 +467,19 @@ body {
     }),
     ui: Object.freeze({
       toast: function(message) { return invoke('ui.toast', { message: message }); },
+      pickFile: function(spec) {
+        var s = spec || {};
+        var ua = navigator.userActivation;
+        if (ua && !ua.isActive) {
+          return Promise.reject(new Error('ui.pickFile 必须在用户点击等交互中调用'));
+        }
+        return invoke('ui.pickFile', s).then(function(res) {
+          if (res && typeof res === 'object' && !res.dataPath && s.as !== 'text' && !(res.bytes instanceof Uint8Array)) {
+            res.bytes = new Uint8Array(0);
+          }
+          return res;
+        });
+      },
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },
       share: function(spec, bytes) { return invoke('ui.share', spec || {}, bytes); },
       copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); },

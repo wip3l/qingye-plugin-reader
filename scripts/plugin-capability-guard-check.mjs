@@ -489,6 +489,82 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   assert.equal(deletedAnnId, '42');
 }
 
+// 8. ui.pickFile: file.import permission, foreground-only, accept/as/saveTo validation and result shapes
+{
+  let pickSpec = null;
+  let pickResult = null;
+  const mk = (id, permissions) => validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id,
+    name: id,
+    version: '1.0.0',
+    runtime: 'html',
+    main: 'index.html',
+    permissions
+  });
+  const importManifest = mk('io.qingye.test.import', ['file.import', 'storage']);
+  const importNoStorage = mk('io.qingye.test.import.nostorage', ['file.import']);
+  const noImport = mk('io.qingye.test.noimport', ['file.export']);
+  const mockPort = {
+    isWebParseEnabled: () => true,
+    pickImportFile: async (_id, spec) => { pickSpec = spec; return pickResult; }
+  };
+  const dispatcher = new PluginHostDispatcher(mockPort, () => ({}), async () => {});
+  const pick = (manifest, meta, options = { interactive: true }) =>
+    dispatcher.dispatch(manifest, '/tmp/p', 'ui.pickFile', JSON.stringify(meta), undefined, options);
+
+  await assert.rejects(() => pick(noImport, {}), /file\.import/);
+  await assert.rejects(() => pick(importManifest, {}, { interactive: false }), /前台交互/);
+  await assert.rejects(() => pick(importManifest, { accept: '.json' }), /accept/);
+  await assert.rejects(() => pick(importManifest, { accept: ['../x'] }), /accept/);
+  await assert.rejects(() => pick(importManifest, { accept: ['image/png'] }), /accept/);
+  await assert.rejects(() => pick(importManifest, { as: 'base64' }), /as/);
+  await assert.rejects(() => pick(importManifest, { saveTo: 'assets/x.bin' }), /data\//);
+  await assert.rejects(() => pick(importManifest, { saveTo: 'data/../../etc/x' }));
+  await assert.rejects(() => pick(importManifest, { saveTo: '' }), /saveTo/);
+  await assert.rejects(() => pick(importNoStorage, { saveTo: 'data/x.bin' }), /storage/);
+
+  // Cancel → null
+  pickResult = null;
+  const cancelled = await pick(importManifest, {});
+  assert.equal(cancelled.metaJson, 'null');
+  assert.equal(cancelled.bytes, undefined);
+
+  // Default bytes: accept normalized, inline limit applied, bytes passed through
+  pickResult = { name: 'a.qytheme', size: 3, bytes: new Uint8Array([1, 2, 3]) };
+  const bytesRes = await pick(importManifest, { accept: ['.QyTheme', 'zip', '*.zip'] });
+  assert.deepEqual([...pickSpec.extensions], ['qytheme', 'zip']);
+  assert.equal(pickSpec.as, 'bytes');
+  assert.equal(pickSpec.maxBytes, 10 * 1024 * 1024);
+  assert.equal(pickSpec.destAbsPath, undefined);
+  assert.deepEqual(JSON.parse(bytesRes.metaJson), { name: 'a.qytheme', size: 3 });
+  assert.deepEqual([...bytesRes.bytes], [1, 2, 3]);
+
+  // Text mode
+  pickResult = { name: 'a.json', size: 2, text: '{}' };
+  const textRes = await pick(importManifest, { as: 'text' });
+  assert.equal(pickSpec.as, 'text');
+  assert.deepEqual(JSON.parse(textRes.metaJson), { name: 'a.json', size: 2, text: '{}' });
+  assert.equal(textRes.bytes, undefined);
+
+  // saveTo copies into data/ with the larger limit and returns dataPath only
+  pickResult = { name: 'big.zip', size: 20 };
+  const saveRes = await pick(importManifest, { saveTo: 'data/imports/./big.zip' });
+  assert.equal(pickSpec.destAbsPath, '/tmp/p/data/imports/big.zip');
+  assert.equal(pickSpec.maxBytes, 64 * 1024 * 1024);
+  assert.deepEqual(JSON.parse(saveRes.metaJson), { name: 'big.zip', size: 20, dataPath: 'data/imports/big.zip' });
+  assert.equal(saveRes.bytes, undefined);
+
+  // Only one system picker/export dialog at a time
+  let release;
+  mockPort.pickImportFile = () => new Promise((resolve) => { release = resolve; });
+  const first = pick(importManifest, {});
+  await assert.rejects(() => pick(importManifest, {}), /稍后再试/);
+  release(null);
+  await first;
+}
+
 // 9. http.batch concurrency, partial failure isolation, and SSRF/domain enforcement
 {
   let inFlight = 0;

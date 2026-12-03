@@ -242,6 +242,24 @@ export interface PluginSaveFileSpec {
   mimeType?: string;
 }
 
+export interface PluginPickFileSpec {
+  /** 允许的扩展名（小写、不带点）；空数组表示不限类型。 */
+  extensions: string[];
+  /** 读入内存时的返回形式；destAbsPath 存在时忽略。 */
+  as: 'bytes' | 'text';
+  /** 单文件大小上限（字节），超过即报错。 */
+  maxBytes: number;
+  /** 直接复制到插件 data/ 下的绝对路径，此时不回传内容。 */
+  destAbsPath?: string;
+}
+
+export interface PluginPickedFile {
+  name: string;
+  size: number;
+  bytes?: Uint8Array;
+  text?: string;
+}
+
 export interface PluginShareSpec {
   title?: string;
   text?: string;
@@ -446,7 +464,9 @@ export interface PluginEngineHostPort {
   getEyeTurnSummary?(): Promise<PluginEyeTurnSummary>;
   openEyeTurnRoute?(target: PluginEyeTurnRouteTarget): Promise<boolean>;
 
-  // Controlled system export, share & write-only clipboard hooks (optional for test mocks)
+  // Controlled system import/export, share & write-only clipboard hooks (optional for test mocks)
+  /** 弹出系统文件选择器让用户选一个文件；用户取消返回 null。 */
+  pickImportFile?(pluginId: string, spec: PluginPickFileSpec): Promise<PluginPickedFile | null>;
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;
   shareContent?(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean>;
   copyToClipboard?(text: string): Promise<boolean>;

@@ -255,7 +255,8 @@ export class PluginSessionPool {
     const key = this.sessionKey(manifest);
     let sessionId = 0;
     const hostTimeoutMs =
-      manifest.permissions.includes('webview.verify') || manifest.permissions.includes('file.export')
+      manifest.permissions.includes('webview.verify') || manifest.permissions.includes('file.export') ||
+        manifest.permissions.includes('file.import')
         ? PluginSessionPool.INTERACTIVE_WEB_HOST_TIMEOUT_MS
         : PluginSessionPool.DEFAULT_HOST_TIMEOUT_MS;
     const managed: ManagedSession = {

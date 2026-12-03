@@ -388,7 +388,8 @@ export class PluginRegistry {
       if (!handler) throw new Error('plugin.call 缺少 handler 函数名');
       const needsInteractiveTimeout =
         rec.manifest.permissions.includes('webview.verify') ||
-        rec.manifest.permissions.includes('file.export');
+        rec.manifest.permissions.includes('file.export') ||
+        rec.manifest.permissions.includes('file.import');
       const wallTimeoutMs = needsInteractiveTimeout ? 300000 : undefined;
       const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs, interactive: true });
       return { metaJson: JSON.stringify(res.data), bytes: res.bytes };

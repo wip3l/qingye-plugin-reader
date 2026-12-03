@@ -274,6 +274,7 @@ my-plugin.qyplugin (ZIP)
 | `audio.ambient` | 在后台托管最多 4 条循环白噪音/氛围音轨，可与听书/朗读/播客叠加混音（`qingye.audio.ambient.*`） |
 | `audio.playback` | 在后台托管主音频/播客播放队列，接入系统锁屏播控、通知栏与首页悬浮条（`qingye.audio.player.*`） |
 | `book.import` | 通过 `formatImporters` 或 `catalogConnectors` 将书籍导入书架 |
+| `file.import` | 让用户通过系统文件选择器亲自选一个文件交给插件读取（`qingye.ui.pickFile`） |
 | `file.export` | 通过系统保存面板或系统分享导出文件（`qingye.ui.saveFile`、`qingye.ui.share`、`contributes.exporters`） |
 | `clipboard.write` | 通过 `qingye.ui.copyText` 将文本复制到系统剪贴板（只写不读） |
 | `webview.verify` | 调用 `qingye.ui.verifyWeb()` 打开受控人机验证网页窗口 |
@@ -375,6 +376,7 @@ my-plugin.qyplugin (ZIP)
 
 - **强隔离网络与虚拟源**：
   - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`onlineImageAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
+  - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统文件选择器后把内容交给面板（见下表）。
   - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
 - **静态资源访问策略**：
   - 允许读取 `assets/` 目录下的资源以及包根目录 `.html`/`.htm` 文件；**禁止**读取 `data/` 与 `manifest.json`。
@@ -403,10 +405,28 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.audio.ambient.*` | 后台白噪音/听书伴音多轨托管：`play` / `setVolume` / `setMasterVolume` / `pause` / `resume` / `stop` / `setFollowPrimary` / `setTimer` / `getState` / `onStateChange`（需 `audio.ambient`） |
 | `window.qingye.audio.player.*` | 后台主音频/播客队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setTimer` / `getState` / `onStateChange`（需 `audio.playback`） |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
+| `window.qingye.ui.pickFile(spec?)` | 弹出系统文件选择器让用户选一个文件（需 `file.import`，必须在点击等用户交互中直接调用），参数与返回值同下文 `qingye.ui.pickFile` |
 | `window.qingye.ui.saveFile(spec, bytes?)` / `share(spec, bytes?)` / `copyText(text)` | 系统保存面板、系统分享（需 `file.export`）与只写剪贴板（需 `clipboard.write`） |
 | `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
 | `window.qingye.close()` | 关闭当前面板 |
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `parser.css`、`crypto.hash` 等） |
+
+面板内导入本地文件示例（`manifest.json` 需声明 `"permissions": ["file.import"]`）：
+
+```html
+<button id="pick">打开主题文件</button>
+<script>
+  document.getElementById('pick').onclick = async function () {
+    try {
+      const file = await window.qingye.ui.pickFile({ accept: ['.qytheme', '.zip'] });
+      if (!file) return; // 用户取消
+      console.log(file.name, file.size, file.bytes); // bytes 为 Uint8Array
+    } catch (e) {
+      window.qingye.ui.toast(e.message);
+    }
+  };
+</script>
+```
 
 ### 4.4 声明式资源运行时（`runtime: "declarative"`）
 
@@ -519,6 +539,7 @@ my-plugin.qyplugin (ZIP)
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
+| `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/..." }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。所选文件扩展名不在 `accept` 内时报错；用户取消返回 `null` |
 | `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
 | `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |
 | `qingye.ui.copyText(text)` | `clipboard.write` | 将文本写入系统剪贴板（只写不读，上限 `1 MiB` 字符） |

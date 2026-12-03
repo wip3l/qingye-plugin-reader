@@ -7,7 +7,7 @@ import picker from '@ohos.file.picker';
 import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
-import { copyFile, saveDocuments } from '../../platform/Files';
+import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
 import { shareFiles } from '../../platform/Share';
 import {
   AnalyzeRule,
@@ -56,6 +56,8 @@ import {
   PluginMimoRouteTarget,
   PluginMimoSummary,
   PluginPanelOpenSpec,
+  PluginPickedFile,
+  PluginPickFileSpec,
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
@@ -991,6 +993,98 @@ export class AppPluginHost implements PluginEngineHostPort {
     if (ext === 'webp') return 'org.webmproject.webp';
     if (ext === 'zip') return 'com.pkware.zip-archive';
     return 'general.file';
+  }
+
+  private static pickedDisplayName(uri: string): string {
+    let clean = uri;
+    const hash = clean.indexOf('#');
+    if (hash >= 0) clean = clean.slice(0, hash);
+    const query = clean.indexOf('?');
+    if (query >= 0) clean = clean.slice(0, query);
+    clean = clean.replace(/\/+$/, '');
+    try {
+      clean = decodeURIComponent(clean);
+    } catch (_) {}
+    const slash = clean.lastIndexOf('/');
+    return slash >= 0 ? clean.slice(slash + 1) : clean;
+  }
+
+  async pickImportFile(pluginId: string, spec: PluginPickFileSpec): Promise<PluginPickedFile | null> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可弹出系统文件选择器');
+    }
+    const opts = new picker.DocumentSelectOptions();
+    opts.selectMode = picker.DocumentSelectMode.FILE;
+    opts.maxSelectNumber = 1;
+    if (spec.extensions.length > 0) {
+      opts.fileSuffixFilters = [`文件|${spec.extensions.map((e: string) => `.${e}`).join(',')}`];
+    }
+    const uris = await selectDocuments(uiCtx, opts);
+    if (uris.length === 0 || !uris[0]) {
+      return null;
+    }
+    const uri = uris[0];
+    const name = AppPluginHost.pickedDisplayName(uri) || 'file';
+    if (spec.extensions.length > 0) {
+      const dot = name.lastIndexOf('.');
+      const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+      if (!spec.extensions.includes(ext)) {
+        throw new Error(`所选文件类型不受支持，仅允许：${spec.extensions.map((e: string) => `.${e}`).join(' ')}`);
+      }
+    }
+
+    const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let size = 0;
+    let bytes = new Uint8Array(0);
+    try {
+      size = Number((await fs.stat(file.fd)).size) || 0;
+      if (size > spec.maxBytes) {
+        throw new Error(`所选文件约 ${Math.ceil(size / 1024 / 1024)} MiB，超过 ${Math.floor(spec.maxBytes / 1024 / 1024)} MiB 上限`);
+      }
+      if (spec.destAbsPath) {
+        const dest = spec.destAbsPath;
+        const slash = dest.lastIndexOf('/');
+        if (slash > 0) await this.mkdirs(dest.slice(0, slash));
+        try {
+          await fs.copyFile(file.fd, dest);
+        } catch (e) {
+          await this.removePath(dest).catch(() => {});
+          throw e instanceof Error ? e : new Error(String(e));
+        }
+      } else if (size > 0) {
+        // fs.read 的 offset 是文件位置，总是写到缓冲区开头；读不满时另读一段再拼上。
+        const buf = new ArrayBuffer(size);
+        const target = new Uint8Array(buf);
+        let read = 0;
+        while (read < size) {
+          const piece = new ArrayBuffer(size - read);
+          const n = await fs.read(file.fd, piece, { offset: read, length: piece.byteLength });
+          if (n <= 0) break;
+          target.set(new Uint8Array(piece, 0, n), read);
+          read += n;
+        }
+        size = read;
+        bytes = new Uint8Array(buf, 0, read);
+      }
+    } finally {
+      await fs.close(file);
+    }
+
+    if (spec.destAbsPath) {
+      const savedResult: PluginPickedFile = { name: name, size: size };
+      return savedResult;
+    }
+    if (spec.as === 'text') {
+      const textResult: PluginPickedFile = {
+        name: name,
+        size: size,
+        text: util.TextDecoder.create('utf-8').decodeToString(bytes)
+      };
+      return textResult;
+    }
+    const bytesResult: PluginPickedFile = { name: name, size: size, bytes: bytes };
+    return bytesResult;
   }
 
   async saveExportFile(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean> {

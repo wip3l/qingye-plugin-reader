@@ -101,6 +101,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'ai.subtitle.manage',
   'ai.eyeturn.manage',
   'book.import',
+  'file.import',
   'file.export',
   'clipboard.write',
   'tts',

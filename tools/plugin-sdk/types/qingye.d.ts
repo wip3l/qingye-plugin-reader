@@ -134,6 +134,28 @@ export interface QingyeSaveFileSpec {
   mimeType?: string;
 }
 
+export interface QingyePickFileSpec {
+  /** 允许的扩展名，如 [".json", ".zip"]；省略表示不限类型 */
+  accept?: string[];
+  /** 读入内存的形式，默认 "bytes"；"text" 按 UTF-8 解码。读入内存的单文件上限 10 MiB */
+  as?: 'bytes' | 'text';
+  /** 直接复制到插件私有 data/ 下的路径（需同时声明 storage 权限），此时不回传内容；单文件上限 64 MiB */
+  saveTo?: string;
+}
+
+export interface QingyePickedFile {
+  /** 用户所选文件的文件名 */
+  name: string;
+  /** 字节数 */
+  size: number;
+  /** as 为 "bytes"（默认）且未指定 saveTo 时返回 */
+  bytes?: Uint8Array;
+  /** as 为 "text" 且未指定 saveTo 时返回 */
+  text?: string;
+  /** 指定 saveTo 时返回，即文件被复制到的 data/ 相对路径 */
+  dataPath?: string;
+}
+
 export interface QingyeShareSpec {
   title?: string;
   text?: string;
@@ -700,6 +722,8 @@ export interface QingyeHostNamespace {
     postPanelMessage(data: unknown): boolean;
     emitSearch(items: QingyeSearchBookItem[]): boolean;
     verifyWeb(spec: QingyeVerifyWebSpec): string;
+    /** 仅限前台交互调用（需 file.import）。弹出系统文件选择器让用户选一个文件，取消返回 null */
+    pickFile(spec?: QingyePickFileSpec): QingyePickedFile | null;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     copyText(text: string): boolean;
@@ -834,6 +858,8 @@ export interface QingyeWebPanelBridge {
   };
   readonly ui: {
     toast(message: string): Promise<boolean>;
+    /** 需 file.import，必须由用户点击触发。弹出系统文件选择器让用户选一个文件，取消返回 null */
+    pickFile(spec?: QingyePickFileSpec): Promise<QingyePickedFile | null>;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     copyText(text: string): Promise<boolean>;

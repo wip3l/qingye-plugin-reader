@@ -37,6 +37,7 @@ const VALID_PERMISSIONS = new Set([
   'audio.ambient',
   'audio.playback',
   'book.import',
+  'file.import',
   'file.export',
   'clipboard.write',
   'webview.verify',

@@ -415,6 +415,9 @@ class _UiNamespace:
     def verify_web(self, spec):
         return _raw_call('ui.verifyWeb', spec or {})
     verifyWeb = verify_web
+    def pick_file(self, spec=None):
+        return _raw_call('ui.pickFile', spec or {})
+    pickFile = pick_file
     def save_file(self, spec, data=None):
         return _raw_call('ui.saveFile', spec or {}, data)
     saveFile = save_file

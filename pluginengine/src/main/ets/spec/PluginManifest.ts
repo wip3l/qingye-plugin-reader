@@ -14,6 +14,7 @@ export type PluginPermission =
   | 'audio.ambient'
   | 'audio.playback'
   | 'book.import'
+  | 'file.import'
   | 'file.export'
   | 'clipboard.write'
   | 'webview.verify'
@@ -42,6 +43,7 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'audio.ambient',
   'audio.playback',
   'book.import',
+  'file.import',
   'file.export',
   'clipboard.write',
   'webview.verify',
@@ -395,6 +397,7 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['audio.ambient', '在后台播放白噪音或氛围音，可与听书/朗读叠加混音'],
   ['audio.playback', '在后台播放播客或音频队列，并接入系统锁屏播控与悬浮条'],
   ['book.import', '导入书籍到书架'],
+  ['file.import', '读取你在系统文件选择器中亲自选择的文件'],
   ['file.export', '通过系统保存面板或系统分享导出文件'],
   ['clipboard.write', '将文本复制到系统剪贴板'],
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
