@@ -377,6 +377,7 @@ my-plugin.qyplugin (ZIP)
 - **强隔离网络与虚拟源**：
   - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
   - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统文件选择器后把内容交给面板（见下表）。
+  - `indexedDB` 同样不可用。需要比 `qingye.kv`（单插件总量 `8 MiB`）更大的本地存储（如带图片的工程草稿）时，声明 `storage` 并用 `window.qingye.fs` 读写插件私有 `data/` 目录：`data/` 不计入 kv 总量，但面板单次调用的往返载荷上限 `16 MiB` 字符（二进制按 Base64 计，约合 `12 MiB` 原始字节），大内容请拆成多个文件分别读写（见下方示例）。
   - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
   - 图片加载（`imageAccess` / `onlineImageAccess`）保持开启，`<img>` 可显示包内 `assets/` 图片、`ui.proxyImageUrl()` 代理地址与 `data:image/...` 内联图片；其余外链图片在 `onInterceptRequest` 中直接返回 403（触发 `onerror`），不会真正发起网络请求。
 - **静态资源访问策略**：
@@ -427,6 +428,23 @@ my-plugin.qyplugin (ZIP)
     }
   };
 </script>
+```
+
+面板内把大草稿存到 `data/` 示例（需声明 `"permissions": ["storage"]`；路径必须位于 `data/` 下，父目录会自动创建）：
+
+```js
+const dir = 'data/drafts/' + draftId;
+
+// 保存：结构化数据与图片分文件存放，避免单次调用超过 16 MiB 上限
+await window.qingye.fs.writeText(dir + '/project.json', JSON.stringify(project));
+await window.qingye.fs.writeBytes(dir + '/cover.png', coverBytes); // Uint8Array 或 ArrayBuffer
+
+// 读取
+const saved = JSON.parse(await window.qingye.fs.readText(dir + '/project.json'));
+const cover = await window.qingye.fs.readBytes(dir + '/cover.png'); // Uint8Array
+
+// 列出全部草稿（目录不存在时返回 []）
+const draftIds = await window.qingye.fs.list('data/drafts');
 ```
 
 ### 4.4 声明式资源运行时（`runtime: "declarative"`）
@@ -507,6 +525,29 @@ my-plugin.qyplugin (ZIP)
 | `timeoutMs` | `number` | `20000` | 单次请求超时（毫秒，宿主自动钳位至 `1000–60000`） |
 
 **返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, bytes?: Uint8Array | bytes }`。网络连接失败（`status === 0`）会直接抛出异常。
+
+**下载二进制文件示例**（字体、图片、压缩包等；需 `network` 与对应 `domains`，写入 `data/` 另需 `storage`）。JS / Python 脚本中为同步调用；HTML 面板中同名方法返回 `Promise`，在调用前加 `await` 即可：
+
+```js
+// manifest.json: "permissions": ["network", "storage"], "domains": ["cdn.example.com"]
+const res = qingye.http.get('https://cdn.example.com/fonts/demo.ttf', {
+  responseType: 'bytes',
+  timeoutMs: 60000
+});
+if (res.status !== 200 || !res.bytes) {
+  throw new Error('下载失败：HTTP ' + res.status);
+}
+qingye.fs.writeBytes('data/fonts/demo.ttf', res.bytes); // res.bytes 为 Uint8Array，res.text 为空串
+```
+
+```python
+res = qingye.http.get('https://cdn.example.com/fonts/demo.ttf', {'responseType': 'bytes', 'timeoutMs': 60000})
+if res['status'] != 200 or not res.get('bytes'):
+    raise Exception('下载失败：HTTP %s' % res['status'])
+qingye.fs.write_bytes('data/fonts/demo.ttf', res['bytes'])  # res['bytes'] 为 bytes
+```
+
+HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约束（Base64 后计算，约合 `12 MiB` 原始字节），更大的文件请在 JS / Python 后台脚本中下载并直接写入 `data/`。
 
 ### 解析与加解密（`qingye.parser` / `qingye.crypto`）
 
