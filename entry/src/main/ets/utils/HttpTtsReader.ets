@@ -66,6 +66,8 @@ export class HttpTtsAudio {
 
 export class HttpTtsReader {
   private static readonly MAX_RETRY: number = 5;
+  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。 */
+  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
   private static readonly PLUGIN_TTS_MAX_RETRY: number = 5;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
@@ -230,7 +232,7 @@ export class HttpTtsReader {
       // The system may clear cache files between prefetch and playback. Remove the stale
       // reservation and synthesize only the affected sentence again instead of aborting TTS.
       this.deleteCacheFile(audio.filePath);
-      this.startGapFill(60000);
+      this.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
       try {
         const replacement = await this.synthesize(voice, text, speed);
         await this.writeAudio(replacement, onPlaybackStart);
