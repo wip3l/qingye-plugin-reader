@@ -9,6 +9,7 @@ import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
 import { ComicColorizer } from '@legado/aiengine';
+import { AmbientSound } from '../utils/AmbientSound';
 import { ImmersiveLightSettingsStore } from '../utils/ImmersiveLightSettingsStore';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
 import { SmartGripSettingsStore } from '../utils/SmartGripSettingsStore';
@@ -641,6 +642,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     ReaderCacheBudget.scheduleStartupTrim();
     ComicColorizer.setAppForeground(true);
+    AmbientSound.setAppForeground(true);
     WindowGrayscaleStore.reapply();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
     readStatsTracker.setAppForeground(true);
@@ -761,6 +763,7 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     AiAccessPolicy.stop();
     ComicColorizer.setAppForeground(false);
+    AmbientSound.setAppForeground(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
     CrashContextTrail.flush();
     // 能正常退到后台，说明“继续阅读”这次自动开书没有卡死。
