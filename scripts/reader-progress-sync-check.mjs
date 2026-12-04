@@ -45,6 +45,8 @@ function fixture(current = 0) {
     currentPageIndex: 0, readerContinuousCommitChapter: -1, readerComicChapterSwitching: false,
     pendingRestorePageIndex: -1, readerComicScrollRestoring: false, readerPageVisible: true,
     quickJumpBusy: false, readerContinuousReachedEnd: false,
+    // 跨章后的列表整理等滑停再做；这里不验证整理，直接丢掉。
+    runWhenReaderIdle() {},
     readerContinuousLastListStart: data.offsetOf(current), readerContinuousLastListEnd: data.offsetOf(current),
     contentPages: segments[current].pages, pagedContentText: segments[current].source,
     readerContinuousMetricsChapter: current, readerContinuousMetricsSource: segments[current].source,
@@ -59,7 +61,7 @@ function fixture(current = 0) {
     layoutReady: true, readerContinuousV2Request() { return { state: { ready: this.layoutReady } }; },
     isMirroringActiveTtsForCurrentBook: () => false, ttsReader: { isSpeaking: () => false },
     comicImageActions: () => ({ onChapterBecameCurrent: noop }), pauseReaderAutoScroll: noop,
-    normalizeReaderSpreadPageIndex: i => i, clampChapterIndex: i => i, getChapterTitle: i => `chapter-${i}`,
+    normalizeReaderSpreadPageIndex: i => i, clampChapterIndex: i => i, getChapterTitle: i => `chapter-${i}`, readerBodyChapterNamesActive: () => false,
     isReaderComicModeActive: () => false, isLandscapeDoublePageActive: () => false,
     hasPagedReaderArea: () => true, currentReaderPaginationResult: () => ({ complete: true }),
     buildReaderPaginationCacheKey: () => 'current-layout', readerKnownPageCountKey: '', readerKnownPageCount: 0,
@@ -69,6 +71,11 @@ function fixture(current = 0) {
     readingRulerScheduleMeasure() {},
     getPageStartOffset: i => i * 100, readerContinuousV2ViewportPx: () => [0, 100],
     readerContinuousV2ItemId(i) { return `${this.currentChapterIndex}:${i}`; },
+    readerContinuousListViewportPx() { return this.readerContinuousV2ViewportPx(); },
+    readerContinuousListItemPx(i) {
+      const r = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(i));
+      return r.size.height > 0 ? [r.windowOffset.y, r.size.height] : [];
+    },
     getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: id => {
       const [chapter, page] = id.split(':').map(Number);
       return { windowOffset: { y: (data.offsetOf(chapter) + page - r.viewportListTop) * 100 }, size: { height: 100 } };

@@ -190,6 +190,7 @@ import { LocalTtsModel, LocalTtsModels } from '../utils/localtts/LocalTtsModels'
 import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { ReaderCustomThemeEditor } from '../components/reader/ReaderCustomThemeEditor';
 import { ReaderTtsCapsule } from '../components/reader/ReaderTtsControls';
+import { TtsPanelMotionController, TtsPanelMotionState } from '../components/tts/TtsPanelMotion';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
@@ -276,6 +277,7 @@ import {
   ReaderV2HighlightRect
 } from '../core/reader/ReaderPageModels';
 import { ReaderTextNormalizer } from '../core/reader/ReaderTextNormalizer';
+import { ReaderBodyChapterHeading, ReaderBodyChapterNames } from '../core/reader/ReaderBodyChapterNames';
 import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from '../core/reader/ReaderParagraphIndent';
 import { ReaderHorizontalMargin } from '../core/reader/ReaderHorizontalMargin';
 import { ReaderImageSizeResolver } from '../core/reader/ReaderImageSizeResolver';
@@ -343,6 +345,8 @@ const TTS_LAST_SENTENCE_OFFSET = -2;
 const TTS_SENTENCE_NAV_HOLD_MS = 2000;
 const READER_ADJACENT_PAGINATION_PREVIEW_PAGE_COUNT = 2;
 const READER_PAGINATION_BATCH_DELAY_MS = 64;
+// 小窗/分屏拖动改大小时，尺寸停下这么久才按新视口重排。
+const READER_VIEWPORT_RESIZE_SETTLE_MS = 220;
 const READER_INTERACTIVE_PAGINATION_BATCH_DELAY_MS = 56;
 const READER_PAGINATION_BUSY_RETRY_DELAY_MS = 48;
 // 画面静止时后台排版每批最多占主线程这么久（一页 2–7ms），批与批之间歇一帧让渲染和触摸先走。
@@ -353,6 +357,8 @@ const READER_RESTORE_SYNC_BURST_MS = 96;
 // 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
 // 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
 const READER_RESTORE_BATCH_GAP_MS = 4;
+// 快速跳转排目标章时同步排版的每批上限：菜单还开着，比开书恢复短一些，转圈动画最多掉两三帧。
+const READER_QUICK_JUMP_SYNC_BURST_MS = 48;
 // 分页批次“尽快接着排”时的间隔：同理不能写 0，否则一批没碰到原生异步回调就会连成一个任务；1ms 已足够交还主线程。
 const READER_PAGINATION_ASAP_GAP_MS = 1;
 // 还没排到存档页时，中间结果最多隔这么久发布一次。
@@ -420,6 +426,9 @@ class ReaderFrontCoverFiles {
 }
 // 翻页动画进行中，后台分页的每次同步排版（2–7ms）只在帧内还剩这么多空闲时才开始；一直没有就最多等 32ms。
 const READER_PAGINATION_MOTION_IDLE_MS = 5;
+// 滚动阅读正在滚（自动滚动、拖动、惯性）时，排版每一步要等到某帧剩下这么多空闲才做：
+// 一步同步断行中位约 5ms、p90 约 9ms，60Hz 下每帧约有 13ms 空闲，留 8ms 大多能放进去不挤掉下一帧。
+const READER_SCROLL_PAGINATION_IDLE_MS = 8;
 // 连续快翻时卷页动画的时长比例，以及动画中途被下一次翻页催促时走完整页的时长。
 const READER_PAGE_CURL_RAPID_DURATION_RATIO = 0.6;
 const READER_PAGE_CURL_HURRY_DURATION = 150;
@@ -677,6 +686,12 @@ struct ReadBookPage {
   @State readerComicTextConvert: boolean = false;
   /** 本书正文繁→简（书籍变量 readerTextConvert），漫画模式下不生效。 */
   @State readerTextConvert: boolean = false;
+  /** 本书开了“按正文章名显示”（书籍变量 readerBodyChapterNames）。 */
+  @State readerBodyChapterNames: boolean = false;
+  /** 各章排版正文里的章节名行，排版正文变了才重算；页眉页脚和标题样式从这里取。 */
+  private readerBodyChapterHeadings: Map<number, ReaderBodyChapterHeading[]> =
+    new Map<number, ReaderBodyChapterHeading[]>();
+  private readerBodyChapterSources: Map<number, string> = new Map<number, string>();
   /** 简繁字典加载完成后递增：章节标题等同步显示处据此重算。 */
   @State readerTextConvertRevision: number = 0;
   /** 开书检测到繁体、本书又没选过时显示的询问卡片。 */
@@ -778,6 +793,11 @@ struct ReadBookPage {
   readerAutoScrollBackgroundRevision: number = 0;
   private readerAutoScrollClock: ReaderAutoScrollClock = new ReaderAutoScrollClock();
   private readerAutoScrollTimer: number = -1;
+  // 自动滚动的逐帧节拍：跟随屏幕刷新（并向系统要高刷），定时器只在帧同步不可用时兜底。
+  private readerAutoScrollSync: displaySync.DisplaySync | null = null;
+  private readerAutoScrollSyncStarted: boolean = false;
+  // 滚动列表的实测高度（vp），onSizeChange 更新；记阅读位置时换算可见区用。
+  private readerContinuousListHeightVp: number = 0;
   private readerAutoScrollSaveTimer: number = -1;
   private readerAutoScrollRequest: number = 0;
   private readerAutoScrollStarting: boolean = false;
@@ -815,7 +835,37 @@ struct ReadBookPage {
 
   @State isTtsSpeaking: boolean = false;
   @State isTtsPaused: boolean = false;
-  @State ttsPanelSharedMotionId: string = '';
+  /** 朗读面板展开动效（见 TtsPanelMotion）：点开时现建面板，从胶囊或朗读按钮的位置弹簧展开到全屏。 */
+  @State ttsMotion: TtsPanelMotionState = new TtsPanelMotionState();
+  /** 面板属于本页朗读（true）还是后台朗读会话。 */
+  @State ttsMotionLocalOwner: boolean = true;
+  /** 外框起点：点开那一刻胶囊或朗读按钮的位置。 */
+  @State ttsMotionSourceX: number = 0;
+  @State ttsMotionSourceY: number = 0;
+  @State ttsMotionSourceWidth: number = 0;
+  @State ttsMotionSourceHeight: number = 0;
+  @State ttsMotionSourceRadius: number = 0;
+  /** 面板是从菜单里的胶囊或朗读按钮点开的：菜单不收，收起时回到它们所在的位置。 */
+  @State ttsMotionFromMenu: boolean = false;
+  /** 朗读面板所在层（阅读页根层）的实际尺寸；正文视口 pageViewHeight 不含状态栏，比它矮。 */
+  /**
+   * 菜单开着、胶囊在的时候预先把朗读面板建好藏着：点胶囊时只启动动画，不再同步现建面板（约 15ms）。
+   * 菜单出场动画结束后才建，菜单收起后拆掉，平时阅读不多一个每句都要更新的隐藏面板。
+   */
+  @State ttsPanelPrebuilt: boolean = false;
+  private ttsPanelPrebuildTimer: number = -1;
+  static readonly TTS_PANEL_PREBUILD_DELAY_MS: number = 360;
+  static readonly TTS_PANEL_PREBUILD_RELEASE_MS: number = 80;
+  /**
+   * 收起后多久把外框里的胶囊交给菜单里的真胶囊：弹簧 420ms 时离终点不到 0.5%（约 1vp），交接看不出位移。
+   * 菜单一直开着、胶囊不重建，晚一点收尾不再有整页重绘挤进动画。
+   */
+  static readonly TTS_PANEL_CLOSE_DONE_MS: number = 420;
+  @State ttsLayerWidth: number = 0;
+  @State ttsLayerHeight: number = 0;
+  private ttsMotionCtl: TtsPanelMotionController = new TtsPanelMotionController(
+    (): TtsPanelMotionState => this.ttsMotion, (): UIContext => this.getUIContext(),
+    (): number => this.ttsMotionSourceY, ReadBookPage.TTS_PANEL_CLOSE_DONE_MS);
   @State showTtsQuickPlayer: boolean = false;
   @StorageLink('globalTtsCapsulePositionX') ttsMiniPlayerPositionX: number = 16;
   @StorageLink('globalTtsCapsulePositionY') ttsMiniPlayerPositionY: number = -1;
@@ -874,6 +924,15 @@ struct ReadBookPage {
   private readerComicProgressSaveTimerId: number = -1;
   private readerPagedProgressSaveTimerId: number = -1;
   private readerSafeAreaRepaginateTimerId: number = -1;
+  // 视口变化（小窗、分屏、转屏、拖动改大小）重排时沿用的字符锚点。每次重排若都改用"当前页页首"，
+  // 新页首只会早于旧页首，连续变几次尺寸进度就一路往前退；当前页仍包含这个锚点（用户没翻走）时一直用它。
+  private readerViewportReflowAnchorChapter: number = -1;
+  private readerViewportReflowAnchorOffset: number = -1;
+  // 小窗/分屏拖动改大小时系统连续报中间尺寸：尺寸停下来再整章重排，期间先显示旧分页。
+  private readerViewportResizeTimerId: number = -1;
+  private readerViewportResizePendingNavReserve: boolean = false;
+  private readerViewportResizePendingWidth: number = 0;
+  private readerViewportResizePendingHeight: number = 0;
   // 待执行的安全区重排里有没有必须整章重排的（状态栏高度变了）；只有底部避让区变化时先核对缓存键。
   private readerSafeAreaRepaginateForced: boolean = false;
   /** 热评表情图接连取好时合并成一次重画。 */
@@ -1526,6 +1585,10 @@ struct ReadBookPage {
   private readerThemeRefreshTimerId: number = -1;
   private readerThemeRefreshOffset: number = -1;
   private readerThemeRefreshLayoutIdentity: string = '';
+  /** 换配色沿用原断页重排的序号；新的一次换配色或整章重排让旧的补排停下。 */
+  private readerRecolorSerial: number = 0;
+  /** 换配色时眼前几页还在按新配色重排，揭开动画要等它。 */
+  private readerThemeRecoloring: boolean = false;
   private readerPageContentTopPaddingSnapshot: number = -1;
   private readerLayoutCommitInProgress: boolean = false;
   private readerTypographyDraftPending: boolean = false;
@@ -1846,6 +1909,7 @@ struct ReadBookPage {
   onGlobalTtsActiveChanged(): void {
     if (!this.globalTtsActive) {
       this.showGlobalTtsQuickPlayer = false;
+      if (!this.ttsMotionLocalOwner) this.resetTtsPanelMotion();
       this.clearMirroredTtsFocus();
     }
   }
@@ -1994,6 +2058,8 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.ttsMotionCtl.dispose();
+    this.clearTtsPanelPrebuildTimer();
     PluginReaderEventBridge.emit(
       'bookClose',
       this.book,
@@ -2013,6 +2079,7 @@ struct ReadBookPage {
       clearTimeout(this.readerSafeAreaRepaginateTimerId);
       this.readerSafeAreaRepaginateTimerId = -1;
     }
+    this.cancelReaderViewportResizeTimer();
     this.dropShelfOpeningPageSnapshot();
     this.readerThemeRevealSerial++;
     const themeRevealSnapshot = this.readerThemeRevealSnapshot;
@@ -2069,6 +2136,7 @@ struct ReadBookPage {
       console.warn('漫画点击翻屏帧同步释放失败:', error);
     }
     this.readerComicScreenScrollSync = null;
+    this.releaseReaderAutoScrollSync();
     if (this.readerExtendLayoutRefreshTimerId >= 0) {
       clearTimeout(this.readerExtendLayoutRefreshTimerId);
       this.readerExtendLayoutRefreshTimerId = -1;
@@ -2375,7 +2443,8 @@ struct ReadBookPage {
           (this.readerProgressAnchorChapterIndex === this.currentChapterIndex &&
             this.readerProgressAnchorOffset >= 0));
       const shouldRestoreSavedPage = this.pendingRestorePageIndex >= 0 || preservingStoredOffset;
-      const readingOffset = this.getReaderStableReflowOffset();
+      // 进出小窗、分屏时安全区和视口尺寸一起变，与 updatePagedReaderArea 共用同一个锚点。
+      const readingOffset = this.getReaderViewportReflowOffset();
       if (!shouldRestoreSavedPage && this.readerInitialPageReady && this.contentPages.length > 0) {
         this.readerTypographyRestoreOffset = readingOffset;
       }
@@ -2488,6 +2557,7 @@ struct ReadBookPage {
       this.chapters = engine.chapters;
       this.initializeReaderComicMode();
       await this.initializeReaderTextConvert();
+      this.initializeReaderBodyChapterNames();
       // 书封扉页的封面：没读过的书一打开就停在扉页，稍等一下封面（多半已在书架缓存里），免得先闪首字色块。
       this.readerFrontCoverPath = '';
       this.readerFrontFramePath = '';
@@ -3207,6 +3277,9 @@ struct ReadBookPage {
         }, (item: ReaderScrollItem) => `${item.key}_layout_${this.readerContinuousLayoutGeneration}`)
       }
       .id(READER_CONTINUOUS_LIST_ID)
+      .onSizeChange((_oldValue: SizeOptions, newValue: SizeOptions) => {
+        this.readerContinuousListHeightVp = Number(newValue.height) || 0;
+      })
       // 上一章装到列表前面、远处的章节从前面移除时，正在读的内容保持不动。
       .maintainVisibleContentPosition(true)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
@@ -5191,12 +5264,21 @@ struct ReadBookPage {
         .bindSheet($$this.showReaderAutoScrollSpeed, this.readerAutoScrollSpeedPanel(),
           this.readerAutoScrollSheetOptions())
 
-      if (this.showTtsQuickPlayer) {
-        this.sharedTtsPlayerPanel(true)
-      }
-
-      if (this.globalTtsActive && this.showGlobalTtsQuickPlayer) {
-        this.sharedTtsPlayerPanel(false)
+      // 量朗读面板所在层的尺寸：面板按整层排版再随外框缩放，用正文视口高度会让面板底部够不着屏幕底边。
+      Column()
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .onAreaChange((_oldValue: Area, newValue: Area): void => {
+          const width = Number(newValue.width);
+          const height = Number(newValue.height);
+          if (Number.isFinite(width) && width > 0 && Math.abs(width - this.ttsLayerWidth) > 0.5) this.ttsLayerWidth = width;
+          if (Number.isFinite(height) && height > 0 && Math.abs(height - this.ttsLayerHeight) > 0.5) {
+            this.ttsLayerHeight = height;
+          }
+        })
+      if ((this.ttsMotion.shown || this.ttsPanelPrebuilt) && (this.ttsMotionLocalOwner || this.globalTtsActive)) {
+        this.readerTtsPanelLayer()
       }
 
       // The catalog overlay serves both panel owners: the reader's own quick player
@@ -6051,8 +6133,8 @@ struct ReadBookPage {
 
   /** 按新配色的重新分页已经落到当前页（不再显示排版前的纯文本占位）。 */
   private isReaderThemeSwitchSettled(): boolean {
-    return this.readerThemeRefreshTimerId < 0 && this.readerTypographyRestoreOffset < 0 &&
-      this.pendingRestorePageIndex < 0;
+    return this.readerThemeRefreshTimerId < 0 && !this.readerThemeRecoloring &&
+      this.readerTypographyRestoreOffset < 0 && this.pendingRestorePageIndex < 0;
   }
 
   @Builder
@@ -6345,6 +6427,17 @@ struct ReadBookPage {
             () => this.openTxtTocRuleDialog()
           )
         }
+        if (this.canUseReaderBodyChapterNames()) {
+          this.readerActionMenuItem(
+            $r('sys.symbol.ruler'),
+            `正文章名 · ${this.readerBodyChapterNames ? '开' : '关'}`,
+            () => {
+              this.setReaderBodyChapterNames(!this.readerBodyChapterNames).catch((error: Error) => {
+                console.warn('切换按正文章名显示失败:', error);
+              });
+            }
+          )
+        }
         this.readerActionMenuItem(
           this.isReaderComicModeActive() ? $r('sys.symbol.book') : $r('sys.symbol.rectangle_3_group'),
           this.isReaderComicModeActive() ? '切换为普通阅读' : '切换为漫画阅读',
@@ -6465,6 +6558,7 @@ struct ReadBookPage {
     ReaderCacheDialogContent({
       chapterMode: chapterMode,
       book: this.book,
+      readingChapterIndex: this.currentChapterIndex,
       controller: this.fullTextCacheController(),
       onStartFullTextCache: (): void => this.startFullTextCache(),
       onOpenChapterMode: (): void => this.openReaderChapterCacheDialog(),
@@ -7605,6 +7699,7 @@ struct ReadBookPage {
       this.showToc = false;
       this.showTtsQuickPlayer = false;
       this.showGlobalTtsQuickPlayer = false;
+      this.resetTtsPanelMotion();
       this.showReaderAutoScrollSpeed = false;
       this.readerAutoScrollActive = true;
       this.readerAutoScrollPaused = false;
@@ -7624,8 +7719,7 @@ struct ReadBookPage {
         this.scheduleReaderComicScrollRestore();
       }
       this.readerAutoScrollClock.reset();
-      if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
-      this.readerAutoScrollTimer = setInterval(() => this.advanceReaderAutoScroll(), 16);
+      this.startReaderAutoScrollTicker();
       this.applyReaderScreenTimeout();
     } catch (error) {
       this.pauseReaderAutoScroll('启动失败，已暂停');
@@ -7700,8 +7794,7 @@ struct ReadBookPage {
     this.clearReaderAutoScrollDragHold();
     this.endReaderBlindsDrag();
     this.readerAutoScrollRequest++;
-    if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
-    this.readerAutoScrollTimer = -1;
+    this.stopReaderAutoScrollTicker();
     this.readerAutoScrollClock.reset();
     if (!this.readerAutoScrollActive || this.readerAutoScrollPaused) return;
     this.readerAutoScrollPaused = true;
@@ -7962,13 +8055,13 @@ struct ReadBookPage {
     return true;
   }
 
-  advanceReaderBlinds(now: number, ready: boolean): void {
+  advanceReaderBlinds(now: number, ready: boolean, frameTime: number): void {
     // 手动翻页（滑动、点按、音量键）进行中画布让给普通正文；翻完回到新页顶部接着走，不暂停。
     const dragging = this.readerBlindsDragging;
     const manual = !this.readerBlindsCommitting && !dragging && (this.isPageTurning || this.readerPanActive ||
       this.pageSlideDirection !== 0 || this.pageTurnAnimating);
     // 拖动阅读线期间位置交给手指，时钟不走；松手后从拖到的位置接着走。
-    const delta = this.readerAutoScrollClock.advance(now, this.readerAutoScrollSpeed,
+    const delta = this.readerAutoScrollClock.advance(frameTime, this.readerAutoScrollSpeed,
       vp2px(this.getEffectiveReaderLineHeight()), ready && !manual && !this.readerBlindsCommitting && !dragging);
     if (manual || this.readerBlindsCommitting) return;
     if (!ready || !this.syncReaderBlindsPages(now)) {
@@ -8116,7 +8209,68 @@ struct ReadBookPage {
       this.showGlobalTtsCatalog;
   }
 
-  advanceReaderAutoScroll(): void {
+  /**
+   * 原来用 16ms 定时器推进：节拍与屏幕刷新（高刷 8.3ms）不同步，有的帧滚两步、有的帧不动，定时器回调还会被
+   * 主线程别的活往后推；也不向系统投高刷票，系统可能把刷新率降下来。改由 displaySync 每帧回调，按这一帧上屏
+   * 时刻算距离。
+   */
+  startReaderAutoScrollTicker(): void {
+    this.stopReaderAutoScrollTicker();
+    const sync = this.ensureReaderAutoScrollSync();
+    if (sync) {
+      try {
+        sync.start();
+        this.readerAutoScrollSyncStarted = true;
+        return;
+      } catch (error) {
+        console.warn('自动滚动帧同步启动失败，改用定时器:', error);
+      }
+    }
+    this.readerAutoScrollTimer = setInterval(() => this.advanceReaderAutoScroll(Date.now()), 16);
+  }
+
+  stopReaderAutoScrollTicker(): void {
+    if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
+    this.readerAutoScrollTimer = -1;
+    if (!this.readerAutoScrollSyncStarted) return;
+    this.readerAutoScrollSyncStarted = false;
+    try {
+      this.readerAutoScrollSync?.stop();
+    } catch (error) {
+      console.warn('自动滚动帧同步停止失败:', error);
+    }
+  }
+
+  ensureReaderAutoScrollSync(): displaySync.DisplaySync | null {
+    if (this.readerAutoScrollSync) return this.readerAutoScrollSync;
+    try {
+      const sync = displaySync.create();
+      sync.setExpectedFrameRateRange({ min: 60, max: 120, expected: 120 });
+      sync.on('frame', (info: displaySync.IntervalInfo): void => {
+        if (!this.readerAutoScrollSyncStarted) return;
+        // targetTimestamp 是这一帧上屏的时刻（纳秒）。
+        this.advanceReaderAutoScroll(info.targetTimestamp / 1000000);
+      });
+      this.readerAutoScrollSync = sync;
+    } catch (error) {
+      console.warn('自动滚动帧同步不可用:', error);
+      this.readerAutoScrollSync = null;
+    }
+    return this.readerAutoScrollSync;
+  }
+
+  releaseReaderAutoScrollSync(): void {
+    this.stopReaderAutoScrollTicker();
+    try {
+      this.readerAutoScrollSync?.off('frame');
+    } catch (error) {
+      console.warn('自动滚动帧同步释放失败:', error);
+    }
+    this.readerAutoScrollSync = null;
+  }
+
+  /** frameTime 只用来算这一帧滚多远（帧同步时是上屏时刻）；等待、拖动判定等仍按 Date.now()。 */
+  advanceReaderAutoScroll(frameTime: number): void {
     if (!this.readerAutoScrollActive || this.readerAutoScrollPaused) return;
     if (!this.readerPageVisible ||
       this.shouldPauseReaderAutoScrollForPanel() || this.hasReaderTextSelection() ||
@@ -8130,7 +8284,7 @@ struct ReadBookPage {
       this.readerContinuousCommitChapter < 0 && !this.readerComicChapterSwitching;
     if (this.readerAutoScrollBlindsSession && !this.isReaderComicModeActive()) {
       try {
-        this.advanceReaderBlinds(now, ready && !this.isPagedReaderAwaitingPagination());
+        this.advanceReaderBlinds(now, ready && !this.isPagedReaderAwaitingPagination(), frameTime);
       } catch (error) {
         this.pauseReaderAutoScroll('翻页异常，已暂停');
         console.warn('百叶窗自动翻页失败:', error);
@@ -8142,7 +8296,7 @@ struct ReadBookPage {
       this.readerAutoScrollWaitingSince = 0;
       return;
     }
-    const delta = this.readerAutoScrollClock.advance(now, this.readerAutoScrollSpeed,
+    const delta = this.readerAutoScrollClock.advance(frameTime, this.readerAutoScrollSpeed,
       this.isReaderComicModeActive() ? Math.max(1, this.pageViewHeight) / 20 /
         Math.max(1, this.readerComicZoomScale) : this.getEffectiveReaderLineHeight(), ready);
     try {
@@ -8274,18 +8428,20 @@ struct ReadBookPage {
 
   async openTtsQuickPlayer(): Promise<void> {
     if (this.isReaderComicModeActive()) return;
-    this.ttsPanelSharedMotionId = this.shouldShowTtsMiniPlayer() ? 'reader_tts_player' : '';
+    // 胶囊和朗读按钮都在菜单里：从它们点开时菜单不收，胶囊留在原处淡出、藏在面板下面，
+    // 收起时面板缩回胶囊、胶囊原地淡回，落地时不用重新打开菜单、重建胶囊。
+    this.captureTtsMotionSource(this.shouldShowTtsMiniPlayer());
     // The quick-action tap is above the page-turn layer. Consume its trailing click and discard
     // page turns queued while the menu was animating, otherwise they can execute many seconds
     // later between TTS focus turns and move the reader to an older chapter.
     this.suppressReaderTapClick = true;
     this.clearQueuedReaderPageTurns();
-    this.showMenu = false;
+    if (!this.ttsMotionFromMenu) this.showMenu = false;
     this.showToc = false;
     this.showSettings = false;
-    animateTo({ duration: 280, curve: Curve.Friction }, () => {
-      this.showTtsQuickPlayer = true;
-    });
+    this.showTtsQuickPlayer = true;
+    this.ttsMotionLocalOwner = true;
+    this.ttsMotionCtl.open();
     this.loadTtsSettingsAndVoices();
     if (!this.isTtsSpeaking && !this.ttsReader?.isSpeaking()) {
       await this.startTtsReadingFromCurrentPosition(true);
@@ -8293,35 +8449,257 @@ struct ReadBookPage {
   }
 
   shouldShowTtsMiniPlayer(): boolean {
-    return !this.readerAutoScrollActive && this.showMenu && !this.showTtsQuickPlayer && !this.isReaderComicModeActive() &&
+    return !this.readerAutoScrollActive && this.showMenu && !this.isReaderComicModeActive() &&
       (this.isTtsSpeaking || this.ttsReader?.isSpeaking() === true) && !this.shouldBlockReaderInteraction();
   }
 
   shouldShowGlobalTtsMiniPlayer(): boolean {
-    return !this.readerAutoScrollActive && this.showMenu && this.globalTtsActive && !this.showGlobalTtsQuickPlayer &&
+    return !this.readerAutoScrollActive && this.showMenu && this.globalTtsActive &&
       !ReaderTtsFloatingSession.isOwner(this.ttsFloatingSessionOwnerId) &&
       !this.isReaderComicModeActive() && !this.shouldBlockReaderInteraction();
   }
 
+  /**
+   * 收起本页朗读面板。“面板开着”的标记等面板滑出屏幕后再清：清标记会让阅读页整页重绘、重新建出胶囊，
+   * 放在收起动画第一帧里同步做要三十多毫秒，动画开头会掉帧。
+   */
   closeTtsQuickPlayer(): void {
     this.showGlobalTtsCatalog = false;
-    animateTo({ duration: 190, curve: Curve.EaseIn }, () => {
+    if (!this.ttsMotionLocalOwner || !this.ttsMotion.shown) {
       this.showTtsQuickPlayer = false;
+      return;
+    }
+    if (!this.ttsMotion.open) return;
+    this.useTtsReturnTarget();
+    this.ttsMotionCtl.close(0, (): void => {
+      this.showTtsQuickPlayer = false;
+      this.onTtsPanelClosed();
     });
   }
 
   openGlobalTtsQuickPlayer(): void {
-    this.ttsPanelSharedMotionId = 'reader_tts_player';
-    animateTo({ duration: 280, curve: Curve.Friction }, () => {
-      this.showGlobalTtsQuickPlayer = true;
+    this.captureTtsMotionSource(this.shouldShowGlobalTtsMiniPlayer());
+    this.showGlobalTtsQuickPlayer = true;
+    this.ttsMotionLocalOwner = false;
+    this.ttsMotionCtl.open();
+  }
+
+  /** 收起后台朗读的面板；标记同样等滑出后再清（见 closeTtsQuickPlayer）。 */
+  closeGlobalTtsQuickPlayer(): void {
+    this.showGlobalTtsCatalog = false;
+    if (this.ttsMotionLocalOwner || !this.ttsMotion.shown) {
+      this.showGlobalTtsQuickPlayer = false;
+      return;
+    }
+    if (!this.ttsMotion.open) return;
+    this.useTtsReturnTarget();
+    this.ttsMotionCtl.close(0, (): void => {
+      this.showGlobalTtsQuickPlayer = false;
+      this.onTtsPanelClosed();
     });
   }
 
-  closeGlobalTtsQuickPlayer(): void {
-    this.showGlobalTtsCatalog = false;
-    animateTo({ duration: 190, curve: Curve.EaseIn }, () => {
+  /** 面板被下拉收起、已滑出屏幕：和点收起一样清掉开着的标记。 */
+  onTtsPanelDraggedClosed(): void {
+    if (this.ttsMotionLocalOwner) {
+      this.showTtsQuickPlayer = false;
+    } else {
       this.showGlobalTtsQuickPlayer = false;
-    });
+    }
+    this.onTtsPanelClosed();
+  }
+
+  /** 面板直接收回、不播动画（开始自动滚动、后台朗读结束时）。 */
+  resetTtsPanelMotion(): void {
+    this.ttsMotionCtl.reset();
+    this.releaseTtsPanelPrebuild();
+  }
+
+  scheduleTtsPanelPrebuild(): void {
+    this.clearTtsPanelPrebuildTimer();
+    if (this.ttsPanelPrebuilt || this.ttsMotion.shown) return;
+    this.ttsPanelPrebuildTimer = setTimeout((): void => {
+      this.ttsPanelPrebuildTimer = -1;
+      if (!this.showMenu || this.ttsMotion.shown || this.ttsPanelPrebuilt) return;
+      const local = this.readerUseTtsQuickAction && this.shouldShowTtsMiniPlayer();
+      const global = !local && this.readerUseTtsQuickAction && this.shouldShowGlobalTtsMiniPlayer();
+      if (!local && !global) return;
+      this.ttsMotionLocalOwner = local;
+      this.captureTtsMotionSource(true);
+      this.ttsPanelPrebuilt = true;
+    }, ReadBookPage.TTS_PANEL_PREBUILD_DELAY_MS);
+  }
+
+  /** 菜单收起或面板收完后拆掉预建的面板；打开面板时菜单也会收起，所以稍等一下再看面板是否在用。 */
+  releaseTtsPanelPrebuild(): void {
+    this.clearTtsPanelPrebuildTimer();
+    if (!this.ttsPanelPrebuilt) return;
+    this.ttsPanelPrebuildTimer = setTimeout((): void => {
+      this.ttsPanelPrebuildTimer = -1;
+      if (!this.showMenu && !this.ttsMotion.shown) this.ttsPanelPrebuilt = false;
+    }, ReadBookPage.TTS_PANEL_PREBUILD_RELEASE_MS);
+  }
+
+  clearTtsPanelPrebuildTimer(): void {
+    if (this.ttsPanelPrebuildTimer >= 0) clearTimeout(this.ttsPanelPrebuildTimer);
+    this.ttsPanelPrebuildTimer = -1;
+  }
+
+  /** 面板收完：菜单开着就留着预建的面板给下次用，否则拆掉。 */
+  onTtsPanelClosed(): void {
+    if (this.showMenu) {
+      this.scheduleTtsPanelPrebuild();
+    } else {
+      this.releaseTtsPanelPrebuild();
+    }
+  }
+
+  /**
+   * 外框起点：从胶囊点开就是胶囊；菜单里的朗读按钮点开就是那颗圆钮；都不在时（快捷键、其他入口）
+   * 用屏幕底部居中的一条，看起来从底部长出来。
+   */
+  captureTtsMotionSource(fromCapsule: boolean, toQuickButton: boolean = false): void {
+    const width = this.ttsPanelViewportWidth();
+    const height = this.ttsPanelViewportHeight();
+    this.ttsMotionFromMenu = fromCapsule || toQuickButton || (this.showMenu && this.readerUseTtsQuickAction);
+    if (fromCapsule) {
+      this.ttsMotionSourceX = this.ttsMiniPlayerLeft();
+      this.ttsMotionSourceY = this.ttsMiniPlayerTop();
+      this.ttsMotionSourceWidth = ReaderTtsCapsule.WIDTH;
+      this.ttsMotionSourceHeight = ReaderTtsCapsule.HEIGHT;
+      this.ttsMotionSourceRadius = ReaderTtsCapsule.HEIGHT / 2;
+      return;
+    }
+    if (toQuickButton || (this.showMenu && this.readerUseTtsQuickAction)) {
+      const size = 48;
+      this.ttsMotionSourceX = this.readerTtsQuickActionLeft();
+      this.ttsMotionSourceY = height - this.readerBottomMenuOverlayHeight() - 62;
+      this.ttsMotionSourceWidth = size;
+      this.ttsMotionSourceHeight = size;
+      this.ttsMotionSourceRadius = size / 2;
+      return;
+    }
+    const barWidth = Math.min(Math.max(0, width - 32), 320);
+    const barHeight = 56;
+    this.ttsMotionSourceX = (width - barWidth) / 2;
+    this.ttsMotionSourceY = height - this.navBarHeight - barHeight - 16;
+    this.ttsMotionSourceWidth = barWidth;
+    this.ttsMotionSourceHeight = barHeight;
+    this.ttsMotionSourceRadius = barHeight / 2;
+  }
+
+  ttsPanelViewportWidth(): number {
+    if (this.ttsLayerWidth > 0) return this.ttsLayerWidth;
+    return this.pageViewWidth > 0 ? this.pageViewWidth : 360;
+  }
+
+  ttsPanelViewportHeight(): number {
+    if (this.ttsLayerHeight > 0) return this.ttsLayerHeight;
+    return this.pageViewHeight > 0 ? this.pageViewHeight + this.statusBarSafeHeight : 720;
+  }
+
+  /**
+   * 收起的终点：从哪来回哪去。从菜单点开的（菜单一直开着），收回到菜单里胶囊（正在朗读）或朗读按钮所在的位置——
+   * 点开时是朗读按钮、读起来后菜单里换成了胶囊，就回胶囊。其他入口回到点开时的底部那条。
+   * 只在完全展开停住时改：动画中改终点，外框会跳。
+   */
+  useTtsReturnTarget(): void {
+    if (!this.ttsMotion.resting || !this.ttsMotionFromMenu) return;
+    const capsule = this.ttsReturnsToCapsule();
+    this.captureTtsMotionSource(capsule, !capsule);
+  }
+
+  /** 菜单恢复后显示的是胶囊（而不是朗读按钮）。 */
+  ttsReturnsToCapsule(): boolean {
+    if (!this.readerUseTtsQuickAction) return false;
+    return this.ttsMotionLocalOwner ? (this.isTtsSpeaking || this.ttsReader?.isSpeaking() === true) :
+      this.globalTtsActive;
+  }
+
+  /**
+   * 外框起点或终点就是菜单里的胶囊：胶囊画在外框里、贴外框左下角跟着一起缩放，和面板内容在框里交叉淡化，
+   * 看起来是同一块东西变形；落地时与菜单里的真胶囊完全重合再交接。
+   */
+  ttsCapsuleMorphActive(): boolean {
+    return this.ttsMotionFromMenu && this.ttsMotionSourceWidth === ReaderTtsCapsule.WIDTH &&
+      this.ttsMotionSourceHeight === ReaderTtsCapsule.HEIGHT;
+  }
+
+  /** 菜单里的真胶囊：面板在时由外框里的胶囊代替；终点不是胶囊时随外框原地淡出淡回。 */
+  ttsCapsuleOpacity(): number {
+    if (!this.ttsMotion.shown) return 1;
+    return this.ttsCapsuleMorphActive() ? 0 : this.ttsMotion.sourceFade;
+  }
+
+  ttsPanelLerp(from: number, to: number): number {
+    return TtsPanelMotionController.lerp(from, to, this.ttsMotion.progress);
+  }
+
+  ttsPanelBoxWidth(): number {
+    return this.ttsPanelLerp(this.ttsMotionSourceWidth, this.ttsPanelViewportWidth());
+  }
+
+  ttsPanelBoxHeight(): number {
+    return this.ttsPanelLerp(this.ttsMotionSourceHeight, this.ttsPanelViewportHeight());
+  }
+
+  /** 内容按外框宽度缩放：和外框尺寸一样随进度线性变化，弹簧插值时不会和外框错开。 */
+  ttsPanelScale(): number {
+    return this.ttsPanelBoxWidth() / this.ttsPanelViewportWidth();
+  }
+
+  /**
+   * 朗读面板层：外框从起点长到全屏，面板内容始终按全屏排版，只随外框宽度整体缩放、贴外框底边；
+   * 下面垫一层压暗。完全展开后可以往下拉收起。
+   */
+  @Builder
+  readerTtsPanelLayer() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Black)
+      .opacity(TtsPanelMotionController.DIM_MAX * this.ttsMotion.progress)
+      .visibility(this.ttsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+      .hitTestBehavior(HitTestMode.None)
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack() {
+        this.sharedTtsPlayerPanel()
+      }
+      .width(this.ttsPanelViewportWidth())
+      .height(this.ttsPanelViewportHeight())
+      .scale({ x: this.ttsPanelScale(), y: this.ttsPanelScale(), centerX: 0, centerY: this.ttsPanelViewportHeight() })
+      .translate({ y: this.ttsPanelBoxHeight() - this.ttsPanelViewportHeight() })
+      // 起点控件淡出、淡回的同时面板内容淡入、淡出。
+      .opacity(1 - this.ttsMotion.sourceFade)
+      if (this.ttsCapsuleMorphActive()) {
+        this.ttsCapsuleInBox()
+      }
+    }
+    .width(this.ttsPanelBoxWidth())
+    .height(this.ttsPanelBoxHeight())
+    .position({ x: this.ttsPanelLerp(this.ttsMotionSourceX, 0), y: this.ttsPanelLerp(this.ttsMotionSourceY, 0) })
+    .borderRadius(this.ttsPanelLerp(this.ttsMotionSourceRadius, 0))
+    .clip(true)
+    .visibility(this.ttsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+    .gesture(
+      PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+        .onActionStart((): void => {
+          if (!this.ttsMotionCtl.canDrag(false)) return;
+          this.useTtsReturnTarget();
+          this.ttsMotionCtl.dragStart(false);
+        })
+        .onActionUpdate((event: GestureEvent): void => this.ttsMotionCtl.dragUpdate(event.offsetY))
+        .onActionEnd((event: GestureEvent): void => {
+          if (!this.ttsMotionCtl.dragEnd(event.velocityY, (): void => this.onTtsPanelDraggedClosed())) {
+            this.showGlobalTtsCatalog = false;
+          }
+        })
+        .onActionCancel((): void => {
+          if (!this.ttsMotionCtl.dragEnd(0, (): void => this.onTtsPanelDraggedClosed())) {
+            this.showGlobalTtsCatalog = false;
+          }
+        })
+    )
   }
 
   openGlobalTtsCatalog(): void {
@@ -8447,10 +8825,34 @@ struct ReadBookPage {
     return TransitionEffect.asymmetric(appear, disappear);
   }
 
+  /** 外框里的胶囊：只看不点，外观与菜单里那颗一致，贴外框左下角，外框缩回终点时与它重合。 */
+  @Builder
+  ttsCapsuleInBox() {
+    ReaderTtsCapsule({
+      title: this.ttsMotionLocalOwner ? (this.isTtsPaused ? '已暂停' : '朗读中') :
+        (this.globalTtsPaused ? '已暂停' : (this.globalTtsMode === 'audio' ? '听书中' :
+          (this.globalTtsMode === 'video' ? '听视频中' : '朗读中'))),
+      subtitle: this.ttsMotionLocalOwner ? `${this.currentChapterIndex + 1}/${Math.max(1, this.chapters.length)}章` :
+        (this.globalTtsChapterProgress || (this.globalTtsMode === 'audio' ? '后台听书' :
+          (this.globalTtsMode === 'video' ? '后台听视频' : '后台朗读'))),
+      paused: this.ttsMotionLocalOwner ? this.isTtsPaused : this.globalTtsPaused,
+      playbackKey: 'tts_capsule_in_box',
+      panelColor: this.readerPanelColor(),
+      panelBorderColor: this.readerPanelBorderColor(),
+      panelShadowColor: this.readerPanelShadowColor(),
+      dark: this.isReaderThemeDark(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      accentColor: this.accentColor()
+    })
+      .position({ x: 0, y: this.ttsPanelBoxHeight() - ReaderTtsCapsule.HEIGHT })
+      .opacity(this.ttsMotion.sourceFade)
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   ttsMiniPlayer() {
     ReaderTtsCapsule({
-      sharedMotionId: 'reader_tts_player',
       title: this.isTtsPaused ? '已暂停' : '朗读中',
       subtitle: `${this.currentChapterIndex + 1}/${Math.max(1, this.chapters.length)}章`,
       paused: this.isTtsPaused,
@@ -8479,13 +8881,13 @@ struct ReadBookPage {
         x: this.ttsMiniPlayerLeft(),
         y: this.ttsMiniPlayerTop()
       })
+      .opacity(this.ttsCapsuleOpacity())
 
   }
 
   @Builder
   globalTtsMiniPlayer() {
     ReaderTtsCapsule({
-      sharedMotionId: 'reader_tts_player',
       title: this.globalTtsPaused ? '已暂停' : (this.globalTtsMode === 'audio' ? '听书中' :
         (this.globalTtsMode === 'video' ? '听视频中' : '朗读中')),
       subtitle: this.globalTtsChapterProgress || (this.globalTtsMode === 'audio' ? '后台听书' :
@@ -8515,6 +8917,7 @@ struct ReadBookPage {
         x: this.ttsMiniPlayerLeft(),
         y: this.ttsMiniPlayerTop()
       })
+      .opacity(this.ttsCapsuleOpacity())
 
   }
 
@@ -8537,9 +8940,11 @@ struct ReadBookPage {
   }
 
   @Builder
-  sharedTtsPlayerPanel(localOwner: boolean) {
+  sharedTtsPlayerPanel() {
     ReaderTtsPlayerPanel({
-      sharedMotionId: this.ttsPanelSharedMotionId,
+      hostDrivenMotion: true,
+      stepInVisible: this.ttsMotion.stepIn,
+      motionSettled: this.ttsMotion.settled,
       darkMode: this.isReaderThemeDark(),
       accentColor: this.accentColor(),
       playButtonColor: this.buttonColor(),
@@ -8550,7 +8955,7 @@ struct ReadBookPage {
       topInset: this.statusBarSafeHeight,
       bottomInset: this.navBarHeight,
       viewportHeight: this.pageViewHeight > 0 ? this.pageViewHeight : 720,
-      onClose: () => localOwner ? this.closeTtsQuickPlayer() : this.closeGlobalTtsQuickPlayer(),
+      onClose: () => this.ttsMotionLocalOwner ? this.closeTtsQuickPlayer() : this.closeGlobalTtsQuickPlayer(),
       onOpenCatalog: () => this.openGlobalTtsCatalog()
     })
   }
@@ -8989,6 +9394,11 @@ struct ReadBookPage {
     const kindsKey = ReaderReplaceRuleStore.getBookKinds().join(',');
     const rulesChanged = JSON.stringify(nextRules) !== JSON.stringify(this.readerReplaceRules) ||
       kindsKey !== this.readerReplaceKindsKey;
+    const paragraphMergeChanged = ReaderReplaceRuleStore.mergesBrokenParagraphs(nextRules, this.book) !==
+      this.readerMergesBrokenParagraphs();
+    // 智能分段只增删换行和缩进：记下当前页首在旧正文里的位置，重排后按非空白字符换算回去，免得按页码恢复跳页。
+    const previousSource = paragraphMergeChanged ? this.pagedContentText : '';
+    const previousOffset = paragraphMergeChanged && previousSource ? this.getReaderStableReflowOffset() : -1;
     this.readerReplaceRules = nextRules;
     this.readerReplaceKindsKey = kindsKey;
     if (!rulesChanged) {
@@ -9009,8 +9419,27 @@ struct ReadBookPage {
     }
     const processed = await this.prepareReaderContentRules(raw, this.currentChapterIndex);
     this.content = processed;
-    this.paginateContent(processed, this.currentChapterIndex);
+    if (previousOffset < 0) {
+      this.paginateContent(processed, this.currentChapterIndex);
+      this.refreshReaderTextRender();
+      return;
+    }
+    const nextSource = this.buildPagedSourceText(this.currentChapterIndex, processed);
+    const restoreOffset = ReaderTextNormalizer.mapOffsetAcrossWhitespace(previousSource, previousOffset, nextSource);
+    this.pendingRestorePageIndex = -1;
+    this.readerTypographyRestoreOffset = restoreOffset;
+    this.invalidateReaderTypographyLayout();
     this.refreshReaderTextRender();
+    this.paginateContent(processed, this.currentChapterIndex);
+    if (this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(restoreOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    this.preloadNextChapterPaginationLater();
+    this.preloadPreviousChapterPaginationLater();
+    this.saveReadingProgress();
   }
 
   isReaderTextConvertActive(): boolean {
@@ -9434,7 +9863,7 @@ struct ReadBookPage {
     this.readerTodayReadFetchedAt = Date.now();
     const serial = ++this.readerTodayReadSerial;
     const ownerId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
-    // 库查询的回调落在主线程，翻页动画中途回来会掉帧，等动画停了再查。
+    // 库查询的回调落在主线程，翻页动画或滚动阅读正在滑时回来会掉帧，等停了再查。滚动阅读每次跨章都会走到这里。
     this.runWhenReaderIdle((): void => {
       readStatsTracker.flushAndWait()
         .then((): Promise<number> => AppDatabase.getInstance().getBookReadMsOnDay(bookUrl,
@@ -9445,12 +9874,39 @@ struct ReadBookPage {
           this.readerTodayReadMs = ms;
           if (!changed) return;
           this.readerChapterEndVersion++;
-          this.refreshReaderPageDecorations();
+          this.refreshReaderChapterEndDecorations();
         })
         .catch((error: Error): void => {
           console.warn('读取今天的阅读时长失败:', error);
         });
-    }, 1500, (): boolean => this.isReaderPageMotionActive());
+    }, 1500, (): boolean => this.isReaderPageMotionActive() || this.isReaderContinuousScrollMoving());
+  }
+
+  /** 跨章后整理滚动列表：只留当前章前后各一章，并提前接上相邻章（继续往同一方向读时马上要用）。 */
+  settleReaderContinuousWindow(): void {
+    if (!this.readerPageVisible || !this.isReaderContinuousScrollSurfaceActive() ||
+      this.readerContinuousCommitChapter >= 0 || this.contentPages.length === 0) return;
+    // 等的这段时间里又滑进了别的章：那边的提交会自己整理。
+    const top = this.readerContinuousFirstVisiblePage();
+    if (top && top.chapterIndex !== this.currentChapterIndex) return;
+    this.readerComicPageDataSource.trim(this.currentChapterIndex - 1, this.currentChapterIndex + 1);
+    this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+  }
+
+  /**
+   * 排版每一步（一次同步断行，几毫秒到十几毫秒）之前调用：滚动阅读正在滚时等到某帧有足够空闲再做，
+   * 静止时直接做。跨章时新章正文块、页码统计和前后章预排会同时跑，不让路的话自动滚动在换章那两秒会接连掉帧。
+   * waitIdle 最多等 32ms，排版不会被一直卡住。
+   */
+  waitReaderScrollIdleSlot(): Promise<void> {
+    return this.isReaderContinuousScrollMoving() ?
+      ReaderRenderFrame.waitIdle(this.getUIContext(), READER_SCROLL_PAGINATION_IDLE_MS) : Promise.resolve();
+  }
+
+  /** 滚动阅读正按着或还在滑（含惯性）。 */
+  isReaderContinuousScrollMoving(): boolean {
+    return this.isReaderNovelContinuousScrollModeActive() &&
+      (this.readerContinuousPointerDown || Date.now() - this.readerContinuousLastScrollAt < 200);
   }
 
   getReaderInfoBarContext(): ReaderInfoBarContext {
@@ -9459,7 +9915,9 @@ struct ReadBookPage {
     context.author = this.book?.author || '';
     context.chapterCount = this.chapters.length;
     context.chapterIndex = this.clampChapterIndex(this.currentChapterIndex);
-    context.chapterTitle = this.getChapterTitle(context.chapterIndex);
+    context.chapterTitle = this.readerBodyChapterNamesActive() ?
+      this.readerBodyChapterNameAt(context.chapterIndex, this.readerBodyChapterNameOffset()) :
+      this.getChapterTitle(context.chapterIndex);
     context.pageIndex = this.currentPageIndex;
     context.pageCount = this.isReaderComicModeActive() ? this.readerComicTotalPageCount() : this.contentPages.length;
     context.doublePage = this.isLandscapeDoublePageActive();
@@ -9578,6 +10036,12 @@ struct ReadBookPage {
     context.chapterProgressRatio = -1;
     const source = this.pageTurnIncomingDocumentSource;
     const pagination = source ? this.getCachedReaderPagination(chapterIndex, source) : null;
+    if (this.readerBodyChapterNamesActive()) {
+      const contentPage = pageIndex - frontShift;
+      const incomingEnd = pagination && contentPage >= 0 && contentPage < pagination.ends.length ?
+        Math.max(0, pagination.ends[contentPage] - 1) : 0;
+      context.chapterTitle = this.readerBodyChapterNameAt(chapterIndex, incomingEnd);
+    }
     context.pageCount = ReaderFrontPageText.contentPageCount(pagination ? pagination.pages.length : 0, frontShift);
     context.pageCountPending = !pagination || pagination.complete !== true;
     context.frontPage = pageIndex < frontShift;
@@ -10267,9 +10731,11 @@ struct ReadBookPage {
     this.scheduleReaderComicProgressSave();
     const top = this.readerContinuousFirstVisiblePage();
     if (!top || top.chapterIndex === chapterIndex) {
-      this.readerComicPageDataSource.trim(chapterIndex - 1, chapterIndex + 1);
-      // 继续往同一方向读时下一个相邻章节马上就要用到，趁读者还在这一章就接上。
-      this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+      // 去掉远处章节、接上相邻章会让列表按保持可见内容重新定位，一次布局约 13–15ms。跨章多半发生在滑动途中，
+      // 等手指离开、惯性停下再做；没在滑（条漫、程序跳转）时照旧立即做。读到下一章开头附近时 onScrollIndex
+      // 还会按需接上相邻章，等这一下不会让列表滑到尽头。
+      this.runWhenReaderIdle((): void => this.settleReaderContinuousWindow(), 8000,
+        (): boolean => this.isReaderContinuousScrollMoving());
     }
     if (holdTts) {
       this.refreshTtsViewDetached(true);
@@ -10877,16 +11343,91 @@ struct ReadBookPage {
     const globalY: Length = area.globalPosition?.y ?? 0;
     this.readerCommentPageAreaTop = this.parseAreaDimension(globalY);
     this.readerCommentPageAreaHeight = height;
+    const navigationReflow = navigationReserveChanged && !this.readerFooterEnabled;
     if (Math.abs(this.pageViewWidth - width) < 0.5 && Math.abs(this.pageViewHeight - height) < 0.5 &&
-      !(navigationReserveChanged && !this.readerFooterEnabled)) {
+      !navigationReflow) {
+      // 拖动中尺寸又回到当前分页的尺寸：还在等的那次重排作废。
+      if (!this.readerViewportResizePendingNavReserve) this.cancelReaderViewportResizeTimer();
       return;
     }
+    if (this.shouldDeferReaderViewportResize()) {
+      this.readerViewportResizePendingWidth = width;
+      this.readerViewportResizePendingHeight = height;
+      this.readerViewportResizePendingNavReserve = this.readerViewportResizePendingNavReserve || navigationReflow;
+      if (this.readerViewportResizeTimerId >= 0) clearTimeout(this.readerViewportResizeTimerId);
+      this.readerViewportResizeTimerId = setTimeout(() => {
+        this.readerViewportResizeTimerId = -1;
+        const pendingNavReserve = this.readerViewportResizePendingNavReserve;
+        this.readerViewportResizePendingNavReserve = false;
+        if (!this.readerEntryAlive || this.readerExiting) return;
+        const pendingWidth = this.readerViewportResizePendingWidth;
+        const pendingHeight = this.readerViewportResizePendingHeight;
+        if (Math.abs(this.pageViewWidth - pendingWidth) < 0.5 && Math.abs(this.pageViewHeight - pendingHeight) < 0.5 &&
+          !pendingNavReserve) {
+          return;
+        }
+        this.applyPagedReaderViewport(pendingWidth, pendingHeight);
+      }, READER_VIEWPORT_RESIZE_SETTLE_MS);
+      return;
+    }
+    this.cancelReaderViewportResizeTimer();
+    this.applyPagedReaderViewport(width, height);
+  }
+
+  cancelReaderViewportResizeTimer(): void {
+    if (this.readerViewportResizeTimerId >= 0) {
+      clearTimeout(this.readerViewportResizeTimerId);
+      this.readerViewportResizeTimerId = -1;
+    }
+    this.readerViewportResizePendingNavReserve = false;
+  }
+
+  /**
+   * 小窗、分屏下拖动改大小会连续报出一串中间尺寸，每个尺寸都整章重排既白费主线程，又会让定位反复落地。
+   * 只在已有可见分页时推迟：开书时的第一次测量、全屏转屏仍立即排。
+   */
+  shouldDeferReaderViewportResize(): boolean {
+    if (!this.readerInitialPageReady || this.contentPages.length === 0 || !this.hasPagedReaderArea()) return false;
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      const status = context.windowStage.getMainWindowSync().getWindowStatus();
+      return status === window.WindowStatusType.FLOATING || status === window.WindowStatusType.SPLIT_SCREEN;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * 视口重排的阅读位置。普通情况下取 getReaderStableReflowOffset（当前页页首），并记成锚点；
+   * 之后只要当前页仍包含这个锚点（用户没有翻走），后续的视口重排都继续用它，不再改取新分页的页首，
+   * 否则每变一次尺寸都会退到更早的页首。朗读焦点、未确认的存档位置、连续滚动各有自己的权威位置，原样使用。
+   */
+  getReaderViewportReflowOffset(): number {
+    const stableOffset = this.getReaderStableReflowOffset();
+    if (!this.readerProgressRestoreConfirmed || this.usesReaderContinuousV2() ||
+      (this.shouldRenderTtsFocus() && this.readerV2TtsSourceStart >= 0) ||
+      this.readerPagedBoundaryPlaceholder || this.contentPageStarts.length === 0) {
+      this.readerViewportReflowAnchorChapter = -1;
+      this.readerViewportReflowAnchorOffset = -1;
+      return stableOffset;
+    }
+    const anchor = this.readerViewportReflowAnchorOffset;
+    if (this.readerViewportReflowAnchorChapter === this.currentChapterIndex && anchor >= 0 &&
+      this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(anchor)) === this.currentPageIndex) {
+      return anchor;
+    }
+    this.readerViewportReflowAnchorChapter = this.currentChapterIndex;
+    this.readerViewportReflowAnchorOffset = stableOffset;
+    return stableOffset;
+  }
+
+  applyPagedReaderViewport(width: number, height: number): void {
     const preservingStoredOffset = !this.readerProgressRestoreConfirmed &&
       (this.readerTypographyRestoreOffset >= 0 ||
         (this.readerProgressAnchorChapterIndex === this.currentChapterIndex &&
           this.readerProgressAnchorOffset >= 0));
     const shouldRestoreSavedPage = this.pendingRestorePageIndex >= 0 || preservingStoredOffset;
-    const readingOffset = this.getReaderStableReflowOffset();
+    const readingOffset = this.getReaderViewportReflowOffset();
     if (!shouldRestoreSavedPage && this.readerInitialPageReady && this.contentPages.length > 0) {
       // Window foreground/rotation can briefly report several sizes. Keep the completed visible snapshot and
       // remap this source offset only when the replacement pagination session is complete.
@@ -12785,6 +13326,9 @@ struct ReadBookPage {
   }
 
   invalidateReaderTypographyLayout(): void {
+    // 进行中的换配色重排作废：这次失效之后的分页由调用方重新排。
+    this.readerRecolorSerial++;
+    this.readerThemeRecoloring = false;
     this.cancelReaderContinuousLayouts(true);
     this.cancelReaderContinuousMetricsTimers();
     this.cancelManualReaderTurn();
@@ -13014,11 +13558,25 @@ struct ReadBookPage {
         return;
       }
       this.enterReaderImmersive();
-      this.readerTypographyRestoreOffset = readingOffset;
-      this.invalidateReaderTypographyLayout();
-      this.refreshReaderTextRender();
-      this.paginateContent(this.content);
-      if (typographyChanged) this.scheduleReaderLayoutStabilization(readingOffset);
+      this.readerRecolorSerial++;
+      const recolorSource = typographyChanged ? null : this.readerRecolorSource();
+      if (recolorSource) {
+        // 只换了颜色：断页位置不变，沿用原分页按新配色重排，页码和阅读位置都不动。
+        const serial = this.readerRecolorSerial;
+        this.readerThemeRecoloring = true;
+        this.recolorReaderPagination(recolorSource, serial).catch((error: Error): boolean => {
+          console.warn('按新配色重排失败，改为整章重排:', error);
+          return false;
+        }).then((handled: boolean): void => {
+          if (serial !== this.readerRecolorSerial) return;
+          this.readerThemeRecoloring = false;
+          if (!handled && this.readerEntryAlive && this.content) {
+            this.relayoutReaderForTheme(this.getReaderStableReflowOffset(), false);
+          }
+        });
+      } else {
+        this.relayoutReaderForTheme(readingOffset, typographyChanged);
+      }
       this.saveReadingProgress();
       if (this.showReaderCommentPanel && !this.readerInlinePageMode && !this.readerPluginPanelMode) {
         this.readerCommentPanelLoadSerial++;
@@ -13028,6 +13586,142 @@ struct ReadBookPage {
       }
       this.onTtsCoverSettingsChanged();
     }, 32);
+  }
+
+  /** 换配色的整章重排：按阅读位置重新分页；排版也变了时再补一轮稳定重排。 */
+  private relayoutReaderForTheme(readingOffset: number, typographyChanged: boolean): void {
+    this.readerTypographyRestoreOffset = readingOffset;
+    this.invalidateReaderTypographyLayout();
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (typographyChanged) this.scheduleReaderLayoutStabilization(readingOffset);
+  }
+
+  /**
+   * 能沿用原断页按新配色重排的本章分页：翻页模式、已排完、屏幕上正显示它、没有待恢复的位置。
+   * 滚动阅读、漫画、还在补排的章节都走整章重排。
+   */
+  private readerRecolorSource(): ReaderPaginationResult | null {
+    if (!this.hasPagedReaderArea() || this.isReaderComicModeActive() ||
+      this.isReaderNovelContinuousScrollModeActive() || !this.readerInitialPageReady ||
+      this.pendingRestorePageIndex >= 0 || this.readerTypographyRestoreOffset >= 0 || !this.pagedContentText ||
+      this.displayPageChapterIndex !== this.currentChapterIndex ||
+      this.buildPagedSourceText(this.currentChapterIndex, this.content) !== this.pagedContentText) return null;
+    for (const result of this.readerPaginationCache.values()) {
+      const session = result.v2Session;
+      if (session && result.complete && session.pageSet.complete && !session.continuous &&
+        result.source === this.pagedContentText && session.document.chapterIndex === this.currentChapterIndex &&
+        result.pages.length === session.pageSet.pages.length &&
+        result.pages.length === this.contentPages.length) return result;
+    }
+    return null;
+  }
+
+  /**
+   * 沿用 old 的断页按新配色重排：先排好眼前这一屏和前后各一屏再发布（揭开动画只等这几页），其余页发布后
+   * 在后台按离当前页由近到远补。任何一页排出来断页对不上就返回 false，由调用方整章重排；被新的换配色
+   * 或别的重排取代时返回 true（不用再管）。
+   */
+  private async recolorReaderPagination(old: ReaderPaginationResult, serial: number): Promise<boolean> {
+    const oldSession = old.v2Session;
+    if (!oldSession) return false;
+    const chapterIndex = this.currentChapterIndex;
+    const source = old.source;
+    const session = this.buildReaderV2PaginationSession(source, chapterIndex);
+    if (!ReaderV2Paginator.adoptPages(session, oldSession)) return false;
+    const superseded = (): boolean => serial !== this.readerRecolorSerial || !this.readerEntryAlive;
+    const valid = (): boolean => !superseded() && this.currentChapterIndex === chapterIndex &&
+      this.pagedContentText === source;
+    const span = this.isLandscapeDoublePageActive() ? 2 : 1;
+    const pending = new Set<number>();
+    for (let index = 0; index < session.pageSet.pages.length; index++) pending.add(index);
+    const first = this.normalizeReaderSpreadPageIndex(this.currentPageIndex);
+    for (let step = 0; step < span * 3 && pending.size > 0; step++) {
+      const index = this.nearestReaderRecolorPage(pending, first, span);
+      pending.delete(index);
+      if (!await ReaderV2Paginator.recolorPageAsync(session, index, valid, true)) return superseded();
+    }
+    if (!valid()) return true;
+    let stillOwned = false;
+    for (const result of this.readerPaginationCache.values()) {
+      if (result === old) stillOwned = true;
+    }
+    // 等待期间别的重排已经换掉了这份分页，它会自己按新配色排。
+    if (!stillOwned) return true;
+    this.invalidateReaderTypographyLayout();
+    const result: ReaderPaginationResult = {
+      source: source,
+      pages: [...old.pages],
+      starts: [...old.starts],
+      ends: [...old.ends],
+      cursor: old.cursor,
+      complete: true,
+      v2Session: session
+    };
+    const key = this.buildReaderPaginationCacheKey(chapterIndex, source);
+    this.readerPaginationCache.set(key, result);
+    this.registerReaderV2PaginationSession(source, chapterIndex, session);
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (pending.size > 0) {
+      this.continueReaderRecolor(result, key, pending, span, this.readerRecolorSerial).catch((error: Error): void => {
+        console.warn('后台按新配色重排失败:', error);
+      });
+    }
+    return true;
+  }
+
+  /** 发布后补排其余旧配色的页，每次挑离当前页最近的一页，翻页动画进行时让到空闲帧。 */
+  private async continueReaderRecolor(result: ReaderPaginationResult, key: string, pending: Set<number>,
+    span: number, serial: number): Promise<void> {
+    const session = result.v2Session;
+    if (!session) return;
+    const chapterIndex = session.document.chapterIndex;
+    const alive = (): boolean => serial === this.readerRecolorSerial && this.readerEntryAlive &&
+      this.readerPaginationCache.get(key) === result;
+    while (pending.size > 0) {
+      if (this.isReaderPageTurnMotionActive()) {
+        await ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS);
+      } else {
+        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 1); });
+      }
+      if (!alive()) return;
+      const near = chapterIndex === this.currentChapterIndex ? this.normalizeReaderSpreadPageIndex(this.currentPageIndex) : 0;
+      const index = this.nearestReaderRecolorPage(pending, near, span);
+      pending.delete(index);
+      const done = await ReaderV2Paginator.recolorPageAsync(session, index, alive);
+      if (!alive()) return;
+      if (!done) {
+        // 排到后面才发现断页对不上：这份分页作废，当前章按阅读位置整章重排。
+        if (chapterIndex === this.currentChapterIndex) {
+          this.relayoutReaderForTheme(this.getReaderStableReflowOffset(), false);
+        } else {
+          this.readerPaginationCache.delete(key);
+          this.readerV2PageSetCache.delete(key);
+          this.readerV2DocumentCache.delete(key);
+        }
+        return;
+      }
+      // 刚换掉的页正挂在屏幕上或翻页预览里，重画一次。
+      if (chapterIndex === this.currentChapterIndex && Math.abs(index - near) <= span * 2) {
+        this.refreshReaderTextRender();
+      }
+    }
+  }
+
+  /** pending 里离 first 开始的这一屏最近的一页（同距离先取后面的页，往后翻更常见）。 */
+  private nearestReaderRecolorPage(pending: Set<number>, first: number, span: number): number {
+    const center = first + (span - 1) / 2;
+    let best = -1;
+    let bestDistance = Number.MAX_SAFE_INTEGER;
+    for (const index of pending) {
+      const distance = Math.abs(index - center) - (index > center ? 0.25 : 0);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = index;
+      }
+    }
+    return best;
   }
 
   onTtsCoverSettingsChanged(): void {
@@ -13085,6 +13779,11 @@ struct ReadBookPage {
       this.cancelTtsDetachCountdown();
     } else if (this.ttsViewDetached) {
       this.restartTtsDetachCountdown();
+    }
+    if (this.showMenu) {
+      this.scheduleTtsPanelPrebuild();
+    } else {
+      this.releaseTtsPanelPrebuild();
     }
     this.applyReaderNavIndicator();
     this.restoreReaderKeyboardFocus();
@@ -13743,8 +14442,22 @@ struct ReadBookPage {
       if (offsetOf) sourceOffset = offsetOf(source);
       const key = this.buildReaderPaginationCacheKey(targetChapter, source);
       const cached = this.getCachedReaderPagination(targetChapter, source);
-      // Never append to the active renderer's mutable result while preparing a jump.
-      const result = cached?.complete ? cached : this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+      // 目标章已有排了一半的结果（屏幕上这一章、预排的邻章）就接着排，不从第一页重来。V2 会话同一时刻只跑一页
+      // （appendPageAsync 共用进行中的那次），与后台补排链同时追加也只是轮流推进同一份结果。
+      let reused = !!cached && (cached.complete || !!cached.v2Session);
+      let result = reused && cached ? cached : this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+      // 文字章按比例跳转且目标章还没排完时，换成按字符位置定位：只排到落点那页，其余页提交后在后台补排。
+      // 落点是本章正文的同一比例处，与页脚未排完时按字数出的进度同一口径。比例表示“排到哪页末尾”
+      // （见 ReaderQuickJumpModel.pageIndex），所以取比例处前一个字所在的页。比例为 0 就是章首，只要第一页。
+      // 漫画的页数按图片算，字符比例对不上，照旧排完整章。
+      let ratioAsOffset = false;
+      if (!comic && ratio >= 0 && sourceOffset < 0 && !result.complete && source.length > 0) {
+        if (ratio > 0) {
+          sourceOffset = Math.max(0, Math.min(source.length - 1, Math.ceil(ratio * source.length - 1e-9) - 1));
+          ratioAsOffset = true;
+        }
+        ratio = -1;
+      }
       const deadline = Date.now() + 30000;
       // 按比例跳转要知道总页数，只能排完整章；按位置跳转排到命中那页的下一页（双页时补齐对页）就够了，
       // 其余页提交后在后台补排。否则单章几十万字的书（整本一个文件的 EPUB/MOBI）要等整章排完，会超时。
@@ -13754,11 +14467,30 @@ struct ReadBookPage {
         const hitPage = result.ends.findIndex((end: number) => end > sourceOffset);
         return hitPage >= 0 && hitPage + 1 < result.pages.length;
       };
-      while (!result.complete && (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0) && !reachedOffset()) {
+      const needsMore = (): boolean => !result.complete &&
+        (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0) && !reachedOffset();
+      let stalls = 0;
+      while (needsMore()) {
         if (!valid()) return false;
         if (Date.now() > deadline) throw new Error('章节排版超时');
-        await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid);
-        await sleepMs(16);
+        // 同步排版连排一批再让出：异步排版每段要等一次原生回调，再加每页歇一帧，几百页的长章要等好几秒。
+        const burstStartedAt = Date.now();
+        let progressed = false;
+        do {
+          const before = result.pages.length;
+          await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid, true);
+          if (!valid()) return false;
+          if (result.pages.length <= before) break;
+          progressed = true;
+        } while (needsMore() && Date.now() - burstStartedAt < READER_QUICK_JUMP_SYNC_BURST_MS);
+        stalls = progressed || result.complete ? 0 : stalls + 1;
+        if (stalls >= 3 && reused) {
+          // 接手的结果推不动（会话已被取消等），换一份新的从头排。
+          result = this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+          reused = false;
+          stalls = 0;
+        }
+        await sleepMs(stalls > 0 ? 16 : READER_RESTORE_BATCH_GAP_MS);
       }
       if (!valid()) return false;
       if (result.pages.length === 0) throw new Error('目标章节排版失败');
@@ -13768,7 +14500,9 @@ struct ReadBookPage {
         if (page < 0) page = result.pages.length - 1;
       }
       page = this.normalizeReaderQuickJumpPageIndex(page);
-      const offset = sourceOffset >= 0 ? Math.min(sourceOffset, source.length) : (result.starts[page] || 0);
+      // 比例换来的字符位置落在页中间，朗读等从这页页首开始，与按比例取页时一致。
+      const offset = sourceOffset >= 0 && !ratioAsOffset ? Math.min(sourceOffset, source.length) :
+        (result.starts[page] || 0);
       if (mirrored) {
         // The retained owner can use a different viewport: pass a source offset, never its page number.
         const moved = await ReaderTtsFloatingSession.jumpToPreparedPosition(owner, targetChapter, offset, resume);
@@ -18578,7 +19312,18 @@ struct ReadBookPage {
   }
 
   buildPagedSourceText(chapterIndex: number, content: string): string {
+    const source = this.composePagedSourceText(chapterIndex, content);
+    if (this.readerBodyChapterNamesActive() && this.readerBodyChapterSources.get(chapterIndex) !== source) {
+      this.readerBodyChapterSources.set(chapterIndex, source);
+      this.readerBodyChapterHeadings.set(chapterIndex, ReaderBodyChapterNames.find(source));
+    }
+    return source;
+  }
+
+  composePagedSourceText(chapterIndex: number, content: string): string {
     const title = this.getChapterTitle(chapterIndex).trim();
+    // 按正文章名显示：书源章名不排、也不拿它去剥正文开头的重复标题，正文自己的章名行留着当标题。
+    const bodyChapterNames = this.readerBodyChapterNamesActive();
     // Paragraph comments change both measured line width and paragraph grouping. Build pagination from the
     // effective source state: when the source switch is explicitly off, remove only comment actions while
     // retaining images, videos and unrelated source-provided actions.
@@ -18590,9 +19335,12 @@ struct ReadBookPage {
     const contentBody = titleAction && leadingAction ?
       effectiveContent.substring(leadingAction.end).replace(/^\s+/, '') :
       effectiveContent;
-    const sourceBody = ReaderTextNormalizer.normalizeChapterBody(contentBody,
-      this.readerRemovesDuplicateTitle() ? title : '');
-    const body = this.buildIndentedChapterBody(sourceBody);
+    const normalizedBody = ReaderTextNormalizer.normalizeChapterBody(contentBody,
+      !bodyChapterNames && this.readerRemovesDuplicateTitle() ? title : '');
+    const sourceBody = this.readerMergesBrokenParagraphs() ?
+      ReaderTextNormalizer.mergeBrokenParagraphs(normalizedBody) : normalizedBody;
+    const indentedBody = this.buildIndentedChapterBody(sourceBody);
+    const body = bodyChapterNames ? ReaderBodyChapterNames.unindentHeadings(indentedBody) : indentedBody;
     if (LocalBookService.hasEpubImageMarkers(body) &&
       !LocalBookService.stripEpubImageMarkers(body).trim()) {
       return body;
@@ -18600,8 +19348,8 @@ struct ReadBookPage {
     if (!title) {
       return body;
     }
-    if (this.readerRemovesChapterTitle()) {
-      // 替换净化里的内置“移除标题”：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
+    if (this.readerRemovesChapterTitle() || bodyChapterNames) {
+      // 替换净化里的内置“移除标题”或按正文章名显示：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
       const leading = titleAction ? `${titleAction}
 
 ${body}` : body;
@@ -18627,13 +19375,108 @@ ${leading}` : leading;
     return ReaderReplaceRuleStore.removesDuplicateTitle(this.readerReplaceRules, this.book);
   }
 
+  /** 替换净化里的内置“智能分段”（默认关，只对网络书和 TXT）。 */
+  readerMergesBrokenParagraphs(): boolean {
+    return ReaderReplaceRuleStore.mergesBrokenParagraphs(this.readerReplaceRules, this.book);
+  }
+
+  /** 网络文字书才有“按正文章名显示”；本地 TXT 用目录规则，EPUB 等有自己的章节。 */
+  canUseReaderBodyChapterNames(): boolean {
+    return !!this.book && !LocalBookService.isLocalBook(this.book) && !this.isReaderComicModeActive();
+  }
+
+  readerBodyChapterNamesActive(): boolean {
+    return this.readerBodyChapterNames && this.canUseReaderBodyChapterNames();
+  }
+
+  initializeReaderBodyChapterNames(): void {
+    this.readerBodyChapterHeadings.clear();
+    this.readerBodyChapterSources.clear();
+    this.readerBodyChapterNames = !!this.book && !LocalBookService.isLocalBook(this.book) &&
+      ReaderBodyChapterNames.enabled(this.book.getVariable(ReaderBodyChapterNames.VARIABLE) || '');
+  }
+
+  /** 页眉页脚取章名用的位置：翻页时取本页最后一个字，这一页里出现了新章名就显示新章名。 */
+  readerBodyChapterNameOffset(): number {
+    if (this.isReaderNovelContinuousScrollModeActive()) {
+      const anchor = this.readerContinuousAnchor;
+      return anchor && anchor.chapterIndex === this.currentChapterIndex ? anchor.offset : 0;
+    }
+    const ends = this.contentPageEnds;
+    if (ends.length === 0) return 0;
+    const page = Math.max(0, Math.min(this.currentPageIndex - this.readerFrontPageCount(this.currentChapterIndex),
+      ends.length - 1));
+    return Math.max(0, ends[page] - 1);
+  }
+
+  /**
+   * offset 处所在的正文章名。本章这个位置之前还没出现章名（开头是上一章的后半段）时，往前找最近排过的章的最后一个
+   * 章名；前面几章都没排过就按本章第一个章名推上一章；都不行才用书源章名。
+   */
+  readerBodyChapterNameAt(chapterIndex: number, offset: number): string {
+    const headings = this.readerBodyChapterHeadings.get(chapterIndex) || [];
+    const name = ReaderBodyChapterNames.nameAt(headings, offset);
+    if (name) return name;
+    for (let index = chapterIndex - 1; index >= 0 && index >= chapterIndex - 5; index--) {
+      const previous = this.readerBodyChapterHeadings.get(index);
+      if (!previous) break;
+      if (previous.length > 0) return previous[previous.length - 1].text;
+    }
+    const guessed = headings.length > 0 ? ReaderBodyChapterNames.previousName(headings[0].text) : '';
+    return guessed || this.getChapterTitle(chapterIndex);
+  }
+
+  async setReaderBodyChapterNames(enabled: boolean): Promise<void> {
+    if (!this.book || !this.canUseReaderBodyChapterNames()) return;
+    this.book.putVariable(ReaderBodyChapterNames.VARIABLE, enabled ? '1' : '');
+    AppDatabase.getInstance().updateBook(this.book, false).catch((error: Error) => {
+      console.warn('保存按正文章名显示设置失败:', error);
+    });
+    if (enabled === this.readerBodyChapterNames) return;
+    const previousSource = this.pagedContentText;
+    const previousOffset = previousSource ? this.getReaderStableReflowOffset() : -1;
+    this.readerBodyChapterNames = enabled;
+    this.readerBodyChapterHeadings.clear();
+    this.readerBodyChapterSources.clear();
+    this.readerPaginationCache.clear();
+    ReaderPreparedContentCache.forgetBook(this.bookUrl);
+    this.adjacentPaginationPreloadSerial++;
+    this.pageTurnPreviewKey = '';
+    this.pageTurnPreviewLoadingKey = '';
+    if (this.chapters.length === 0) return;
+    const chapterIndex = this.currentChapterIndex;
+    const raw = this.readerEngine().getCachedContent(chapterIndex);
+    if (!raw) return;
+    const processed = await this.prepareReaderContentRules(raw, chapterIndex);
+    if (chapterIndex !== this.currentChapterIndex) return;
+    // 开关只让章首多或少一行标题、章名行换了缩进，按阅读位置后面的一小段文字在新正文里找回原处。
+    const nextSource = this.buildPagedSourceText(chapterIndex, processed);
+    const readingOffset = previousOffset >= 0 ?
+      ReaderBodyChapterNames.mapOffsetBySnippet(previousSource, previousOffset, nextSource) : 0;
+    this.readerTypographyRestoreOffset = readingOffset;
+    this.invalidateReaderTypographyLayout();
+    this.content = processed;
+    this.refreshReaderTextRender();
+    this.paginateContent(processed, chapterIndex);
+    if (this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(readingOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    this.preloadNextChapterPaginationLater();
+    this.preloadPreviousChapterPaginationLater();
+    this.saveReadingProgress();
+  }
+
   readerRemovesChapterTitle(): boolean {
     return ReaderReplaceRuleStore.removesChapterTitle(this.readerReplaceRules, this.book);
   }
 
   /** 排版时认作章节标题的文字；章首不排章节名时为空，免得正文首段恰好以章节名开头被当成标题。 */
   readerLayoutChapterTitle(chapterIndex: number): string {
-    return this.readerRemovesChapterTitle() ? '' : this.getChapterTitle(chapterIndex);
+    return this.readerRemovesChapterTitle() || this.readerBodyChapterNamesActive() ? '' :
+      this.getChapterTitle(chapterIndex);
   }
 
   buildIndentedChapterBody(text: string): string {
@@ -21834,6 +22677,10 @@ ${leading}` : leading;
     }
     const volumeTitle = this.readerVolumeTitle(chapterIndex);
     const volumeHints = volumeTitle ? [new ReaderV2HeadingHint(1, volumeTitle)] : [];
+    if (this.readerBodyChapterNamesActive()) {
+      return volumeHints.concat((this.readerBodyChapterHeadings.get(chapterIndex) || [])
+        .map((heading: ReaderBodyChapterHeading): ReaderV2HeadingHint => new ReaderV2HeadingHint(1, heading.text)));
+    }
     if (this.book.origin !== LocalBookService.ORIGIN || this.book.type !== LocalBookService.TYPE_EPUB) {
       return volumeHints;
     }
@@ -22102,14 +22949,7 @@ ${leading}` : leading;
 
   createIncrementalReaderV2Pagination(source: string, chapterIndex: number,
     initialPageCount: number, registerSession: boolean = true): ReaderPaginationResult {
-    const snapshot = this.buildReaderV2Snapshot();
-    const document = ReaderV2DocumentParser.parse(source, chapterIndex, this.readerLayoutChapterTitle(chapterIndex),
-      this.readerV2HeadingHints(chapterIndex), ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw),
-      this.readerCommentDisplay());
-    // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
-    document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
-    document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
-    const session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
+    const session = this.buildReaderV2PaginationSession(source, chapterIndex);
     const result: ReaderPaginationResult = {
       source: source,
       pages: [],
@@ -22131,6 +22971,18 @@ ${leading}` : leading;
     ReaderOpenTrace.mark(this.bookUrl, 'v2-session-ready',
       `pages=${result.pages.length} complete=${result.complete} offset=${targetOffset}`);
     return result;
+  }
+
+  /** 按当前排版与配色新建本章的分页会话（还没排任何页）。 */
+  buildReaderV2PaginationSession(source: string, chapterIndex: number): ReaderV2PaginationSession {
+    const snapshot = this.buildReaderV2Snapshot();
+    const document = ReaderV2DocumentParser.parse(source, chapterIndex, this.readerLayoutChapterTitle(chapterIndex),
+      this.readerV2HeadingHints(chapterIndex), ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw),
+      this.readerCommentDisplay());
+    // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
+    document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
+    document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
+    return ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
   }
 
   registerReaderV2PaginationSession(source: string, chapterIndex: number,
@@ -22158,9 +23010,11 @@ ${leading}` : leading;
     // 这些批次不再在定时器到点时直接抢主线程，而是在动画帧的空闲段里做每次同步排版。
     // 跨章前翻落地后等末页时动画已经结束、画面静止：静止时不出帧，每次让出都要白等满 waitIdle 的超时，
     // 一页要让出十来次，整章二十多页就成了近十秒的空白页（碰一下屏幕出帧才突然变快）。
+    // 滚动阅读里前后章也照样预排（往回滚进上一章要等它排完），滚动中同样只在帧的空闲段里排。
     await ReaderV2Paginator.appendPageAsync(session, isCurrent, (): Promise<void> =>
       this.isReaderPageTurnMotionActive() && !this.readerChapterTailWaitActive ?
-        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) : Promise.resolve(),
+        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) :
+        this.waitReaderScrollIdleSlot(),
       syncLayout);
     if (!isCurrent()) return;
     const startedAt = Date.now();
@@ -22374,6 +23228,28 @@ ${leading}` : leading;
     this.readerAnnotationVersion++;
     this.readerAnnotationResolved.clear();
     this.refreshReaderPageDecorations();
+  }
+
+  /**
+   * 只有章末卡片的数字（今天已读）变了。滚动阅读只重画带章末卡片的块：挂着的其余块画面不变，它们的版本串在下次
+   * 取用时原地补上（readerContinuousV2Layout）。整列重画时跨章那一帧要把五六块正文全部重新录一遍，约 17ms。
+   */
+  refreshReaderChapterEndDecorations(): void {
+    if (!this.usesReaderContinuousV2()) {
+      this.refreshReaderPageDecorations();
+      return;
+    }
+    for (const entry of this.readerContinuousV2Layouts.entries()) {
+      const layout = entry[1];
+      if (layout.chapterEndMode <= 0) continue;
+      // 排版键以“章_块_”开头，原生节点控制器的键是“章_块”。
+      const parts = entry[0].split('_');
+      const chapter = Number(parts[0]);
+      if (parts.length < 2 || !Number.isFinite(chapter)) continue;
+      this.decorateReaderV2Page(layout, this.readerContinuousV2Documents.get(layout.identity), chapter,
+        this.readerContinuousSourceOf(chapter), this.readerContinuousV2Sources.get(layout.identity) ?? -1);
+      this.readerContinuousV2Controllers.get(`${parts[0]}_${parts[1]}`)?.repaint();
+    }
   }
 
   /** 划线或文字划线变了：按新版本重新填页对象、重画常驻页，丢掉已截好的翻页纹理。不重新分页。 */
@@ -25145,7 +26021,8 @@ ${leading}` : leading;
         document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
       }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
-        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid);
+        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid,
+        (): Promise<void> => this.waitReaderScrollIdleSlot());
       if (!layout || !valid()) return;
       this.readerContinuousV2Layouts.set(request.key, layout);
       this.readerContinuousV2Documents.set(layout.identity, document);
@@ -25396,7 +26273,7 @@ ${leading}` : leading;
         session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
         this.readerContinuousMetricsSession = session;
       }
-      await ReaderV2Paginator.appendPageAsync(session, valid);
+      await ReaderV2Paginator.appendPageAsync(session, valid, (): Promise<void> => this.waitReaderScrollIdleSlot());
       if (!valid()) return;
       if (!session.pageSet.complete) {
         continueCounting = true;
@@ -25452,14 +26329,35 @@ ${leading}` : leading;
   readerContinuousV2ChapterEndVisible(): boolean {
     const last = this.contentPages.length - 1;
     if (last < 0 || this.readerContinuousVisibleEnd < last) return false;
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2) return false;
+    const item = this.readerContinuousListItemPx(last);
+    if (item.length < 2) return false;
+    const bottom = item[0] + item[1];
+    return bottom >= viewport[0] && bottom <= viewport[1] + 1;
+  }
+
+  /**
+   * 列表自身坐标系里正文可见区的 [上沿, 下沿]（像素），与 Scroller.getItemRect 同一坐标系；列表还没量过时返回空。
+   * 列表的上下内边距就是页边距与页眉页脚占位，所以可见区直接由内边距和列表高度得出。
+   * 滚动中每 80ms 记一次阅读位置要用到它：getRectangleById 每次约 1.8ms（结果要组装整套窗口坐标与变换矩阵），
+   * 一次记位置要调四五次，曾让自动滚动时的帧一再被推迟。
+   */
+  readerContinuousListViewportPx(): number[] {
+    const height = vp2px(this.readerContinuousListHeightVp);
+    if (!(height > 0)) return [];
+    return [this.toMeasureNonNegativePx(this.getEffectiveReaderMarginTop()),
+      height - this.toMeasureNonNegativePx(this.getReaderContinuousScrollBottomPadding())];
+  }
+
+  /** 本章第 index 块在列表坐标系里的 [顶边, 高度]（像素）；不在已布局范围内时返回空。 */
+  readerContinuousListItemPx(index: number): number[] {
     try {
-      const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(last));
-      const bottom = rect.windowOffset.y + rect.size.height;
-      return rect.size.height > 0 && bottom >= viewport[0] && bottom <= viewport[1] + 1;
+      const rect = this.readerComicScroller.getItemRect(this.readerContinuousListIndex(index));
+      if (!rect || !(rect.height > 0)) return [];
+      return [vp2px(rect.y), vp2px(rect.height)];
     } catch (_) {
-      return false;
+      return [];
     }
   }
 
@@ -25487,20 +26385,23 @@ ${leading}` : leading;
       !this.readerProgressRestoreConfirmed || this.readerComicScrollRestoring || this.readerContinuousRestoreAnchor ||
       this.pendingRestorePageIndex >= 0 || this.readerTypographyRestoreOffset >= 0 ||
       this.readerContinuousCommitChapter >= 0 || this.isLoading) return;
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2) return;
     for (let index = Math.max(0, this.readerContinuousVisibleStart);
       index <= Math.min(this.contentPages.length - 1, this.readerContinuousVisibleEnd); index++) {
       try {
-        const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(index));
-        if (rect.size.height <= 0 || rect.windowOffset.y + rect.size.height <= viewport[0] ||
-          rect.windowOffset.y >= viewport[1]) continue;
+        const item = this.readerContinuousListItemPx(index);
+        if (item.length < 2) continue;
+        const itemTop = item[0];
+        const itemHeight = item[1];
+        if (itemHeight <= 0 || itemTop + itemHeight <= viewport[0] ||
+          itemTop >= viewport[1]) continue;
         const layout = this.readerContinuousV2Layout(index, this.contentPages[index] || '');
         if (!layout) return;
         const document = this.readerContinuousV2Documents.get(layout.identity);
         const chunkStart = this.readerContinuousV2Sources.get(layout.identity);
         if (!document || chunkStart === undefined || chunkStart < 0) return;
-        const localTop = viewport[0] - rect.windowOffset.y;
+        const localTop = viewport[0] - itemTop;
         for (const fragment of layout.fragments) {
           let displayStart = -1;
           let topPx = 0;
@@ -25508,6 +26409,8 @@ ${leading}` : leading;
             displayStart = fragment.displayStart;
             topPx = fragment.imageRect.top;
           } else if (fragment.paragraph) {
+            // 裁剪框下沿不高于视口上沿时，这段每一行的底边都在上面，不用取原生行信息（与 readerContinuousV2FirstVisibleSourceOffset 同理）。
+            if (fragment.clipRect && fragment.clipRect.bottom <= localTop) continue;
             let low = 0;
             let high = fragment.paragraph.getLineCount();
             while (low < high) {
@@ -25524,14 +26427,14 @@ ${leading}` : leading;
               topPx = fragment.paragraphY + line.topHeight;
             }
           }
-          if (displayStart < 0 || rect.windowOffset.y + topPx >= viewport[1]) continue;
+          if (displayStart < 0 || itemTop + topPx >= viewport[1]) continue;
           const anchor = new ReaderScrollAnchor();
           anchor.chapterIndex = this.currentChapterIndex;
           anchor.chapterUrl = this.chapters[this.currentChapterIndex]?.url || '';
           anchor.pageIndex = index;
           anchor.offset = chunkStart + document.sourceOffsetForDisplay(displayStart);
           anchor.sourceIdentity = this.readerContinuousSourceIdentity();
-          anchor.viewportOffsetVp = px2vp(rect.windowOffset.y + topPx - viewport[0]);
+          anchor.viewportOffsetVp = px2vp(itemTop + topPx - viewport[0]);
           anchor.layoutIdentity = this.readerContinuousV2Request(index, this.contentPages[index] || '').snapshot.identity;
           this.readerContinuousAnchor = anchor;
           if (this.readerProgressAnchorChapterIndex !== anchor.chapterIndex ||
@@ -25590,25 +26493,31 @@ ${leading}` : leading;
 
   // Chapter source offset of the first line that is fully on screen, or -1 when it cannot be resolved.
   readerContinuousV2FirstVisibleSourceOffset(): number {
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2 || this.contentPages.length === 0) return -1;
     const first = Math.max(0, this.readerContinuousVisibleStart);
     const last = Math.min(this.contentPages.length - 1, this.readerContinuousVisibleEnd);
     for (let index = first; index <= last; index++) {
       try {
-        const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(index));
-        if (rect.size.height <= 0 || rect.windowOffset.y + rect.size.height <= viewport[0]) continue;
+        const item = this.readerContinuousListItemPx(index);
+        if (item.length < 2) continue;
+        const itemTop = item[0];
+        const itemHeight = item[1];
+        if (itemHeight <= 0 || itemTop + itemHeight <= viewport[0]) continue;
         const layout = this.readerContinuousV2Layout(index, this.contentPages[index] || '');
         if (!layout) continue;
         const document = this.readerContinuousV2Documents.get(layout.identity);
         const chunkStart = this.readerContinuousV2Sources.get(layout.identity);
         if (!document || chunkStart === undefined || chunkStart < 0) continue;
-        const localTop = viewport[0] - rect.windowOffset.y;
+        const localTop = viewport[0] - itemTop;
         for (const fragment of layout.fragments) {
           if (fragment.imageSource && fragment.imageRect.bottom > localTop) {
             return chunkStart + document.sourceOffsetForDisplay(fragment.displayStart);
           }
           if (!fragment.paragraph) continue;
+          // 整段都在视口上沿之上就跳过：片段的裁剪框下沿不低于它每一行的顶边，只用 JS 字段就能判断。
+          // 滚动中每 80ms 走一次这里，逐段取原生行信息是这里的主要开销。
+          if (fragment.clipRect && fragment.clipRect.bottom < localTop - 1) continue;
           // Progress updates run while scrolling. Native line metrics are fetched only for a binary search,
           // rather than converting every line of a long paragraph on each position tick.
           let low = 0;
@@ -26640,7 +27549,8 @@ ${leading}` : leading;
     const deferredNextTurn = this.pageTurnQueue.hasPendingForward() && this.isForwardChapterTurnWaitingForPagination();
     const queuedTurnBusy = !deferredPreviousTurn && !deferredNextTurn && this.pendingRestorePageIndex < 0 &&
       this.pageTurnQueue.hasPending();
-    return (this.shelfOpenAnimating && this.readerInitialPageReady) || this.readerExiting ||
+    // 快速跳转在排目标章：别的补排、预排让路（它们只在已排出足够页数后才让），主线程留给跳转。
+    return this.quickJumpBusy || (this.shelfOpenAnimating && this.readerInitialPageReady) || this.readerExiting ||
       this.showReaderCommentPanel || this.isPageTurning || this.readerPanActive || this.readerTouchActive ||
       this.readerComicPanMoved || this.readerComicBoundaryDirection !== 0 || this.readerComicChapterSwitching ||
       this.pageSlideDirection !== 0 || this.pageTurnAnimating || queuedTurnBusy ||

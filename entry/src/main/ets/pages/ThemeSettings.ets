@@ -1,5 +1,6 @@
 import { MembershipBadge } from '../components/common/MembershipBadge';
 import { promptAction, router, SymbolGlyphModifier } from '@kit.ArkUI';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../platform/Hds';
 import { common } from '@kit.AbilityKit';
@@ -2011,53 +2012,36 @@ struct ThemeSettingsPage {
 
   @Builder
   schemeOrganizeBar() {
-    Column() {
-      Divider()
-        .strokeWidth(0.5)
-        .color(ThemeRuntime.dividerColor(this.appDarkMode))
-      Row() {
-        this.schemeBarAction($r('sys.symbol.pin'), this.selectedSchemesAllPinned() ? '取消置顶' : '置顶',
-          this.schemeSelected.length > 0, this.primaryTextColor(), () => {
-            this.batchPinSelectedSchemes();
-          })
-        if (this.accountLoggedIn) {
-          this.schemeBarAction($r('sys.symbol.share'), '分享', this.schemeSelected.length === 1,
-            this.primaryTextColor(), () => {
-              this.requestThemeExport(this.schemeSelected[0]);
-            })
-        }
-        this.schemeBarAction($r('sys.symbol.trash'), '删除', this.schemeSelected.length > 0,
-          ThemeRuntime.dangerColor(this.appDarkMode), () => {
-            this.requestDeleteSelectedSchemes();
-          })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.SpaceAround)
-      .padding({ top: AppSpacing.SM, bottom: Math.max(AppSpacing.SM, this.navBarHeight) + AppSpacing.XS })
-    }
-    .width('100%')
-    .backgroundColor(this.cardColor())
-    .transition(TransitionEffect.translate({ y: 96 }).animation({ duration: 220, curve: Curve.Friction }))
+    MultiSelectActionBar({
+      actions: this.schemeBarActions(),
+      bottomInset: this.navBarHeight,
+      onAction: (key: string) => this.onSchemeBarAction(key)
+    })
+      .transition(TransitionEffect.translate({ y: 96 }).animation({ duration: 220, curve: Curve.Friction }))
   }
 
-  @Builder
-  schemeBarAction(icon: Resource, label: string, enabled: boolean, color: string, action: () => void) {
-    Column({ space: AppSpacing.XXS }) {
-      SymbolGlyph(icon)
-        .fontSize(22)
-        .fontColor([color])
-      Text(label)
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(color)
+  schemeBarActions(): MultiSelectBarAction[] {
+    const count = this.schemeSelected.length;
+    const actions: MultiSelectBarAction[] = [
+      MultiSelectBarAction.of('pin', this.selectedSchemesAllPinned() ? '取消置顶' : '置顶', $r('sys.symbol.pin'), count > 0)
+    ];
+    if (this.accountLoggedIn) {
+      actions.push(MultiSelectBarAction.of('share', '分享', $r('sys.symbol.share'), count === 1));
     }
-    .width(80)
-    .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
-    .opacity(enabled ? 1 : 0.35)
-    .enabled(enabled)
-    .accessibilityGroup(true)
-    .accessibilityText(label)
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .onClick(action)
+    actions.push(MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), count > 0, true));
+    return actions;
+  }
+
+  onSchemeBarAction(key: string): void {
+    if (key === 'pin') {
+      this.batchPinSelectedSchemes();
+    } else if (key === 'share') {
+      if (this.accountLoggedIn && this.schemeSelected.length === 1) {
+        this.requestThemeExport(this.schemeSelected[0]);
+      }
+    } else if (key === 'delete') {
+      this.requestDeleteSelectedSchemes();
+    }
   }
 
   /** 竖向详情：同一列表里左右滑动切换，每页整页用这套主题（深浅色可单独切换预览）的配色。 */
@@ -2602,8 +2586,10 @@ struct ThemeSettingsPage {
       if (settings.themeBookCoverEnabled && !this.themeHasBookCover(theme)) {
         settings.themeBookCoverEnabled = false;
         await AppThemeSettingsStore.save(getContext(this), settings);
+        // 只有改了设置才重新应用：应用会让 themeRevision 加一，首页按它重建底栏和各页签，
+        // 打开主题页时转场背后的首页会回到顶部、收起的悬浮底栏也会被放出来。
+        AppThemeSettingsStore.applyToStorage(settings);
       }
-      AppThemeSettingsStore.applyToStorage(settings);
       this.appThemeId = settings.themeId;
       this.themeBookCoverEnabled = settings.themeBookCoverEnabled;
       this.themeBookFrameEnabled = settings.themeBookFrameEnabled;

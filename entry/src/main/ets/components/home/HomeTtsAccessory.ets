@@ -11,9 +11,13 @@ import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 @Component
 export struct HomeTtsAccessory {
   @Prop accentColor: string = '#0A59F7';
+  /** 有封面时圆盘的底色（透明底封面会透出来）；没有封面的首字占位仍用强调色底。 */
+  @Prop coverBackdropColor: string = '#F2F3F5';
   @Prop textColor: string = '#202124';
   @Prop subTextColor: string = '#8A8A8A';
   @Prop trackColor: string = '#1F000000';
+  /** 播放面板展开时封面由首页画的飞行封面接走，这里先藏起来（只改透明度，不动布局）。 */
+  @Prop coverHidden: boolean = false;
   onOpen: () => void = (): void => {
   };
 
@@ -153,8 +157,9 @@ export struct HomeTtsAccessory {
     .height(HomeTtsAccessory.DISC_SIZE)
     .borderRadius(HomeTtsAccessory.DISC_SIZE / 2)
     .clip(true)
-    .backgroundColor(this.accentColor)
+    .backgroundColor(this.bookUrl ? this.coverBackdropColor : this.accentColor)
     .rotate({ angle: this.coverAngle })
+    .opacity(this.coverHidden ? 0 : 1)
   }
 
   /**

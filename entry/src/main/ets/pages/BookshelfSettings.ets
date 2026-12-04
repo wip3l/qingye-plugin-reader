@@ -49,6 +49,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfShowAllTypeTab') bookshelfShowAllTypeTab: boolean = true;
   @StorageLink('bookshelfCompanionStagger') bookshelfCompanionStagger: boolean = true;
   @StorageLink('bookshelfCompanionCoverShadow') bookshelfCompanionCoverShadow: boolean = true;
+  @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
   @StorageLink('bookshelfGreetingMode') bookshelfGreetingMode: string = 'time';
@@ -60,6 +61,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfImmersive') bookshelfImmersive: boolean = false;
   @StorageLink('bookshelfImmersiveButtons') bookshelfImmersiveButtons: string = 'pull';
   @StorageLink('bookshelfRememberGroup') bookshelfRememberGroup: boolean = false;
+  @StorageLink('bookshelfContinueReadingOnLaunch') bookshelfContinueReadingOnLaunch: boolean = false;
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('accountDisplayName') accountDisplayName: string = '';
   @StorageProp('shelfTodayReadMs') shelfTodayReadMs: number = 0;
@@ -125,9 +127,10 @@ struct BookshelfSettingsPage {
   pageContent() {
     this.sectionTitle('布局与分类')
     Column() {
-    this.selectItem('书架布局', '列表疏密、封面平铺，或带问候与阅读小记的陪伴首页',
+    this.selectItem('书架布局', '列表疏密、封面平铺、带问候与阅读小记的陪伴首页，或书脊立在柜格里的书柜',
       this.bookshelfLayoutOptions(), this.bookshelfLayoutSelectedIndex(), (index: number) => {
-        this.bookshelfLayoutMode = index === 3 ? 'companion' : (index === 2 ? 'tile' : (index === 1 ? 'loose' : 'compact'));
+        this.bookshelfLayoutMode = index === 4 ? 'bookcase' : (index === 3 ? 'companion' :
+          (index === 2 ? 'tile' : (index === 1 ? 'loose' : 'compact')));
         this.onDisplaySettingChanged();
       })
     this.itemDivider()
@@ -148,7 +151,7 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         })
     }
-    if (this.bookshelfLayoutMode !== 'companion') {
+    if (this.bookshelfLayoutMode !== 'companion' && this.bookshelfLayoutMode !== 'bookcase') {
       this.itemDivider()
       SettingSwitchRow({
         title: '显示书籍边框',
@@ -196,6 +199,12 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      this.itemDivider()
+      this.selectItem('分组插画', '带分组插画的主题，分组在书架上的样子',
+        this.themeFolderModeOptions(), this.themeFolderModeSelectedIndex(), (index: number) => {
+          this.bookshelfCompanionThemeFolderMode = index === 1 ? 'stack' : (index === 2 ? 'image' : 'hardcover');
+          this.onDisplaySettingChanged();
+        })
       this.itemDivider()
       SettingSwitchRow({
         title: '阅读小记',
@@ -305,6 +314,17 @@ struct BookshelfSettingsPage {
       showDivider: false,
       onChange: (value: boolean) => {
         this.bookshelfRememberGroup = value;
+        this.onDisplaySettingChanged();
+      }
+    })
+    this.itemDivider()
+    SettingSwitchRow({
+      title: '继续阅读',
+      description: '打开应用时直接进入上次阅读的书，返回即回到书架；隐私书架里的书不会自动打开',
+      isOn: this.bookshelfContinueReadingOnLaunch,
+      showDivider: false,
+      onChange: (value: boolean) => {
+        this.bookshelfContinueReadingOnLaunch = value;
         this.onDisplaySettingChanged();
       }
     })
@@ -488,6 +508,7 @@ struct BookshelfSettingsPage {
       this.bookshelfShowAllTypeTab = settings.showAllTypeTab;
       this.bookshelfCompanionStagger = settings.companionStagger;
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
+      this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
       this.bookshelfGreetingMode = settings.greetingMode;
@@ -499,6 +520,7 @@ struct BookshelfSettingsPage {
       this.bookshelfImmersive = settings.immersive;
       this.bookshelfImmersiveButtons = settings.immersiveButtons;
       this.bookshelfRememberGroup = settings.rememberGroup;
+      this.bookshelfContinueReadingOnLaunch = settings.continueReadingOnLaunch;
     } catch (e) {
       console.warn('重新加载书架显示设置失败:', e);
     }
@@ -685,6 +707,7 @@ struct BookshelfSettingsPage {
     settings.showAllTypeTab = this.bookshelfShowAllTypeTab;
     settings.companionStagger = this.bookshelfCompanionStagger;
     settings.companionCoverShadow = this.bookshelfCompanionCoverShadow;
+    settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;
     settings.companionReadingNote = this.bookshelfCompanionReadingNote;
     settings.tileCoverFrame = this.bookshelfTileCoverFrame;
     settings.greetingMode = this.bookshelfGreetingMode;
@@ -696,6 +719,7 @@ struct BookshelfSettingsPage {
     settings.immersive = this.bookshelfImmersive;
     settings.immersiveButtons = this.bookshelfImmersiveButtons;
     settings.rememberGroup = this.bookshelfRememberGroup;
+    settings.continueReadingOnLaunch = this.bookshelfContinueReadingOnLaunch;
     BookshelfDisplaySettingsStore.applyToStorage(settings);
     BookshelfDisplaySettingsStore.save(getContext(this), settings).catch((e: Error) => {
       console.warn('保存书架显示设置失败:', e);
@@ -712,6 +736,15 @@ struct BookshelfSettingsPage {
 
   immersiveButtonsSelectedIndex(): number {
     return this.bookshelfImmersiveButtons === 'menu' ? 1 : 0;
+  }
+
+  themeFolderModeOptions(): SelectOption[] {
+    return [{ value: '精装书' }, { value: '叠书' }, { value: '仅插画' }];
+  }
+
+  themeFolderModeSelectedIndex(): number {
+    if (this.bookshelfCompanionThemeFolderMode === 'stack') return 1;
+    return this.bookshelfCompanionThemeFolderMode === 'image' ? 2 : 0;
   }
 
   greetingModeOptions(): SelectOption[] {
@@ -825,10 +858,11 @@ struct BookshelfSettingsPage {
   }
 
   bookshelfLayoutOptions(): SelectOption[] {
-    return [{ value: '紧凑' }, { value: '宽松' }, { value: '平铺' }, { value: '陪伴' }];
+    return [{ value: '紧凑' }, { value: '宽松' }, { value: '平铺' }, { value: '陪伴' }, { value: '书柜' }];
   }
 
   bookshelfLayoutSelectedIndex(): number {
+    if (this.bookshelfLayoutMode === 'bookcase') return 4;
     if (this.bookshelfLayoutMode === 'companion') return 3;
     return this.bookshelfLayoutMode === 'tile' ? 2 : (this.bookshelfLayoutMode === 'loose' ? 1 : 0);
   }

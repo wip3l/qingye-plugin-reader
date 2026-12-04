@@ -28,6 +28,7 @@ import { CoverGalleryStore } from '../utils/CoverGalleryStore';
 import { CoverFailureStore } from '../utils/CoverFailureStore';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
 import { ShelfPreload } from '../utils/ShelfPreload';
+import { ContinueReadingLaunchGuard } from '../utils/ContinueReadingLaunchGuard';
 import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
@@ -85,6 +86,8 @@ import { SourceErrorState } from '../core/book/SourceErrorState';
 import { ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
+import { ReaderContentPreprocessor } from '../core/concurrency/ReaderContentPreprocessor';
+import { WebBookService } from '../core/book/WebBookService';
 import { syncDesktopTitleBar, releaseSystemBarListeners } from '../utils/SystemBars';
 import { systemBarContentColor } from '../platform/SystemInsets';
 import { receivedShareFile } from '../platform/Share';
@@ -118,6 +121,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onCreate');
     ReaderRasterAssets.bindContext(this.context);
     AppStorage.setOrCreate('startupT0', Date.now());
+    // 书源正文替换规则改在 TaskPool 里执行，长正则不再卡住界面。
+    WebBookService.contentRegexReplacer = ReaderContentPreprocessor.replaceSourceContent;
     // 本次运行的状态（页面、内存采样）先开始记：上次运行的崩溃事件到达时要按进程号取它那次的记录。
     CrashContextTrail.start(this.context);
     // 上次运行的闪退/卡死/被系统结束事件在订阅后由系统投递，越早订阅越早拿到。
@@ -298,6 +303,7 @@ export default class EntryAbility extends UIAbility {
     PersistentStorage.persistProp('bookshelfShowAllTypeTab', true);
     PersistentStorage.persistProp('bookshelfCompanionStagger', true);
     PersistentStorage.persistProp('bookshelfCompanionCoverShadow', true);
+    PersistentStorage.persistProp('bookshelfCompanionThemeFolderMode', 'hardcover');
     PersistentStorage.persistProp('bookshelfCompanionReadingNote', true);
     PersistentStorage.persistProp('bookshelfTileCoverFrame', true);
     PersistentStorage.persistProp('bookshelfGreetingMode', 'time');
@@ -492,8 +498,9 @@ export default class EntryAbility extends UIAbility {
     if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
       ReadingContinuation.accept(this.context, want);
     }
-    this.handleLaunchWant(want);
-    if (this.needsSharedFileLookup(want)) {
+    const launchTarget = this.handleLaunchWant(want);
+    const needsShareLookup = this.needsSharedFileLookup(want);
+    if (needsShareLookup) {
       let timer = -1;
       const timeout = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, SHARE_RESOLVE_TIMEOUT_MS);
@@ -502,6 +509,12 @@ export default class EntryAbility extends UIAbility {
         hilog.warn(0x0000, 'testTag', 'Read shared file failed: %{public}s', JSON.stringify(e));
       });
       this.launchSharePromise = Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
+    }
+    // 书架设置“继续阅读”只管从桌面图标的普通冷启动；卡片、快捷方式、接续、小艺意图和外部文件/分享按各自入口打开。
+    if (launchParam.launchReason === AbilityConstant.LaunchReason.START_ABILITY && !launchTarget &&
+      !needsShareLookup && !this.externalFileUri(want) && Object.keys(this.getLaunchParams(want)).length === 0 &&
+      !RecentReadShortcut.isPending()) {
+      ShelfPreload.markPlainLaunch();
     }
   }
 
@@ -747,6 +760,8 @@ export default class EntryAbility extends UIAbility {
     ComicColorizer.setAppForeground(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
     CrashContextTrail.flush();
+    // 能正常退到后台，说明“继续阅读”这次自动开书没有卡死。
+    ContinueReadingLaunchGuard.disarm(this.context);
     readStatsTracker.setAppForeground(false);
     // Page.onPageShow is shared by real route returns and a simple Home/lock-screen resume. Publish a
     // background revision so retained pages do not treat the foreground transition as a settings change.

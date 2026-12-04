@@ -28,6 +28,9 @@ export class BookshelfDisplaySettings {
   companionStagger: boolean = true;
   // 陪伴布局书本的投影与封面斜向打光；关闭后书本不再投下阴影，书脊与压槽保留。
   companionCoverShadow: boolean = true;
+  // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 插画在前、后面叠上组里的书；
+  // image 只显示插画，铺满一本书的位置。
+  companionThemeFolderMode: string = 'hardcover';
   // 陪伴布局问候与书架之间的“阅读小记”卡片。
   companionReadingNote: boolean = true;
   // 平铺布局封面的描边、投影与底色；关闭后封面直接放在书架上，透明底的主题封面不再有灰色卡片。
@@ -49,6 +52,8 @@ export class BookshelfDisplaySettings {
   immersiveButtons: string = 'pull';
   // 冷启动时回到上次所在的分组和书籍分类；关闭后每次都从书架首页开始。
   rememberGroup: boolean = false;
+  // 冷启动（不是从卡片、接续、导入等入口打开）时直接打开上次阅读的书，返回即回到书架。
+  continueReadingOnLaunch: boolean = false;
 }
 
 export class BookshelfDisplaySettingsStore {
@@ -71,6 +76,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_SHOW_ALL_TYPE_TAB: string = 'bookshelfShowAllTypeTab';
   private static readonly KEY_COMPANION_STAGGER: string = 'bookshelfCompanionStagger';
   private static readonly KEY_COMPANION_COVER_SHADOW: string = 'bookshelfCompanionCoverShadow';
+  private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
   private static readonly KEY_COMPANION_READING_NOTE: string = 'bookshelfCompanionReadingNote';
   private static readonly KEY_TILE_COVER_FRAME: string = 'bookshelfTileCoverFrame';
   private static readonly KEY_GREETING_MODE: string = 'bookshelfGreetingMode';
@@ -82,6 +88,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_IMMERSIVE: string = 'bookshelfImmersive';
   private static readonly KEY_IMMERSIVE_BUTTONS: string = 'bookshelfImmersiveButtons';
   private static readonly KEY_REMEMBER_GROUP: string = 'bookshelfRememberGroup';
+  private static readonly KEY_CONTINUE_READING: string = 'bookshelfContinueReadingOnLaunch';
   static readonly DEFAULT_COMPANION_SECTION_TITLE: string = '书架里，还有故事';
   static readonly COMPANION_SECTION_TITLE_MAX_LENGTH: number = 20;
   // 4.4.956 起书架默认使用“陪伴”布局：升级后把已有设置统一改一次，之后用户自己改的布局不再动。
@@ -133,6 +140,9 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, true);
     settings.companionCoverShadow = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW, true);
+    settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
+        'hardcover'));
     settings.companionReadingNote = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, true);
     settings.tileCoverFrame = await BookshelfDisplaySettingsStore.getBoolean(
@@ -155,6 +165,8 @@ export class BookshelfDisplaySettingsStore {
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS, 'pull'));
     settings.rememberGroup = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, false);
+    settings.continueReadingOnLaunch = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_CONTINUE_READING, false);
     if (!(await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_LAYOUT_MIGRATED, false))) {
       settings.layoutMode = 'companion';
@@ -192,6 +204,8 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_SHOW_ALL_TYPE_TAB, settings.showAllTypeTab !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, settings.companionStagger !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW, settings.companionCoverShadow !== false);
+    await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
+      BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, settings.companionReadingNote !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_GREETING_MODE, settings.greetingMode);
@@ -204,6 +218,7 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS,
       BookshelfDisplaySettingsStore.normalizeImmersiveButtons(settings.immersiveButtons));
     await store.put(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, settings.rememberGroup === true);
+    await store.put(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING, settings.continueReadingOnLaunch === true);
     await store.flush();
     BookshelfDisplaySettingsStore.cachedSettings = BookshelfDisplaySettingsStore.clone(settings);
     CloudSyncChangeTracker.markApplicationPreferenceChanged();
@@ -262,6 +277,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, settings.companionStagger !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW,
       settings.companionCoverShadow !== false);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
+      BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE,
       settings.companionReadingNote !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
@@ -275,6 +292,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS,
       BookshelfDisplaySettingsStore.normalizeImmersiveButtons(settings.immersiveButtons));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, settings.rememberGroup === true);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING,
+      settings.continueReadingOnLaunch === true);
   }
 
   static fromStorage(): BookshelfDisplaySettings {
@@ -305,6 +324,8 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER) ?? true;
     settings.companionCoverShadow =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW) ?? true;
+    settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE) ?? 'hardcover');
     settings.companionReadingNote =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE) ?? true;
     settings.tileCoverFrame = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME) ?? true;
@@ -320,6 +341,8 @@ export class BookshelfDisplaySettingsStore {
     settings.immersiveButtons = BookshelfDisplaySettingsStore.normalizeImmersiveButtons(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS) ?? 'pull');
     settings.rememberGroup = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP) ?? false;
+    settings.continueReadingOnLaunch =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING) ?? false;
     return settings;
   }
 
@@ -342,7 +365,7 @@ export class BookshelfDisplaySettingsStore {
   }
 
   private static normalizeLayoutMode(value: string): string {
-    if (value === 'loose' || value === 'compact' || value === 'companion') {
+    if (value === 'loose' || value === 'compact' || value === 'companion' || value === 'bookcase') {
       return value;
     }
     return 'tile';
@@ -354,6 +377,10 @@ export class BookshelfDisplaySettingsStore {
 
   static normalizeGreetingMode(value: string): string {
     return value === 'custom' || value === 'off' ? value : 'time';
+  }
+
+  static normalizeThemeFolderMode(value: string): string {
+    return value === 'stack' || value === 'image' ? value : 'hardcover';
   }
 
   private static normalizeLastReadLeafMode(value: string): string {
@@ -395,6 +422,8 @@ export class BookshelfDisplaySettingsStore {
     settings.showAllTypeTab = source.showAllTypeTab !== false;
     settings.companionStagger = source.companionStagger !== false;
     settings.companionCoverShadow = source.companionCoverShadow !== false;
+    settings.companionThemeFolderMode =
+      BookshelfDisplaySettingsStore.normalizeThemeFolderMode(source.companionThemeFolderMode);
     settings.companionReadingNote = source.companionReadingNote !== false;
     settings.tileCoverFrame = source.tileCoverFrame !== false;
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(source.greetingMode);
@@ -406,6 +435,7 @@ export class BookshelfDisplaySettingsStore {
     settings.immersive = source.immersive === true;
     settings.immersiveButtons = BookshelfDisplaySettingsStore.normalizeImmersiveButtons(source.immersiveButtons);
     settings.rememberGroup = source.rememberGroup === true;
+    settings.continueReadingOnLaunch = source.continueReadingOnLaunch === true;
     return settings;
   }
 }

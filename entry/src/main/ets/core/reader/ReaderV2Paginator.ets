@@ -4,6 +4,7 @@ import { ReaderV2Block, ReaderV2Document, ReaderV2InlineAction } from './ReaderV
 import { ReaderV2LayoutSnapshot, ReaderV2Rect } from './ReaderV2LayoutSnapshot';
 import {
   ReaderV2ActionHitArea,
+  ReaderV2PageCursor,
   ReaderV2PageDecoration,
   ReaderV2PageFragment,
   ReaderV2PageLayout,
@@ -101,6 +102,28 @@ class ReaderV2PageDraft {
 class ReaderV2ParagraphJoin {
   joinPx: number = 0;
   sliceLeadPx: number = 0;
+}
+
+/**
+ * 切片末行补的字距。跨页段落的页尾那一截、首字旁那一截都是单独排版的，末行成了这个排版里的“最后一行”，
+ * 两端对齐不管它，本来靠拉开字距藏起来的空白（例如“题。”不能拆开、只能整团换行）就露在行尾。
+ * 给这一行 [start, end) 的每个字后面加 extraPx，让它和段内其他行一样顶满版心；end 是这一行最后一个字的
+ * 起点，最后一个字后面不加。start、end 是块内下标。
+ */
+class ReaderV2TailSpacing {
+  start: number;
+  end: number;
+  extraPx: number;
+
+  constructor(start: number, end: number, extraPx: number) {
+    this.start = start;
+    this.end = end;
+    this.extraPx = extraPx;
+  }
+
+  key(): string {
+    return `tail${this.start}_${this.end}_${Math.round(this.extraPx * 100)}`;
+  }
 }
 
 /** A page transaction suspends here until the system has laid out its next paragraph asynchronously. */
@@ -237,10 +260,11 @@ export class ReaderV2Paginator {
 
   static async layoutContinuousAsync(document: ReaderV2Document, snapshot: ReaderV2LayoutSnapshot,
     regexStyles: ReaderV2SpanStyleRange[] = [],
-    isCurrent: () => boolean = (): boolean => true): Promise<ReaderV2PageLayout | null> {
+    isCurrent: () => boolean = (): boolean => true,
+    beforeWork: (() => Promise<void>) | null = null): Promise<ReaderV2PageLayout | null> {
     const session = ReaderV2Paginator.start(document, snapshot, regexStyles);
     session.continuous = true;
-    await ReaderV2Paginator.appendPageAsync(session, isCurrent);
+    await ReaderV2Paginator.appendPageAsync(session, isCurrent, beforeWork);
     return isCurrent() && session.pageSet.pages.length > 0 ? session.pageSet.pages[0] : null;
   }
 
@@ -324,76 +348,168 @@ export class ReaderV2Paginator {
     const limit = Math.max(1, Math.round(maxPages));
     let appended = 0;
     while (session.blockIndex < session.document.blocks.length && appended < limit) {
-      const columnIndex = session.pageIndex % session.snapshot.columnRects.length;
-      const column = session.snapshot.columnRects[columnIndex];
-      const front = session.document.frontPage;
-      if (front !== null && !session.continuous && !session.frontDone && session.pageIndex === 0) {
-        session.frontDone = true;
-        const frontPage = ReaderFrontPage.page(front, session.snapshot, column, session.pageIndex, columnIndex);
-        frontPage.identity = `${session.document.identity}_${session.snapshot.identity}_front_${front.identity()}`;
-        result.pages.push(frontPage);
-        session.pageIndex++;
-        appended++;
-        continue;
-      }
-      if (!session.continuous && session.snapshot.titleSinglePage &&
-        session.document.blocks[session.blockIndex].title && session.lineIndex === 0) {
-        const titlePage = ReaderV2Paginator.buildTitlePage(session, column);
-        if (titlePage) {
-          result.pages.push(titlePage);
-          session.pageIndex++;
-          appended++;
-          continue;
-        }
-      }
-      const draft = ReaderV2Paginator.layoutPageAligned(session, column, columnIndex);
-      if (!draft.hasContent) break;
-      const page = draft.page;
-      const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
-      const y = draft.y;
-      ReaderV2Paginator.finalizePageSelection(page);
-      for (const fragment of page.fragments) {
-        page.contentBottomPx = Math.max(page.contentBottomPx, fragment.clipRect.bottom);
-      }
-      if (session.continuous && session.snapshot.titleSinglePage) {
-        page.contentBottomPx = Math.max(page.contentBottomPx, y);
-      }
-      const lastFragment = page.fragments[page.fragments.length - 1];
-      if (lastFragment.titleEnd && !session.snapshot.titleSinglePage && session.titleMarginBottomPx > 0) {
-        page.contentBottomPx = Math.min(columnBottom, Math.max(page.contentBottomPx,
-          lastFragment.paragraphY + lastFragment.paragraphHeight + session.titleMarginBottomPx));
-      }
-      // 单独成页的标题已在自己的排版里放好饰图（那里的字号可能缩过）。
-      if (page.decorations.length === 0) {
-        ReaderV2ChapterHeadLayout.place(page, session.snapshot, session.chapterHead, column);
-      }
-      ReaderV2Paginator.placeDropCap(page, session, column);
-      if (session.continuous && front !== null && !session.frontDone && session.pageIndex === 0) {
-        // 滚动阅读：正文从下移一屏处排起（见 continuousFrontInset），这里把扉页画进空出来的那一屏。
-        session.frontDone = true;
-        const area = new ReaderV2Rect(column.left, column.top, column.right, column.top + column.height());
-        for (const decoration of ReaderFrontPage.decorations(front, session.snapshot, area)) {
-          page.decorations.push(decoration);
-        }
-        page.contentBottomPx = Math.max(page.contentBottomPx, area.bottom);
-      }
-      const chapterEnd = session.document.chapterEnd;
-      if (chapterEnd !== null && session.blockIndex >= session.document.blocks.length) {
-        // 一章的最后一页：卡片只用正文下方的留白，放不下就不放，滚动阅读接在正文后面。
-        const used = ReaderChapterEnd.place(page, chapterEnd, session.snapshot, column.left, column.right,
-          page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
-        if (used > 0 && session.continuous) page.contentBottomPx += used;
-      }
-      page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
-      page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
-      page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
-        `${page.displayStart}_${page.displayEnd}`;
+      const page = ReaderV2Paginator.buildNextPage(session);
+      if (!page) break;
       result.pages.push(page);
       session.pageIndex++;
       appended++;
     }
     result.complete = session.blockIndex >= session.document.blocks.length;
     return appended;
+  }
+
+  /**
+   * 沿用 source 已排好的页（断页位置、页数），换成 target 的配色：先把旧页整体接过来，再由
+   * recolorPageAsync 逐页按新配色重排替换。只用于已排完的章节，两边的正文与排版参数必须相同、只差颜色。
+   */
+  static adoptPages(target: ReaderV2PaginationSession, source: ReaderV2PaginationSession): boolean {
+    if (!source.pageSet.complete || source.continuous || target.continuous ||
+      source.document.blocks.length !== target.document.blocks.length ||
+      source.document.displayText.length !== target.document.displayText.length ||
+      source.pageSet.pages.some((page: ReaderV2PageLayout): boolean => !page.startCursor)) return false;
+    target.pageSet.pages = source.pageSet.pages.slice();
+    target.pageSet.complete = true;
+    target.blockIndex = source.blockIndex;
+    target.lineIndex = source.lineIndex;
+    target.dropPart = source.dropPart;
+    target.pageIndex = source.pageIndex;
+    target.frontDone = source.frontDone;
+    target.measuredBlock = null;
+    return true;
+  }
+
+  /**
+   * 从第 index 页记下的光标按本会话（新配色）重排这一页并替换旧页。新页的起止位置和排完后的光标必须与原来
+   * 完全一致，否则说明排版其实变了（例如浅色、深色的强调气泡样式不同），返回 false，调用方要整章重排。
+   * 段落排版要等异步回调，期间会话光标保持原样；只给已排完的会话用，不会和补排链抢光标。
+   * syncLayout：段落当场 layoutSync，不等回调。换配色时屏幕被截图盖着、系统颜色过渡占满每一帧，异步回调要等
+   * 好几秒；眼前这几页用同步排版几十毫秒就好（同 appendPageAsync 的 syncLayout）。
+   */
+  static async recolorPageAsync(session: ReaderV2PaginationSession, index: number,
+    isCurrent: () => boolean = (): boolean => true, syncLayout: boolean = false): Promise<boolean> {
+    const pages = session.pageSet.pages;
+    const old = index >= 0 && index < pages.length ? pages[index] : null;
+    const cursor = old ? old.startCursor : null;
+    if (!old || !cursor || !session.pageSet.complete) return false;
+    const next = index + 1 < pages.length ? pages[index + 1].startCursor : null;
+    if (index + 1 < pages.length && !next) return false;
+    const saved = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+      session.pageIndex, session.frontDone);
+    const savedMeasured = session.measuredBlock;
+    const cache = new ReaderV2ParagraphCache();
+    try {
+      while (!session.cancelled && isCurrent()) {
+        session.blockIndex = cursor.blockIndex;
+        session.lineIndex = cursor.lineIndex;
+        session.dropPart = cursor.dropPart;
+        session.pageIndex = cursor.pageIndex;
+        session.frontDone = cursor.frontDone;
+        session.measuredBlock = null;
+        session.lineStretchPx = 0;
+        session.paragraphCache = cache;
+        let page: ReaderV2PageLayout | null = null;
+        try {
+          page = ReaderV2Paginator.buildNextPage(session);
+        } catch (error) {
+          if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
+          const pending = error as ReaderV2PendingLayout;
+          session.paragraphCache = null;
+          if (syncLayout) pending.paragraph.layoutSync(pending.width);
+          else await pending.paragraph.layout(pending.width);
+          if (!session.cancelled && isCurrent()) cache.ready.set(pending.key, pending.paragraph);
+          continue;
+        }
+        if (!page || page.displayStart !== old.displayStart || page.displayEnd !== old.displayEnd) return false;
+        const after = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+          session.pageIndex + 1, session.frontDone);
+        if (next ? !after.same(next) : session.blockIndex < session.document.blocks.length) return false;
+        // 页码索引（ReaderPaginationIndex）已按旧页校正过源文偏移，新页照搬。
+        page.sourceStart = old.sourceStart;
+        page.sourceEnd = old.sourceEnd;
+        pages[index] = page;
+        return true;
+      }
+      return false;
+    } finally {
+      session.paragraphCache = null;
+      session.lineStretchPx = 0;
+      session.blockIndex = saved.blockIndex;
+      session.lineIndex = saved.lineIndex;
+      session.dropPart = saved.dropPart;
+      session.pageIndex = saved.pageIndex;
+      session.frontDone = saved.frontDone;
+      session.measuredBlock = savedMeasured;
+      cache.ready.clear();
+      cache.measurements.clear();
+    }
+  }
+
+  /** 按会话光标排出下一页（不推进 pageIndex、不放进页集）；排不出内容时返回 null。 */
+  private static buildNextPage(session: ReaderV2PaginationSession): ReaderV2PageLayout | null {
+    const cursor = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+      session.pageIndex, session.frontDone);
+    const columnIndex = session.pageIndex % session.snapshot.columnRects.length;
+    const column = session.snapshot.columnRects[columnIndex];
+    const front = session.document.frontPage;
+    if (front !== null && !session.continuous && !session.frontDone && session.pageIndex === 0) {
+      session.frontDone = true;
+      const frontPage = ReaderFrontPage.page(front, session.snapshot, column, session.pageIndex, columnIndex);
+      frontPage.identity = `${session.document.identity}_${session.snapshot.identity}_front_${front.identity()}`;
+      frontPage.startCursor = cursor;
+      return frontPage;
+    }
+    if (!session.continuous && session.snapshot.titleSinglePage &&
+      session.document.blocks[session.blockIndex].title && session.lineIndex === 0) {
+      const titlePage = ReaderV2Paginator.buildTitlePage(session, column);
+      if (titlePage) {
+        titlePage.startCursor = cursor;
+        return titlePage;
+      }
+    }
+    const draft = ReaderV2Paginator.layoutPageAligned(session, column, columnIndex);
+    if (!draft.hasContent) return null;
+    const page = draft.page;
+    const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
+    const y = draft.y;
+    ReaderV2Paginator.finalizePageSelection(page);
+    for (const fragment of page.fragments) {
+      page.contentBottomPx = Math.max(page.contentBottomPx, fragment.clipRect.bottom);
+    }
+    if (session.continuous && session.snapshot.titleSinglePage) {
+      page.contentBottomPx = Math.max(page.contentBottomPx, y);
+    }
+    const lastFragment = page.fragments[page.fragments.length - 1];
+    if (lastFragment.titleEnd && !session.snapshot.titleSinglePage && session.titleMarginBottomPx > 0) {
+      page.contentBottomPx = Math.min(columnBottom, Math.max(page.contentBottomPx,
+        lastFragment.paragraphY + lastFragment.paragraphHeight + session.titleMarginBottomPx));
+    }
+    // 单独成页的标题已在自己的排版里放好饰图（那里的字号可能缩过）。
+    if (page.decorations.length === 0) {
+      ReaderV2ChapterHeadLayout.place(page, session.snapshot, session.chapterHead, column);
+    }
+    ReaderV2Paginator.placeDropCap(page, session, column);
+    if (session.continuous && front !== null && !session.frontDone && session.pageIndex === 0) {
+      // 滚动阅读：正文从下移一屏处排起（见 continuousFrontInset），这里把扉页画进空出来的那一屏。
+      session.frontDone = true;
+      const area = new ReaderV2Rect(column.left, column.top, column.right, column.top + column.height());
+      for (const decoration of ReaderFrontPage.decorations(front, session.snapshot, area)) {
+        page.decorations.push(decoration);
+      }
+      page.contentBottomPx = Math.max(page.contentBottomPx, area.bottom);
+    }
+    const chapterEnd = session.document.chapterEnd;
+    if (chapterEnd !== null && session.blockIndex >= session.document.blocks.length) {
+      // 一章的最后一页：卡片只用正文下方的留白，放不下就不放，滚动阅读接在正文后面。
+      const used = ReaderChapterEnd.place(page, chapterEnd, session.snapshot, column.left, column.right,
+        page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
+      if (used > 0 && session.continuous) page.contentBottomPx += used;
+    }
+    page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
+    page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
+    page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
+      `${page.displayStart}_${page.displayEnd}`;
+    if (!session.continuous) page.startCursor = cursor;
+    return page;
   }
 
   /**
@@ -1155,11 +1271,12 @@ export class ReaderV2Paginator {
   private static buildParagraph(document: ReaderV2Document, block: ReaderV2Block,
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], width: number,
     sliceStart: number, sliceEnd: number, outlineOnly: boolean = false,
-    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0): graphicsText.Paragraph {
+    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0,
+    tail: ReaderV2TailSpacing | null = null): graphicsText.Paragraph {
     // 页底对齐加在正文行间的份额；标题的行距不动。
     const stretch = block.title ? 0 : stretchPx;
     const cacheKey = `${snapshot.identity}_${block.id}_${sliceStart}_${sliceEnd}_${width}_${outlineOnly}` +
-      (stretch === 0 ? '' : `_${stretch}`);
+      (stretch === 0 ? '' : `_${stretch}`) + (tail ? `_${tail.key()}` : '');
     if (paragraphCache) {
       const ready = paragraphCache.ready.get(cacheKey);
       if (ready) return ready;
@@ -1185,14 +1302,15 @@ export class ReaderV2Paginator {
       graphicsText.FontCollection.getGlobalInstance());
     const safeStart = Math.max(0, Math.min(block.text.length, sliceStart));
     const safeEnd = Math.max(safeStart, Math.min(block.text.length, sliceEnd));
-    const boundaries = ReaderV2Paginator.styleBoundaries(document, block, regexStyles, safeStart, safeEnd,
-      !!snapshot.commentBubble.image);
+    const boundaries = ReaderV2Paginator.withTailBoundaries(ReaderV2Paginator.styleBoundaries(document, block,
+      regexStyles, safeStart, safeEnd, !!snapshot.commentBubble.image), tail);
     for (let index = 0; index < boundaries.length - 1; index++) {
       const start = boundaries[index];
       const end = boundaries[index + 1];
       if (end <= start) continue;
       const absoluteStart = block.displayStart + start;
       const style = ReaderV2Paginator.styleAt(document, block, absoluteStart, snapshot, regexStyles);
+      ReaderV2Paginator.applyTailSpacing(style, document, block, start, end, tail);
       builder.pushStyle(outlineOnly ? ReaderFontStroke.outlineStyle(style) : style);
       builder.addText(block.text.substring(start, end));
       builder.popStyle();
@@ -1306,10 +1424,41 @@ export class ReaderV2Paginator {
     if (narrowLines > plan.wrapLines) {
       const boundary = narrow.getLineMetrics(plan.wrapLines - 1);
       plan.splitAt = boundary ? Math.min(text.length, bodyStart + boundary.endIndex) : text.length;
+      if (plan.splitAt < text.length) {
+        plan.splitAt = ReaderV2Paginator.dropCapQuoteSplit(session, block, styles, bodyStart, plan.splitAt,
+          session.width - plan.reservePx, plan.wrapLines);
+      }
     } else {
       plan.splitAt = text.length;
     }
     return plan;
+  }
+
+  /** 开引号、开括号：中文排版里可以在它们前面换行（它们不能留在行尾）。 */
+  private static readonly OPENING_MARKS: string = '“‘「『（《〈【〔';
+  /** 引擎断点之后往后找开引号的范围（字数）。 */
+  private static readonly DROP_CAP_QUOTE_LOOKAHEAD: number = 8;
+
+  /**
+   * 首字旁那一截的分界是我们自己定的，可以比引擎多一个断点。引擎的断行规则把“道：“娘，”这样的一团连在一起，
+   * 放不下就整团换行，首字旁空出好几个字；这里往后找开引号，在它前面断开时整截仍排得进 wrapLines 行，
+   * 就在那里分界（越靠后越好），下一截从引号开始。
+   */
+  private static dropCapQuoteSplit(session: ReaderV2PaginationSession, block: ReaderV2Block,
+    styles: ReaderV2SpanStyleRange[], bodyStart: number, splitAt: number, width: number, wrapLines: number): number {
+    const text = block.text;
+    const marks = ReaderV2Paginator.OPENING_MARKS;
+    const limit = Math.min(text.length - 1, splitAt + ReaderV2Paginator.DROP_CAP_QUOTE_LOOKAHEAD);
+    let tried = 0;
+    for (let index = limit; index > splitAt && tried < 3; index--) {
+      const previous = text[index - 1];
+      if (marks.indexOf(text[index]) < 0 || marks.indexOf(previous) >= 0 || /\s/.test(previous)) continue;
+      tried++;
+      const slice = ReaderV2Paginator.buildParagraph(session.document, block, session.snapshot, styles, width,
+        bodyStart, index, false, session.paragraphCache);
+      if (slice.getLineCount() <= wrapLines) return index;
+    }
+    return splitAt;
   }
 
   /** 把首字画到绕排那一截第一行的左上角；片段位置已定（页底对齐之后）。 */
@@ -1709,6 +1858,70 @@ export class ReaderV2Paginator {
     return reservation;
   }
 
+  /** 切片排完后末行离版心右边还差多少，就把它平均加到这一行的字距上；不用补时 null。 */
+  private static tailSpacing(document: ReaderV2Document, block: ReaderV2Block, paragraph: graphicsText.Paragraph,
+    sliceStart: number, snapshot: ReaderV2LayoutSnapshot): ReaderV2TailSpacing | null {
+    const count = paragraph.getLineCount();
+    if (count === 0) return null;
+    const line = paragraph.getLineMetrics(count - 1);
+    if (!line) return null;
+    const text = block.text;
+    const lineStart = sliceStart + line.startIndex;
+    let lineEnd = Math.min(text.length, sliceStart + line.endIndex);
+    while (lineEnd > lineStart && /\s/.test(text[lineEnd - 1])) lineEnd--;
+    let lastStart = lineEnd - 1;
+    if (lastStart > lineStart && ReaderV2Paginator.isLowSurrogate(text.charCodeAt(lastStart))) lastStart--;
+    if (lastStart <= lineStart) return null;
+    let gaps = 0;
+    let index = lineStart;
+    while (index < lastStart) {
+      if (ReaderV2Paginator.takesTailSpacing(document, block.displayStart + index)) gaps++;
+      index += index + 1 < lastStart && ReaderV2Paginator.isLowSurrogate(text.charCodeAt(index + 1)) ? 2 : 1;
+    }
+    if (gaps === 0) return null;
+    // 留一个像素，免得浮点误差把最后一个字挤到下一行。
+    const deficit = paragraph.getMaxWidth() - line.width - 1;
+    if (deficit < 1) return null;
+    // 一行只剩寥寥几个字时不把字距拉得比一个字还宽。
+    return new ReaderV2TailSpacing(lineStart, lastStart, Math.min(deficit / gaps, snapshot.fontSizePx));
+  }
+
+  private static isLowSurrogate(code: number): boolean {
+    return code >= 0xDC00 && code <= 0xDFFF;
+  }
+
+  /** 段评气泡里的字自己定了字距（气泡的留白、计数标签），补字距不加在它们身上。 */
+  private static takesTailSpacing(document: ReaderV2Document, absoluteOffset: number): boolean {
+    const index = ReaderV2Paginator.firstActionWhoseEndExceeds(document.actions, absoluteOffset);
+    if (index >= document.actions.length) return true;
+    const action = document.actions[index];
+    return absoluteOffset < action.displayStart || action.note || action.link;
+  }
+
+  private static withTailBoundaries(boundaries: number[], tail: ReaderV2TailSpacing | null): number[] {
+    if (!tail || boundaries.length < 2) return boundaries;
+    const first = boundaries[0];
+    const last = boundaries[boundaries.length - 1];
+    const merged = boundaries.slice();
+    for (const value of [tail.start, tail.end]) {
+      if (value > first && value < last) merged.push(value);
+    }
+    merged.sort((left: number, right: number): number => left - right);
+    const unique: number[] = [];
+    for (const value of merged) {
+      if (unique.length === 0 || unique[unique.length - 1] !== value) unique.push(value);
+    }
+    return unique;
+  }
+
+  /** start、end 是块内下标；withTailBoundaries 已在补字距范围的两端切开，一段要么全补、要么全不补。 */
+  private static applyTailSpacing(style: graphicsText.TextStyle, document: ReaderV2Document, block: ReaderV2Block,
+    start: number, end: number, tail: ReaderV2TailSpacing | null): void {
+    if (!tail || start < tail.start || end > tail.end) return;
+    if (!ReaderV2Paginator.takesTailSpacing(document, block.displayStart + start)) return;
+    style.letterSpacing = Number(style.letterSpacing || 0) + tail.extraPx;
+  }
+
   private static createFragment(document: ReaderV2Document, current: ReaderV2MeasuredBlock,
     blockIndex: number, firstLine: number,
     lastLine: number, x: number, y: number, paragraphLineTop: number,
@@ -1734,11 +1947,26 @@ export class ReaderV2Paginator {
     const layoutWidth = current.widthPx > 0 ? current.widthPx : width;
     const wholeBlock = firstLine === 0 && lastLine === current.lineCount - 1 &&
       first.startIndex === 0 && sliceEnd === current.sliceEnd;
-    fragment.paragraph = wholeBlock ? current.paragraph :
+    const plain = wholeBlock ? current.paragraph :
       ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
         sliceStart, sliceEnd, false, paragraphCache, stretchPx);
+    // 这一截之后同一段还有字（页尾那一截、首字旁那一截）：末行补上两端对齐。
+    let tail: ReaderV2TailSpacing | null = null;
+    let paragraph = plain;
+    if (!current.block.title && ReaderV2Paginator.textAlign(snapshot.textAlign) === graphicsText.TextAlign.JUSTIFY &&
+      /\S/.test(current.block.text.substring(sliceEnd))) {
+      tail = ReaderV2Paginator.tailSpacing(document, current.block, plain, sliceStart, snapshot);
+      if (tail) {
+        const spaced = ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
+          sliceStart, sliceEnd, false, paragraphCache, stretchPx, tail);
+        // 补了字距还得是原来的断行；万一多折出一行就不补。
+        if (spaced.getLineCount() === plain.getLineCount()) paragraph = spaced;
+        else tail = null;
+      }
+    }
+    fragment.paragraph = paragraph;
     fragment.selectionRuns = ReaderV2Paginator.buildSelectionRuns(document, current.block, snapshot, regexStyles,
-      sliceStart, sliceEnd);
+      sliceStart, sliceEnd, tail);
     let runOffset = current.block.displayStart + sliceStart;
     const needsOutline = fragment.selectionRuns.some((run: ReaderV2SelectionRun): boolean => {
       const requested = ReaderV2Paginator.requestedWeightAt(document, current.block, runOffset, snapshot, regexStyles);
@@ -1747,7 +1975,7 @@ export class ReaderV2Paginator {
     });
     if (needsOutline) {
       const outline = ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
-        sliceStart, sliceEnd, true, paragraphCache, stretchPx);
+        sliceStart, sliceEnd, true, paragraphCache, stretchPx, tail);
       fragment.fontStrokes = ReaderFontStroke.build(outline, snapshot.fontWeight,
         (offset: number): graphicsText.TextStyle => ReaderV2Paginator.styleAt(document, current.block,
           current.block.displayStart + sliceStart + offset, snapshot, regexStyles),
@@ -1966,17 +2194,18 @@ export class ReaderV2Paginator {
 
   private static buildSelectionRuns(document: ReaderV2Document, block: ReaderV2Block,
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], sliceStart: number,
-    sliceEnd: number): ReaderV2SelectionRun[] {
+    sliceEnd: number, tail: ReaderV2TailSpacing | null = null): ReaderV2SelectionRun[] {
     const result: ReaderV2SelectionRun[] = [];
     const safeStart = Math.max(0, Math.min(block.text.length, sliceStart));
     const safeEnd = Math.max(safeStart, Math.min(block.text.length, sliceEnd));
-    const boundaries = ReaderV2Paginator.styleBoundaries(document, block, regexStyles, safeStart, safeEnd,
-      !!snapshot.commentBubble.image);
+    const boundaries = ReaderV2Paginator.withTailBoundaries(ReaderV2Paginator.styleBoundaries(document, block,
+      regexStyles, safeStart, safeEnd, !!snapshot.commentBubble.image), tail);
     for (let index = 0; index < boundaries.length - 1; index++) {
       const start = boundaries[index];
       const end = boundaries[index + 1];
       if (end <= start) continue;
       const style = ReaderV2Paginator.styleAt(document, block, block.displayStart + start, snapshot, regexStyles);
+      ReaderV2Paginator.applyTailSpacing(style, document, block, start, end, tail);
       const families = style.fontFamilies;
       result.push(new ReaderV2SelectionRun(block.text.substring(start, end), Number(style.fontSize),
         families && families.length > 0 ? families[0] : '',
