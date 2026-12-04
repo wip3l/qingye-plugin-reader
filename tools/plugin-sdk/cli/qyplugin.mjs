@@ -4,7 +4,7 @@
  * 零外部 npm 依赖，纯 Node.js 标准库实现，与 @legado/pluginengine 的 manifest.json 规范严格一致。
  *
  * 用法:
- *   node tools/plugin-sdk/cli/qyplugin.mjs init <dir> [--runtime js|python|html] [--id io.example.demo]
+ *   node tools/plugin-sdk/cli/qyplugin.mjs init <dir> [--runtime js|python|html|declarative] [--id io.example.demo]
  *   node tools/plugin-sdk/cli/qyplugin.mjs validate <dir>
  *   node tools/plugin-sdk/cli/qyplugin.mjs pack <dir> [out.qyplugin] [--sign key.pem]
  *   node tools/plugin-sdk/cli/qyplugin.mjs serve <dir> [--port 8765] [--sign key.pem]
@@ -22,7 +22,9 @@ import { fileURLToPath } from 'node:url';
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const VERSION_RE = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/;
+const DOMAIN_RE = /^(?:\*|\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?)$/i;
 const VALID_RUNTIMES = new Set(['js', 'python', 'html', 'declarative']);
+const VALID_SETTING_TYPES = new Set(['text', 'secret', 'boolean', 'number', 'select', 'textarea']);
 const VALID_PERMISSIONS = new Set([
   'storage',
   'secrets',
@@ -257,10 +259,47 @@ export function validatePluginDirectory(pluginDir) {
     }
   }
 
+  const rawDomains = Array.isArray(manifest.domains) ? manifest.domains : [];
+  for (const d of rawDomains) {
+    const dom = typeof d === 'string' ? d.trim().toLowerCase() : '';
+    if (!dom || !DOMAIN_RE.test(dom)) {
+      errors.push(`非法的域名白名单项: ${String(d)}`);
+    }
+  }
   if (perms.has('network')) {
-    if (!Array.isArray(manifest.domains) || manifest.domains.length === 0) {
+    if (rawDomains.length === 0) {
       errors.push('声明 network 权限时必须提供非空的 domains 域名白名单');
     }
+  }
+
+  if (Array.isArray(manifest.settings)) {
+    const seenKeys = new Set();
+    manifest.settings.forEach((field, idx) => {
+      if (!field || typeof field !== 'object' || Array.isArray(field)) return;
+      const key = typeof field.key === 'string' ? field.key.trim() : '';
+      const label = typeof field.label === 'string' ? field.label.trim() : '';
+      const type = typeof field.type === 'string' ? field.type.trim() : '';
+      if (!key || !label) {
+        errors.push(`settings[${idx}] 缺少 key 或 label`);
+        return;
+      }
+      if (seenKeys.has(key)) {
+        errors.push(`settings 存在重复的配置键: ${key}`);
+        return;
+      }
+      seenKeys.add(key);
+      if (!VALID_SETTING_TYPES.has(type)) {
+        errors.push(`设置项 ${key} 的类型无效: ${type}`);
+      }
+      if (type === 'select' && (!Array.isArray(field.options) || field.options.length === 0)) {
+        errors.push(`select 类型设置项 ${key} 必须提供非空 options`);
+      }
+    });
+  }
+
+  if (Array.isArray(manifest.actions) && manifest.actions.length > 0 &&
+    (manifest.runtime === 'html' || manifest.runtime === 'declarative')) {
+    errors.push(`runtime="${manifest.runtime}" 插件不支持后台脚本设置按钮 actions`);
   }
 
   const contributes = manifest.contributes;
@@ -465,8 +504,111 @@ export function validatePluginDirectory(pluginDir) {
         });
       }
     }
+    if (contributes.translation && typeof contributes.translation === 'object') {
+      const tr = contributes.translation;
+      const handler = typeof tr.handler === 'string' ? tr.handler.trim() : '';
+      const pairs = Array.isArray(tr.languagePairs) ? tr.languagePairs.filter((p) => p && typeof p.from === 'string' && p.from.trim() && typeof p.to === 'string' && p.to.trim()) : [];
+      if (!handler || pairs.length === 0) {
+        errors.push('contributes.translation 必须提供 handler 与至少一组有效 languagePairs');
+      }
+    }
+    if (contributes.contentProcessor && typeof contributes.contentProcessor === 'object') {
+      if (typeof contributes.contentProcessor.handler !== 'string' || !contributes.contentProcessor.handler.trim()) {
+        errors.push('contributes.contentProcessor 必须提供 handler');
+      }
+    }
+    if (contributes.interaction && typeof contributes.interaction === 'object') {
+      const inter = contributes.interaction;
+      if (typeof inter.fetchHandler !== 'string' || !inter.fetchHandler.trim()) {
+        errors.push('contributes.interaction 必须提供 fetchHandler');
+      }
+      if (inter.panel && (!isSafeRelPath(inter.panel) || !fs.existsSync(path.join(absRoot, inter.panel)))) {
+        errors.push(`interaction 面板文件不存在: ${inter.panel}`);
+      }
+    }
+    if (contributes.tts && typeof contributes.tts === 'object') {
+      const tts = contributes.tts;
+      const fmt = typeof tts.outputFormat === 'string' ? tts.outputFormat.trim() : '';
+      const validVoices = Array.isArray(tts.voices) ? tts.voices.filter((v) => v && typeof v.id === 'string' && v.id.trim() && typeof v.name === 'string' && v.name.trim()) : [];
+      if (typeof tts.handler !== 'string' || !tts.handler.trim() || !['pcm16le', 'mp3', 'wav'].includes(fmt)) {
+        errors.push('contributes.tts 必须提供 handler 与合法 outputFormat (pcm16le | mp3 | wav)');
+      }
+      if (validVoices.length === 0) {
+        errors.push('contributes.tts 必须声明至少一个音色 voices');
+      }
+    }
+    if (Array.isArray(contributes.formatImporters)) {
+      contributes.formatImporters.forEach((imp, idx) => {
+        if (!imp || typeof imp !== 'object') return;
+        const exts = Array.isArray(imp.extensions)
+          ? imp.extensions.map((e) => String(e || '').trim().toLowerCase().replace(/^\./, '')).filter((e) => /^[a-z0-9]{1,12}$/.test(e))
+          : [];
+        if (!imp.id || !imp.name || !imp.handler || exts.length === 0 || !['text', 'epub', 'comic'].includes(imp.bookType)) {
+          errors.push(`contributes.formatImporters[${idx}] 缺少必要字段或合法 bookType (text | epub | comic)`);
+        }
+      });
+    }
+    if (Array.isArray(contributes.catalogConnectors)) {
+      contributes.catalogConnectors.forEach((cat, idx) => {
+        if (!cat || typeof cat !== 'object') return;
+        if (!cat.id || !cat.name || !cat.browseHandler || !cat.downloadHandler) {
+          errors.push(`contributes.catalogConnectors[${idx}] 必须提供 id、name、browseHandler 与 downloadHandler`);
+        }
+      });
+    }
+    if (Array.isArray(contributes.exporters)) {
+      const seenExpIds = new Set();
+      contributes.exporters.forEach((exp, idx) => {
+        if (!exp || typeof exp !== 'object') {
+          errors.push(`contributes.exporters[${idx}] 必须是对象`);
+          return;
+        }
+        const eid = typeof exp.id === 'string' ? exp.id.trim() : '';
+        const exts = Array.isArray(exp.extensions)
+          ? exp.extensions.map((e) => String(e || '').trim().toLowerCase().replace(/^\./, '')).filter((e) => /^[a-z0-9]{1,12}$/.test(e))
+          : [];
+        if (!eid || !/^[a-z0-9][a-z0-9._-]{0,47}$/i.test(eid)) {
+          errors.push(`contributes.exporters[${idx}].id 格式无效: ${eid}`);
+        } else if (seenExpIds.has(eid)) {
+          errors.push(`contributes.exporters 中存在重复的导出器标识 "${eid}"`);
+        } else {
+          seenExpIds.add(eid);
+        }
+        if (!exp.name || !exp.handler || exts.length === 0) {
+          errors.push(`contributes.exporters[${idx}] 必须包含 name、handler 与至少一个合法 extensions`);
+        }
+      });
+    }
+    if (contributes.readerEvents && typeof contributes.readerEvents === 'object') {
+      const re = contributes.readerEvents;
+      const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose']);
+      const rawEvents = Array.isArray(re.events) ? re.events : [];
+      const matched = [];
+      for (const ev of rawEvents) {
+        if (validEvents.has(ev)) matched.push(ev);
+        else if (ev) errors.push(`contributes.readerEvents 不支持的事件名 "${String(ev)}"（仅支持 bookOpen / chapterChange / bookClose）`);
+      }
+      if (typeof re.handler !== 'string' || !re.handler.trim() || matched.length === 0) {
+        errors.push('contributes.readerEvents 必须提供 handler 与至少一个合法 events');
+      }
+    }
+    if (contributes.subtitle && typeof contributes.subtitle === 'object') {
+      if (typeof contributes.subtitle.fetchHandler !== 'string' || !contributes.subtitle.fetchHandler.trim()) {
+        errors.push('contributes.subtitle 必须提供 fetchHandler');
+      }
+    }
     if (Array.isArray(contributes.readerActions)) {
       for (const act of contributes.readerActions) {
+        if (!act || typeof act !== 'object') continue;
+        if (!act.id || !act.title || (act.placement !== 'selection' && act.placement !== 'menu')) {
+          errors.push('contributes.readerActions 每项必须包含 id、title 与合法 placement (selection | menu)');
+        }
+        if (manifest.runtime === 'html' && !act.panel) {
+          errors.push(`runtime="html" 的 readerAction "${act.id}" 必须指定 panel HTML 路径`);
+        }
+        if (!act.handler && !act.panel) {
+          errors.push(`readerAction "${act.id}" 至少需要指定 handler 或 panel 之一`);
+        }
         if (act.panel && (!isSafeRelPath(act.panel) || !fs.existsSync(path.join(absRoot, act.panel)))) {
           errors.push(`readerActions 面板文件不存在: ${act.panel}`);
         }
@@ -570,6 +712,33 @@ export function validatePluginDirectory(pluginDir) {
             }
           }
         });
+      }
+    }
+  }
+
+  if (Array.isArray(manifest.assets)) {
+    for (const asset of manifest.assets) {
+      if (!asset || typeof asset !== 'object') continue;
+      if (!isSafeRelPath(asset.path)) {
+        errors.push(`assets 路径不合法: ${String(asset.path)}`);
+        continue;
+      }
+      const assetAbs = path.join(absRoot, asset.path);
+      if (!fs.existsSync(assetAbs) || !fs.statSync(assetAbs).isFile()) {
+        errors.push(`清单登记的素材文件缺失: ${asset.path}`);
+        continue;
+      }
+      if (typeof asset.size === 'number' || typeof asset.sha256 === 'string') {
+        const data = fs.readFileSync(assetAbs);
+        if (typeof asset.size === 'number' && data.length !== asset.size) {
+          errors.push(`素材大小校验不匹配: ${asset.path}（期望 ${asset.size} B，实际 ${data.length} B）`);
+        }
+        if (typeof asset.sha256 === 'string' && asset.sha256.trim()) {
+          const actual = crypto.createHash('sha256').update(data).digest('hex');
+          if (actual !== asset.sha256.trim().toLowerCase()) {
+            errors.push(`素材 SHA-256 校验失败: ${asset.path}`);
+          }
+        }
       }
     }
   }

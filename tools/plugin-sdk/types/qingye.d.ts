@@ -324,6 +324,7 @@ export interface ContentSourceExploreMenuItem {
 export interface ContentSourceExploreRequest extends ContentSourceContextFields {
   url: string;
   page: number;
+  filters?: Record<string, string>;
 }
 
 export interface ContentSourceDetailRequest extends ContentSourceContextFields {
@@ -331,6 +332,21 @@ export interface ContentSourceDetailRequest extends ContentSourceContextFields {
   name?: string;
   author?: string;
   variable?: string;
+}
+
+export interface ContentSourceDetailResponse {
+  name?: string;
+  author?: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  tocUrl?: string;
+  latestChapterTitle?: string;
+  wordCount?: string;
+  mediaType?: 'text' | 'comic' | 'audio' | 'video';
+  extra?: Record<string, string>;
+  coverHeaders?: Record<string, string>;
+  error?: ContentSourceError | string;
 }
 
 export interface ContentSourceTocRequest extends ContentSourceContextFields {
@@ -360,6 +376,11 @@ export interface ContentSourceTocGroup {
   name: string;
   chapters: ContentSourceChapterItem[];
 }
+
+export type ContentSourceTocResponse =
+  | ContentSourceChapterItem[]
+  | { chapters: ContentSourceChapterItem[]; error?: ContentSourceError | string }
+  | { groups: ContentSourceTocGroup[]; error?: ContentSourceError | string };
 
 export interface ContentSourceError {
   code?: 'not_found' | 'auth_required' | 'rate_limited' | 'network' | 'parse' | 'unsupported' | string;
@@ -815,7 +836,7 @@ export interface QingyeHostNamespace {
 /** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
 export interface QingyeWebPanelBridge {
   readonly initData: Record<string, unknown>;
-  invoke<T = unknown>(method: string, payload?: Record<string, unknown>): Promise<T>;
+  invoke<T = unknown>(method: string, payload?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): Promise<T>;
   callPlugin<T = unknown>(handler: string, payload?: Record<string, unknown>): Promise<T>;
   onMessage(listener: (payload: unknown) => void): () => void;
   close(): Promise<boolean>;
@@ -1170,6 +1191,72 @@ export interface SourceManagerPreprocessImportRequest {
 export type SourceManagerPreprocessImportResponse =
   | string
   | { text: string; itemCount?: number };
+
+// ==================== Plugin Manifest Schema ====================
+
+export type QingyePluginRuntime = 'js' | 'python' | 'html' | 'declarative';
+
+export type QingyePluginPermission =
+  | 'storage'
+  | 'secrets'
+  | 'network'
+  | 'network.lan'
+  | 'reader.selection'
+  | 'reader.content'
+  | 'bookshelf.read'
+  | 'annotations.read'
+  | 'annotations.write'
+  | 'tts'
+  | 'audio.ambient'
+  | 'audio.playback'
+  | 'book.import'
+  | 'file.import'
+  | 'file.export'
+  | 'clipboard.write'
+  | 'webview.verify'
+  | 'source.read'
+  | 'source.manage'
+  | 'sync.manage'
+  | 'account.manage'
+  | 'mimo.manage'
+  | 'cast.manage'
+  | 'ai.superres.manage'
+  | 'ai.color.manage'
+  | 'ai.translate.manage'
+  | 'ai.subtitle.manage'
+  | 'ai.eyeturn.manage';
+
+export interface QingyePluginManifest {
+  format: 'qyplugin';
+  formatVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  author?: string;
+  description?: string;
+  icon?: string;
+  runtime: QingyePluginRuntime;
+  main?: string;
+  minAppVersion?: string;
+  permissions?: QingyePluginPermission[];
+  domains?: string[];
+  settings?: Array<{
+    key: string;
+    label: string;
+    type: 'text' | 'secret' | 'boolean' | 'number' | 'select' | 'textarea';
+    description?: string;
+    default?: string | number | boolean;
+    options?: Array<{ label: string; value: string }>;
+    min?: number;
+    max?: number;
+    step?: number;
+    placeholder?: string;
+  }>;
+  actions?: Array<{ id: string; label: string; handler: string }>;
+  contributes: Record<string, unknown>;
+  assets?: Array<{ path: string; sha256?: string; size?: number }>;
+  backup?: { includeKv?: boolean; kvKeys?: string[] };
+}
 
 declare global {
   const qingye: QingyeHostNamespace;

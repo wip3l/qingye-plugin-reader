@@ -1,6 +1,6 @@
 """
 万象轻页 (io.qingye.modular) Python 插件沙箱宿主模块类型桩 (PocketPy v1.4.6)
-API 版本: 1 (apiVersion: 1)
+API 版本: 1 (formatVersion: 1)
 """
 
 from typing import Any, Dict, List, Optional, Union
