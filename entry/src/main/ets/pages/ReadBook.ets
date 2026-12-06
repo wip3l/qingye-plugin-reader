@@ -207,6 +207,7 @@ import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge'
 import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
+import { ReaderSmoothMotion } from '../core/reader/ReaderSmoothMotion';
 import {
   READER_AUTO_SCROLL_MODE_BLINDS, READER_AUTO_SCROLL_MODE_SCROLL, ReaderAutoScrollSettingsStore
 } from '../utils/ReaderAutoScrollSettingsStore';
@@ -8218,6 +8219,7 @@ struct ReadBookPage {
    */
   startReaderAutoScrollTicker(): void {
     this.stopReaderAutoScrollTicker();
+    ReaderSmoothMotion.setAutoScrolling(true);
     const sync = this.ensureReaderAutoScrollSync();
     if (sync) {
       try {
@@ -8232,6 +8234,7 @@ struct ReadBookPage {
   }
 
   stopReaderAutoScrollTicker(): void {
+    ReaderSmoothMotion.setAutoScrolling(false);
     if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
     this.readerAutoScrollTimer = -1;
     if (!this.readerAutoScrollSyncStarted) return;
