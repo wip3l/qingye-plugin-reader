@@ -145,7 +145,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
-/** ui.pickFile 读入内存的上限：面板 RPC 以 Base64 回传，16 MiB 字符约合 12 MiB 原始字节，留出余量。 */
+/** ui.pickFile 读入内存的上限：字节经面板 RPC 以 ArrayBuffer 回传（单次 32 MiB），读入内存仍按 10 MiB 收口，更大的文件请用 saveTo。 */
 export const MAX_PICK_FILE_INLINE_BYTES: number = 10 * 1024 * 1024;
 /** ui.pickFile 通过 saveTo 直接复制到 data/ 的上限。 */
 export const MAX_PICK_FILE_SAVE_BYTES: number = 64 * 1024 * 1024;

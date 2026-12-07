@@ -132,7 +132,7 @@ my-plugin.qyplugin (ZIP)
 | 单次调用 / 返回二进制载荷 | `32 MiB` | `Uint8Array` / `ArrayBuffer` / Python `bytes` |
 | 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算（大容量缓存建议使用 `qingye.fs` 写入 `data/`） |
 | 单个 HTML 面板静态资源 / 代理图片 | `16 MiB` | `PluginSandboxWebView` 拦截读取与受控图片代理上限 |
-| 面板 `WebMessagePort` 单条 RPC 载荷 | `16 MiB` | 含 `callPlugin` / `http.*` 返回 JSON；大图片请改用 `window.qingye.ui.proxyImageUrl()` |
+| 面板 `WebMessagePort` 单条 RPC 载荷 | JSON `16 MiB` / 二进制 `32 MiB` | 二进制以 `ArrayBuffer` 单独传递、不经 Base64；单面板同时处理的 RPC 最多 `6` 个，其余排队；大图片请改用 `window.qingye.ui.proxyImageUrl()` |
 | 脚本会话内存 / 栈上限 | `64 MiB` / `1 MiB` | 每次调用结束后自动执行 GC |
 | 并发脚本会话上限 | 单插件 `4` / 全局 `12` | 超出时按 FIFO 队列等待，防止多源并发搜索/抓图导致 OOM |
 
@@ -379,7 +379,7 @@ my-plugin.qyplugin (ZIP)
 - **强隔离网络与虚拟源**：
   - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
   - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统选择器后把内容交给面板（见下表）；选图片时 `accept` 写图片类型即可得到“图库 / 拍照 / 文件”三选一，也可用 `source` 直接指定。
-  - `indexedDB` 同样不可用。需要比 `qingye.kv`（单插件总量 `8 MiB`）更大的本地存储（如带图片的工程草稿）时，声明 `storage` 并用 `window.qingye.fs` 读写插件私有 `data/` 目录：`data/` 不计入 kv 总量，但面板单次调用的往返载荷上限 `16 MiB` 字符（二进制按 Base64 计，约合 `12 MiB` 原始字节），大内容请拆成多个文件分别读写（见下方示例）。
+  - `indexedDB` 同样不可用。需要比 `qingye.kv`（单插件总量 `8 MiB`）更大的本地存储（如带图片的工程草稿）时，声明 `storage` 并用 `window.qingye.fs` 读写插件私有 `data/` 目录：`data/` 不计入 kv 总量，面板单次调用的 JSON 部分上限 `16 MiB` 字符，二进制部分（`fs.read` 的字节、`fs.write` 的入参等）不经 Base64、单独计 `32 MiB`；大内容请拆成多个文件分别读写（见下方示例）。
   - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
   - 图片加载（`imageAccess` / `onlineImageAccess`）保持开启，`<img>` 可显示包内 `assets/` 图片、`ui.proxyImageUrl()` 代理地址与 `data:image/...` 内联图片；其余外链图片在 `onInterceptRequest` 中直接返回 403（触发 `onerror`），不会真正发起网络请求。
 - **静态资源访问策略**：
@@ -565,7 +565,7 @@ if res['status'] != 200 or not res.get('bytes'):
 qingye.fs.write_bytes('data/fonts/demo.ttf', res['bytes'])  # res['bytes'] 为 bytes
 ```
 
-HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约束（Base64 后计算，约合 `12 MiB` 原始字节），更大的文件请在 JS / Python 后台脚本中下载并直接写入 `data/`。
+HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Base64），单次上限 `32 MiB`；`http.batch` 各项的二进制合计上限 `16 MiB`。同一面板同时在宿主处理的调用最多 6 个，其余按顺序排队，一口气发起几十个下载不会同时占住内存。更大的文件请在 JS / Python 后台脚本中下载并直接写入 `data/`；面板里显示网络图片优先用 `ui.proxyImageUrl()`，不要用 `http.get` 取字节再转 Blob。
 
 ### 解析与加解密（`qingye.parser` / `qingye.crypto`）
 

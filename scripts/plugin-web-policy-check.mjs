@@ -170,7 +170,9 @@ assert.match(
     document: { documentElement: { setAttribute: (k, v) => { htmlAttrs[k] = v; } } },
     atob,
     btoa,
-    encodeURIComponent
+    encodeURIComponent,
+    ArrayBuffer,
+    Uint8Array
   });
   vm.runInContext(scriptMatch[1], preambleCtx);
   assert.ok(sandboxWindow.qingye, 'Injected preamble must initialize window.qingye');
@@ -188,7 +190,7 @@ assert.match(
   assert.equal(htmlAttrs['data-qy-nav'], 'custom');
   assert.equal(ui.navigationStyle, 'custom');
   const sent = [];
-  const fakePort = { postMessage: (wire) => sent.push(JSON.parse(wire)), onmessage: null };
+  const fakePort = { postMessage: (wire) => sent.push(typeof wire === 'string' ? JSON.parse(wire) : wire), onmessage: null };
   messageListener({ data: '__qingye_init_port__', ports: [fakePort] });
   ui.setNavigation({ title: '完整榜单', canGoBack: true, actions: [{ id: 'discover', label: '发现', icon: 'discover' }] });
   let last = sent[sent.length - 1];
@@ -232,6 +234,95 @@ assert.match(
     assert.equal(sent[sent.length - 1].method, 'ui.historyChanged', `${type} must report ui.historyChanged`);
   }
   assert.equal(sent.length - before, 3);
+
+  // Binary wire: bytes never ride inside JSON as Base64. A JSON header declares bytesFollow and the
+  // ArrayBuffer follows on the same port, in both directions (the Base64 copies of large payloads were
+  // what pushed the host past its memory limit in the crash log).
+  const q = sandboxWindow.qingye;
+  const reply = (id, metaJson, bytesFollow = 0) =>
+    fakePort.onmessage({ data: JSON.stringify({ kind: 'rpcReply', id, ok: true, metaJson, error: '', bytesFollow }) });
+  let n0 = sent.length;
+  const writeP = q.fs.writeBytes('data/a.bin', new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4));
+  assert.equal(sent.length - n0, 2, 'binary request must send a JSON header and then the buffer');
+  const header = sent[n0];
+  assert.equal(header.method, 'fs.writeBytes');
+  assert.equal(header.bytesFollow, 3);
+  assert.ok(!JSON.stringify(header).includes('Base64'), 'request header must not carry Base64');
+  assert.ok(sent[n0 + 1] instanceof ArrayBuffer, 'request bytes must be sent as an ArrayBuffer');
+  assert.deepEqual([...new Uint8Array(sent[n0 + 1])], [1, 2, 3], 'a subarray view must send only its own bytes');
+  reply(header.id, 'true');
+  assert.equal(await writeP, true);
+
+  n0 = sent.length;
+  q.fs.writeBytes('data/empty.bin', new Uint8Array(0));
+  assert.equal(sent.length - n0, 1, 'empty bytes send no buffer');
+  assert.equal(sent[n0].bytesFollow, undefined);
+
+  const readP = q.fs.readBytes('data/a.bin');
+  reply(sent.at(-1).id, '{"size":4}', 4);
+  fakePort.onmessage({ data: new Uint8Array([5, 6, 7, 8]).buffer });
+  const read = await readP;
+  assert.equal(read.size, 4);
+  assert.deepEqual([...read.bytes], [5, 6, 7, 8], 'reply bytes must arrive as .bytes');
+
+  const badP = q.fs.readBytes('data/b.bin');
+  reply(sent.at(-1).id, '{}', 4);
+  fakePort.onmessage({ data: new Uint8Array([1, 2]).buffer });
+  await assert.rejects(badP, /长度不符/, 'a buffer of the wrong length must reject');
+
+  const batchP = q.http.batch(['https://a.example/1', 'https://a.example/2', 'https://a.example/3']);
+  reply(sent.at(-1).id, JSON.stringify([
+    { ok: true, status: 200, text: '', bytesOffset: 0, bytesLength: 2 },
+    { ok: true, status: 200, text: 'hi' },
+    { ok: true, status: 200, text: '', bytesOffset: 2, bytesLength: 3 }
+  ]), 5);
+  fakePort.onmessage({ data: new Uint8Array([1, 2, 3, 4, 5]).buffer });
+  const batch = await batchP;
+  assert.deepEqual([...batch[0].bytes], [1, 2]);
+  assert.equal(batch[1].bytes, undefined);
+  assert.equal(batch[1].text, 'hi');
+  assert.deepEqual([...batch[2].bytes], [3, 4, 5]);
+  assert.ok(!('bytesOffset' in batch[0]) && !('bytesLength' in batch[2]), 'batch items must drop wire offsets');
+  assert.equal(batch.bytes, undefined, 'batch result must not expose the packed block');
+
+  const legacyP = q.http.batch(['https://a.example/1']);
+  reply(sent.at(-1).id, JSON.stringify([{ ok: true, status: 200, text: '', bytesBase64: 'AQI=' }]));
+  const legacy = await legacyP;
+  assert.deepEqual([...legacy[0].bytes], [1, 2], 'batch must still accept bytesBase64');
+  assert.ok(!('bytesBase64' in legacy[0]));
+}
+
+// 6b. Host side of the binary wire
+{
+  const wireCtx = vm.createContext({});
+  vm.runInContext(compile(readEtsModule('core/plugin/PluginPanelWire.ts')) +
+    '\nglobalThis.api = { packBatchBinaries };', wireCtx);
+  const { packBatchBinaries } = wireCtx.api;
+  const decode = (text) => new Uint8Array(Buffer.from(text, 'base64'));
+  const packed = packBatchBinaries(JSON.stringify([
+    { ok: true, bytesBase64: 'AQI=' },
+    { ok: false, error: 'x' },
+    { ok: true, bytesBase64: '' },
+    { ok: true, bytesBase64: 'AwQF' }
+  ]), decode);
+  assert.deepEqual([...packed.bytes], [1, 2, 3, 4, 5], 'batch binaries must be packed into one block');
+  assert.ok(!packed.metaJson.includes('bytesBase64'), 'packed batch JSON must not carry Base64');
+  const items = JSON.parse(packed.metaJson);
+  assert.deepEqual([items[0].bytesOffset, items[0].bytesLength], [0, 2]);
+  assert.equal(items[1].bytesOffset, undefined);
+  assert.equal(items[2].bytesOffset, undefined, 'empty binaries take no slot');
+  assert.deepEqual([items[3].bytesOffset, items[3].bytesLength], [2, 3]);
+  const plain = '[{"ok":true,"text":"a"}]';
+  assert.equal(packBatchBinaries(plain, decode).metaJson, plain, 'text-only batches pass through untouched');
+  assert.equal(packBatchBinaries(plain, decode).bytes, undefined);
+
+  assert.ok(/MAX_PANEL_RPC_BYTES: number = 32 \* 1024 \* 1024/.test(webViewSource), 'panel binary payload must be capped');
+  assert.ok(/MAX_PANEL_RPC_IN_FLIGHT: number = 6/.test(webViewSource), 'panel host calls in flight must be capped');
+  assert.ok(/this\.withRpcSlot\(/.test(webViewSource), 'panel host calls must go through the in-flight limiter');
+  assert.ok(webViewSource.includes('result instanceof ArrayBuffer'), 'host must accept ArrayBuffer messages from the page');
+  assert.ok(webViewSource.includes('packBatchBinaries(res.metaJson)'), 'host must pack http.batch binaries before replying');
+  assert.ok(!webViewSource.includes('Base64Helper'), 'host must not Base64 panel payloads any more');
+  assert.ok(!webViewSource.includes('function encodeBase64'), 'preamble must not Base64 request bytes any more');
 }
 
 // 7. Host side: navigation state is sanitized and routed through PluginPanelNavController

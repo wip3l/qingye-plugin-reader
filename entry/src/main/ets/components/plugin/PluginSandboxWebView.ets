@@ -11,10 +11,29 @@ import {
   PluginPanelNavController,
   PluginPanelNavState
 } from '../../core/plugin/PluginPanelNav';
+import { packBatchBinaries } from '../../core/plugin/PluginPanelWire';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebRuntimeAvailability } from '../../utils/WebRuntimeAvailability';
 
 const MAX_PANEL_RPC_CHARS: number = 16 * 1024 * 1024;
+/**
+ * 面板 RPC 的二进制载荷（请求或返回）上限，与插件单次调用的二进制上限一致。二进制紧跟 JSON 头作为
+ * ArrayBuffer 单独发送，不再 Base64 进 JSON：大图、大文件回传时不用再造 1.33 倍的字符串、拼 JSON、转 UTF-8。
+ */
+const MAX_PANEL_RPC_BYTES: number = 32 * 1024 * 1024;
+/**
+ * 同一面板同时在宿主处理的 RPC 上限，其余排队。面板一口气发几十个下载（封面列表）时，几十份大载荷同时在内存里，
+ * 曾把 ArkTS 大对象区撑到 370 MB 以上并伴随 ArkWeb GPU 进程崩溃。
+ */
+const MAX_PANEL_RPC_IN_FLIGHT: number = 6;
+
+/** JSON 头里声明了 bytesFollow、正等着紧随其后的二进制的请求。 */
+interface PendingPanelRequest {
+  id: number;
+  method: string;
+  metaJson: string;
+  byteLength: number;
+}
 const MAX_PROXY_IMAGE_BYTES: number = 16 * 1024 * 1024;
 
 @Component
@@ -46,6 +65,9 @@ export struct PluginSandboxWebView {
   private blankReady: boolean = false;
   private navigatedUrl: string = '';
   private unsubscribeHostPush: (() => void) | null = null;
+  private pendingRequest: PendingPanelRequest | null = null;
+  private rpcInFlight: number = 0;
+  private rpcWaiting: (() => void)[] = [];
 
   private subscribedPluginId: string = '';
 
@@ -108,6 +130,7 @@ export struct PluginSandboxWebView {
   }
 
   private closePorts(): void {
+    this.pendingRequest = null;
     try {
       if (this.ports.length > 0) {
         this.ports[0].close();
@@ -156,8 +179,11 @@ export struct PluginSandboxWebView {
       this.ports = this.controller.createWebMessagePorts();
       if (this.ports.length < 2) return;
       this.ports[0].onMessageEvent((result: webview.WebMessage) => {
-        if (typeof result !== 'string') return;
-        this.handleClientRpc(result);
+        if (typeof result === 'string') {
+          this.handleClientRpc(result);
+        } else if (result instanceof ArrayBuffer) {
+          this.handleClientBinary(result);
+        }
       });
       const targetOrigin = 'https://plugin.qingye.local';
       this.controller.postMessage('__qingye_init_port__', [this.ports[1]], targetOrigin);
@@ -181,17 +207,41 @@ export struct PluginSandboxWebView {
     const reqId = Number(parsed['id'] || 0);
     const method = String(parsed['method'] || '');
     const metaJson = JSON.stringify(parsed['payload'] ?? {});
-    const reqBytesB64 = typeof parsed['bytesBase64'] === 'string' ? String(parsed['bytesBase64']) : '';
-    let reqBytes: Uint8Array | undefined;
-    if (reqBytesB64) {
-      try {
-        reqBytes = new util.Base64Helper().decodeSync(reqBytesB64);
-      } catch (_) {
-        this.replyRpc(reqId, false, '无效的二进制载荷 Base64', undefined);
-        return;
-      }
+    const bytesFollow = typeof parsed['bytesFollow'] === 'number' ? Number(parsed['bytesFollow']) : 0;
+    // 上一条声明了二进制却没等到就来了新请求：上一条作废。
+    if (this.pendingRequest) {
+      this.replyRpc(this.pendingRequest.id, false, '面板 RPC 二进制载荷缺失', undefined);
+      this.pendingRequest = null;
     }
+    if (bytesFollow > 0) {
+      // 二进制紧跟在这条 JSON 后面（同一端口按序到达），收到后再处理；超限的照样等它到了再一起丢掉。
+      this.pendingRequest = { id: reqId, method: method, metaJson: metaJson, byteLength: Math.floor(bytesFollow) };
+      return;
+    }
+    this.processRpc(reqId, method, metaJson, parsed['payload'], undefined);
+  }
 
+  private handleClientBinary(buffer: ArrayBuffer): void {
+    const header = this.pendingRequest;
+    this.pendingRequest = null;
+    if (!header) return;
+    if (header.byteLength > MAX_PANEL_RPC_BYTES) {
+      this.replyRpc(header.id, false, `面板 RPC 二进制载荷超过 ${MAX_PANEL_RPC_BYTES / 1024 / 1024} MiB 上限`, undefined);
+      return;
+    }
+    if (buffer.byteLength !== header.byteLength) {
+      this.replyRpc(header.id, false, '面板 RPC 二进制载荷长度不符', undefined);
+      return;
+    }
+    let payload: Object | undefined = undefined;
+    try {
+      payload = JSON.parse(header.metaJson) as Object;
+    } catch (_) {}
+    this.processRpc(header.id, header.method, header.metaJson, payload, new Uint8Array(buffer));
+  }
+
+  private processRpc(reqId: number, method: string, metaJson: string, payload: Object | undefined,
+    reqBytes: Uint8Array | undefined): void {
     if (method === 'ui.closePanel') {
       this.onCloseRequest();
       this.replyRpc(reqId, true, 'true', undefined);
@@ -206,7 +256,6 @@ export struct PluginSandboxWebView {
     }
 
     if (method === 'ui.setNavigation') {
-      const payload = parsed['payload'];
       const state = PluginPanelNavState.fromPayload(
         payload && typeof payload === 'object' ? payload as Record<string, Object> : null);
       this.navController.setState(state);
@@ -215,41 +264,73 @@ export struct PluginSandboxWebView {
       return;
     }
 
-    PluginRegistry.getInstance()
-      .dispatchPanelHostCall(this.pluginId, method, metaJson, reqBytes)
+    const pluginId = this.pluginId;
+    this.withRpcSlot((): Promise<void> => PluginRegistry.getInstance()
+      .dispatchPanelHostCall(pluginId, method, metaJson, reqBytes)
       .then((res) => {
-        const b64 = res.bytes ? new util.Base64Helper().encodeToStringSync(res.bytes) : undefined;
-        this.replyRpc(reqId, true, res.metaJson, b64);
+        if (method === 'http.batch' && !res.bytes) {
+          const packed = packBatchBinaries(res.metaJson);
+          this.replyRpc(reqId, true, packed.metaJson, packed.bytes);
+          return;
+        }
+        this.replyRpc(reqId, true, res.metaJson, res.bytes);
       })
       .catch((err: Object) => {
         const msg = err instanceof Error ? err.message : String(err);
         this.replyRpc(reqId, false, msg, undefined);
-      });
+      }));
   }
 
-  private replyRpc(id: number, ok: boolean, metaOrError: string, bytesBase64?: string): void {
+  /** 最多 MAX_PANEL_RPC_IN_FLIGHT 个宿主调用同时进行，其余按到达顺序排队。 */
+  private withRpcSlot(task: () => Promise<void>): void {
+    const run = (): void => {
+      this.rpcInFlight++;
+      task().catch(() => {}).finally(() => {
+        this.rpcInFlight--;
+        const next = this.rpcWaiting.shift();
+        if (next) next();
+      });
+    };
+    if (this.rpcInFlight < MAX_PANEL_RPC_IN_FLIGHT) {
+      run();
+    } else {
+      this.rpcWaiting.push(run);
+    }
+  }
+
+  /** 回复：先发 JSON 头（有二进制时带 bytesFollow），二进制作为 ArrayBuffer 紧随其后。 */
+  private replyRpc(id: number, ok: boolean, metaOrError: string, bytes?: Uint8Array): void {
     if (this.ports.length === 0) return;
+    const port = this.ports[0];
+    const fail = (error: string): void => {
+      port.postMessageEvent(JSON.stringify({
+        kind: 'rpcReply', id, ok: false, metaJson: '', error: error, bytesFollow: 0
+      }));
+    };
     try {
+      const binary = ok && bytes && bytes.byteLength > 0 ? bytes : undefined;
+      if (binary && binary.byteLength > MAX_PANEL_RPC_BYTES) {
+        fail(`面板 RPC 返回的二进制超过 ${MAX_PANEL_RPC_BYTES / 1024 / 1024} MiB 上限，请改用 saveTo / qingye.fs 分段或 ui.proxyImageUrl`);
+        return;
+      }
       const wire = JSON.stringify({
         kind: 'rpcReply',
         id,
         ok,
         metaJson: ok ? metaOrError : '',
         error: ok ? '' : metaOrError,
-        bytesBase64: bytesBase64 || ''
+        bytesFollow: binary ? binary.byteLength : 0
       });
       if (wire.length > MAX_PANEL_RPC_CHARS) {
-        this.ports[0].postMessageEvent(JSON.stringify({
-          kind: 'rpcReply',
-          id,
-          ok: false,
-          metaJson: '',
-          error: '面板 RPC 返回载荷超过 16 MiB 上限，请改用分页或 ui.proxyImageUrl',
-          bytesBase64: ''
-        }));
+        fail('面板 RPC 返回载荷超过 16 MiB 上限，请改用分页或 ui.proxyImageUrl');
         return;
       }
-      this.ports[0].postMessageEvent(wire);
+      port.postMessageEvent(wire);
+      if (binary) {
+        const whole = binary.byteOffset === 0 && binary.byteLength === binary.buffer.byteLength;
+        port.postMessageEvent(whole ? binary.buffer as ArrayBuffer :
+          (binary.buffer as ArrayBuffer).slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
+      }
     } catch (_) {}
   }
 
@@ -317,6 +398,18 @@ body {
   const actionListeners = new Set();
   const navState = { title: '', canGoBack: false, handlesRefresh: false, actions: [] };
 
+  // 声明了 bytesFollow 的回复，等紧随其后的 ArrayBuffer。
+  let binaryReply = null;
+
+  function deliverReply(waiter, parsed, bytes) {
+    if (parsed && typeof parsed === 'object') {
+      parsed.bytes = bytes;
+      waiter.resolve(parsed);
+    } else {
+      waiter.resolve(bytes);
+    }
+  }
+
   function decodeBase64(b64) {
     const bin = atob(b64);
     const out = new Uint8Array(bin.length);
@@ -329,27 +422,37 @@ body {
       port = ev.ports[0];
       port.onmessage = function(msgEv) {
         try {
-          const msg = JSON.parse(msgEv.data);
+          const data = msgEv.data;
+          if (typeof data !== 'string') {
+            // 二进制紧跟在声明了 bytesFollow 的 rpcReply 后面到达。
+            const awaiting = binaryReply;
+            binaryReply = null;
+            if (!awaiting) return;
+            const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
+              (ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null);
+            if (!awaiting.waiter) return;
+            if (!bytes || bytes.byteLength !== awaiting.length) {
+              awaiting.waiter.reject(new Error('面板 RPC 二进制载荷长度不符'));
+              return;
+            }
+            deliverReply(awaiting.waiter, awaiting.parsed, bytes);
+            return;
+          }
+          const msg = JSON.parse(data);
           if (msg.kind === 'rpcReply') {
-            const waiter = pending.get(msg.id);
-            if (!waiter) return;
-            pending.delete(msg.id);
+            const waiter = pending.get(msg.id) || null;
+            if (waiter) pending.delete(msg.id);
+            const length = typeof msg.bytesFollow === 'number' ? msg.bytesFollow : 0;
             if (!msg.ok) {
-              waiter.reject(new Error(msg.error || 'RPC failed'));
+              if (waiter) waiter.reject(new Error(msg.error || 'RPC failed'));
               return;
             }
             const parsed = msg.metaJson ? JSON.parse(msg.metaJson) : null;
-            if (msg.bytesBase64) {
-              const bytes = decodeBase64(msg.bytesBase64);
-              if (parsed && typeof parsed === 'object') {
-                parsed.bytes = bytes;
-                waiter.resolve(parsed);
-              } else {
-                waiter.resolve(bytes);
-              }
-            } else {
-              waiter.resolve(parsed);
+            if (length > 0) {
+              binaryReply = { waiter: waiter, parsed: parsed, length: length };
+              return;
             }
+            if (waiter) waiter.resolve(parsed);
           } else if (msg.kind === 'hostMessage') {
             listeners.forEach(function(fn) { try { fn(msg.payload); } catch (_) {} });
           } else if (msg.kind === 'navBack') {
@@ -366,19 +469,21 @@ body {
     }
   });
 
-  function encodeBase64(data) {
-    if (data == null) return '';
+  // 请求带的二进制拷成独立的 ArrayBuffer（视图可能只占底层缓冲区的一段）；空的不发。
+  function toArrayBuffer(data) {
+    if (data == null) return null;
     let u8;
     if (data instanceof Uint8Array) u8 = data;
     else if (data instanceof ArrayBuffer) u8 = new Uint8Array(data);
     else if (ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    else return '';
-    let bin = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < u8.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, Array.prototype.slice.call(u8, i, i + chunk));
-    }
-    return btoa(bin);
+    else return null;
+    if (u8.byteLength === 0) return null;
+    return u8.slice().buffer;
+  }
+
+  function sendToHost(item) {
+    if (port) port.postMessage(item);
+    else queue.push(item);
   }
 
   function invoke(method, payload, bytes) {
@@ -386,11 +491,11 @@ body {
       const id = nextId++;
       pending.set(id, { resolve: resolve, reject: reject });
       const packet = { id: id, method: method, payload: payload || {} };
-      const b64 = encodeBase64(bytes);
-      if (b64) packet.bytesBase64 = b64;
-      const wire = JSON.stringify(packet);
-      if (port) port.postMessage(wire);
-      else queue.push(wire);
+      const buffer = toArrayBuffer(bytes);
+      if (buffer) packet.bytesFollow = buffer.byteLength;
+      // JSON 头和二进制在同一端口按序发出，宿主收到头后等紧随其后的二进制。
+      sendToHost(JSON.stringify(packet));
+      if (buffer) sendToHost(buffer);
     });
   }
 
@@ -494,11 +599,18 @@ body {
         if (opts && typeof opts === 'object' && typeof opts.concurrency === 'number') meta.concurrency = opts.concurrency;
         return invoke('http.batch', meta).then(function(items) {
           if (!Array.isArray(items)) return [];
+          // 宿主把各项二进制拼成一块随回复发来（items.bytes），各项记偏移与长度。
+          var all = items.bytes instanceof Uint8Array ? items.bytes : null;
           return items.map(function(entry) {
-            if (entry && typeof entry === 'object' && typeof entry.bytesBase64 === 'string' && entry.bytesBase64.length > 0) {
+            if (!entry || typeof entry !== 'object') return entry;
+            if (all && typeof entry.bytesOffset === 'number' && typeof entry.bytesLength === 'number') {
+              entry.bytes = all.slice(entry.bytesOffset, entry.bytesOffset + entry.bytesLength);
+            } else if (typeof entry.bytesBase64 === 'string' && entry.bytesBase64.length > 0) {
               entry.bytes = decodeBase64(entry.bytesBase64);
-              delete entry.bytesBase64;
             }
+            delete entry.bytesOffset;
+            delete entry.bytesLength;
+            delete entry.bytesBase64;
             return entry;
           });
         });
