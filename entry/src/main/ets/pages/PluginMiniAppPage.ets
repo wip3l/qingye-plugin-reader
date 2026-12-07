@@ -1,6 +1,14 @@
 import { router } from '@kit.ArkUI';
 import { PluginRegistry } from '@legado/pluginengine';
 import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../core/plugin/PluginHomeTabBridge';
+import {
+  NAV_STYLE_CUSTOM,
+  navActionIcon,
+  normalizeNavigationStyle,
+  PluginPanelNavAction,
+  PluginPanelNavController,
+  PluginPanelNavState
+} from '../core/plugin/PluginPanelNav';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -17,7 +25,13 @@ interface PluginMiniAppPageParams {
   pluginId?: string;
   panelPath?: string;
   panelTitle?: string;
+  navigationStyle?: string;
 }
+
+const PAGE_HEADER_HEIGHT: number = 52;
+const PAGE_CAPSULE_HEIGHT: number = 32;
+/** 胶囊「更多 | 关闭」宽度：2×34 + 分隔线 + 内边距 + 描边。 */
+const PAGE_CAPSULE_WIDTH: number = 74;
 
 /**
  * 轻应用独立全屏容器页：
@@ -40,6 +54,8 @@ struct PluginMiniAppPage {
   @State directPanelPath: string = '';
   @State directPanelTitle: string = '';
   @State directEnabled: boolean = false;
+  @State directNavigationStyle: string = 'default';
+  @State navState: PluginPanelNavState = new PluginPanelNavState();
   @State resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
   @State preparing: boolean = false;
@@ -48,6 +64,7 @@ struct PluginMiniAppPage {
 
   private alive: boolean = false;
   private loadVersion: number = 0;
+  private navController: PluginPanelNavController = new PluginPanelNavController();
 
   aboutToAppear(): void {
     this.alive = true;
@@ -56,6 +73,7 @@ struct PluginMiniAppPage {
     this.directPluginId = params && params.pluginId ? String(params.pluginId) : '';
     this.directPanelPath = params && params.panelPath ? String(params.panelPath) : '';
     this.directPanelTitle = params && params.panelTitle ? String(params.panelTitle) : '';
+    this.directNavigationStyle = normalizeNavigationStyle(params ? params.navigationStyle : undefined);
     syncSystemBars(getContext(this), this.appDarkMode);
     if (this.tabFullId) {
       PluginHubStateStore.recordOpen(getContext(this), this.tabFullId).catch(() => {});
@@ -69,6 +87,32 @@ struct PluginMiniAppPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+  }
+
+  /** 系统返回手势 / 返回键：面板有内部可返回页时先交给面板。 */
+  onBackPress(): boolean {
+    return this.navController.dispatchBack();
+  }
+
+  private handleBack(): void {
+    if (!this.navController.dispatchBack()) {
+      router.back();
+    }
+  }
+
+  private handleRefresh(): void {
+    if (!this.navController.dispatchRefresh()) {
+      this.syncTab(true);
+    }
+  }
+
+  private isCustomNav(): boolean {
+    const style = this.resolvedTab ? this.resolvedTab.navigationStyle : this.directNavigationStyle;
+    return this.hasActivePanel() && normalizeNavigationStyle(style) === NAV_STYLE_CUSTOM;
+  }
+
+  private headerTitle(): string {
+    return this.navState.title || this.activeTitle();
   }
 
   private onRegistryChanged(): void {
@@ -186,9 +230,21 @@ struct PluginMiniAppPage {
   @Builder
   capsuleMenuContent() {
     Column() {
-      PopupMenuAction($r('sys.symbol.arrow_clockwise'), '刷新面板', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+      ForEach(this.navState.actions, (action: PluginPanelNavAction) => {
+        PopupMenuAction(navActionIcon(action.icon), action.label, ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showCapsuleMenu = false;
+          this.navController.dispatchAction(action.id);
+        })
+      }, (action: PluginPanelNavAction): string => action.id)
+      if (this.navState.actions.length > 0) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+      }
+      PopupMenuAction($r('sys.symbol.arrow_clockwise'), '刷新', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
         this.showCapsuleMenu = false;
-        this.syncTab(true);
+        this.handleRefresh();
       })
       if (this.resolvedTab) {
         PopupMenuAction(
@@ -226,123 +282,166 @@ struct PluginMiniAppPage {
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
-  build() {
-    Column() {
-      Row({ space: AppSpacing.SM }) {
+  @Builder
+  capsule() {
+    // 右上角类小程序胶囊：更多操作 | 关闭
+    Row() {
+      if (this.hasActivePanel()) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(20)
+          SymbolGlyph($r('sys.symbol.more'))
+            .fontSize(17)
             .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
         }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
-        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-        .accessibilityText('返回')
-        .onClick(() => {
-          router.back();
-        })
-
-        Text(this.activeTitle())
-          .fontSize(AppFontSize.TITLE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        // 右上角类小程序胶囊：更多操作 | 关闭
-        Row() {
-          if (this.hasActivePanel()) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.more'))
-                .fontSize(17)
-                .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-            }
-            .width(34)
-            .height(32)
-            .accessibilityText('更多操作')
-            .onClick(() => {
-              this.showCapsuleMenu = !this.showCapsuleMenu;
-            })
-            .bindPopup(this.showCapsuleMenu,
-              ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-                this.capsuleMenuContent();
-              }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
-                this.showCapsuleMenu = false;
-              }))
-
-            Row()
-              .width(0.5)
-              .height(14)
-              .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
-          }
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(15)
-              .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-          }
-          .width(34)
-          .height(32)
-          .accessibilityText('关闭')
-          .onClick(() => {
-            router.back();
-          })
-        }
+        .width(34)
         .height(32)
-        .padding({ left: 2, right: 2 })
-        .borderRadius(16)
-        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-        .border({ width: 0.5, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
-        .flexShrink(0)
+        .accessibilityText('更多操作')
+        .onClick(() => {
+          this.showCapsuleMenu = !this.showCapsuleMenu;
+        })
+        .bindPopup(this.showCapsuleMenu,
+          ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+            this.capsuleMenuContent();
+          }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+            this.showCapsuleMenu = false;
+          }))
+
+        Row()
+          .width(0.5)
+          .height(14)
+          .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+      }
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(15)
+          .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+      }
+      .width(34)
+      .height(32)
+      .accessibilityText('关闭')
+      .onClick(() => {
+        router.back();
+      })
+    }
+    .height(PAGE_CAPSULE_HEIGHT)
+    .padding({ left: 2, right: 2 })
+    .borderRadius(16)
+    .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+    .border({ width: 0.5, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+    .flexShrink(0)
+  }
+
+  @Builder
+  hostHeader() {
+    Row({ space: AppSpacing.SM }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(20)
+          .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      .accessibilityText('返回')
+      .onClick(() => {
+        this.handleBack();
+      })
+
+      Text(this.headerTitle())
+        .fontSize(AppFontSize.TITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      this.capsule()
+    }
+    .width('100%')
+    .height(PAGE_HEADER_HEIGHT + this.statusBarHeight)
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: this.statusBarHeight })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(ThemeRuntime.topBarColor(this.appDarkMode))
+    .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+  }
+
+  @Builder
+  panelContent() {
+    if (!this.hasActivePanel()) {
+      Column({ space: AppSpacing.MD }) {
+        SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+          .fontSize(32)
+          .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        Text('该插件已关闭或未安装')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
       }
       .width('100%')
-      .height(52 + this.statusBarHeight)
-      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: this.statusBarHeight })
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor(ThemeRuntime.topBarColor(this.appDarkMode))
-      .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+    } else if (this.preparing) {
+      Column({ space: AppSpacing.MD }) {
+        LoadingProgress()
+          .width(30)
+          .height(30)
+          .color(ThemeRuntime.accentColor(this.appDarkMode))
+        Text('正在准备插件数据…')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+    } else {
+      PluginSandboxWebView({
+        pluginId: this.activePluginId(),
+        panelPath: this.activePanelPath(),
+        initialDataJson: this.initialDataJson,
+        darkMode: this.appDarkMode,
+        bottomInset: Math.max(12, this.navBarHeight + 12),
+        reloadNonce: this.reloadNonce,
+        navigationStyle: this.isCustomNav() ? NAV_STYLE_CUSTOM : 'default',
+        safeTop: this.statusBarHeight,
+        headerHeight: PAGE_HEADER_HEIGHT,
+        capsuleInset: PAGE_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
+        navController: this.navController,
+        onCloseRequest: (): void => {
+          router.back();
+        },
+        onNavigationChange: (state: PluginPanelNavState): void => {
+          this.navState = state;
+        }
+      })
+        .width('100%')
+        .height('100%')
+    }
+  }
 
-      if (!this.hasActivePanel()) {
-        Column({ space: AppSpacing.MD }) {
-          SymbolGlyph($r('sys.symbol.square_grid_2x2'))
-            .fontSize(32)
-            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
-          Text('该插件已关闭或未安装')
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+  build() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        if (!this.isCustomNav()) {
+          this.hostHeader()
+        }
+        Column() {
+          this.panelContent()
         }
         .width('100%')
         .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else if (this.preparing) {
-        Column({ space: AppSpacing.MD }) {
-          LoadingProgress()
-            .width(30)
-            .height(30)
-            .color(ThemeRuntime.accentColor(this.appDarkMode))
-          Text('正在准备插件数据…')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+
+      // custom：宿主不画标题栏，只悬浮胶囊；面板用 --qy-safe-top / --qy-capsule-inset 避让。
+      if (this.isCustomNav()) {
+        Row() {
+          this.capsule()
         }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        PluginSandboxWebView({
-          pluginId: this.activePluginId(),
-          panelPath: this.activePanelPath(),
-          initialDataJson: this.initialDataJson,
-          darkMode: this.appDarkMode,
-          bottomInset: Math.max(12, this.navBarHeight + 12),
-          reloadNonce: this.reloadNonce,
-          onCloseRequest: (): void => {
-            router.back();
-          }
+        .margin({
+          top: this.statusBarHeight + (PAGE_HEADER_HEIGHT - PAGE_CAPSULE_HEIGHT) / 2,
+          right: AppSpacing.LG
         })
-          .width('100%')
-          .layoutWeight(1)
       }
     }
     .width('100%')

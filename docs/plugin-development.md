@@ -392,6 +392,8 @@ my-plugin.qyplugin (ZIP)
     ```
   - 同时注入与应用浅/深色主题同步的 CSS 变量与 `color-scheme`：
     - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）、`--qy-safe-bottom`（底栏/导航条安全避让高度）
+    - 顶部导航相关（见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的 `navigationStyle`）：`--qy-safe-top`（状态栏避让，仅 `custom`）、`--qy-nav-height`（宿主胶囊所在导航行高度）、`--qy-capsule-inset`（右上角胶囊占用宽度，仅 `custom`；`default` 下均为 `0px`）
+    - 根节点属性 `<html data-qy-nav="host | custom">`：`host` 表示宿主已画标题栏。带 `data-qy-nav-hide` 属性的元素在 `host` 下自动隐藏，同一份页面因此能同时适配两种模式
 - **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**（`ui.proxyImageUrl` 与 `onMessage` / `onStateChange` 注册本身除外），与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
 
 | 方法 / 属性 | 说明 |
@@ -408,6 +410,12 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.source.*` / `sync.*` / `account.*` / `mimo.*` / `cast.*` / `aiSuperRes.*` / `aiColor.*` / `aiTranslate.*` / `aiSubtitle.*` / `eyeTurn.*` | 官方可选功能管理桥接（需对应 `*.manage` 权限） |
 | `window.qingye.audio.ambient.*` | 后台白噪音/听书伴音多轨托管：`play` / `setVolume` / `setMasterVolume` / `pause` / `resume` / `stop` / `setFollowPrimary` / `setTimer` / `getState` / `onStateChange`（需 `audio.ambient`） |
 | `window.qingye.audio.player.*` | 后台主音频/播客队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setTimer` / `getState` / `onStateChange`（需 `audio.playback`） |
+| `window.qingye.ui.navigationStyle` | 当前顶栏模式：`"default"`（宿主画标题栏）或 `"custom"`（插件自绘顶栏） |
+| `window.qingye.ui.setNavigation({ title?, canGoBack?, actions? })` | 上报导航状态，只合并传入的字段。`title`：宿主标题栏显示的标题（上限 32 字，空串恢复 `panelTitle`）；`canGoBack`：面板内有可返回的子页面时设为 `true`，宿主的返回按钮与系统返回手势会先触发 `onBack`，而不是直接关闭面板；`actions`：`[{ id, label, icon? }]`（最多 6 个，`label` 上限 12 字），显示在胶囊「更多」菜单顶部，`icon` 可选 `refresh` / `search` / `filter` / `sort` / `settings` / `share` / `add` / `edit` / `delete` / `download` / `star` / `bookmark` / `book` / `grid` / `discover` / `list` / `timer` / `info` |
+| `window.qingye.ui.setTitle(title)` | `setNavigation({ title })` 的简写 |
+| `window.qingye.ui.onBack(fn)` | 在 `canGoBack: true` 时接收宿主返回事件，返回取消订阅函数 |
+| `window.qingye.ui.onRefresh(fn)` | 注册后，宿主的「刷新」只调用 `fn` 让面板重新拉数据，不整页重载；全部取消订阅后恢复整页重载 |
+| `window.qingye.ui.onAction(fn)` | 接收 `actions` 菜单项点击，`fn(id)`，返回取消订阅函数 |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
 | `window.qingye.ui.pickFile(spec?)` | 弹出系统文件选择器让用户选一个文件（需 `file.import`，必须在点击等用户交互中直接调用），参数与返回值同下文 `qingye.ui.pickFile` |
 | `window.qingye.ui.saveFile(spec, bytes?)` / `share(spec, bytes?)` / `copyText(text)` | 系统保存面板、系统分享（需 `file.export`）与只写剪贴板（需 `clipboard.write`） |
@@ -1139,7 +1147,8 @@ await window.qingye.audio.ambient.play({
     "icon": "assets/tab_icon.svg",
     "panel": "assets/index.html",
     "handler": "getInitialState",
-    "presentation": "sheet"
+    "presentation": "sheet",
+    "navigationStyle": "default"
   }
 ]
 ```
@@ -1152,6 +1161,20 @@ await window.qingye.audio.ambient.play({
 - `panel`（必填）：离线 HTML 面板相对路径；宿主会自动注入 `--qy-safe-bottom` CSS 变量并为底部留出避让空间，避免内容被悬浮或半透明底栏遮挡。
 - `handler`（可选）：仅 `js`/`python` 生效（`runtime: "html"` 会忽略）；切入页签或呼出面板前先调用 `handler({ tabId, source })`，并将返回值注入 `window.qingye.initData`。
 - `presentation`（可选）：从「轻应用」页签或书架半屏抽屉打开时的默认呈现形态，支持 `"sheet"`（默认，约 88% 高占比沉浸弹层，右上角胶囊支持一键全屏展开）与 `"page"`（直接推入带右上角胶囊的独立全屏页）。
+- `navigationStyle`（可选）：顶部导航栏归谁画，避免宿主标题栏与面板自己的顶栏叠成两层。
+  - `"default"`（缺省）：宿主画标题栏（返回 / 标题 / 右上角胶囊），**面板不要再画自己的标题与刷新按钮**。用 `qingye.ui.setTitle()` 更新子页面标题，用 `setNavigation({ canGoBack: true })` + `onBack()` 接管返回，用 `actions` + `onAction()` 把操作放进胶囊菜单，用 `onRefresh()` 接管刷新。
+  - `"custom"`：宿主不画标题栏，只在右上角悬浮胶囊（独立页、Sheet 为「更多 | 关闭」，首页底栏页为「更多」），面板自绘顶栏。顶栏需要用宿主注入的变量避让状态栏和胶囊：
+
+    ```css
+    .topbar {
+      display: flex;
+      align-items: center;
+      min-height: calc(var(--qy-safe-top) + var(--qy-nav-height));
+      padding: var(--qy-safe-top) calc(16px + var(--qy-capsule-inset)) 0 16px;
+    }
+    ```
+
+  - 想让同一份页面两种模式都能用：给自绘顶栏加 `data-qy-nav-hide` 属性，`default` 下会被宿主自动隐藏。参考 [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover)。
 - 兼容 `runtime: "html" | "js" | "python"`，不支持 `runtime: "declarative"`；插件被关闭或卸载后，底栏页签与轻应用收纳项会自动隐藏且不影响首页其它页签。
 - **榜单 / 发现类轻应用**：面板自己抓取榜单展示，用户点中某本书或某部剧时调用 `window.qingye.source.openSearch(name)`，宿主会收起轻应用 Sheet，带关键词打开全网搜索。搜索用的是用户已启用的书源，结果不回传给插件，因此无需申请 `source.manage`：
 

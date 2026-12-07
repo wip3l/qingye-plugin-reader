@@ -22,6 +22,8 @@ export class ResolvedPluginHomeTab {
   handler: string = '';
   iconUri: string = '';
   presentation: string = 'sheet';
+  /** default：宿主画标题栏；custom：插件自绘顶栏，宿主只留悬浮胶囊。未声明时按 default。 */
+  navigationStyle: string = 'default';
 }
 
 const BUILTIN_TAB_TITLES: ReadonlySet<string> = new Set<string>(['关', '听', '足迹', '轻应用']);
@@ -71,6 +73,7 @@ export class PluginHomeTabBridge {
       resolved.handler = item.contribution.handler || '';
       resolved.iconUri = PluginHomeTabBridge.resolveIconUri(item.plugin.installDir, item.contribution.icon);
       resolved.presentation = item.contribution.presentation === 'page' ? 'page' : 'sheet';
+      resolved.navigationStyle = item.contribution.navigationStyle === 'custom' ? 'custom' : 'default';
       list.push(resolved);
       map.set(fullId, resolved);
     }

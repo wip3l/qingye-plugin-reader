@@ -5,6 +5,12 @@ import { PluginRegistry } from '@legado/pluginengine';
 import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
 import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
+import {
+  NAV_STYLE_CUSTOM,
+  normalizeNavigationStyle,
+  PluginPanelNavController,
+  PluginPanelNavState
+} from '../../core/plugin/PluginPanelNav';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebRuntimeAvailability } from '../../utils/WebRuntimeAvailability';
 
@@ -19,7 +25,17 @@ export struct PluginSandboxWebView {
   @Prop darkMode: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop @Watch('onPanelTargetChanged') reloadNonce: number = 0;
+  /** default：宿主画标题栏；custom：插件自绘顶栏（见 PluginPanelNav）。仅在面板加载时注入。 */
+  @Prop navigationStyle: string = 'default';
+  /** custom 模式下面板顶部需要避让的高度（状态栏），以 --qy-safe-top 注入。 */
+  @Prop safeTop: number = 0;
+  /** 宿主胶囊所在的导航行高度，以 --qy-nav-height 注入，便于面板顶栏与胶囊垂直对齐。 */
+  @Prop headerHeight: number = 0;
+  /** custom 模式下右上角悬浮胶囊占用的宽度（含边距），以 --qy-capsule-inset 注入。 */
+  @Prop capsuleInset: number = 0;
+  navController: PluginPanelNavController = new PluginPanelNavController();
   onCloseRequest: () => void = (): void => {};
+  onNavigationChange: (state: PluginPanelNavState) => void = (): void => {};
 
   @State loading: boolean = true;
   @State errorText: string = '';
@@ -56,6 +72,7 @@ export struct PluginSandboxWebView {
     this.blankReady = false;
     this.navigatedUrl = '';
     this.subscribedPluginId = '';
+    this.navController.unbind();
     if (this.unsubscribeHostPush) {
       this.unsubscribeHostPush();
       this.unsubscribeHostPush = null;
@@ -100,8 +117,19 @@ export struct PluginSandboxWebView {
     } catch (_) {}
   }
 
+  private resetNavigation(): void {
+    const empty = new PluginPanelNavState();
+    this.navController.setState(empty);
+    this.onNavigationChange(empty);
+  }
+
   private setupMessageChannel(): void {
     this.closePorts();
+    // 新页面加载完成：旧页面上报的标题 / 返回 / 操作全部失效，等新页面重新声明。
+    this.resetNavigation();
+    this.navController.bind((kind: string, payload: Object | null): void => {
+      this.sendEventToPage(kind, payload);
+    });
     try {
       this.ports = this.controller.createWebMessagePorts();
       if (this.ports.length < 2) return;
@@ -144,6 +172,16 @@ export struct PluginSandboxWebView {
 
     if (method === 'ui.closePanel') {
       this.onCloseRequest();
+      this.replyRpc(reqId, true, 'true', undefined);
+      return;
+    }
+
+    if (method === 'ui.setNavigation') {
+      const payload = parsed['payload'];
+      const state = PluginPanelNavState.fromPayload(
+        payload && typeof payload === 'object' ? payload as Record<string, Object> : null);
+      this.navController.setState(state);
+      this.onNavigationChange(state);
       this.replyRpc(reqId, true, 'true', undefined);
       return;
     }
@@ -196,6 +234,12 @@ export struct PluginSandboxWebView {
     const initJson = this.initialDataJson || '{}';
     const proxyBase = `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(this.pluginId)}/__proxy_image`;
     const safeBottom = Number.isFinite(this.bottomInset) ? Math.max(0, Math.round(this.bottomInset)) : 0;
+    const navStyle = normalizeNavigationStyle(this.navigationStyle);
+    const customNav = navStyle === NAV_STYLE_CUSTOM;
+    const px = (v: number): number => Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+    const safeTop = customNav ? px(this.safeTop) : 0;
+    const capsuleInset = customNav ? px(this.capsuleInset) : 0;
+    const navHeight = px(this.headerHeight);
     const safeBottomRule = safeBottom > 0
       ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
       : '';
@@ -212,6 +256,12 @@ export struct PluginSandboxWebView {
   --qy-divider: ${divider};
   --qy-radius: 14px;
   --qy-safe-bottom: ${safeBottom}px;
+  --qy-safe-top: ${safeTop}px;
+  --qy-nav-height: ${navHeight}px;
+  --qy-capsule-inset: ${capsuleInset}px;
+}
+html[data-qy-nav="host"] [data-qy-nav-hide] {
+  display: none !important;
 }
 body {
   background-color: var(--qy-page-bg);
@@ -231,6 +281,12 @@ body {
   const queue = [];
 
   window.__QINGYE_INIT__ = ${initJson};
+  const navigationStyle = ${JSON.stringify(navStyle)};
+  document.documentElement.setAttribute('data-qy-nav', navigationStyle === 'custom' ? 'custom' : 'host');
+  const backListeners = new Set();
+  const refreshListeners = new Set();
+  const actionListeners = new Set();
+  const navState = { title: '', canGoBack: false, handlesRefresh: false, actions: [] };
 
   function decodeBase64(b64) {
     const bin = atob(b64);
@@ -267,6 +323,13 @@ body {
             }
           } else if (msg.kind === 'hostMessage') {
             listeners.forEach(function(fn) { try { fn(msg.payload); } catch (_) {} });
+          } else if (msg.kind === 'navBack') {
+            backListeners.forEach(function(fn) { try { fn(); } catch (_) {} });
+          } else if (msg.kind === 'navRefresh') {
+            refreshListeners.forEach(function(fn) { try { fn(); } catch (_) {} });
+          } else if (msg.kind === 'navAction') {
+            const actionId = msg.payload && msg.payload.id;
+            actionListeners.forEach(function(fn) { try { fn(actionId); } catch (_) {} });
           }
         } catch (_) {}
       };
@@ -300,6 +363,44 @@ body {
       if (port) port.postMessage(wire);
       else queue.push(wire);
     });
+  }
+
+  function pushNavigation() {
+    return invoke('ui.setNavigation', {
+      title: navState.title,
+      canGoBack: navState.canGoBack,
+      handlesRefresh: navState.handlesRefresh,
+      actions: navState.actions
+    });
+  }
+
+  function setNavigation(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (typeof o.title === 'string') navState.title = o.title;
+    if (typeof o.canGoBack === 'boolean') navState.canGoBack = o.canGoBack;
+    if (Array.isArray(o.actions)) {
+      navState.actions = o.actions
+        .filter(function(a) { return a && typeof a === 'object'; })
+        .map(function(a) { return { id: String(a.id || ''), label: String(a.label || ''), icon: String(a.icon || '') }; });
+    }
+    return pushNavigation();
+  }
+
+  function addNavListener(set, fn, onChange) {
+    if (typeof fn !== 'function') return function() {};
+    set.add(fn);
+    if (onChange) onChange();
+    return function() {
+      set.delete(fn);
+      if (onChange) onChange();
+    };
+  }
+
+  function syncRefreshHandling() {
+    const next = refreshListeners.size > 0;
+    if (navState.handlesRefresh === next) return;
+    navState.handlesRefresh = next;
+    pushNavigation();
   }
 
   window.qingye = Object.freeze({
@@ -509,6 +610,12 @@ body {
       })
     }),
     ui: Object.freeze({
+      navigationStyle: navigationStyle,
+      setNavigation: setNavigation,
+      setTitle: function(title) { return setNavigation({ title: String(title == null ? '' : title) }); },
+      onBack: function(fn) { return addNavListener(backListeners, fn, null); },
+      onRefresh: function(fn) { return addNavListener(refreshListeners, fn, syncRefreshHandling); },
+      onAction: function(fn) { return addNavListener(actionListeners, fn, null); },
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       pickFile: function(spec) {
         var s = spec || {};

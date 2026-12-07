@@ -442,6 +442,7 @@ assert.throws(
           icon: 'assets/tab_icon.svg',
           panel: 'assets/index.html',
           presentation: 'page',
+          navigationStyle: 'custom',
           handler: 'shouldBeIgnoredForHtml'
         }
       ]
@@ -452,6 +453,7 @@ assert.throws(
   assert.equal(htmlTab.contributes.homeTabs[0].panelTitle, '番茄专注');
   assert.equal(htmlTab.contributes.homeTabs[0].icon, 'assets/tab_icon.svg');
   assert.equal(htmlTab.contributes.homeTabs[0].presentation, 'page');
+  assert.equal(htmlTab.contributes.homeTabs[0].navigationStyle, 'custom');
   assert.equal(htmlTab.contributes.homeTabs[0].handler, undefined);
 
   assert.throws(
@@ -468,6 +470,22 @@ assert.throws(
         }
       }),
     /presentation/
+  );
+
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.badnav',
+        name: 'BadNav',
+        version: '1.0.0',
+        runtime: 'html',
+        contributes: {
+          homeTabs: [{ id: 't1', title: '一', panel: 'a.html', navigationStyle: 'hidden' }]
+        }
+      }),
+    /navigationStyle/
   );
 
   assert.throws(

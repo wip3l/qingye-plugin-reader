@@ -1,5 +1,13 @@
 import { router } from '@kit.ArkUI';
 import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../../core/plugin/PluginHomeTabBridge';
+import {
+  NAV_STYLE_CUSTOM,
+  navActionIcon,
+  normalizeNavigationStyle,
+  PluginPanelNavAction,
+  PluginPanelNavController,
+  PluginPanelNavState
+} from '../../core/plugin/PluginPanelNav';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -9,6 +17,11 @@ import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
 import { PluginHubStateStore } from '../../utils/PluginHubStateStore';
 import { PopupMenuAction } from '../common/PopupMenuAction';
 import { PluginSandboxWebView } from './PluginSandboxWebView';
+
+const SHEET_HEADER_HEIGHT: number = 44;
+const SHEET_CAPSULE_HEIGHT: number = 30;
+/** 胶囊「全屏 | 更多 | 关闭」宽度：3×32 + 2 条分隔线 + 内边距 + 描边。 */
+const SHEET_CAPSULE_WIDTH: number = 102;
 
 /**
  * 轻应用沉浸弹层内容（默认 ~88% 高占比 Sheet）：
@@ -32,9 +45,11 @@ export struct PluginMiniAppSheet {
   @State preparing: boolean = false;
   @State reloadNonce: number = 0;
   @State showCapsuleMenu: boolean = false;
+  @State navState: PluginPanelNavState = new PluginPanelNavState();
 
   private alive: boolean = false;
   private loadVersion: number = 0;
+  private navController: PluginPanelNavController = new PluginPanelNavController();
 
   static sheetOptions(
     lightLevel: string,
@@ -140,6 +155,21 @@ export struct PluginMiniAppSheet {
     });
   }
 
+  private handleRefresh(): void {
+    if (!this.navController.dispatchRefresh()) {
+      this.syncTab(true);
+    }
+  }
+
+  private isCustomNav(): boolean {
+    return this.resolvedTab !== null && normalizeNavigationStyle(this.resolvedTab.navigationStyle) === NAV_STYLE_CUSTOM;
+  }
+
+  private headerTitle(): string {
+    if (this.navState.title) return this.navState.title;
+    return this.resolvedTab ? this.resolvedTab.panelTitle : '轻应用';
+  }
+
   private openPluginSettings(): void {
     if (!this.resolvedTab) return;
     const pluginId = this.resolvedTab.pluginId;
@@ -152,9 +182,21 @@ export struct PluginMiniAppSheet {
   @Builder
   capsuleMenuContent() {
     Column() {
-      PopupMenuAction($r('sys.symbol.arrow_clockwise'), '刷新面板', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+      ForEach(this.navState.actions, (action: PluginPanelNavAction) => {
+        PopupMenuAction(navActionIcon(action.icon), action.label, ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showCapsuleMenu = false;
+          this.navController.dispatchAction(action.id);
+        })
+      }, (action: PluginPanelNavAction): string => action.id)
+      if (this.navState.actions.length > 0) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+      }
+      PopupMenuAction($r('sys.symbol.arrow_clockwise'), '刷新', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
         this.showCapsuleMenu = false;
-        this.syncTab(true);
+        this.handleRefresh();
       })
       PopupMenuAction(
         this.isFavorite() ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'),
@@ -187,135 +229,190 @@ export struct PluginMiniAppSheet {
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
-  build() {
-    Column() {
-      Row({ space: AppSpacing.SM }) {
-        if (this.resolvedTab) {
-          Stack({ alignContent: Alignment.Center }) {
-            Image(PluginHomeTabBridge.resolveIcon(this.resolvedTab.fullId))
-              .width(18)
-              .height(18)
-              .fillColor(ThemeRuntime.accentColor(this.appDarkMode))
-              .draggable(false)
-          }
-          .width(30)
-          .height(30)
-          .borderRadius(9)
-          .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
-          .flexShrink(0)
+  @Builder
+  capsule() {
+    // 类小程序右上角胶囊：全屏展开 | 更多操作 | 关闭
+    Row() {
+      if (this.resolvedTab) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+            .fontSize(15)
+            .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
         }
-
-        Text(this.resolvedTab ? this.resolvedTab.panelTitle : '轻应用')
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        // 类小程序右上角胶囊：全屏展开 | 更多操作 | 关闭
-        Row() {
-          if (this.resolvedTab) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                .fontSize(15)
-                .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-            }
-            .width(32)
-            .height(30)
-            .accessibilityText('全屏打开')
-            .onClick(() => {
-              if (this.resolvedTab) {
-                this.onExpandFullPage(this.resolvedTab.fullId);
-              }
-            })
-
-            Row()
-              .width(0.5)
-              .height(14)
-              .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.more'))
-                .fontSize(17)
-                .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-            }
-            .width(32)
-            .height(30)
-            .accessibilityText('更多操作')
-            .onClick(() => {
-              this.showCapsuleMenu = !this.showCapsuleMenu;
-            })
-            .bindPopup(this.showCapsuleMenu,
-              ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-                this.capsuleMenuContent();
-              }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
-                this.showCapsuleMenu = false;
-              }))
-
-            Row()
-              .width(0.5)
-              .height(14)
-              .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
-          }
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(15)
-              .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-          }
-          .width(32)
-          .height(30)
-          .accessibilityText('关闭面板')
-          .onClick(() => {
-            this.onClose();
-          })
-        }
+        .width(32)
         .height(30)
-        .padding({ left: 2, right: 2 })
+        .accessibilityText('全屏打开')
+        .onClick(() => {
+          if (this.resolvedTab) {
+            this.onExpandFullPage(this.resolvedTab.fullId);
+          }
+        })
+
+        Row()
+          .width(0.5)
+          .height(14)
+          .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.more'))
+            .fontSize(17)
+            .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+        }
+        .width(32)
+        .height(30)
+        .accessibilityText('更多操作')
+        .onClick(() => {
+          this.showCapsuleMenu = !this.showCapsuleMenu;
+        })
+        .bindPopup(this.showCapsuleMenu,
+          ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+            this.capsuleMenuContent();
+          }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+            this.showCapsuleMenu = false;
+          }))
+
+        Row()
+          .width(0.5)
+          .height(14)
+          .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+      }
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(15)
+          .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+      }
+      .width(32)
+      .height(30)
+      .accessibilityText('关闭面板')
+      .onClick(() => {
+        this.onClose();
+      })
+    }
+    .height(SHEET_CAPSULE_HEIGHT)
+    .padding({ left: 2, right: 2 })
+    .borderRadius(15)
+    .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+    .border({ width: 0.5, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+    .flexShrink(0)
+  }
+
+  @Builder
+  hostHeader() {
+    Row({ space: AppSpacing.SM }) {
+      if (this.navState.canGoBack) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(18)
+            .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+        }
+        .width(30)
+        .height(30)
         .borderRadius(15)
         .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-        .border({ width: 0.5, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+        .accessibilityText('返回')
+        .flexShrink(0)
+        .onClick(() => {
+          this.navController.dispatchBack();
+        })
+      } else if (this.resolvedTab) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image(PluginHomeTabBridge.resolveIcon(this.resolvedTab.fullId))
+            .width(18)
+            .height(18)
+            .fillColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .draggable(false)
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(9)
+        .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
         .flexShrink(0)
       }
-      .width('100%')
-      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.SM })
-      .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
 
-      if (!this.resolvedTab) {
-        Column({ space: AppSpacing.SM }) {
-          Text('该插件已关闭或未安装')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      Text(this.headerTitle())
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      this.capsule()
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.SM })
+    .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+  }
+
+  @Builder
+  panelContent() {
+    if (!this.resolvedTab) {
+      Column({ space: AppSpacing.SM }) {
+        Text('该插件已关闭或未安装')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+    } else if (this.preparing) {
+      Column({ space: AppSpacing.MD }) {
+        LoadingProgress()
+          .width(30)
+          .height(30)
+          .color(ThemeRuntime.accentColor(this.appDarkMode))
+        Text('正在准备插件数据…')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+    } else {
+      PluginSandboxWebView({
+        pluginId: this.resolvedTab.pluginId,
+        panelPath: this.resolvedTab.panelPath,
+        initialDataJson: this.initialDataJson,
+        darkMode: this.appDarkMode,
+        bottomInset: Math.max(12, this.navBarHeight + 12),
+        reloadNonce: this.reloadNonce,
+        navigationStyle: this.isCustomNav() ? NAV_STYLE_CUSTOM : 'default',
+        safeTop: 0,
+        headerHeight: SHEET_HEADER_HEIGHT,
+        capsuleInset: SHEET_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
+        navController: this.navController,
+        onCloseRequest: this.onClose,
+        onNavigationChange: (state: PluginPanelNavState): void => {
+          this.navState = state;
+        }
+      })
+        .width('100%')
+        .height('100%')
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        if (!this.isCustomNav()) {
+          this.hostHeader()
+        }
+        Column() {
+          this.panelContent()
         }
         .width('100%')
         .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else if (this.preparing) {
-        Column({ space: AppSpacing.MD }) {
-          LoadingProgress()
-            .width(30)
-            .height(30)
-            .color(ThemeRuntime.accentColor(this.appDarkMode))
-          Text('正在准备插件数据…')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+
+      // custom：只悬浮胶囊，面板顶栏用 --qy-nav-height / --qy-capsule-inset 对齐与避让。
+      if (this.isCustomNav()) {
+        Row() {
+          this.capsule()
         }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        PluginSandboxWebView({
-          pluginId: this.resolvedTab.pluginId,
-          panelPath: this.resolvedTab.panelPath,
-          initialDataJson: this.initialDataJson,
-          darkMode: this.appDarkMode,
-          bottomInset: Math.max(12, this.navBarHeight + 12),
-          reloadNonce: this.reloadNonce,
-          onCloseRequest: this.onClose
-        })
-          .width('100%')
-          .layoutWeight(1)
+        .margin({ top: (SHEET_HEADER_HEIGHT - SHEET_CAPSULE_HEIGHT) / 2, right: AppSpacing.LG })
       }
     }
     .width('100%')

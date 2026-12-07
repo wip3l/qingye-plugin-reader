@@ -1,5 +1,15 @@
 import { router } from '@kit.ArkUI';
 import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../../core/plugin/PluginHomeTabBridge';
+import {
+  NAV_STYLE_CUSTOM,
+  navActionIcon,
+  normalizeNavigationStyle,
+  PluginPanelNavAction,
+  PluginPanelNavController,
+  PluginPanelNavState
+} from '../../core/plugin/PluginPanelNav';
+import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
+import { PopupMenuAction } from '../common/PopupMenuAction';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -15,6 +25,7 @@ import { PluginSandboxWebView } from '../plugin/PluginSandboxWebView';
 @Component
 export struct PluginHomeTabPage {
   static readonly HEADER_CONTROL_SIZE: number = 40;
+  static readonly HEADER_HEIGHT: number = 56;
 
   @Prop @Watch('onTargetChanged') tabFullId: string = '';
   @Prop statusBarHeight: number = 0;
@@ -24,15 +35,19 @@ export struct PluginHomeTabPage {
 
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
+  @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('pluginRegistryRevision') @Watch('onTargetChanged') pluginRegistryRevision: number = 0;
 
   @State resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
   @State preparing: boolean = false;
   @State reloadNonce: number = 0;
+  @State navState: PluginPanelNavState = new PluginPanelNavState();
+  @State showMoreMenu: boolean = false;
 
   private alive: boolean = false;
   private loadVersion: number = 0;
+  private navController: PluginPanelNavController = new PluginPanelNavController();
 
   aboutToAppear(): void {
     this.alive = true;
@@ -98,6 +113,21 @@ export struct PluginHomeTabPage {
     }).catch(() => {});
   }
 
+  private handleRefresh(): void {
+    if (!this.navController.dispatchRefresh()) {
+      this.syncTab(true);
+    }
+  }
+
+  private isCustomNav(): boolean {
+    return this.resolvedTab !== null && normalizeNavigationStyle(this.resolvedTab.navigationStyle) === NAV_STYLE_CUSTOM;
+  }
+
+  private headerTitle(): string {
+    if (this.navState.title) return this.navState.title;
+    return this.resolvedTab ? this.resolvedTab.panelTitle : '插件面板';
+  }
+
   private openPluginManager(): void {
     router.pushUrl({ url: 'pages/PluginManager' }).catch(() => {});
   }
@@ -129,89 +159,195 @@ export struct PluginHomeTabPage {
     }
   }
 
-  build() {
+  @Builder
+  moreMenuContent() {
     Column() {
-      Stack({ alignContent: Alignment.TopStart }) {
-        HeaderBackdrop({
-          backdropHeight: this.statusBarHeight + 56,
-          statusBarHeight: this.statusBarHeight,
-          backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-          reveal: 1
+      ForEach(this.navState.actions, (action: PluginPanelNavAction) => {
+        PopupMenuAction(navActionIcon(action.icon), action.label, ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showMoreMenu = false;
+          this.navController.dispatchAction(action.id);
         })
-          .width('100%')
+      }, (action: PluginPanelNavAction): string => action.id)
+      if (this.navState.actions.length > 0) {
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+      }
+      if (this.isCustomNav()) {
+        PopupMenuAction($r('sys.symbol.arrow_clockwise'), '刷新', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showMoreMenu = false;
+          this.handleRefresh();
+        })
+      }
+      PopupMenuAction($r('sys.symbol.gearshape'), '插件配置', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.showMoreMenu = false;
+        this.openPluginSettings();
+      })
+    }
+    .width(184)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
 
-        Row({ space: 10 }) {
-          Text(this.resolvedTab ? this.resolvedTab.panelTitle : '插件面板')
-            .fontSize(AppFontSize.DISPLAY)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+  @Builder
+  moreButton() {
+    ImmersiveMaterialSurface({
+      surfaceWidth: PluginHomeTabPage.HEADER_CONTROL_SIZE,
+      surfaceHeight: PluginHomeTabPage.HEADER_CONTROL_SIZE,
+      darkMode: this.appDarkMode,
+      fallbackColor: ThemeRuntime.cardColor(this.appDarkMode),
+      glowColor: this.accentTint('40')
+    }) {
+      Stack() {
+        SymbolGlyph($r('sys.symbol.more'))
+          .fontSize(20)
+          .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+      }
+      .width('100%')
+      .height('100%')
+      .accessibilityText('更多操作')
+      .onClick(() => {
+        this.showMoreMenu = !this.showMoreMenu;
+      })
+      .bindPopup(this.showMoreMenu,
+        ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+          this.moreMenuContent();
+        }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+          this.showMoreMenu = false;
+        }))
+    }
+  }
 
-          if (this.resolvedTab) {
-            this.headerButton($r('sys.symbol.arrow_clockwise'), '刷新插件面板', () => {
-              this.syncTab(true);
-            })
+  @Builder
+  hostHeader() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      HeaderBackdrop({
+        backdropHeight: this.statusBarHeight + PluginHomeTabPage.HEADER_HEIGHT,
+        statusBarHeight: this.statusBarHeight,
+        backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
+        reveal: 1
+      })
+        .width('100%')
+
+      Row({ space: 10 }) {
+        if (this.navState.canGoBack) {
+          this.headerButton($r('sys.symbol.chevron_left'), '返回', () => {
+            this.navController.dispatchBack();
+          })
+        }
+        Text(this.headerTitle())
+          .fontSize(AppFontSize.DISPLAY)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (this.resolvedTab) {
+          this.headerButton($r('sys.symbol.arrow_clockwise'), '刷新插件面板', () => {
+            this.handleRefresh();
+          })
+          if (this.navState.actions.length > 0) {
+            this.moreButton()
+          } else {
             this.headerButton($r('sys.symbol.gearshape'), '插件配置', () => {
               this.openPluginSettings();
             })
           }
         }
-        .width('100%')
-        .height(56 + this.statusBarHeight)
-        .alignItems(VerticalAlign.Center)
-        .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: this.statusBarHeight })
       }
       .width('100%')
-      .height(56 + this.statusBarHeight)
+      .height(PluginHomeTabPage.HEADER_HEIGHT + this.statusBarHeight)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: this.statusBarHeight })
+    }
+    .width('100%')
+    .height(PluginHomeTabPage.HEADER_HEIGHT + this.statusBarHeight)
+  }
 
-      if (!this.resolvedTab) {
-        Column({ space: AppSpacing.MD }) {
-          SymbolGlyph($r('sys.symbol.square_grid_2x2'))
-            .fontSize(32)
-            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
-          Text('该插件已关闭或未安装')
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-          Text('去插件中心查看')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
-            .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
-            .borderRadius(18)
-            .backgroundColor(this.accentTint('1F'))
-            .onClick(() => this.openPluginManager())
+  @Builder
+  panelContent() {
+    if (!this.resolvedTab) {
+      Column({ space: AppSpacing.MD }) {
+        SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+          .fontSize(32)
+          .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        Text('该插件已关闭或未安装')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        Text('去插件中心查看')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
+          .borderRadius(18)
+          .backgroundColor(this.accentTint('1F'))
+          .onClick(() => this.openPluginManager())
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .padding({ bottom: this.bottomBarOverlapHeight })
+    } else if (this.preparing) {
+      Column({ space: AppSpacing.MD }) {
+        LoadingProgress()
+          .width(30)
+          .height(30)
+          .color(ThemeRuntime.accentColor(this.appDarkMode))
+        Text('正在准备插件数据…')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .padding({ bottom: this.bottomBarOverlapHeight })
+    } else {
+      PluginSandboxWebView({
+        pluginId: this.resolvedTab.pluginId,
+        panelPath: this.resolvedTab.panelPath,
+        initialDataJson: this.initialDataJson,
+        darkMode: this.appDarkMode,
+        bottomInset: this.bottomBarOverlapHeight,
+        reloadNonce: this.reloadNonce,
+        navigationStyle: this.isCustomNav() ? NAV_STYLE_CUSTOM : 'default',
+        safeTop: this.statusBarHeight,
+        headerHeight: PluginHomeTabPage.HEADER_HEIGHT,
+        capsuleInset: PluginHomeTabPage.HEADER_CONTROL_SIZE + AppSpacing.LG + AppSpacing.MD,
+        navController: this.navController,
+        onCloseRequest: this.onCloseRequest,
+        onNavigationChange: (state: PluginPanelNavState): void => {
+          this.navState = state;
+        }
+      })
+        .width('100%')
+        .height('100%')
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        if (!this.isCustomNav()) {
+          this.hostHeader()
+        }
+        Column() {
+          this.panelContent()
         }
         .width('100%')
         .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .padding({ bottom: this.bottomBarOverlapHeight })
-      } else if (this.preparing) {
-        Column({ space: AppSpacing.MD }) {
-          LoadingProgress()
-            .width(30)
-            .height(30)
-            .color(ThemeRuntime.accentColor(this.appDarkMode))
-          Text('正在准备插件数据…')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }
+      .width('100%')
+      .height('100%')
+
+      // custom：宿主不画标题栏，只悬浮「更多」按钮（刷新 / 插件操作 / 插件配置都在菜单里）。
+      if (this.isCustomNav()) {
+        Row() {
+          this.moreButton()
         }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .padding({ bottom: this.bottomBarOverlapHeight })
-      } else {
-        PluginSandboxWebView({
-          pluginId: this.resolvedTab.pluginId,
-          panelPath: this.resolvedTab.panelPath,
-          initialDataJson: this.initialDataJson,
-          darkMode: this.appDarkMode,
-          bottomInset: this.bottomBarOverlapHeight,
-          reloadNonce: this.reloadNonce,
-          onCloseRequest: this.onCloseRequest
+        .margin({
+          top: this.statusBarHeight + (PluginHomeTabPage.HEADER_HEIGHT - PluginHomeTabPage.HEADER_CONTROL_SIZE) / 2,
+          right: AppSpacing.LG
         })
-          .width('100%')
-          .layoutWeight(1)
       }
     }
     .width('100%')

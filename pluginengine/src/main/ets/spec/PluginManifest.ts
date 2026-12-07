@@ -202,6 +202,13 @@ export interface PluginToolContribution {
 
 export type PluginHomeTabPresentation = 'sheet' | 'page';
 
+/**
+ * 顶部导航栏归属：
+ * - default：宿主绘制标题栏（标题 / 返回 / 胶囊），插件面板不应再画自己的顶栏；
+ * - custom：宿主不画标题栏，只在右上角悬浮胶囊，插件自绘顶栏并用 --qy-safe-top / --qy-capsule-inset 避让。
+ */
+export type PluginPanelNavigationStyle = 'default' | 'custom';
+
 export interface PluginHomeTabContribution {
   id: string;
   title: string;
@@ -211,6 +218,7 @@ export interface PluginHomeTabContribution {
   panel: string;
   handler?: string;
   presentation?: PluginHomeTabPresentation;
+  navigationStyle?: PluginPanelNavigationStyle;
 }
 
 export interface ParsedPluginHomeTabId {
@@ -1039,6 +1047,14 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         }
         presentation = presRaw;
       }
+      const navRaw = asTrimmedString(item['navigationStyle'], 16);
+      let navigationStyle: PluginPanelNavigationStyle | undefined;
+      if (navRaw) {
+        if (navRaw !== 'default' && navRaw !== 'custom') {
+          throw new Error(`contributes.homeTabs[${i}] 的 navigationStyle "${navRaw}" 无效（仅支持 default | custom）`);
+        }
+        navigationStyle = navRaw;
+      }
       seenIds.add(id);
       homeTabs.push({
         id,
@@ -1048,7 +1064,8 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         icon,
         panel: normalizeSafePluginRelPath(panelRaw),
         handler: runtime === 'html' ? undefined : (asTrimmedString(item['handler'], 64) || undefined),
-        presentation
+        presentation,
+        navigationStyle
       });
     }
     if (homeTabs.length > 0) result.homeTabs = homeTabs;

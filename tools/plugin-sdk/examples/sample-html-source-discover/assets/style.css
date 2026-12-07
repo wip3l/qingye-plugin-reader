@@ -12,7 +12,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px 4px;
+  gap: 8px;
+  /* 宿主注入：--qy-safe-top 状态栏避让，--qy-nav-height 与右上角胶囊同一行，--qy-capsule-inset 给胶囊让位 */
+  min-height: calc(var(--qy-safe-top, 0px) + max(var(--qy-nav-height, 0px), 48px));
+  padding: var(--qy-safe-top, 0px) calc(16px + var(--qy-capsule-inset, 0px)) 0 16px;
 }
 .title { font-size: 22px; font-weight: 700; }
 .icon-btn {

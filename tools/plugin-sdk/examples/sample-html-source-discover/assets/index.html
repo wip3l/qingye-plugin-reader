@@ -7,7 +7,8 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <header class="topbar">
+  <!-- navigationStyle: custom 时由插件自绘顶栏；宿主画标题栏（default）时 data-qy-nav-hide 自动隐藏 -->
+  <header class="topbar" data-qy-nav-hide>
     <div class="title">书源榜单</div>
     <button id="btnRefresh" class="icon-btn" aria-label="刷新">↻</button>
   </header>
@@ -29,7 +30,7 @@
 
   <!-- 完整榜单 -->
   <main id="listView" hidden>
-    <div class="list-head">
+    <div class="list-head" data-qy-nav-hide>
       <button id="btnBack" class="icon-btn" aria-label="返回">‹</button>
       <div id="listTitle" class="list-title"></div>
     </div>

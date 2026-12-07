@@ -26,6 +26,18 @@
   let sectionObserver = null;
   const list = { menu: null, page: 1, seq: 0, rank: 0 };
 
+  // 宿主导航协作（旧版宿主没有这些接口时静默跳过）
+  const nav = qy && qy.ui && typeof qy.ui.setNavigation === 'function' ? qy.ui : null;
+
+  function syncNav() {
+    if (!nav) return;
+    const inList = !listView.hidden;
+    nav.setNavigation({
+      title: inList && list.menu ? list.menu.title : '',
+      canGoBack: inList || !$('sheetMask').hidden
+    }).catch(() => {});
+  }
+
   function toast(message) {
     if (qy && qy.ui) qy.ui.toast(String(message || '')).catch(() => {});
   }
@@ -327,6 +339,7 @@
     homeView.hidden = true;
     listView.hidden = false;
     window.scrollTo(0, 0);
+    syncNav();
     loadListPage();
   }
 
@@ -364,6 +377,7 @@
     list.seq++;
     listView.hidden = true;
     homeView.hidden = false;
+    syncNav();
   }
 
   // ---------- 书籍卡片 ----------
@@ -388,11 +402,13 @@
     intro.classList.add('clamp');
     $('sheetExpand').hidden = !item.intro || item.intro.length < 60;
     $('sheetMask').hidden = false;
+    syncNav();
   }
 
   function hideSheet() {
     $('sheetMask').hidden = true;
     sheetItem = null;
+    syncNav();
   }
 
   $('sheetExpand').addEventListener('click', () => {
@@ -414,10 +430,22 @@
 
   $('btnBack').addEventListener('click', closeList);
   $('btnMore').addEventListener('click', loadListPage);
-  $('btnRefresh').addEventListener('click', () => {
+  function refresh() {
+    if (!$('sheetMask').hidden) hideSheet();
     if (!listView.hidden) closeList();
     init();
-  });
+  }
+  $('btnRefresh').addEventListener('click', refresh);
+
+  if (nav) {
+    // 宿主的返回按钮 / 系统返回手势：先关书籍卡片，再退出完整榜单。
+    nav.onBack(() => {
+      if (!$('sheetMask').hidden) hideSheet();
+      else if (!listView.hidden) closeList();
+    });
+    // 宿主菜单里的「刷新」只重新拉数据，不整页重载。
+    nav.onRefresh(refresh);
+  }
 
   init();
 })();

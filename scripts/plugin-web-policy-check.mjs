@@ -124,6 +124,10 @@ assert.match(
     'safeBottomRule',
     'initJson',
     'proxyBase',
+    'navStyle',
+    'safeTop',
+    'navHeight',
+    'capsuleInset',
     `return ${templateExpr.replace(/this\.darkMode/g, 'false')};`
   )(
     '#FFFFFF',
@@ -135,15 +139,31 @@ assert.match(
     0,
     '',
     '{"summary":{"loggedIn":false}}',
-    'https://plugin.qingye.local/io.qingye.account/__proxy_image'
+    'https://plugin.qingye.local/io.qingye.account/__proxy_image',
+    'custom',
+    38,
+    52,
+    94
+  );
+  assert.ok(renderedHtml.includes('--qy-safe-top: 38px;'), 'preamble must inject --qy-safe-top');
+  assert.ok(renderedHtml.includes('--qy-nav-height: 52px;'), 'preamble must inject --qy-nav-height');
+  assert.ok(renderedHtml.includes('--qy-capsule-inset: 94px;'), 'preamble must inject --qy-capsule-inset');
+  assert.ok(
+    /html\[data-qy-nav="host"\] \[data-qy-nav-hide\]/.test(renderedHtml),
+    'preamble must hide [data-qy-nav-hide] when the host draws the title bar'
   );
   const scriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'Injected preamble must contain a <script> block');
+  let messageListener = null;
   const sandboxWindow = {
-    addEventListener: () => {}
+    addEventListener: (type, fn) => {
+      if (type === 'message') messageListener = fn;
+    }
   };
+  const htmlAttrs = {};
   const preambleCtx = vm.createContext({
     window: sandboxWindow,
+    document: { documentElement: { setAttribute: (k, v) => { htmlAttrs[k] = v; } } },
     atob,
     btoa,
     encodeURIComponent
@@ -158,6 +178,60 @@ assert.match(
     'https://plugin.qingye.local/io.qingye.account/__proxy_image?url=https%3A%2F%2Fimg.example.com%2Fa.webp'
   );
   assert.equal(sandboxWindow.qingye.ui.proxyImageUrl('file:///etc/passwd'), '');
+
+  // Navigation bridge: style attribute, setNavigation RPC, host-driven back / refresh / action events
+  const ui = sandboxWindow.qingye.ui;
+  assert.equal(htmlAttrs['data-qy-nav'], 'custom');
+  assert.equal(ui.navigationStyle, 'custom');
+  const sent = [];
+  const fakePort = { postMessage: (wire) => sent.push(JSON.parse(wire)), onmessage: null };
+  messageListener({ data: '__qingye_init_port__', ports: [fakePort] });
+  ui.setNavigation({ title: '完整榜单', canGoBack: true, actions: [{ id: 'discover', label: '发现', icon: 'discover' }] });
+  let last = sent[sent.length - 1];
+  assert.equal(last.method, 'ui.setNavigation');
+  assert.deepEqual(last.payload, {
+    title: '完整榜单',
+    canGoBack: true,
+    handlesRefresh: false,
+    actions: [{ id: 'discover', label: '发现', icon: 'discover' }]
+  });
+  ui.setTitle('榜单');
+  last = sent[sent.length - 1];
+  assert.equal(last.payload.title, '榜单');
+  assert.equal(last.payload.canGoBack, true, 'setTitle must keep previously reported fields');
+
+  let refreshed = 0;
+  const offRefresh = ui.onRefresh(() => { refreshed++; });
+  assert.equal(sent[sent.length - 1].payload.handlesRefresh, true, 'onRefresh must report handlesRefresh');
+  let backs = 0;
+  ui.onBack(() => { backs++; });
+  let actionId = '';
+  ui.onAction((id) => { actionId = id; });
+  fakePort.onmessage({ data: JSON.stringify({ kind: 'navBack', payload: null }) });
+  fakePort.onmessage({ data: JSON.stringify({ kind: 'navRefresh', payload: null }) });
+  fakePort.onmessage({ data: JSON.stringify({ kind: 'navAction', payload: { id: 'discover' } }) });
+  assert.equal(backs, 1);
+  assert.equal(refreshed, 1);
+  assert.equal(actionId, 'discover');
+  offRefresh();
+  assert.equal(sent[sent.length - 1].payload.handlesRefresh, false, 'removing the last onRefresh must restore host reload');
+}
+
+// 7. Host side: navigation state is sanitized and routed through PluginPanelNavController
+{
+  const navSource = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginPanelNav.ets'), 'utf8');
+  assert.ok(webViewSource.includes("method === 'ui.setNavigation'"), 'PluginSandboxWebView must handle ui.setNavigation');
+  assert.ok(/MAX_NAV_ACTIONS: number = 6/.test(navSource), 'navigation actions must be capped');
+  assert.ok(/NAV_ACTION_ID_PATTERN/.test(navSource), 'navigation action ids must be validated');
+  for (const rel of [
+    'entry/src/main/ets/pages/PluginMiniAppPage.ets',
+    'entry/src/main/ets/components/plugin/PluginMiniAppSheet.ets',
+    'entry/src/main/ets/components/home/PluginHomeTabPage.ets'
+  ]) {
+    const src = fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+    assert.ok(src.includes('navController: this.navController'), `${rel} must pass its nav controller to the sandbox`);
+    assert.ok(/isCustomNav\(\)/.test(src), `${rel} must switch between host title bar and floating capsule`);
+  }
 }
 
 console.log('plugin-web-policy-check passed');

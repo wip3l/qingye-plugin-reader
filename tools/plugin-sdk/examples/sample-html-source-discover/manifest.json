@@ -20,7 +20,8 @@
         "description": "用已启用书源的发现菜单拼成榜单首页",
         "icon": "assets/tab_icon.svg",
         "panel": "assets/index.html",
-        "presentation": "page"
+        "presentation": "page",
+        "navigationStyle": "custom"
       }
     ]
   }

@@ -462,6 +462,11 @@ export function validatePluginDirectory(pluginDir) {
               errors.push(`contributes.homeTabs[${idx}].presentation 无效（仅支持 sheet | page）: ${tab.presentation}`);
             }
           }
+          if (tab.navigationStyle !== undefined && tab.navigationStyle !== '') {
+            if (tab.navigationStyle !== 'default' && tab.navigationStyle !== 'custom') {
+              errors.push(`contributes.homeTabs[${idx}].navigationStyle 无效（仅支持 default | custom）: ${tab.navigationStyle}`);
+            }
+          }
         });
       }
     }
