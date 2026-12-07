@@ -49,13 +49,25 @@ export struct PluginHomeTabPage {
   private loadVersion: number = 0;
   private navController: PluginPanelNavController = new PluginPanelNavController();
 
+  /** 首页底栏里的插件页签只有一个；Index 的返回键经这里先问它能不能退。 */
+  private static activeNavController: PluginPanelNavController | null = null;
+
+  static dispatchActiveBack(): boolean {
+    const nav = PluginHomeTabPage.activeNavController;
+    return nav !== null && nav.dispatchBack();
+  }
+
   aboutToAppear(): void {
     this.alive = true;
+    PluginHomeTabPage.activeNavController = this.navController;
     this.syncTab(false);
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (PluginHomeTabPage.activeNavController === this.navController) {
+      PluginHomeTabPage.activeNavController = null;
+    }
   }
 
   private onTargetChanged(): void {
@@ -230,7 +242,7 @@ export struct PluginHomeTabPage {
         .width('100%')
 
       Row({ space: 10 }) {
-        if (this.navState.canGoBack) {
+        if (this.navState.showsBack()) {
           this.headerButton($r('sys.symbol.chevron_left'), '返回', () => {
             this.navController.dispatchBack();
           })

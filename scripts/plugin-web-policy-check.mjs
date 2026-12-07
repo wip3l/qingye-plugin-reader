@@ -155,10 +155,14 @@ assert.match(
   const scriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'Injected preamble must contain a <script> block');
   let messageListener = null;
+  const windowListeners = {};
+  const historyEntries = [];
   const sandboxWindow = {
     addEventListener: (type, fn) => {
       if (type === 'message') messageListener = fn;
-    }
+      (windowListeners[type] = windowListeners[type] || []).push(fn);
+    },
+    history: { pushState(state) { historyEntries.push(state); } }
   };
   const htmlAttrs = {};
   const preambleCtx = vm.createContext({
@@ -215,10 +219,55 @@ assert.match(
   assert.equal(actionId, 'discover');
   offRefresh();
   assert.equal(sent[sent.length - 1].payload.handlesRefresh, false, 'removing the last onRefresh must restore host reload');
+
+  // In-page navigation (pushState / popstate / hashchange) asks the host to re-measure WebView history,
+  // so system back can step back through pushState entries instead of closing the panel.
+  const before = sent.length;
+  sandboxWindow.history.pushState({ dir: 'a' }, '', '#a');
+  assert.deepEqual(historyEntries, [{ dir: 'a' }], 'the wrapped pushState must still push the entry');
+  assert.equal(sent[sent.length - 1].method, 'ui.historyChanged', 'pushState must report ui.historyChanged');
+  for (const type of ['popstate', 'hashchange']) {
+    assert.equal((windowListeners[type] || []).length, 1, `${type} must be observed`);
+    windowListeners[type][0]({});
+    assert.equal(sent[sent.length - 1].method, 'ui.historyChanged', `${type} must report ui.historyChanged`);
+  }
+  assert.equal(sent.length - before, 3);
 }
 
 // 7. Host side: navigation state is sanitized and routed through PluginPanelNavController
 {
+  // Back order: panel-declared canGoBack → WebView history → close (false).
+  const navCtx = vm.createContext({});
+  vm.runInContext(compile(readEtsModule('core/plugin/PluginPanelNav.ets')) +
+    '\nglobalThis.api = { PluginPanelNavController, PluginPanelNavState };', navCtx);
+  const { PluginPanelNavController, PluginPanelNavState } = navCtx.api;
+  const nav = new PluginPanelNavController();
+  const events = [];
+  let webBacks = 0, webCanBack = true;
+  nav.bind((kind) => events.push(kind));
+  nav.bindHistoryBack(() => { if (!webCanBack) return false; webBacks++; return true; });
+  assert.equal(nav.dispatchBack(), true, 'pushState history must consume back');
+  assert.equal(webBacks, 1);
+  assert.deepEqual(events, []);
+  const declared = PluginPanelNavState.fromPayload({ canGoBack: true });
+  nav.setState(declared);
+  assert.equal(nav.dispatchBack(), true);
+  assert.deepEqual(events, ['navBack'], 'declared canGoBack goes to onBack first');
+  assert.equal(webBacks, 1);
+  nav.setState(PluginPanelNavState.fromPayload({}));
+  webCanBack = false;
+  assert.equal(nav.dispatchBack(), false, 'no panel page and no history closes the panel');
+  // History flag survives page-reported state and is reset by a full page load.
+  assert.equal(nav.setHistoryCanGoBack(true), true);
+  assert.equal(nav.setHistoryCanGoBack(true), false, 'unchanged history must not re-render the host');
+  const reported = PluginPanelNavState.fromPayload({ title: 'x' });
+  nav.setState(reported);
+  assert.equal(nav.currentState().historyCanGoBack, true);
+  assert.equal(nav.currentState().showsBack(), true, 'host header shows back when WebView can go back');
+  assert.equal(nav.resetState().historyCanGoBack, false);
+  nav.unbind();
+  assert.equal(nav.dispatchBack(), false, 'unbound controller never steps WebView history');
+
   const navSource = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginPanelNav.ets'), 'utf8');
   assert.ok(webViewSource.includes("method === 'ui.setNavigation'"), 'PluginSandboxWebView must handle ui.setNavigation');
   assert.ok(/MAX_NAV_ACTIONS: number = 6/.test(navSource), 'navigation actions must be capped');
@@ -231,7 +280,16 @@ assert.match(
     const src = fs.readFileSync(path.join(projectRoot, rel), 'utf8');
     assert.ok(src.includes('navController: this.navController'), `${rel} must pass its nav controller to the sandbox`);
     assert.ok(/isCustomNav\(\)/.test(src), `${rel} must switch between host title bar and floating capsule`);
+    assert.ok(!src.includes('navState.canGoBack'), `${rel} must show its back button via navState.showsBack()`);
   }
+  assert.ok(webViewSource.includes("method === 'ui.historyChanged'"), 'PluginSandboxWebView must handle ui.historyChanged');
+  assert.ok(/bindHistoryBack\(/.test(webViewSource) && /accessBackward\(\)/.test(webViewSource),
+    'PluginSandboxWebView must offer WebView history to the nav controller');
+  const sheetSource = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginMiniAppSheet.ets'), 'utf8');
+  assert.ok(/DismissReason\.PRESS_BACK && PluginMiniAppSheet\.dispatchActiveBack\(\)/.test(sheetSource),
+    'sheet back gesture must try the panel before dismissing');
+  const indexSource = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+  assert.ok(indexSource.includes('PluginHomeTabPage.dispatchActiveBack()'), 'home plugin tab must try the panel before leaving');
 }
 
 console.log('plugin-web-policy-check passed');

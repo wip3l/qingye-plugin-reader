@@ -413,7 +413,7 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.ui.navigationStyle` | 当前顶栏模式：`"default"`（宿主画标题栏）或 `"custom"`（插件自绘顶栏） |
 | `window.qingye.ui.setNavigation({ title?, canGoBack?, actions? })` | 上报导航状态，只合并传入的字段。`title`：宿主标题栏显示的标题（上限 32 字，空串恢复 `panelTitle`）；`canGoBack`：面板内有可返回的子页面时设为 `true`，宿主的返回按钮与系统返回手势会先触发 `onBack`，而不是直接关闭面板；`actions`：`[{ id, label, icon? }]`（最多 6 个，`label` 上限 12 字），显示在胶囊「更多」菜单顶部，`icon` 可选 `refresh` / `search` / `filter` / `sort` / `settings` / `share` / `add` / `edit` / `delete` / `download` / `star` / `bookmark` / `book` / `grid` / `discover` / `list` / `timer` / `info` |
 | `window.qingye.ui.setTitle(title)` | `setNavigation({ title })` 的简写 |
-| `window.qingye.ui.onBack(fn)` | 在 `canGoBack: true` 时接收宿主返回事件，返回取消订阅函数 |
+| `window.qingye.ui.onBack(fn)` | 在 `canGoBack: true` 时接收宿主返回事件，返回取消订阅函数（没声明 `canGoBack` 时返回规则见表下说明） |
 | `window.qingye.ui.onRefresh(fn)` | 注册后，宿主的「刷新」只调用 `fn` 让面板重新拉数据，不整页重载；全部取消订阅后恢复整页重载 |
 | `window.qingye.ui.onAction(fn)` | 接收 `actions` 菜单项点击，`fn(id)`，返回取消订阅函数 |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
@@ -422,6 +422,14 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
 | `window.qingye.close()` | 关闭当前面板 |
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `parser.css`、`crypto.hash` 等） |
+
+**返回键与系统侧滑返回**（全屏页、Sheet、首页插件页签都一样）按以下顺序处理：
+
+1. 面板用 `setNavigation({ canGoBack: true })` 声明了内部可返回页 → 触发 `onBack`，由面板自己退；
+2. 否则，面板首页之后 WebView 还有历史（`history.pushState`、改 `location.hash`、包内页面之间跳转）→ WebView 后退一步，页面按 `popstate` 恢复视图；
+3. 都没有 → 关闭面板（首页插件页签回到书架）。
+
+所以多级目录用 `pushState` 记录、`popstate` 恢复即可逐级返回，不必自己监听触摸模拟返回；首次进入建议用 `replaceState` 写入根视图的 `state`。有历史可退时宿主页头也会显示返回钮。系统侧滑手势由系统识别，页面收不到这次触摸，这是正常现象。
 
 面板内导入本地文件示例（`manifest.json` 需声明 `"permissions": ["file.import"]`）：
 

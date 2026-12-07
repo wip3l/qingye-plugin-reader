@@ -706,6 +706,11 @@ struct Index {
       this.selectCarSection('car_home');
       return true;
     }
+    // 插件页签：面板内部页或 WebView 历史能退时先退，退到面板首页再回书架。
+    if (this.currentIndex === this.extraTabIndex() &&
+      HomeTabBarSettingsStore.isPluginExtraTab(this.extraTabId()) && PluginHomeTabPage.dispatchActiveBack()) {
+      return true;
+    }
     if (this.currentIndex !== 0) {
       this.bookshelfMultiSelectActive = false;
       this.selectHomeTab(0);

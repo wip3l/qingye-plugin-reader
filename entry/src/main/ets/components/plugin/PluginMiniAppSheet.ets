@@ -51,6 +51,14 @@ export struct PluginMiniAppSheet {
   private loadVersion: number = 0;
   private navController: PluginPanelNavController = new PluginPanelNavController();
 
+  /** 当前打开的 Sheet 的导航控制器；sheetOptions 由外层建，拿不到实例，经这里转交返回。 */
+  private static activeNavController: PluginPanelNavController | null = null;
+
+  static dispatchActiveBack(): boolean {
+    const nav = PluginMiniAppSheet.activeNavController;
+    return nav !== null && nav.dispatchBack();
+  }
+
   static sheetOptions(
     lightLevel: string,
     darkMode: boolean,
@@ -60,7 +68,11 @@ export struct PluginMiniAppSheet {
       height: '88%',
       dragBar: true,
       showClose: false,
-      onWillDismiss: (): void => {
+      onWillDismiss: (action: DismissSheetAction): void => {
+        // 返回键 / 侧滑先交给面板：面板内部页或 WebView 历史能退就不关 Sheet。
+        if (action.reason === DismissReason.PRESS_BACK && PluginMiniAppSheet.dispatchActiveBack()) {
+          return;
+        }
         onDismiss();
       },
       onWillSpringBackWhenDismiss: (): void => {}
@@ -69,11 +81,15 @@ export struct PluginMiniAppSheet {
 
   aboutToAppear(): void {
     this.alive = true;
+    PluginMiniAppSheet.activeNavController = this.navController;
     this.syncTab(false);
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (PluginMiniAppSheet.activeNavController === this.navController) {
+      PluginMiniAppSheet.activeNavController = null;
+    }
   }
 
   private onTargetChanged(): void {
@@ -300,7 +316,7 @@ export struct PluginMiniAppSheet {
   @Builder
   hostHeader() {
     Row({ space: AppSpacing.SM }) {
-      if (this.navState.canGoBack) {
+      if (this.navState.showsBack()) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(18)

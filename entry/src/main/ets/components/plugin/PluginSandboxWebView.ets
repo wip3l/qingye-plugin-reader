@@ -65,6 +65,30 @@ export struct PluginSandboxWebView {
 
   aboutToAppear(): void {
     this.bindHostMessageChannel();
+    this.navController.bindHistoryBack((): boolean => this.goBackInHistory());
+  }
+
+  /** 面板首页之后的 WebView 历史（onPageEnd 时已清掉 about:blank 等加载前的记录）。 */
+  private goBackInHistory(): boolean {
+    if (!this.attached || this.loading || this.errorText) return false;
+    try {
+      if (!this.controller.accessBackward()) return false;
+      this.controller.backward();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** 页面 pushState、popstate 或宿主后退之后重新量一次能否后退，有变化就告诉宿主容器（决定页头返回钮）。 */
+  private refreshHistoryState(): void {
+    let canGoBack = false;
+    try {
+      canGoBack = this.attached && this.controller.accessBackward();
+    } catch (_) {}
+    if (this.navController.setHistoryCanGoBack(canGoBack)) {
+      this.onNavigationChange(this.navController.currentState());
+    }
   }
 
   aboutToDisappear(): void {
@@ -118,9 +142,7 @@ export struct PluginSandboxWebView {
   }
 
   private resetNavigation(): void {
-    const empty = new PluginPanelNavState();
-    this.navController.setState(empty);
-    this.onNavigationChange(empty);
+    this.onNavigationChange(this.navController.resetState());
   }
 
   private setupMessageChannel(): void {
@@ -172,6 +194,13 @@ export struct PluginSandboxWebView {
 
     if (method === 'ui.closePanel') {
       this.onCloseRequest();
+      this.replyRpc(reqId, true, 'true', undefined);
+      return;
+    }
+
+    // 预置脚本在 pushState、popstate、hashchange 后发来，只用来重新量 WebView 历史。
+    if (method === 'ui.historyChanged') {
+      this.refreshHistoryState();
       this.replyRpc(reqId, true, 'true', undefined);
       return;
     }
@@ -373,6 +402,25 @@ body {
       actions: navState.actions
     });
   }
+
+  // 页面内跳转（pushState、后退、改 hash）后让宿主重新量 WebView 历史：没声明 canGoBack 时，
+  // 返回键靠它决定是让 WebView 后退还是关闭面板，页头返回钮也跟着显示。
+  function notifyHistoryChanged() {
+    invoke('ui.historyChanged', {}).catch(function() {});
+  }
+  (function() {
+    const history = window.history;
+    const nativePushState = history ? history.pushState : null;
+    if (typeof nativePushState === 'function') {
+      history.pushState = function() {
+        const result = nativePushState.apply(history, arguments);
+        notifyHistoryChanged();
+        return result;
+      };
+    }
+    window.addEventListener('popstate', notifyHistoryChanged);
+    window.addEventListener('hashchange', notifyHistoryChanged);
+  })();
 
   function setNavigation(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
@@ -917,6 +965,10 @@ body {
               this.controller.clearHistory();
             } catch (_) {}
             this.loading = false;
+          })
+          // 同文档跳转（pushState / 后退）也会走这里；ArkWeb 不保证每次都回调，预置脚本另外上报 ui.historyChanged。
+          .onRefreshAccessedHistory((): void => {
+            this.refreshHistoryState();
           })
           .onErrorReceive((event: OnErrorReceiveEvent): void => {
             if (event.request.isMainFrame() && event.request.getRequestUrl() !== 'about:blank') {
