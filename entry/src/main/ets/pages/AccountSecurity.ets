@@ -384,6 +384,8 @@ struct AccountSecurityPage {
       Text('冷静期满后：\n' +
         '• 删除用户名、密码和恢复码，昵称头像改为“已注销用户”\n' +
         '• 删除云端同步的书架、进度、书签、划线等数据，以及阅读统计\n' +
+        '• 删除云空间里的书籍、字体和自定义主题\n' +
+        '• 剩余点数、会员和已兑换的主题全部作废，不能找回，也不能退款或转移\n' +
         '• 本机已下载的书和本地数据不受影响')
         .fontSize(AppFontSize.BODY)
         .lineHeight(22)
@@ -613,7 +615,7 @@ struct AccountSecurityPage {
     }
     const confirm = await ThemedDialog.showDialog(this.getUIContext(), {
       title: '确认注销账号？',
-      message: `所有设备会立即退出登录。${DELETION_GRACE_DAYS} 天内重新登录可撤销，期满后账号与云端数据都无法找回。`,
+      message: `所有设备会立即退出登录。${DELETION_GRACE_DAYS} 天内重新登录可撤销，期满后点数、会员和云端数据都无法找回。`,
       buttons: [
         { text: '再想想', color: ThemeRuntime.subTextColor(this.appDarkMode) },
         { text: '申请注销', color: ThemeRuntime.dangerColor(this.appDarkMode) }

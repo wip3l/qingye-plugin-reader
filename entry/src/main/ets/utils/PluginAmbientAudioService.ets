@@ -208,7 +208,20 @@ export class PluginAmbientAudioService {
     } catch (error) {
       entry.state = 'error';
       entry.error = error instanceof Error ? error.message : String(error);
-      this.syncAndNotify();
+      // 起播失败的音轨不留着：释放它的播放器；没有别的音轨时一并交还音频会话、后台任务和兜底媒体会话，
+      // 否则伴音条和锁屏一直显示在播、保活一直占着，直到插件主动调 stop。
+      if (this.tracks.get(entry.id) === entry) {
+        this.tracks.delete(entry.id);
+        await this.releaseTrackEntry(entry);
+        if (this.tracks.size === 0) {
+          await this.stopAllInternal();
+        } else {
+          this.syncAndNotify();
+          this.enqueueBackground((): Promise<void> => this.updateFallbackMetadata());
+        }
+      } else {
+        this.syncAndNotify();
+      }
       throw new Error(entry.error);
     }
 
@@ -334,13 +347,21 @@ export class PluginAmbientAudioService {
     this.primaryPendingTimerId = setTimeout((): void => {
       this.primaryPendingTimerId = -1;
       this.primarySessionPending = false;
+      // 新的主音频迟迟没起来：伴音还在播的话把兜底媒体会话补回来。
+      if (this.tracks.size > 0 && !this.isEffectivelyPaused()) {
+        this.enqueueBackground((): Promise<void> => this.ensureBackground());
+      }
     }, FALLBACK_HOLD_RELEASE_MS);
     await this.enqueueBackground((): Promise<void> => this.destroyFallbackSession());
   }
 
   private onPrimaryStateChanged(active: boolean, primaryPaused: boolean): void {
-    this.primarySessionPending = false;
-    this.clearPrimaryPendingTimer();
+    // 交接期间旧主音频停下发来的“不活跃”不算数：只有新主音频起来（或超时）才结束让出，
+    // 否则会在新主音频建会话之前把兜底媒体会话又建回来，同一 Ability 里出现两个媒体会话。
+    if (active) {
+      this.primarySessionPending = false;
+      this.clearPrimaryPendingTimer();
+    }
     const wasActive = this.sawPrimaryActive;
     this.sawPrimaryActive = active;
 

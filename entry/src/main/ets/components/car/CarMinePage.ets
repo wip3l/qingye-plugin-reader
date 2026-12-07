@@ -41,7 +41,7 @@ export struct CarMinePage {
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('readStatsRecording') readStatsRecording: boolean = true;
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
-  @StorageProp('webParseNoticePending') webParseNoticePending: boolean = false;
+  @StorageProp('sourceManagerEnabled') sourceManagerEnabled: boolean = false;
   @StorageProp('accountLoggedIn') accountLoggedIn: boolean = false;
   @StorageProp('accountDisplayName') accountDisplayName: string = '';
   @StorageProp('accountAvatarUrl') accountAvatarUrl: string = '';
@@ -99,11 +99,14 @@ export struct CarMinePage {
             this.groupTitle('书籍与书源')
             this.settingRow({ icon: $r('sys.symbol.download'), tint: TINT_CLAY, title: '书籍导入',
               url: 'pages/BookImport' })
-            this.settingRow({ icon: $r('sys.symbol.worldclock'), tint: TINT_BLUE, title: '在线阅读',
-              url: 'pages/WebParseSettings' })
+            // 与手机版“我的”一致：在线阅读、书源管理由插件挂载，书源管理只在启用书源管理插件后出现。
+            this.settingRow({ icon: $r('sys.symbol.square_grid_2x2'), tint: TINT_BLUE, title: '插件管理',
+              url: 'pages/PluginManager' })
             if (this.webParseEnabled) {
-              this.settingRow({ icon: $r('sys.symbol.list_bullet'), tint: TINT_TEAL, title: '书源管理',
-                url: 'pages/BookSource' })
+              if (this.sourceManagerEnabled) {
+                this.settingRow({ icon: $r('sys.symbol.list_bullet'), tint: TINT_TEAL, title: '书源管理',
+                  url: 'pages/BookSource' })
+              }
               this.settingRow({ icon: $r('sys.symbol.magnifyingglass'), tint: TINT_SLATE, title: '搜索与发现',
                 url: 'pages/SearchExploreSettings' })
             }
@@ -323,8 +326,7 @@ export struct CarMinePage {
   }
 
   rowValue(url: string): string {
-    if (url === 'pages/ReadingStats') return this.readStatsRecording ? '' : '已暂停';
-    return url === 'pages/WebParseSettings' ? this.webParseValue() : '';
+    return url === 'pages/ReadingStats' && !this.readStatsRecording ? '已暂停' : '';
   }
 
   rowSub(url: string): string {
@@ -334,10 +336,6 @@ export struct CarMinePage {
   syncSummary(): string {
     return CloudSyncSettingsStore.statusSummary(this.accountLoggedIn, this.cloudSyncEnabled,
       this.cloudSyncStatus, this.cloudSyncPendingCount, this.cloudSyncLastSuccessAt);
-  }
-
-  webParseValue(): string {
-    return this.webParseEnabled ? (this.webParseNoticePending ? '待确认须知' : '已开启') : '未开启';
   }
 
   isThemeModeSelected(mode: string): boolean {

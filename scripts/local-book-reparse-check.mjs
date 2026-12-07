@@ -122,13 +122,16 @@ const serviceFile = 'core/book/LocalBookService.ets';
 const Service = compile(`class LocalChapterData { title = ''; content = ''; sourcePath = ''; variable = ''; }
 class BookChapter {}
 class LocalBookService { static TYPE_TXT = 0; static TYPE_EPUB = 1; static parserRebuilds = new Map();
-${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'rebuildEpubIndex', 'persistEpubChapters']
+  static SUPPORTED_FORMATS = ['txt', 'epub', 'mobi', 'azw3', 'azw', 'fb2', 'fbz', 'pdf', 'cbz'];
+${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'ensurePluginParserCurrent',
+  'rebuildEpubIndex', 'persistEpubChapters']
     .map(n => method(serviceFile, n)).join('\n')}
 }; LocalBookService`, {
   appDb: globalThis.__appDb = {},
   fileUri: { getUriFromPath: path => `file://${path}` },
   ReadBookEngine: { discardSession: () => {} },
   PdfBookService: {},
+  PluginFormatImporterBridge: globalThis.__pluginImporters = { available: false, hasImporter() { return this.available; } },
   LocalBookContentFill: { schedule: (bookUrl, force = false) => { globalThis.__fills.push(`${bookUrl}:${force}`); } },
 });
 
@@ -153,6 +156,7 @@ function makeEnv({ chapterCount = 3, replaceFails = false, parseDelay = 0 } = {}
     isPdfBook: () => false,
     exists: () => true,
     formatOf: () => 'epub',
+    ensureTxtParserCurrent: async () => { log.push('txt'); return true; },
     parserVersionFor: () => '13',
     hashText: text => text,
     currentEpubChapterPath: async () => '',
@@ -208,6 +212,38 @@ function makeBook(version, totalChapterNum = 2) {
   assert.equal(second, true);
   assert.equal(log.filter(entry => entry === 'parse').length, 1);
   assert.equal(Service.parserRebuilds.size, 0);
+}
+
+{
+  // 插件导入的格式（bookType: "text" 时书籍类型也是 TXT）：插件没装、停用或清单还没加载完时沿用已导入的目录，
+  // 不能交给内置 TXT 解析器去读插件格式的原文件。
+  const { log } = makeEnv({ chapterCount: 2 });
+  Service.formatOf = () => 'docx';
+  Service.parserVersionFor = () => 'plugin:none';
+  globalThis.__pluginImporters.available = false;
+  const book = makeBook('plugin:demo:1.0.0');
+  book.type = 0;
+  assert.equal(await Service.ensureLocalParserCurrent({}, book), false);
+  assert.deepEqual(log, []);
+  assert.equal(book.getVariable('localParserVersion'), 'plugin:demo:1.0.0');
+}
+{
+  // 插件在、版本没变：不重建；插件升级了版本：交给插件重新解析，不走 TXT。
+  globalThis.__pluginImporters.available = true;
+  let env = makeEnv({ chapterCount: 2 });
+  Service.formatOf = () => 'docx';
+  Service.parserVersionFor = () => 'plugin:demo:1.0.0';
+  const book = makeBook('plugin:demo:1.0.0');
+  book.type = 0;
+  assert.equal(await Service.ensureLocalParserCurrent({}, book), false);
+  assert.deepEqual(env.log, []);
+  env = makeEnv({ chapterCount: 2 });
+  Service.formatOf = () => 'docx';
+  Service.parserVersionFor = () => 'plugin:demo:1.1.0';
+  assert.equal(await Service.ensureLocalParserCurrent({}, book), true);
+  assert.ok(!env.log.includes('txt'));
+  assert.deepEqual(env.log.slice(0, 4), ['update:importing', 'parse', 'replace', 'update:plugin:demo:1.1.0']);
+  globalThis.__pluginImporters.available = false;
 }
 
 // 导入覆盖已有的书时同样先写目录、后记版本。

@@ -336,17 +336,25 @@ const accountCenter = fs.readFileSync(
 );
 assert.ok(accountCenter.includes('this.fileSyncManagerEnabled'), 'AccountCenter must gate CloudFiles behind fileSyncManagerEnabled');
 
-const syncEntry = searchSettings('数据同步')[0];
-assert.equal(syncEntry?.title, '数据同步');
-assert.equal(syncEntry?.requiresSyncManager, true);
+// “数据与存储”页同时放云同步、备份与迁移和存储空间：页面本身不随同步插件隐藏，只有云同步那几项要求插件。
+const storageEntry = searchSettings('数据与存储')[0];
+assert.equal(storageEntry?.title, '数据与存储');
+assert.notEqual(storageEntry?.requiresSyncManager, true, '数据与存储 entry must stay visible without the sync plugin');
 
 const cloudSyncRow = searchSettings('云同步')[0];
 assert.equal(cloudSyncRow?.title, '云同步');
 assert.equal(cloudSyncRow?.requiresSyncManager, true);
 
+const dataSyncEntries = SETTINGS_SEARCH_ENTRIES.filter((e) => e.page.url === 'pages/DataSync');
 assert.ok(
-  SETTINGS_SEARCH_ENTRIES.filter((e) => e.page.url === 'pages/DataSync').every((e) => e.requiresSyncManager === true),
-  'All DataSync search entries must require syncManager'
+  dataSyncEntries.filter((e) => e.section === '同步设置' || e.section === '同步内容')
+    .every((e) => e.requiresSyncManager === true),
+  'Cloud sync search entries must require syncManager'
+);
+assert.ok(
+  dataSyncEntries.filter((e) => e.section === '备份与迁移' || e.section === '存储空间')
+    .every((e) => e.requiresSyncManager !== true),
+  'Backup and storage search entries must not require syncManager'
 );
 
 console.log('plugin-cloud-sync-check passed');

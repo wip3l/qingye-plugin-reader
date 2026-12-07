@@ -1,6 +1,6 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
-import { getManifestContentSources, PluginRegistry } from '@legado/pluginengine';
+import { PluginRegistry, requiresWebParseGate } from '@legado/pluginengine';
 
 /** 使用须知里的一条：小标题加一两句说明。 */
 export class WebParseNoticeItem {
@@ -157,10 +157,9 @@ export class WebParseSettingsStore {
     await registry.ensureInitialized();
     for (const rec of registry.listAll()) {
       if (!rec.enabled) continue;
-      if (
-        rec.manifest.contributes.sourceManager !== undefined ||
-        getManifestContentSources(rec.manifest).length > 0
-      ) {
+      // 与“须知待确认”的判定（hasActiveWebParseGatedPlugin）用同一个条件：只停书源类插件的话，
+      // 带 source.read / webview.verify / 全域名的插件仍开着，须知会在每次启动时再弹出来。
+      if (requiresWebParseGate(rec.manifest)) {
         await registry.setPluginEnabled(rec.manifest.id, false);
       }
     }

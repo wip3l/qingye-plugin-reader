@@ -204,6 +204,7 @@ import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../componen
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
 import { BoundPluginContribution, PluginExporterContribution, PluginPanelOpenSpec, PluginReaderActionContribution } from '@legado/pluginengine';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
+import { PluginPanelNavController } from '../core/plugin/PluginPanelNav';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
@@ -600,10 +601,16 @@ struct ReadBookPage {
   @State readerInlinePageMode: boolean = false;
   @State readerInlinePage: NativeCommentPage = new NativeCommentPage();
   @StorageProp('pluginRegistryRevision') @Watch('onPluginRegistryChanged') pluginRegistryRevision: number = 1;
+  /** 当前正文是按哪一组正文处理插件（PluginContentBridge.activeSignature）准备的；变了才重新准备本章。 */
+  private readerContentPluginSignature: string = '';
+  /** 已向插件发过 bookOpen、还没发 bookClose 的书；同页重载（换源、换编码、换目录规则）时据此配对开合事件。 */
+  private pluginOpenedBook: Book | null = null;
   @State readerPluginPanelMode: boolean = false;
   @State readerPluginPanelPluginId: string = '';
   @State readerPluginPanelPath: string = '';
   @State readerPluginPanelInitJson: string = '{}';
+  // 阅读页插件面板的返回：返回键先交给面板内部页 / WebView 历史，退无可退才收起弹层（与小程序弹层一致）。
+  private readerPluginPanelNav: PluginPanelNavController = new PluginPanelNavController();
   private releasePluginPanelSubscription: (() => void) | null = null;
   private readerInlinePageSerial: number = 0;
   private readerCommentPanelHtml: string = '';
@@ -1855,6 +1862,8 @@ struct ReadBookPage {
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
     this.readerPageVisible = true;
+    // 页面盖住期间正文处理插件有变动时，回到阅读页补一次重排。
+    this.onPluginRegistryChanged();
     this.syncWatchRemoteHost();
     this.readerBrightnessReady = false;
     this.readerBrightnessSession.activate(getContext(this), (value: number): void => {
@@ -2088,12 +2097,15 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
-    PluginReaderEventBridge.emit(
-      'bookClose',
-      this.book,
-      this.currentChapterIndex,
-      this.chapters[this.currentChapterIndex]?.title || ''
-    );
+    if (this.pluginOpenedBook) {
+      PluginReaderEventBridge.emit(
+        'bookClose',
+        this.pluginOpenedBook,
+        this.currentChapterIndex,
+        this.chapters[this.currentChapterIndex]?.title || ''
+      );
+      this.pluginOpenedBook = null;
+    }
     this.releasePluginPanelSubscription?.();
     this.releasePluginPanelSubscription = null;
     this.closeBookOrbitCapsule(false);
@@ -2280,7 +2292,9 @@ struct ReadBookPage {
     this.stopReaderHoldingHandTracking();
     this.releaseReaderKeyboard();
     this.pauseReaderAutoScroll('已暂停');
-    if (this.readerInlinePageMode || this.readerPluginPanelMode) this.closeReaderCommentPanel();
+    // 插件面板不随页面隐藏关闭：面板里调 ui.pickFile（图库、拍照、文件选择）会拉起系统界面让阅读页进后台，
+    // 这时关掉面板会把 WebView 和等待中的选择结果一起销毁。
+    if (this.readerInlinePageMode) this.closeReaderCommentPanel();
     this.readerComicColor.setForeground(false);
     this.shortcutRoutingActive = false;
     this.readerPageVisible = false;
@@ -2608,12 +2622,18 @@ struct ReadBookPage {
       const activeTtsChapterIndex = this.activeMirroredTtsChapterIndex();
       const savedChapterIndex = activeTtsChapterIndex >= 0 ? activeTtsChapterIndex : engine.curIdx;
       this.currentChapterIndex = this.clampChapterIndex(savedChapterIndex);
-      PluginReaderEventBridge.emit(
-        'bookOpen',
-        this.book,
-        this.currentChapterIndex,
-        this.chapters[this.currentChapterIndex]?.title || ''
-      );
+      // 同页重新加载同一本书（换编码、换目录规则）不再重复发 bookOpen；换源换成了另一本书时先给旧书发 bookClose。
+      const previousOpened = this.pluginOpenedBook;
+      if (!previousOpened || previousOpened.bookUrl !== this.book?.bookUrl) {
+        if (previousOpened) PluginReaderEventBridge.emit('bookClose', previousOpened, 0, '');
+        PluginReaderEventBridge.emit(
+          'bookOpen',
+          this.book,
+          this.currentChapterIndex,
+          this.chapters[this.currentChapterIndex]?.title || ''
+        );
+        this.pluginOpenedBook = this.book;
+      }
       const savedPosition = this.currentChapterIndex === savedChapterIndex ? Math.max(0, engine.curPos) : 0;
       const savedOffset = activeTtsChapterIndex < 0 ?
         this.savedReaderProgressOffset(this.book, this.currentChapterIndex) : -1;
@@ -5471,6 +5491,13 @@ struct ReadBookPage {
       backgroundColor: this.readerCommentPanelWebBackground(),
       // 圆角跟随主题设置里的“大圆角”，与其它面板、对话框一致；每次打开时读取。
       radius: LengthMetrics.vp(ThemeRuntime.largeRadius()),
+      onWillDismiss: (action: DismissSheetAction): void => {
+        if (action.reason === DismissReason.PRESS_BACK && this.readerPluginPanelMode &&
+          this.readerPluginPanelNav.dispatchBack()) {
+          return;
+        }
+        this.closeReaderCommentPanel();
+      },
       onDisappear: () => {
         if (!this.showReaderCommentPanel) {
           this.resetReaderCommentPanelState();
@@ -5515,6 +5542,7 @@ struct ReadBookPage {
             panelPath: this.readerPluginPanelPath,
             initialDataJson: this.readerPluginPanelInitJson,
             darkMode: this.appDarkMode,
+            navController: this.readerPluginPanelNav,
             onCloseRequest: () => this.closeReaderCommentPanel()
           })
         }
@@ -6879,8 +6907,7 @@ struct ReadBookPage {
 
   canSelectTxtCharset(): boolean {
     const currentBook = this.book;
-    return currentBook !== null && LocalBookService.isLocalBook(currentBook) &&
-      currentBook.type === LocalBookService.TYPE_TXT;
+    return LocalBookService.isLocalTxtBook(currentBook);
   }
 
   txtCharsetMenuLabel(): string {
@@ -9774,6 +9801,9 @@ struct ReadBookPage {
 
   async prepareReaderContentRules(content: string, chapterIndex: number): Promise<string> {
     if (!content) return '';
+    if (chapterIndex === this.currentChapterIndex) {
+      this.readerContentPluginSignature = PluginContentBridge.activeSignature();
+    }
     const key = this.readerPreparedContentKey(content, chapterIndex);
     const cached = ReaderPreparedContentCache.get(key);
     if (cached !== undefined) return cached;
@@ -22620,8 +22650,33 @@ ${leading}` : leading;
     if (this.readerEntryInitializing || !this.readerPageVisible || !this.content) {
       return;
     }
+    // 只有正文处理插件那一组变了（装、卸、启停、改设置）才要重排；别的插件变动不碰正文。
+    if (PluginContentBridge.activeSignature() === this.readerContentPluginSignature) return;
+    this.reloadReaderContentForPlugins().catch((error: Error) => {
+      console.warn('正文处理插件变动后重排本章失败:', error);
+    });
+  }
+
+  /**
+   * this.content 是按旧的一组插件处理过的正文，拿它重排还是旧结果：和替换规则变动一样，
+   * 清掉分页与准备缓存，从原文重新准备本章再分页，停在原来的页。
+   */
+  async reloadReaderContentForPlugins(): Promise<void> {
+    this.readerPaginationCache.clear();
     ReaderPreparedContentCache.forgetBook(this.bookUrl);
-    this.paginateContent(this.content);
+    this.adjacentPaginationPreloadSerial++;
+    this.pageTurnPreviewKey = '';
+    this.pageTurnPreviewLoadingKey = '';
+    if (!this.book || this.chapters.length === 0) return;
+    const chapterIndex = this.currentChapterIndex;
+    const raw = this.readerEngine().getCachedContent(chapterIndex);
+    if (!raw) return;
+    this.pendingRestorePageIndex = Math.max(this.pendingRestorePageIndex, this.currentPageIndex);
+    const processed = await this.prepareReaderContentRules(raw, chapterIndex);
+    if (chapterIndex !== this.currentChapterIndex) return;
+    this.content = processed;
+    this.paginateContent(processed, chapterIndex);
+    this.refreshReaderTextRender();
   }
 
   currentPluginBookType(): 'text' | 'epub' | 'comic' | 'pdf' {

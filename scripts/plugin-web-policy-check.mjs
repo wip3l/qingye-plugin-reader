@@ -185,6 +185,53 @@ assert.match(
   );
   assert.equal(sandboxWindow.qingye.ui.proxyImageUrl('file:///etc/passwd'), '');
 
+  // Gesture-gated methods: the check must hold for the raw qingye.invoke too, and must read the native
+  // userActivation getters captured before plugin scripts run, so overriding them later does not help.
+  {
+    let gestureActive = false;
+    class UserActivation {
+      get isActive() {
+        if (!(this instanceof UserActivation)) throw new TypeError('Illegal invocation');
+        return gestureActive;
+      }
+    }
+    const realActivation = new UserActivation();
+    class Navigator {
+      get userActivation() {
+        if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation');
+        return realActivation;
+      }
+    }
+    let gestureListener = null;
+    const gestureWindow = { addEventListener: (type, fn) => { if (type === 'message') gestureListener = fn; }, history: {} };
+    vm.runInContext(scriptMatch[1], vm.createContext({
+      window: gestureWindow,
+      document: { documentElement: { setAttribute: () => {} } },
+      navigator: new Navigator(),
+      Navigator,
+      UserActivation,
+      atob, btoa, encodeURIComponent, ArrayBuffer, Uint8Array
+    }));
+    const gestureSent = [];
+    gestureListener({ data: '__qingye_init_port__', ports: [{ postMessage: (wire) => {
+      if (typeof wire === 'string') gestureSent.push(JSON.parse(wire).method);
+    }, onmessage: null }] });
+    const q = gestureWindow.qingye;
+    await assert.rejects(q.invoke('source.openBook', { itemId: 'x' }), /用户点击/, 'raw invoke must be gesture-gated');
+    await assert.rejects(q.source.openBook('x'), /用户点击/, 'wrapper must be gesture-gated');
+    await assert.rejects(q.invoke('ui.pickFile', {}), /用户点击/);
+    Object.defineProperty(Navigator.prototype, 'userActivation', { get() { return { isActive: true }; } });
+    Object.defineProperty(UserActivation.prototype, 'isActive', { get() { return true; } });
+    await assert.rejects(q.invoke('source.openSearch', { keyword: 'k' }), /用户点击/,
+      'overriding userActivation after the preamble must not pass the gesture check');
+    q.invoke('env.info', {});
+    assert.equal(gestureSent[gestureSent.length - 1], 'env.info', 'ungated methods must not need a gesture');
+    gestureActive = true;
+    q.invoke('source.openBook', { itemId: 'x' });
+    assert.equal(gestureSent[gestureSent.length - 1], 'source.openBook', 'a real gesture must let the call through');
+    assert.ok(!gestureSent.includes('source.openSearch'), 'rejected calls must not reach the host');
+  }
+
   // Navigation bridge: style attribute, setNavigation RPC, host-driven back / refresh / action events
   const ui = sandboxWindow.qingye.ui;
   assert.equal(htmlAttrs['data-qy-nav'], 'custom');

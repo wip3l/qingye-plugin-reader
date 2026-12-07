@@ -47,7 +47,11 @@ export class PluginCastReadingBridge {
     const state = PluginCastReadingBridge.computeEffectiveStates(registry.hasActiveCastManager());
     AppStorage.setOrCreate(CastVoiceStore.STORAGE_CAST_MANAGER_ENABLED, state.castReadingManagerEnabled);
     if (prevEnabled && !state.castReadingManagerEnabled) {
-      MimoStore.notifyPluginDisabled();
+      // 只有多角色朗读本身开着时才停掉朗读会话：notifyPluginDisabled 会作废 MiMo 凭证、停下所有 MiMo 会话，
+      // 多角色没开时这样做会把正在进行的单音色 MiMo 朗读也一并打断。
+      let castActive = false;
+      try { castActive = CastVoiceStore.library().enabled; } catch (_) {}
+      if (castActive) MimoStore.notifyPluginDisabled();
     }
     CastVoiceStore.refreshEffectiveStorage();
     return state;

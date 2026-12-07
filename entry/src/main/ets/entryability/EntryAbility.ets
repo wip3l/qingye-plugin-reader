@@ -443,7 +443,12 @@ export default class EntryAbility extends UIAbility {
     LocalTtsModels.recoverInterruptedLoads(this.context);
     LocalTtsSelection.load(this.context);
     TtsTurnFollow.load(this.context);
-    this.accountBootstrapPromise = AccountSessionStore.load(this.context).then(() => {
+    // 账号、云同步由插件提供：插件清单加载完之前 accountManagerEnabled / syncManagerEnabled 都还是 false，
+    // isLoggedIn() 会当成未登录。webParseBootstrapPromise 里等过插件清单初始化，账号启动链等它一起，
+    // 否则主题权益检查会把专属主题和图标当成未登录撤掉，冷启动的前台同步也会被静默跳过。
+    this.accountBootstrapPromise = Promise.all([
+      AccountSessionStore.load(this.context), this.webParseBootstrapPromise
+    ]).then(() => {
       AiAccessPolicy.start();
       const userId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
       return CloudSyncSettingsStore.load(this.context, userId).then((): void => {});
@@ -511,10 +516,17 @@ export default class EntryAbility extends UIAbility {
     const launchTarget = this.handleLaunchWant(want);
     if (this.needsSharedFileLookup(want)) {
       let timer = -1;
+      let timedOut = false;
       const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, SHARE_RESOLVE_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, SHARE_RESOLVE_TIMEOUT_MS);
       });
-      const lookup = this.handleSharedWant(want).then(() => undefined).catch((e: Error) => {
+      const lookup = this.handleSharedWant(want).then((target: string) => {
+        // 超时后才拿到分享的文件：启动页已按普通启动进了首页，没人再看待导入的标记，按 onNewWant 的方式补开目标页。
+        if (timedOut) this.openLaunchTarget(target);
+      }).catch((e: Error) => {
         hilog.warn(0x0000, 'testTag', 'Read shared file failed: %{public}s', JSON.stringify(e));
       });
       this.launchSharePromise = Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
@@ -955,9 +967,11 @@ export default class EntryAbility extends UIAbility {
     if (type === 'com.amazon.azw3' || type === 'application/vnd.amazon.mobi8-ebook' ||
       type === 'application/azw3') return 'azw3';
     if (type === 'com.amazon.azw') return 'azw';
-    if (type === 'io.legado.read.fb2' || type === 'application/x-fictionbook+xml' ||
+    if (type === 'io.qingye.modular.fb2' || type === 'io.legado.read.fb2' ||
+      type === 'application/x-fictionbook+xml' ||
       type === 'application/x-fictionbook' || type === 'text/fb2+xml') return 'fb2';
-    if (type === 'io.legado.read.fbz' || type === 'application/x-zip-compressed-fb2') return 'fbz';
+    if (type === 'io.qingye.modular.fbz' || type === 'io.legado.read.fbz' ||
+      type === 'application/x-zip-compressed-fb2') return 'fbz';
     if (type === 'com.adobe.pdf' || type === 'application/pdf') return 'pdf';
     const sniffed = this.sniffExternalFileFormat(uri);
     if (sniffed) return sniffed;

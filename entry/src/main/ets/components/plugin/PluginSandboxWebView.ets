@@ -68,6 +68,13 @@ export struct PluginSandboxWebView {
   private pendingRequest: PendingPanelRequest | null = null;
   private rpcInFlight: number = 0;
   private rpcWaiting: (() => void)[] = [];
+  /**
+   * 消息通道代次：每次换页、重载、关闭面板（closePorts）加一。请求带着收到时的代次，
+   * 回复只发回原来那条通道；代次过期的排队请求不再执行，免得旧页面的结果按同一 id 落到新页面（或别的插件的页面）上。
+   */
+  private channelGen: number = 0;
+  /** 面板首页加载完时要清掉加载前的 about:blank 记录；之后面板内部的普通跳转保留历史，返回才能逐页退回。 */
+  private historyBaselinePending: boolean = false;
 
   private subscribedPluginId: string = '';
 
@@ -131,6 +138,10 @@ export struct PluginSandboxWebView {
 
   private closePorts(): void {
     this.pendingRequest = null;
+    this.channelGen++;
+    // 排队中的请求属于旧通道，丢掉；正在执行的请求完成后按代次丢弃回复，各自释放的槽位在 run 里按代次计数。
+    this.rpcWaiting = [];
+    this.rpcInFlight = 0;
     try {
       if (this.ports.length > 0) {
         this.ports[0].close();
@@ -265,9 +276,11 @@ export struct PluginSandboxWebView {
     }
 
     const pluginId = this.pluginId;
-    this.withRpcSlot((): Promise<void> => PluginRegistry.getInstance()
+    const gen = this.channelGen;
+    this.withRpcSlot(gen, (): Promise<void> => PluginRegistry.getInstance()
       .dispatchPanelHostCall(pluginId, method, metaJson, reqBytes)
       .then((res) => {
+        if (gen !== this.channelGen) return;
         if (method === 'http.batch' && !res.bytes) {
           const packed = packBatchBinaries(res.metaJson);
           this.replyRpc(reqId, true, packed.metaJson, packed.bytes);
@@ -276,16 +289,20 @@ export struct PluginSandboxWebView {
         this.replyRpc(reqId, true, res.metaJson, res.bytes);
       })
       .catch((err: Object) => {
+        if (gen !== this.channelGen) return;
         const msg = err instanceof Error ? err.message : String(err);
         this.replyRpc(reqId, false, msg, undefined);
       }));
   }
 
   /** 最多 MAX_PANEL_RPC_IN_FLIGHT 个宿主调用同时进行，其余按到达顺序排队。 */
-  private withRpcSlot(task: () => Promise<void>): void {
+  private withRpcSlot(gen: number, task: () => Promise<void>): void {
     const run = (): void => {
+      if (gen !== this.channelGen) return;
       this.rpcInFlight++;
       task().catch(() => {}).finally(() => {
+        // 通道已换：closePorts 已把计数清零、队列清空，旧请求不再占新通道的槽位。
+        if (gen !== this.channelGen) return;
         this.rpcInFlight--;
         const next = this.rpcWaiting.shift();
         if (next) next();
@@ -384,6 +401,30 @@ body {
 (function() {
   window.RTCPeerConnection = undefined;
   window.webkitRTCPeerConnection = undefined;
+  // 这段脚本先于插件脚本执行：趁现在把原生的 userActivation 取值器和 Reflect.apply 存下来，
+  // 之后插件改写 navigator.userActivation、isActive 或 Function.prototype.call 都骗不过手势检查。
+  const reflectApply = Reflect.apply;
+  const nativeNavigator = typeof navigator === 'undefined' ? null : navigator;
+  const nativeActivation = (function() {
+    try {
+      const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation');
+      const activeDesc = Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive');
+      if (navDesc && typeof navDesc.get === 'function' && activeDesc && typeof activeDesc.get === 'function') {
+        return Object.freeze({ nav: navDesc.get, active: activeDesc.get });
+      }
+    } catch (e) {}
+    return null;
+  })();
+  // 当前是否处在用户点击等交互里。WebView 不支持 userActivation 时照旧放行（与原先一致）；取值出错一律拒绝。
+  function hasUserActivation() {
+    if (!nativeActivation || !nativeNavigator) return true;
+    try {
+      const ua = reflectApply(nativeActivation.nav, nativeNavigator, []);
+      return reflectApply(nativeActivation.active, ua, []) === true;
+    } catch (e) {
+      return false;
+    }
+  }
   let port = null;
   let nextId = 1;
   const pending = new Map();
@@ -556,9 +597,19 @@ body {
     pushNavigation();
   }
 
+  // 需要用户点击才能调用的方法：封装函数里各自检查了，底层 invoke 也得查，否则直接 qingye.invoke 就绕过去了。
+  const GESTURE_METHODS = { 'source.openSearch': 1, 'source.setExploreFilter': 1, 'source.openBook': 1, 'ui.pickFile': 1 };
+  function publicInvoke(method, payload, bytes) {
+    const name = String(method || '');
+    if (GESTURE_METHODS[name] === 1 && !hasUserActivation()) {
+      return Promise.reject(new Error(name + ' 必须在用户点击等交互中调用'));
+    }
+    return invoke(name, payload, bytes);
+  }
+
   window.qingye = Object.freeze({
     initData: window.__QINGYE_INIT__,
-    invoke: invoke,
+    invoke: publicInvoke,
     callPlugin: function(handler, payload) { return invoke('plugin.call', { handler: handler, payload: payload || {} }); },
     onMessage: function(fn) { listeners.add(fn); return function() { listeners.delete(fn); }; },
     close: function() { return invoke('ui.closePanel', {}); },
@@ -629,8 +680,7 @@ body {
       getSummary: function() { return invoke('source.getSummary', {}); },
       openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); },
       openSearch: function(keyword) {
-        var ua = navigator.userActivation;
-        if (ua && !ua.isActive) {
+        if (!hasUserActivation()) {
           return Promise.reject(new Error('source.openSearch 必须在用户点击等交互中调用'));
         }
         return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
@@ -639,8 +689,7 @@ body {
       exploreMenus: function(sourceId) { return invoke('source.exploreMenus', { sourceId: String(sourceId || '') }); },
       exploreFilters: function(sourceId) { return invoke('source.exploreFilters', { sourceId: String(sourceId || '') }); },
       setExploreFilter: function(sourceId, title, option) {
-        var ua = navigator.userActivation;
-        if (ua && !ua.isActive) {
+        if (!hasUserActivation()) {
           return Promise.reject(new Error('source.setExploreFilter 必须在用户点击等交互中调用'));
         }
         return invoke('source.setExploreFilter', {
@@ -664,8 +713,7 @@ body {
         return invoke('source.search', meta);
       },
       openBook: function(itemId) {
-        var ua = navigator.userActivation;
-        if (ua && !ua.isActive) {
+        if (!hasUserActivation()) {
           return Promise.reject(new Error('source.openBook 必须在用户点击等交互中调用'));
         }
         return invoke('source.openBook', { itemId: String(itemId || '') });
@@ -779,8 +827,7 @@ body {
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       pickFile: function(spec) {
         var s = spec || {};
-        var ua = navigator.userActivation;
-        if (ua && !ua.isActive) {
+        if (!hasUserActivation()) {
           return Promise.reject(new Error('ui.pickFile 必须在用户点击等交互中调用'));
         }
         return invoke('ui.pickFile', s).then(function(res) {
@@ -975,6 +1022,7 @@ body {
       const targetUrl = PluginWebAssetPolicy.buildPanelUrl(this.pluginId, this.panelPath);
       if (this.navigatedUrl === targetUrl) return;
       this.navigatedUrl = targetUrl;
+      this.historyBaselinePending = true;
       this.controller.loadUrl(targetUrl);
     } catch (e) {
       this.loading = false;
@@ -1073,10 +1121,14 @@ body {
               return;
             }
             this.setupMessageChannel();
-            try {
-              this.controller.clearHistory();
-            } catch (_) {}
+            if (this.historyBaselinePending) {
+              this.historyBaselinePending = false;
+              try {
+                this.controller.clearHistory();
+              } catch (_) {}
+            }
             this.loading = false;
+            this.refreshHistoryState();
           })
           // 同文档跳转（pushState / 后退）也会走这里；ArkWeb 不保证每次都回调，预置脚本另外上报 ui.historyChanged。
           .onRefreshAccessedHistory((): void => {

@@ -1113,8 +1113,8 @@ export class SystemTtsReader {
       this.currentFocusAudioReceived = false;
       this.currentFocusAudioWritten = false;
       const result = await this.awaitCustomAudioJob(generation, job);
+      // 换了一轮时输出归新一轮管，不能停它刚垫上的静音；同一轮里停止的情况 awaitCustomAudioJob 已经收掉。
       if (this.readGeneration !== generation || !this.active) {
-        this.httpReader.stopGapFill();
         return;
       }
       if (result.error || !result.audio) {
@@ -1280,8 +1280,8 @@ export class SystemTtsReader {
       this.currentFocusAudioReceived = false;
       this.currentFocusAudioWritten = false;
       const result = await this.awaitCustomAudioJob(generation, job);
+      // 换了一轮时输出归新一轮管，不能停它刚垫上的静音；同一轮里停止的情况 awaitCustomAudioJob 已经收掉。
       if (this.readGeneration !== generation || !this.active) {
-        this.httpReader.stopGapFill();
         return;
       }
       if (result.error || !result.audio) {

@@ -35,7 +35,8 @@ function harness({ initial = rows, updated = initial, lanes = 1, fail = false } 
     BookSourceGroupStore: { async load() { return []; } },
     ScrollAlign: { START: 'start' },
     setTimeout: callback => timers.push(callback),
-    router: { pushUrl: route => routes.push(route) }
+    router: { pushUrl: route => routes.push(route) },
+    PluginContentSourceBridge: { isPluginSource: () => false }
   });
   vm.runInContext(stripTypeScriptTypes(`globalThis.page = {
     ${['onPageShow', 'onPageHide', 'refreshSources', 'loadSources', 'applySourceFilters',

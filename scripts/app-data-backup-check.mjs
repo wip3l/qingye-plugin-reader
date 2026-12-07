@@ -156,7 +156,8 @@ function harness(t, nestedTarget = false) {
     PluginRegistry: {
       getInstance: () => ({
         exportBackupState: async () => active.pluginBackup || '',
-        restoreBackupState: async raw => { active.pluginBackup = raw; }
+        restoreBackupState: async raw => { active.pluginBackup = raw; },
+        reloadFromPersistence: async () => { active.pluginRegistryReloads = (active.pluginRegistryReloads || 0) + 1; }
       })
     },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },

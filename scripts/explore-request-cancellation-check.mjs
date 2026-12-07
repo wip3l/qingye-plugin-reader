@@ -11,7 +11,8 @@ const native={isNative:()=>true,filters:()=>[],
   exploreMenus:(_s,_h,_d,cancelled)=>new Promise((resolve,reject)=>pending.push({cancelled,resolve,reject}))};
 const context=vm.createContext({console,NativeSourceService:native,
   appDb:{getBookSource:async()=>source,getEnabledBookSourcesForExplore:async()=>[source]},
-  VerificationSupport:{clearVerification(){}},ExplorePlatformSelector:class{}});
+  VerificationSupport:{clearVerification(){}},ExplorePlatformSelector:class{},
+  PluginContentSourceBridge:{isPluginSource:()=>false}});
 const code=readEtsModule('core/book/ExploreCoordinator.ts');
 function method(source,name){
   const start=new RegExp(`^  (?:private )?(?:static )?(?:async )?${name}\\(`,'m').exec(source)?.index;

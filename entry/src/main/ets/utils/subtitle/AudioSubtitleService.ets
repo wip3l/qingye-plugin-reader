@@ -357,6 +357,8 @@ export class AudioSubtitleService {
     this.saveCache(this.nextJob, true);
     this.job = null;
     this.merged = [];
+    // 丢掉了插件字幕就要允许重新探测，否则同一章只认“已探测过”，插件字幕再也回不来。
+    if (this.pluginSubtitleCues.length > 0) this.pluginSubtitleProbedKey = '';
     this.pluginSubtitleKey = '';
     this.pluginSubtitleCues = [];
     this.audioCancelled = true;

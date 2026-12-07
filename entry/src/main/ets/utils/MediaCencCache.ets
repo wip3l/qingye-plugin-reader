@@ -28,6 +28,8 @@ interface CacheEntryStat {
  */
 export class MediaCencCache {
   private static readonly inFlight: Map<string, Promise<string>> = new Map();
+  /** 共用同一次下载的各个调用方的取消判断；全部取消了才真正取消这次下载。 */
+  private static readonly inFlightWaiters: Map<string, Array<() => boolean>> = new Map();
   private static tempSeq: number = 0;
 
   static directory(): string {
@@ -42,7 +44,8 @@ export class MediaCencCache {
     headers: Record<string, string>,
     drm: MediaDrmSpec,
     mediaKind: 'audio' | 'video',
-    isCancelled?: () => boolean
+    isCancelled?: () => boolean,
+    retried: boolean = false
   ): Promise<string> {
     if (drm.algorithm !== 'cenc' || !/^[0-9a-f]{32}$/i.test(drm.keyHex)) {
       throw new Error('不支持的媒体加密格式或密钥无效');
@@ -63,20 +66,42 @@ export class MediaCencCache {
       } catch (_) {}
     }
 
+    const waiter: () => boolean = isCancelled || ((): boolean => false);
     const existing = MediaCencCache.inFlight.get(targetPath);
     if (existing) {
-      return await existing;
+      // 加入进行中的下载：只要还有一个调用方要它就不取消；先来的调用方取消了也不连累后来的。
+      MediaCencCache.inFlightWaiters.get(targetPath)?.push(waiter);
+      try {
+        const path = await existing;
+        if (waiter()) throw new Error('媒体加载已取消');
+        return path;
+      } catch (error) {
+        // 加入时那次下载已经按“全部取消”停下了：自己没取消就让出一拍后重新下载一次。
+        if (waiter() || retried || !MediaCencCache.isCancelError(error as Object)) throw error as Error;
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        return await MediaCencCache.prepareFile(url, headers, drm, mediaKind, isCancelled, true);
+      }
     }
 
-    const task = MediaCencCache.downloadAndDecrypt(url, headers, drm, targetPath, dir, isCancelled);
+    const waiters: Array<() => boolean> = [waiter];
+    const sharedCancelled = (): boolean => waiters.every((fn: () => boolean): boolean => fn());
+    const task = MediaCencCache.downloadAndDecrypt(url, headers, drm, targetPath, dir, sharedCancelled);
     MediaCencCache.inFlight.set(targetPath, task);
+    MediaCencCache.inFlightWaiters.set(targetPath, waiters);
     try {
-      return await task;
+      const path = await task;
+      if (waiter()) throw new Error('媒体加载已取消');
+      return path;
     } finally {
       if (MediaCencCache.inFlight.get(targetPath) === task) {
         MediaCencCache.inFlight.delete(targetPath);
+        MediaCencCache.inFlightWaiters.delete(targetPath);
       }
     }
+  }
+
+  private static isCancelError(error: Object): boolean {
+    return error instanceof Error && error.message === '媒体加载已取消';
   }
 
   private static async downloadAndDecrypt(
@@ -137,6 +162,8 @@ export class MediaCencCache {
         if (state.error || !chunk || chunk.byteLength === 0) return;
         if (isCancelled && isCancelled()) {
           state.error = new Error('媒体加载已取消');
+          // 取消了就断开连接，不再把剩下的（最多 200 MiB）白白下完。
+          try { client.destroy(); } catch (_) {}
           return;
         }
         if (state.offset + chunk.byteLength > MAX_SINGLE_MEDIA_BYTES) {
@@ -150,13 +177,20 @@ export class MediaCencCache {
           state.error = err instanceof Error ? err : new Error(String(err));
         }
       });
-      const status = await client.requestInStream(url, {
-        method: http.RequestMethod.GET,
-        header: reqHeaders,
-        connectTimeout: CONNECT_TIMEOUT_MS,
-        readTimeout: streamReadTimeout(60000, 30 * 60 * 1000),
-        usingCache: false
-      });
+      let status = 0;
+      try {
+        status = await client.requestInStream(url, {
+          method: http.RequestMethod.GET,
+          header: reqHeaders,
+          connectTimeout: CONNECT_TIMEOUT_MS,
+          readTimeout: streamReadTimeout(60000, 30 * 60 * 1000),
+          usingCache: false
+        });
+      } catch (requestError) {
+        // 取消时主动断开会让请求报错，这时按取消处理。
+        if (state.error) throw state.error;
+        throw requestError as Error;
+      }
       if (state.error) throw state.error;
       if (status < 200 || status >= 300) {
         throw new Error(`加密媒体下载失败（HTTP ${status}）`);

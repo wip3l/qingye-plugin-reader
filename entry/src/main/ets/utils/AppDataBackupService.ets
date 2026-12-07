@@ -23,6 +23,7 @@ import { MimoVoiceLibrary, MimoVoicePolicy } from '../core/mimo/MimoVoicePolicy'
 import { MimoStore } from './mimo/MimoStore';
 import { CastLibrary, CastVoicePolicy } from '../core/mimo/CastVoicePolicy';
 import { CastVoiceStore } from './mimo/CastVoiceStore';
+import { PluginRegistry } from '@legado/pluginengine';
 import { BookAnnotation } from '../model/reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../model/book/BookMark';
 
@@ -901,6 +902,14 @@ export class AppDataBackupService {
       }
       if (manifest.pluginKvStores && typeof manifest.pluginKvStores === 'object') {
         await AppDataBackupService.restorePluginKvStores(context, manifest.pluginKvStores);
+      }
+      // 插件清单写回了磁盘，内存里的还是导入前的；不重新加载的话，下一次启停或改插件设置会把旧清单写回去盖掉恢复的。
+      if (Object.keys(stores).includes('qingye_plugin_registry_v1')) {
+        try {
+          await PluginRegistry.getInstance().reloadFromPersistence();
+        } catch (e) {
+          console.warn('[AppDataBackup] reload plugin registry after restore failed:', e);
+        }
       }
     }
 

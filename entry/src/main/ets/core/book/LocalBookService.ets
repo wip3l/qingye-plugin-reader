@@ -266,7 +266,7 @@ export class LocalBookService {
   }
 
   static async setTxtCharsetOverride(context: Context, book: Book, charset: string): Promise<void> {
-    if (!LocalBookService.isLocalBook(book) || book.type !== LocalBookService.TYPE_TXT) {
+    if (!LocalBookService.isLocalTxtBook(book)) {
       throw new Error('仅本地 TXT 书籍支持切换字符编码');
     }
     const requested = (charset || '').trim();
@@ -302,7 +302,9 @@ export class LocalBookService {
   }
 
   static isLocalTxtBook(book: Book | null): boolean {
-    return !!book && LocalBookService.isLocalBook(book) && book.type === LocalBookService.TYPE_TXT;
+    // 插件导入的 text 类型格式书籍类型也是 TXT，但正文由插件解析，不能走 TXT 的编码 / 目录规则重建。
+    return !!book && LocalBookService.isLocalBook(book) && book.type === LocalBookService.TYPE_TXT &&
+      LocalBookService.formatOf(book) === 'txt';
   }
 
   static getTxtTocRuleRef(book: Book | null): string {
@@ -1044,6 +1046,10 @@ export class LocalBookService {
         (filePath: string): Promise<string> => LocalBookService.hashFile(filePath));
       return true;
     }
+    const format = LocalBookService.formatOf(book);
+    if (!LocalBookService.SUPPORTED_FORMATS.includes(format)) {
+      return await LocalBookService.ensurePluginParserCurrent(context, book, format);
+    }
     if (book.type === LocalBookService.TYPE_TXT) {
       return await LocalBookService.ensureTxtParserCurrent(context, book);
     }
@@ -1054,6 +1060,26 @@ export class LocalBookService {
       !await LocalBookService.lostChapters(context, book)) {
       // 导入时只分了章：上次后台补正文没做完（进程被杀等）的，打开时接着补。
       LocalBookContentFill.schedule(book.bookUrl);
+      return false;
+    }
+    await appDb.initWithContext(context);
+    book.putVariable('localParserVersion', 'importing');
+    await appDb.updateBook(book);
+    await LocalBookService.rebuildEpubIndex(context, book, localPath);
+    return true;
+  }
+
+  /**
+   * 插件导入的格式（bookType 为 text 时书籍类型也是 TXT）：只能交给同一个插件重新解析。
+   * 插件没装、已停用或插件清单还没加载完时找不到导入器，这时沿用已导入的目录和正文，
+   * 不能落到内置的 TXT / EPUB 解析器去读插件格式的原文件，否则会把插件解析好的正文换成乱码。
+   */
+  private static async ensurePluginParserCurrent(context: Context, book: Book, format: string): Promise<boolean> {
+    const localPath = book.getVariable('localFilePath');
+    if (!localPath || !LocalBookService.exists(localPath)) return false;
+    if (!PluginFormatImporterBridge.hasImporter(format)) return false;
+    if (book.getVariable('localParserVersion') === LocalBookService.parserVersionFor(format) &&
+      !await LocalBookService.lostChapters(context, book)) {
       return false;
     }
     await appDb.initWithContext(context);

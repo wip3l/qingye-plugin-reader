@@ -149,7 +149,16 @@ export class ExploreCoordinator {
       if (!source.enabledExplore || !source.exploreUrl) continue;
       if (sourceUrl && source.bookSourceUrl !== sourceUrl) continue;
       if (PluginContentSourceBridge.isPluginSource(source)) {
-        entries.push(...await PluginContentSourceBridge.exploreMenus(source));
+        // 和原生书源一样按书源兜住：一个插件书源出错（被停用、超时）不能把其它书源的发现分类一起拖空。
+        try {
+          const pluginEntries = await PluginContentSourceBridge.exploreMenus(source);
+          if (cancelled()) return [];
+          entries.push(...pluginEntries);
+        } catch (e) {
+          if (cancelled()) return [];
+          this.noticeMessage = e instanceof Error ? e.message : '发现分类加载失败';
+          console.warn('[ExploreCoordinator] plugin menus failed:', source.bookSourceName, this.noticeMessage);
+        }
         continue;
       }
       if (NativeSourceService.isNative(source)) {

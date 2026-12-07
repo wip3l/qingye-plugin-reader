@@ -144,6 +144,9 @@ export function inspectPluginZipBytes(
     cursor = nameEnd + extraLen + commentLen;
 
     if (rawName.endsWith('/')) {
+      // 目录条目同样要过路径校验：解压时会照名建目录，“../../x/”这类条目会建到解压目录外面。
+      const dirName = rawName.replace(/\/+$/, '');
+      if (dirName && dirName !== '.') normalizeSafePluginRelPath(dirName);
       continue;
     }
     const normalized = normalizeSafePluginRelPath(rawName);
