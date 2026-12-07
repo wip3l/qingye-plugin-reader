@@ -290,7 +290,8 @@ function makeWav({
   assert.ok(awaitStart >= 0, 'SystemTtsReader.awaitCustomAudioJob must exist');
   const awaitMethod = sysSource.slice(awaitStart, sysSource.indexOf('\n  }', awaitStart) + 4);
   const gapCalls = [];
-  const sysCtx = vm.createContext({ setTimeout, clearTimeout, gapCalls });
+  let stopGapCalls = 0;
+  const sysCtx = vm.createContext({ setTimeout, clearTimeout, gapCalls, onStop: () => { stopGapCalls++; } });
   const SysStub = vm.runInContext(
     stripTypeScriptTypes(`class SystemTtsReader {
       static readonly SYNTHESIS_WAIT_GAP_FILL_DELAY_MS: number = 25;
@@ -298,7 +299,10 @@ function makeWav({
       readGeneration: number = 1;
       active: boolean = true;
       paused: boolean = false;
-      httpReader = { startGapFill: (ms?: number) => { gapCalls.push(ms); } };
+      httpReader = {
+        startGapFill: (ms?: number) => { gapCalls.push(ms); },
+        stopGapFill: () => { onStop(); }
+      };
       ${awaitMethod}
     }; SystemTtsReader`),
     sysCtx
@@ -313,6 +317,21 @@ function makeWav({
     promise: new Promise((r) => setTimeout(() => r({ audio: {} }), 60))
   });
   assert.deepEqual(gapCalls, [60000], 'slow synthesis wait must start gap fill');
+  // A stale generation returning after a chapter/sentence switch MUST NOT stop the new round's gap fill
+  stopGapCalls = 0;
+  sysStub.readGeneration = 2;
+  sysStub.active = true;
+  await sysStub.awaitCustomAudioJob(1, { promise: Promise.resolve({ audio: {} }) });
+  assert.equal(stopGapCalls, 0, 'stale generation must not stop gap fill owned by newer generation');
+  // Stopping the same generation MUST clean up gap fill
+  sysStub.active = false;
+  await sysStub.awaitCustomAudioJob(2, { promise: Promise.resolve({ audio: {} }) });
+  assert.equal(stopGapCalls, 1, 'stopping active generation must stop gap fill');
+  // Neither playCustomQueue nor playLocalQueue may call stopGapFill on a stale-generation early return
+  assert.ok(
+    !/await this\.awaitCustomAudioJob\(generation, job\);\s*if \(this\.readGeneration !== generation \|\| !this\.active\)\s*\{\s*this\.httpReader\.stopGapFill\(\);/.test(sysSource),
+    'playCustomQueue/playLocalQueue must not stop gap fill when exiting on a stale generation'
+  );
 }
 
 console.log('plugin-tts-resilience-check passed');

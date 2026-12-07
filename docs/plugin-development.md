@@ -896,7 +896,8 @@ await window.qingye.audio.ambient.play({
   ```js
   return { outputFormat: 'pcm16le', sampleRate: 24000, __bytes: pcmUint8Array };
   ```
-  > 注：单次返回的音频可覆盖声明的 `outputFormat`（或 `mimeType`）与 `sampleRate`；倍速由宿主播放器无变调实时处理（`speedMode = 'client'`）。
+  > 注：单次返回的音频可覆盖声明的 `outputFormat`（或 `mimeType`）与 `sampleRate`；倍速由宿主播放器无变调实时处理（`speedMode = 'client'`，超过 2 倍速或渲染器不支持时的本地 WSOLA 变速由原生 C++ 后台线程执行）。
+- **熄屏稳定与重试保护**：宿主对插件音色内置瞬断重试（最多 `5` 次，权限/域名拦截等不可重试错误立即失败，不空等）；句间等待合成超过 `250ms` 自动向 PCM 输出垫静音（上限 `60s`），避免熄屏时被系统判无声冻结；播放 MP3 等文件格式音色前自动停止垫静音，并在播完后即时清理一次性临时文件。
 
 ### 6.6 `formatImporters`（本地电子书格式导入器）
 
@@ -916,6 +917,7 @@ await window.qingye.audio.ambient.play({
 
 - **必需权限**：`book.import`。
 - **`bookType`**：`"text"` \| `"epub"` \| `"comic"`（带插图或 HTML 结构的电子书建议填 `"epub"`）。
+- **异步写盘与让出**：导入结果中的章节与资源文件由宿主异步写入并按帧合作让出主线程，不会阻塞 UI。
 - **入参**（CPU `12s` / 墙钟 `60s`）：`handler(meta, rawBytes)`，其中 `meta` 为 `{ extension, fileName, byteLength }`，`rawBytes` 为原始文件字节。
 - **返回值**：
   ```json
@@ -1027,6 +1029,8 @@ await window.qingye.audio.ambient.play({
 | `decodeCover` | 否 | `handler({ url, sourceId, mediaType }, rawBytes)` | 解密后的封面图片二进制 `Uint8Array` / `bytes`；声明后宿主封面缓存自动带 `coverHeaders` 经 `domains`/SSRF 守卫下载、调用 `decodeCover` 并落盘缓存 | `4s` / `15s` |
 
 > [!NOTE]
+> - **搜索范围支持**：插件影子书源（`plugin://`）默认计入可搜索书源，可在搜索页选为“当前书源”、在“自选书源”面板勾选，也会在局域网阅读的书源列表中正常展示。
+> - **CENC 异步解密**：视频源返回 `drm: { algorithm: "cenc", keyHex }` 时，宿主在原生 C++ 后台线程完成 MP4 CENC 解密，播放加密视频不阻塞 UI 主线程。
 > - **`videoPage` 语义说明**：仅作为视频原生播放失败（如系统播放器返回编码不支持 `5400106`）或用户点击「网页播放」时的**普通联网 WebView 兜底播放页**。仅接受 `http://` / `https://` 地址，不允许 `plugin://` 或 `data:`，且出于隔离原则**不会**将媒体 `headers`（如 `Cookie`/`Authorization`）转发给该网页。
 > - **图片请求头白名单规则**：漫画正文 `images[].headers`/`imageHeaders` 与 `coverHeaders` 均允许常规防盗链及鉴权头（如 `Referer`、`Origin`、`User-Agent`、`Accept`、`Accept-Language`、`Cookie`、`Authorization` 及自定义 `X-*` 头），并统一禁止传输控制与原型污染头（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Upgrade`、`TE`、`Trailer`、`Proxy-*`、`Sec-*`、`__proto__`、`constructor`、`prototype`）。
 > - **结构化错误约定**：任意 `contentSource` handler 均可返回 `{ error: { code, message, retryAfterMs? } }`（推荐 `code`：`not_found` / `auth_required` / `rate_limited` / `network` / `parse` / `unsupported`），宿主会将错误原因与建议重试时长透传至界面提示与插件调试台。
@@ -1300,7 +1304,7 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
 # 1. 初始化脚手架（runtime: js | python | html | declarative）
 node tools/plugin-sdk/cli/qyplugin.mjs init ./my-plugin --runtime python --id io.example.myplugin
 
-# 2. 校验清单、权限、入口、票样 JSON、文件数与解压体积
+# 2. 校验清单、域名格式、权限匹配、设置与动作、扩展点字段、图标/面板/票样/assets 完整性、文件数与解压体积
 node tools/plugin-sdk/cli/qyplugin.mjs validate ./my-plugin
 
 # 3. 打包生成 .qyplugin 并输出体积与 SHA-256（自动忽略 .DS_Store / node_modules / __pycache__ / *.qyplugin）

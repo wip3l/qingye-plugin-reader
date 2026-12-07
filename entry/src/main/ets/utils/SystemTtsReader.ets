@@ -124,7 +124,7 @@ export class SystemTtsReader {
   private static readonly CUSTOM_TTS_PREFETCH_WINDOW: number = 3;
   private static readonly LOCAL_TTS_PREFETCH_WINDOW: number = 2;
   private static readonly SYNTHESIS_WAIT_GAP_FILL_DELAY_MS: number = 250;
-  private static readonly SYNTHESIS_WAIT_GAP_FILL_MAX_MS: number = 60000;
+  private static readonly SYNTHESIS_WAIT_GAP_FILL_MAX_MS: number = HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS;
   private static readonly CUSTOM_TTS_HIDDEN_GAP_LENGTH: number = 8;
   // Custom voices return the whole clip only after synthesizing it, so the wait before the first sound grows
   // with the first chunk (a 60-character WAV is ~430KB and 1-2s on Baidu). A shorter opening chunk starts
@@ -1244,6 +1244,7 @@ export class SystemTtsReader {
       if (this.readGeneration !== generation || !this.active || LocalTtsEngine.isCancelled(error)) {
         return;
       }
+      this.httpReader.stopGapFill();
       this.currentRequestId = '';
       this.active = false;
       const message = `离线音色朗读失败：${error.message || error}`;
