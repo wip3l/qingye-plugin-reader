@@ -1756,7 +1756,6 @@ struct SettingsPage {
       { value: '叠页' }
     ];
     if (this.readerPageTurnMode === 2) {
-      if (ReaderPageTurnAnimation.SIMULATION_AVAILABLE) options.push({ value: '仿真' });
       options.push({ value: '3D仿真' });
     }
     return options;
@@ -1772,7 +1771,6 @@ struct SettingsPage {
       ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK
     ];
     if (this.readerPageTurnMode === 2) {
-      if (ReaderPageTurnAnimation.SIMULATION_AVAILABLE) types.push(ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION);
       types.push(ReaderSettingsStore.PAGE_TURN_ANIMATION_3D);
     }
     return types;
@@ -2180,18 +2178,15 @@ struct SettingsPage {
 
   setReaderPageTurnMode(mode: number): void {
     this.readerPageTurnMode = mode;
-    if (mode === 0 && (Math.round(this.readerPageTurnAnimationType) ===
-      ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
-      Math.round(this.readerPageTurnAnimationType) === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D)) {
+    if (mode === 0 && Math.round(this.readerPageTurnAnimationType) === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       this.readerPageTurnAnimationType = ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK;
       ReaderSettingsStore.savePageTurnAnimationType(getContext(this), this.readerPageTurnAnimationType)
         .catch((e: Error) => {
           console.error('降级上下滑动翻页动画失败:', e);
         });
     }
-    if (mode === 0 && (Math.round(this.readerLandscapePageTurnAnimationType) ===
-      ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
-      Math.round(this.readerLandscapePageTurnAnimationType) === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D)) {
+    if (mode === 0 &&
+      Math.round(this.readerLandscapePageTurnAnimationType) === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       this.readerLandscapePageTurnAnimationType = ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK;
       ReaderSettingsStore.savePageTurnAnimationSplit(getContext(this), this.readerPageTurnAnimationSplit,
         this.readerLandscapePageTurnAnimationType).catch((e: Error) => {
@@ -2317,9 +2312,8 @@ struct SettingsPage {
   }
 
   normalizePageTurnAnimationType(type: number): number {
-    const value = ReaderPageTurnAnimation.resolveAvailable(type);
-    if (this.readerPageTurnMode === 0 && (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
-      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D)) {
+    const value = ReaderPageTurnAnimation.resolveRetired(type);
+    if (this.readerPageTurnMode === 0 && value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK;
     }
     if (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_NONE ||
@@ -2328,7 +2322,6 @@ struct SettingsPage {
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
-      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return value;
     }
