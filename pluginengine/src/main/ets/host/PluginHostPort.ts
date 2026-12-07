@@ -312,7 +312,15 @@ export interface PluginPickFileSpec {
   maxBytes: number;
   /** 直接复制到插件 data/ 下的绝对路径，此时不回传内容。 */
   destAbsPath?: string;
+  /**
+   * 从哪里选：file 系统文件选择器；image 系统图库；camera 系统相机现拍；
+   * ask 由宿主弹“图库 / 拍照 / 文件”让用户挑（accept 全是图片且插件没指定来源时）。
+   * 缺省按 file 处理。
+   */
+  source?: PluginPickFileSource;
 }
+
+export type PluginPickFileSource = 'file' | 'image' | 'camera' | 'ask';
 
 export interface PluginPickedFile {
   name: string;

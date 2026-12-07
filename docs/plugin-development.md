@@ -378,7 +378,7 @@ my-plugin.qyplugin (ZIP)
 
 - **强隔离网络与虚拟源**：
   - 开启 `incognitoMode`、`blockNetwork(true)`，禁用 `fileAccess`、`domStorageAccess`（`localStorage`/`sessionStorage` 不可用，请用 `window.qingye.kv`）、`databaseAccess`、`geolocationAccess`、弹窗（`alert`/`confirm`/`prompt`/`window.open`）、文件选择器与 `RTCPeerConnection`。
-  - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统文件选择器后把内容交给面板（见下表）。
+  - 因此 `<input type="file">` 与 `showOpenFilePicker` 在面板内无效（不弹选择器、`change` 不触发）。需要用户提供本地文件时，声明 `file.import` 并在点击事件中调用 `window.qingye.ui.pickFile()`，由宿主弹出系统选择器后把内容交给面板（见下表）；选图片时 `accept` 写图片类型即可得到“图库 / 拍照 / 文件”三选一，也可用 `source` 直接指定。
   - `indexedDB` 同样不可用。需要比 `qingye.kv`（单插件总量 `8 MiB`）更大的本地存储（如带图片的工程草稿）时，声明 `storage` 并用 `window.qingye.fs` 读写插件私有 `data/` 目录：`data/` 不计入 kv 总量，但面板单次调用的往返载荷上限 `16 MiB` 字符（二进制按 Base64 计，约合 `12 MiB` 原始字节），大内容请拆成多个文件分别读写（见下方示例）。
   - 仅通过 `onInterceptRequest` 将虚拟源 `https://plugin.qingye.local/<pluginId>/<relPath>` 映射到插件包内静态文件。
   - 图片加载（`imageAccess` / `onlineImageAccess`）保持开启，`<img>` 可显示包内 `assets/` 图片、`ui.proxyImageUrl()` 代理地址与 `data:image/...` 内联图片；其余外链图片在 `onInterceptRequest` 中直接返回 403（触发 `onerror`），不会真正发起网络请求。
@@ -417,7 +417,7 @@ my-plugin.qyplugin (ZIP)
 | `window.qingye.ui.onRefresh(fn)` | 注册后，宿主的「刷新」只调用 `fn` 让面板重新拉数据，不整页重载；全部取消订阅后恢复整页重载 |
 | `window.qingye.ui.onAction(fn)` | 接收 `actions` 菜单项点击，`fn(id)`，返回取消订阅函数 |
 | `window.qingye.ui.toast(message)` | 显示宿主轻提示 |
-| `window.qingye.ui.pickFile(spec?)` | 弹出系统文件选择器让用户选一个文件（需 `file.import`，必须在点击等用户交互中直接调用），参数与返回值同下文 `qingye.ui.pickFile` |
+| `window.qingye.ui.pickFile(spec?)` | 弹出系统文件选择器、图库或相机让用户选一个文件（需 `file.import`，必须在点击等用户交互中直接调用），参数与返回值同下文 `qingye.ui.pickFile` |
 | `window.qingye.ui.saveFile(spec, bytes?)` / `share(spec, bytes?)` / `copyText(text)` | 系统保存面板、系统分享（需 `file.export`）与只写剪贴板（需 `clipboard.write`） |
 | `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与魔数检测，上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
 | `window.qingye.close()` | 关闭当前面板 |
@@ -607,7 +607,7 @@ HTML 面板经宿主回传二进制时受单次 `16 MiB` 字符载荷上限约�
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
-| `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/..." }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。所选文件扩展名不在 `accept` 内时报错；用户取消返回 `null` |
+| `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/...", source?: "file" \| "image" \| "camera" }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。`accept` 也可写图片 MIME（`image/*` 等同 `.png .jpg .jpeg .webp .gif .bmp`，或 `image/png`、`image/jpeg` 等）。`source` 选来源：`"file"` 系统文件选择器、`"image"` 系统图库、`"camera"` 系统相机现拍（照片不进图库）；省略时 `accept` 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则直接用文件选择器（`as: "text"` 总是文件选择器）。图库 / 拍照得到的 HEIC 等不在 `accept` 内的格式、或超过大小上限的照片，宿主按 EXIF 摆正、必要时缩小后转成 `accept` 允许的格式（JPEG / WebP / PNG），返回的 `name` 扩展名随之改变。所选文件扩展名不在 `accept` 内时报错；用户取消返回 `null` |
 | `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
 | `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |
 | `qingye.ui.copyText(text)` | `clipboard.write` | 将文本写入系统剪贴板（只写不读，上限 `1 MiB` 字符） |

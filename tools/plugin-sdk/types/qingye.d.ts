@@ -135,12 +135,18 @@ export interface QingyeSaveFileSpec {
 }
 
 export interface QingyePickFileSpec {
-  /** 允许的扩展名，如 [".json", ".zip"]；省略表示不限类型 */
+  /** 允许的扩展名，如 [".json", ".zip"]；也可写图片 MIME：image/*（= png/jpg/jpeg/webp/gif/bmp）、image/png 等。省略表示不限类型 */
   accept?: string[];
   /** 读入内存的形式，默认 "bytes"；"text" 按 UTF-8 解码。读入内存的单文件上限 10 MiB */
   as?: 'bytes' | 'text';
   /** 直接复制到插件私有 data/ 下的路径（需同时声明 storage 权限），此时不回传内容；单文件上限 64 MiB */
   saveTo?: string;
+  /**
+   * 从哪里选："file" 系统文件选择器；"image" 系统图库；"camera" 系统相机现拍（照片不进图库）。
+   * 省略时：accept 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则用文件选择器。
+   * 图库 / 拍照得到的 HEIC 等不在 accept 内的格式、或超过大小上限的照片，宿主会转码（必要时缩小）成 accept 允许的格式。
+   */
+  source?: 'file' | 'image' | 'camera';
 }
 
 export interface QingyePickedFile {

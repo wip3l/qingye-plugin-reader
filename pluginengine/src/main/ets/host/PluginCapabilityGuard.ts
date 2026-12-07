@@ -28,6 +28,7 @@ import {
   PluginHttpRequest,
   PluginHttpResponse,
   PluginMimoRouteTarget,
+  PluginPickFileSource,
   PluginResolvedAudioSource,
   PluginSourceRouteTarget,
   PluginSourceSearchRequest,
@@ -150,7 +151,27 @@ export const MAX_PICK_FILE_INLINE_BYTES: number = 10 * 1024 * 1024;
 export const MAX_PICK_FILE_SAVE_BYTES: number = 64 * 1024 * 1024;
 const MAX_PICK_FILE_EXTENSIONS: number = 32;
 
-/** 把 accept 规范成小写、不带点的扩展名列表；非法项直接报错，避免静默放宽过滤。 */
+/** accept 写 image/* 时展开成的扩展名：网页里能直接显示的常见格式（HEIC 等由宿主转码后交出）。 */
+export const PICK_FILE_WEB_IMAGE_EXTENSIONS: string[] = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+/** 视为图片的扩展名：accept 全在这里面且没指定 source 时，宿主让用户在图库 / 拍照 / 文件里挑。 */
+const PICK_FILE_IMAGE_EXTENSIONS: string[] = PICK_FILE_WEB_IMAGE_EXTENSIONS.concat(['heic', 'heif', 'avif']);
+const PICK_FILE_IMAGE_MIME_EXTENSIONS: Record<string, string[]> = {
+  'image/png': ['png'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/jpg': ['jpg', 'jpeg'],
+  'image/webp': ['webp'],
+  'image/gif': ['gif'],
+  'image/bmp': ['bmp'],
+  'image/heic': ['heic'],
+  'image/heif': ['heif'],
+  'image/avif': ['avif']
+};
+const PICK_FILE_SOURCES: string[] = ['file', 'image', 'camera'];
+
+/**
+ * 把 accept 规范成小写、不带点的扩展名列表；非法项直接报错，避免静默放宽过滤。
+ * 除 ".ext" 外也认图片 MIME（image/*、image/png 等，和 <input accept> 的写法一致），按上表换成扩展名。
+ */
 export function normalizePickFileAccept(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) {
@@ -161,13 +182,43 @@ export function normalizePickFileAccept(raw: unknown): string[] {
   }
   const out: string[] = [];
   for (const item of raw) {
-    const ext = String(item ?? '').trim().toLowerCase().replace(/^\*?\./, '');
+    const text = String(item ?? '').trim().toLowerCase();
+    if (text.includes('/')) {
+      const mapped = text === 'image/*' ? PICK_FILE_WEB_IMAGE_EXTENSIONS : PICK_FILE_IMAGE_MIME_EXTENSIONS[text];
+      if (!mapped) {
+        throw new Error(`ui.pickFile 的 accept 项 "${String(item)}" 不受支持（支持 ".ext" 扩展名，或 image/*、image/png 等图片类型）`);
+      }
+      for (const ext of mapped) {
+        if (!out.includes(ext)) out.push(ext);
+      }
+      continue;
+    }
+    const ext = text.replace(/^\*?\./, '');
     if (!/^[a-z0-9][a-z0-9_-]{0,15}$/.test(ext)) {
-      throw new Error(`ui.pickFile 的 accept 项 "${String(item)}" 不是合法扩展名（仅支持 ".ext" 形式）`);
+      throw new Error(`ui.pickFile 的 accept 项 "${String(item)}" 不是合法扩展名（仅支持 ".ext" 形式或图片 MIME）`);
     }
     if (!out.includes(ext)) out.push(ext);
   }
   return out;
+}
+
+/** 校验 ui.pickFile 的 source；缺省返回空串。 */
+export function normalizePickFileSource(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return '';
+  const source = String(raw).trim().toLowerCase();
+  if (!PICK_FILE_SOURCES.includes(source)) {
+    throw new Error('ui.pickFile 的 source 只能是 "file"、"image" 或 "camera"');
+  }
+  return source;
+}
+
+/** 实际从哪里选：插件指定了就按它；没指定且 accept 全是图片时让用户挑，否则用文件选择器。 */
+export function resolvePickFileSource(source: string, extensions: string[]): PluginPickFileSource {
+  if (source === 'image' || source === 'camera' || source === 'file') return source;
+  if (extensions.length > 0 && extensions.every((ext: string) => PICK_FILE_IMAGE_EXTENSIONS.includes(ext))) {
+    return 'ask';
+  }
+  return 'file';
 }
 export const MAX_PLUGIN_SEARCH_KEYWORD_CHARS: number = 100;
 
@@ -673,10 +724,20 @@ export function assertPluginCallPermitted(
     if (options && options.interactive === false) {
       throw new Error(`${method} 仅允许在用户前台交互中调用`);
     }
-    normalizePickFileAccept(meta['accept']);
+    const pickExtensions = normalizePickFileAccept(meta['accept']);
     const asRaw = meta['as'];
     if (asRaw !== undefined && asRaw !== null && asRaw !== 'bytes' && asRaw !== 'text') {
       throw new Error('ui.pickFile 的 as 只能是 "bytes" 或 "text"');
+    }
+    const pickSource = normalizePickFileSource(meta['source']);
+    if ((pickSource === 'image' || pickSource === 'camera') && asRaw === 'text') {
+      throw new Error(`ui.pickFile 的 source 为 "${pickSource}" 时不能用 as: "text"`);
+    }
+    if (pickSource === 'image' || pickSource === 'camera') {
+      const notImage = pickExtensions.filter((ext: string) => !PICK_FILE_IMAGE_EXTENSIONS.includes(ext));
+      if (notImage.length > 0) {
+        throw new Error(`ui.pickFile 的 source 为 "${pickSource}" 时 accept 只能是图片类型，"${notImage[0]}" 不是图片`);
+      }
     }
     const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
     if (meta['saveTo'] !== undefined && meta['saveTo'] !== null && !saveToRaw) {
@@ -1562,13 +1623,17 @@ export class PluginHostDispatcher {
         const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
         const destAbsPath = saveToRaw ? this.resolvePluginPath(pluginDir, saveToRaw) : undefined;
         const readAs: 'bytes' | 'text' = meta['as'] === 'text' ? 'text' : 'bytes';
+        // as: "text" 读的是文本，不弹图库 / 拍照。
+        const source: PluginPickFileSource = readAs === 'text' ? 'file' :
+          resolvePickFileSource(normalizePickFileSource(meta['source']), extensions);
         this.interactiveDialogActive = true;
         try {
           const picked = await this.port.pickImportFile(manifest.id, {
             extensions,
             as: readAs,
             maxBytes: destAbsPath ? MAX_PICK_FILE_SAVE_BYTES : MAX_PICK_FILE_INLINE_BYTES,
-            destAbsPath
+            destAbsPath,
+            source
           });
           if (!picked) {
             return { metaJson: 'null' };

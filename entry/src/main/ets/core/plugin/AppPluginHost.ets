@@ -7,7 +7,13 @@ import picker from '@ohos.file.picker';
 import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
-import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
+import { window } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
+import { camera, cameraPicker } from '@kit.CameraKit';
+import { fileUri } from '@kit.CoreFileKit';
+import { copyFile, saveDocuments, selectDocuments, selectImages } from '../../platform/Files';
+import { ThemedDialog } from '../../utils/ThemedDialog';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { shareFiles } from '../../platform/Share';
 import {
   AnalyzeRule,
@@ -100,6 +106,11 @@ const REGISTRY_PREFS_NAME: string = 'qingye_plugin_registry_v1';
 const KV_PREFS_PREFIX: string = 'qingye_plugin_kv_';
 const SECRET_STORE_NAME: string = 'qingye_plugin_secrets_v1';
 const SECRET_KEY_ALIAS: string = 'qingye_plugin_secret_master_v1';
+
+interface ImageTranscodeTarget {
+  ext: string;
+  mime: string;
+}
 
 export class AppPluginHost implements PluginEngineHostPort {
   private static installedInstance: AppPluginHost | null = null;
@@ -1056,26 +1067,202 @@ export class AppPluginHost implements PluginEngineHostPort {
     if (!uiCtx) {
       throw new Error('当前页面不可弹出系统文件选择器');
     }
-    const opts = new picker.DocumentSelectOptions();
-    opts.selectMode = picker.DocumentSelectMode.FILE;
-    opts.maxSelectNumber = 1;
-    if (spec.extensions.length > 0) {
-      opts.fileSuffixFilters = [`文件|${spec.extensions.map((e: string) => `.${e}`).join(',')}`];
-    }
-    const uris = await selectDocuments(uiCtx, opts);
-    if (uris.length === 0 || !uris[0]) {
-      return null;
-    }
-    const uri = uris[0];
-    const name = AppPluginHost.pickedDisplayName(uri) || 'file';
-    if (spec.extensions.length > 0) {
-      const dot = name.lastIndexOf('.');
-      const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
-      if (!spec.extensions.includes(ext)) {
-        throw new Error(`所选文件类型不受支持，仅允许：${spec.extensions.map((e: string) => `.${e}`).join(' ')}`);
-      }
+    let source = spec.source ?? 'file';
+    if (source === 'ask') {
+      const chosen = await AppPluginHost.askPickSource(uiCtx);
+      if (!chosen) return null;
+      source = chosen;
     }
 
+    let uri = '';
+    let name = '';
+    const temps: string[] = [];
+    if (source === 'image') {
+      const uris = await selectImages(uiCtx, 1);
+      if (uris.length === 0 || !uris[0]) return null;
+      uri = uris[0];
+      name = AppPluginHost.pickedDisplayName(uri) || 'image.jpg';
+    } else if (source === 'camera') {
+      const shotPath = await AppPluginHost.takePhoto(uiCtx);
+      if (!shotPath) return null;
+      temps.push(shotPath);
+      uri = shotPath;
+      name = `IMG_${AppPluginHost.photoStamp()}.jpg`;
+    } else {
+      const opts = new picker.DocumentSelectOptions();
+      opts.selectMode = picker.DocumentSelectMode.FILE;
+      opts.maxSelectNumber = 1;
+      if (spec.extensions.length > 0) {
+        opts.fileSuffixFilters = [`文件|${spec.extensions.map((e: string) => `.${e}`).join(',')}`];
+      }
+      const uris = await selectDocuments(uiCtx, opts);
+      if (uris.length === 0 || !uris[0]) {
+        return null;
+      }
+      uri = uris[0];
+      name = AppPluginHost.pickedDisplayName(uri) || 'file';
+    }
+
+    try {
+      if (source !== 'file') {
+        // 图库里的 HEIC、或超过上限的大照片：插件收的是 accept 里的格式，宿主转码（必要时缩小）后再交出。
+        const ext = AppPluginHost.extensionOf(name);
+        const accepted = spec.extensions.length === 0 || spec.extensions.includes(ext);
+        const tooLarge = (await AppPluginHost.fileSize(uri)) > spec.maxBytes;
+        if (!accepted || tooLarge) {
+          const target = AppPluginHost.imageTranscodeTarget(spec.extensions, accepted ? ext : '');
+          if (target) {
+            const converted = `${uiCtx.cacheDir}/plugin-pick-${Date.now()}.${target.ext}`;
+            temps.push(converted);
+            await AppPluginHost.transcodeImage(uri, converted, target.mime, tooLarge);
+            uri = converted;
+            const dot = name.lastIndexOf('.');
+            name = `${dot > 0 ? name.slice(0, dot) : name}.${target.ext}`;
+          }
+        }
+      }
+      if (spec.extensions.length > 0) {
+        const ext = AppPluginHost.extensionOf(name);
+        if (!spec.extensions.includes(ext)) {
+          throw new Error(`所选文件类型不受支持，仅允许：${spec.extensions.map((e: string) => `.${e}`).join(' ')}`);
+        }
+      }
+      return await this.readPickedFile(uri, name, spec);
+    } finally {
+      for (const temp of temps) {
+        await this.removePath(temp).catch(() => {});
+      }
+    }
+  }
+
+  /** accept 全是图片且插件没指定来源时，像网页里的 <input type="file"> 一样让用户挑：图库、拍照或文件。 */
+  private static async askPickSource(uiCtx: common.UIAbilityContext): Promise<'image' | 'camera' | 'file' | null> {
+    const win = await window.getLastWindow(uiCtx);
+    const dark = AppStorage.get<boolean>('appDarkMode') === true;
+    const color = ThemeRuntime.primaryTextColor(dark);
+    try {
+      const result = await ThemedDialog.showActionMenu(win.getUIContext(), {
+        title: '选择图片',
+        buttons: [{ text: '图库', color: color }, { text: '拍照', color: color }, { text: '文件', color: color }]
+      }, dark);
+      return result.index === 0 ? 'image' : result.index === 1 ? 'camera' : 'file';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** 系统相机现拍一张，存到应用缓存（不进图库）；用户取消返回空串。调用方负责删掉返回的文件。 */
+  private static async takePhoto(uiCtx: common.UIAbilityContext): Promise<string> {
+    const path = `${uiCtx.cacheDir}/plugin-camera-${Date.now()}.jpg`;
+    const created = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    await fs.close(created);
+    let shot = false;
+    try {
+      const profile: cameraPicker.PickerProfile = {
+        cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK,
+        saveUri: fileUri.getUriFromPath(path)
+      };
+      const result = await cameraPicker.pick(uiCtx, [cameraPicker.PickerMediaType.PHOTO], profile);
+      shot = result.resultCode === 0 && (await AppPluginHost.fileSize(path)) > 0;
+    } finally {
+      if (!shot) {
+        await fs.unlink(path).catch(() => {});
+      }
+    }
+    return shot ? path : '';
+  }
+
+  private static photoStamp(): string {
+    const d = new Date();
+    const pad = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  }
+
+  private static extensionOf(name: string): string {
+    const dot = name.lastIndexOf('.');
+    return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  }
+
+  private static async fileSize(uriOrPath: string): Promise<number> {
+    const file = await fs.open(uriOrPath, fs.OpenMode.READ_ONLY);
+    try {
+      return Number((await fs.stat(file.fd)).size) || 0;
+    } finally {
+      await fs.close(file);
+    }
+  }
+
+  /**
+   * 转码成哪种格式：原格式在 accept 里且能编码就保持原格式（只是缩小），否则依次 JPEG、WebP、PNG 里挑 accept 允许的。
+   * accept 为空（不限类型）时用 JPEG。都不允许返回 null，由调用方按类型不符报错。
+   */
+  private static imageTranscodeTarget(extensions: string[], keepExt: string): ImageTranscodeTarget | null {
+    const allows = (ext: string): boolean => extensions.length === 0 || extensions.includes(ext);
+    const candidates: ImageTranscodeTarget[] = [
+      { ext: 'jpg', mime: 'image/jpeg' },
+      { ext: 'jpeg', mime: 'image/jpeg' },
+      { ext: 'webp', mime: 'image/webp' },
+      { ext: 'png', mime: 'image/png' }
+    ];
+    if (keepExt) {
+      const same = candidates.find((c: ImageTranscodeTarget) => c.ext === keepExt);
+      if (same && allows(same.ext)) return same;
+    }
+    return candidates.find((c: ImageTranscodeTarget) => allows(c.ext)) ?? null;
+  }
+
+  /** 解码 → 按 EXIF 方向摆正 → 长边不超过上限 → 编码写到 destPath。shrink 为 true 时上限更小、质量更低，用来压到大小上限以内。 */
+  private static async transcodeImage(uri: string, destPath: string, mime: string, shrink: boolean): Promise<void> {
+    const maxEdge = shrink ? 2560 : 4096;
+    const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let source: image.ImageSource | undefined = undefined;
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    try {
+      source = image.createImageSource(file.fd);
+      const info = await source.getImageInfo();
+      const longEdge = Math.max(info.size.width, info.size.height);
+      const scale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+      pixelMap = await source.createPixelMap({
+        desiredSize: { width: Math.max(1, Math.round(info.size.width * scale)), height: Math.max(1, Math.round(info.size.height * scale)) }
+      });
+      const degrees = await AppPluginHost.exifRotation(source);
+      if (degrees !== 0) await pixelMap.rotate(degrees);
+      packer = image.createImagePacker();
+      const packed = await packer.packToData(pixelMap, {
+        format: mime,
+        quality: shrink ? 85 : 92,
+        bufferSize: 32 * 1024 * 1024
+      });
+      const out = await fs.open(destPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        await fs.write(out.fd, packed);
+      } finally {
+        await fs.close(out);
+      }
+    } catch (e) {
+      throw new Error(`图片转换失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      if (packer) await packer.release().catch(() => {});
+      if (pixelMap) await pixelMap.release().catch(() => {});
+      if (source) await source.release().catch(() => {});
+      await fs.close(file);
+    }
+  }
+
+  private static async exifRotation(source: image.ImageSource): Promise<number> {
+    try {
+      const value = await source.getImageProperty(image.PropertyKey.ORIENTATION);
+      if (value === 'Right-top') return 90;
+      if (value === 'Bottom-right') return 180;
+      if (value === 'Left-bottom') return 270;
+    } catch (_) {
+    }
+    return 0;
+  }
+
+  /** 读入选中的文件：复制到 data/（saveTo）或按 bytes / text 读进内存。 */
+  private async readPickedFile(uri: string, name: string, spec: PluginPickFileSpec): Promise<PluginPickedFile | null> {
     const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
     let size = 0;
     let bytes = new Uint8Array(0);

@@ -518,7 +518,11 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   await assert.rejects(() => pick(importManifest, {}, { interactive: false }), /前台交互/);
   await assert.rejects(() => pick(importManifest, { accept: '.json' }), /accept/);
   await assert.rejects(() => pick(importManifest, { accept: ['../x'] }), /accept/);
-  await assert.rejects(() => pick(importManifest, { accept: ['image/png'] }), /accept/);
+  await assert.rejects(() => pick(importManifest, { accept: ['application/json'] }), /accept/);
+  await assert.rejects(() => pick(importManifest, { accept: ['video/*'] }), /accept/);
+  await assert.rejects(() => pick(importManifest, { source: 'gallery' }), /source/);
+  await assert.rejects(() => pick(importManifest, { source: 'image', as: 'text' }), /source/);
+  await assert.rejects(() => pick(importManifest, { source: 'camera', accept: ['.png', '.json'] }), /不是图片/);
   await assert.rejects(() => pick(importManifest, { as: 'base64' }), /as/);
   await assert.rejects(() => pick(importManifest, { saveTo: 'assets/x.bin' }), /data\//);
   await assert.rejects(() => pick(importManifest, { saveTo: 'data/../../etc/x' }));
@@ -541,10 +545,33 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   assert.deepEqual(JSON.parse(bytesRes.metaJson), { name: 'a.qytheme', size: 3 });
   assert.deepEqual([...bytesRes.bytes], [1, 2, 3]);
 
+  assert.equal(pickSpec.source, 'file', 'non-image accept uses the document picker');
+
+  // Image MIME accept expands to extensions; all-image accept without source lets the user choose
+  pickResult = { name: 'IMG_1.jpg', size: 1, bytes: new Uint8Array([9]) };
+  await pick(importManifest, { accept: ['image/*'] });
+  assert.deepEqual([...pickSpec.extensions], ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
+  assert.equal(pickSpec.source, 'ask', 'all-image accept offers gallery / camera / file');
+  await pick(importManifest, { accept: ['image/jpeg', '.PNG', 'image/heic'] });
+  assert.deepEqual([...pickSpec.extensions], ['jpg', 'jpeg', 'png', 'heic']);
+  assert.equal(pickSpec.source, 'ask');
+  await pick(importManifest, { accept: ['.png', '.json'] });
+  assert.equal(pickSpec.source, 'file', 'mixed accept stays on the document picker');
+  await pick(importManifest, {});
+  assert.equal(pickSpec.source, 'file', 'unrestricted accept stays on the document picker');
+  for (const source of ['image', 'camera', 'file']) {
+    await pick(importManifest, { accept: ['.png'], source });
+    assert.equal(pickSpec.source, source, `explicit source ${source} is passed through`);
+  }
+  await pick(importManifest, { accept: ['image/*'], source: 'FILE' });
+  assert.equal(pickSpec.source, 'file');
+
   // Text mode
   pickResult = { name: 'a.json', size: 2, text: '{}' };
   const textRes = await pick(importManifest, { as: 'text' });
   assert.equal(pickSpec.as, 'text');
+  await pick(importManifest, { as: 'text', accept: ['.png'] });
+  assert.equal(pickSpec.source, 'file', 'text mode never opens the gallery or camera');
   assert.deepEqual(JSON.parse(textRes.metaJson), { name: 'a.json', size: 2, text: '{}' });
   assert.equal(textRes.bytes, undefined);
 
