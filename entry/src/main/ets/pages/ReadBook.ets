@@ -6254,6 +6254,9 @@ struct ReadBookPage {
         HdsFeedback.showToast(enabled ? '本书正文转为简体' : '本书正文显示原文');
         return;
       }
+      case ReaderMenuSlot.REPLACE_RULES:
+        this.openCurrentReaderReplaceRules();
+        return;
       case ReaderMenuSlot.CACHE:
         this.openReaderCacheDialog();
         return;
