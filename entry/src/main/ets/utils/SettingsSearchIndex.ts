@@ -298,7 +298,7 @@ const NAVS: Nav[] = [
   ['我的', '阅读统计', '按日、周、月查看阅读时长和书籍排行', '时长 统计 排行', 'pages/ReadingStats', undefined, false],
   ['我的', '我的标记', '打分、状态、标签与短评', '评分 短评 想读 弃读', 'pages/BookMarkList', undefined, false],
   ['我的', '票夹', '读过、在读、弃读的书各一张票，可存图分享', '票根 藏书卡 电影票 读完 出票', 'pages/TicketAlbum', undefined, false],
-  ['我的', '书籍导入', '本地文件、ZIP 压缩包、WebDAV、OPDS、局域网传书', '导入 本地 txt epub 传书', 'pages/BookImport', undefined, false],
+  ['我的', '书籍导入', '本地文件、ZIP 压缩包、WebDAV、OPDS、BookOrbit、局域网传书', '导入 本地 txt epub 传书 书库 进度同步', 'pages/BookImport', undefined, false],
   ['我的', '插件管理', '导入、开发与管理 JS、Python 和 HTML 插件', '插件 扩展 脚本 词典 python js html qyplugin', 'pages/PluginManager', undefined, false],
   ['我的', '书源管理', '导入、分组、校验书源', '书源 源', 'pages/BookSource', undefined, true, true],
   ['我的', '阅读与收听', '小说、漫画、PDF、有声书、朗读', '', 'pages/Settings', undefined, false],
