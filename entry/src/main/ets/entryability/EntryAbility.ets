@@ -79,6 +79,7 @@ import { CloudAutoSync } from '../account/CloudAutoSync';
 import { ReaderCacheBudget } from '../core/book/ReaderCacheBudget';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
+import { CarScreenState } from '../utils/CarScreenState';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
@@ -133,6 +134,9 @@ export default class EntryAbility extends UIAbility {
     });
     WindowGrayscaleStore.load(this.context).catch((error: Error) => {
       console.warn('恢复墨水屏灰阶设置失败:', error);
+    });
+    CarScreenState.loadPreview(this.context).catch((error: Error) => {
+      console.warn('恢复车机布局预览设置失败:', error);
     });
     AudioOfflineSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复离线音频设置失败:', error);
@@ -574,6 +578,11 @@ export default class EntryAbility extends UIAbility {
         console.warn('墨水屏灰阶取主窗口失败:', error);
       }
       try {
+        CarScreenState.attach(this.context, windowStage.getMainWindowSync());
+      } catch (error) {
+        console.warn('车机屏检测取主窗口失败:', error);
+      }
+      try {
         CrashContextTrail.watchPages(windowStage.getMainWindowSync().getUIContext());
       } catch (error) {
         console.warn('记录页面切换失败:', error);
@@ -635,6 +644,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     releaseSystemBarListeners();
     WindowGrayscaleStore.detach();
+    CarScreenState.detach();
     this.mainWindowStage = null;
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
@@ -644,6 +654,7 @@ export default class EntryAbility extends UIAbility {
     ComicColorizer.setAppForeground(true);
     AmbientSound.setAppForeground(true);
     WindowGrayscaleStore.reapply();
+    CarScreenState.refresh();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
     readStatsTracker.setAppForeground(true);
     AppStorage.setOrCreate<number>('appLifecycleForegroundRevision', Date.now());
@@ -788,6 +799,7 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.syncSystemColorMode(newConfig);
+    CarScreenState.refresh();
     this.syncSystemFont(newConfig, 'configuration-update');
   }
 
