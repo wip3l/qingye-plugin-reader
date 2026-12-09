@@ -630,6 +630,12 @@ for (const token of ['ui.openUrl', 'ui.readText', 'audio.player.setLevelSampling
   assert.ok(py.includes(token), `py_guest.cpp missing ${token}`);
   assert.ok(webview.includes(token), `PluginSandboxWebView.ets missing ${token}`);
 }
+const pyExportListMatch = py.match(/for\s*\(\s*const\s+char\*\s+attrName\s*:\s*\{([\s\S]*?)\}\s*\)/);
+assert.ok(pyExportListMatch, 'py_guest.cpp missing qingye module attrName export list');
+for (const exportedAttr of ['"plugin"', '"video"', '"audio"', '"ui"']) {
+  assert.ok(pyExportListMatch[1].includes(exportedAttr), `py_guest.cpp qingye module missing exported attr ${exportedAttr}`);
+}
+assert.ok(/def is_mounted\(self,\s*tab_id\s*=/.test(py), 'py_guest.cpp is_mounted must default tab_id');
 assert.ok(httpClient.includes('requestInStream') && httpClient.includes('executeStreamSlice'), 'HttpClient must implement stream slice');
 assert.ok(remoteAudio.includes("amplitudeUpdate") && remoteAudio.includes('setAmplitudeListenerEnabled'), 'RemoteAudioPlayback must wire amplitudeUpdate');
 assert.ok(pluginManagerBridge.includes('self_upgrade_forbidden'), 'PluginManagerBridge must block self-upgrade');

@@ -18,11 +18,15 @@ export interface QingyeHttpRequestOptions {
   body?: string | Record<string, unknown>;
   timeoutMs?: number;
   responseType?: 'text' | 'bytes';
-  /** 有界流式切片字节上限（1 B - 16 MiB）；启用后改走流式读取并在达到上限时立即中止连接 */
+  /**
+   * 响应体字节上限（1 B - 16 MiB）。
+   * - 配合 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true` 时走系统流式切片通道（省略 `maxBytes` 默认 256 KiB），读满即中止连接并返回截断结果；
+   * - 两者均为 false/省略时走常规完整接收通道，超出 `maxBytes` 时抛错（`responseType: "bytes"` 省略时默认上限 20 MiB）。
+   */
   maxBytes?: number;
-  /** 达到 maxBytes 时按截断成功返回而非抛错（默认 true；仅在传了 maxBytes 时生效） */
+  /** 是否开启流式有界切片并在达到 maxBytes 时按截断成功返回（默认 false；设为 true 或 returnPartialOnTimeout: true 时才进入流式切片模式） */
   truncateOnLimit?: boolean;
-  /** 超时且已收到响应头/部分字节时按部分响应返回（默认 false；仅在传了 maxBytes 时生效） */
+  /** 是否开启流式有界切片并在超时且已收到响应头/部分字节时按部分响应返回（默认 false） */
   returnPartialOnTimeout?: boolean;
 }
 
@@ -189,7 +193,7 @@ export interface QingyeOpenUrlOptions {
 }
 
 export interface QingyeReadClipboardOptions {
-  /** 向用户展示的读取用途说明（上限 120 字，在含系统粘贴控件的确认弹窗中展示） */
+  /** 向用户展示的读取用途说明（上限 40 字，在含系统粘贴控件的确认弹窗中展示） */
   reason?: string;
 }
 
@@ -306,6 +310,7 @@ export interface QingyeAudioPlayerPlaySpec {
   track?: QingyeAudioTrackSpec;
   index?: number;
   positionMs?: number;
+  /** 播放倍速（宿主自动钳位至 0.5-3.0） */
   speed?: number;
   /** 默认 true：播完自动下一集；某集加载失败时也自动跳到相邻一集（url 连续失败最多跳 3 集） */
   autoNext?: boolean;
@@ -388,6 +393,7 @@ export interface QingyeVideoPlaySpec {
   positionMs?: number;
   autoNext?: boolean;
   loop?: boolean;
+  /** 播放倍速（宿主自动钳位至 0.75-3.0） */
   speed?: number;
   startMuted?: boolean;
   /** 退出全屏视频页时是否移交给宿主后台音频会话继续播放伴音 */
@@ -617,10 +623,11 @@ export type QingyePluginManagerRouteTarget =
 
 export interface QingyePluginManagerRouteOptions {
   pluginId?: string;
+  /** 配合 target="PluginManager"：预设分类筛选（all / translation / reader / tts / import / source / sync / account / ai / ticket / tool，上限 24 字） */
   category?: string;
   /** 配合 target="PluginInstall"：由宿主拉起安装预览的 .qyplugin 下载地址（须通过 domains / LAN 校验） */
   installUrl?: string;
-  /** 展示在安装预览来源行的可选说明（上限 60 字） */
+  /** 展示在安装预览来源行的可选说明（上限 40 字） */
   sourceLabel?: string;
 }
 
@@ -661,7 +668,7 @@ export interface QingyePluginInstallRequest {
   dataPath?: string;
   /** 也可通过第二参数或此字段直接传入二进制包（≤ 32 MiB） */
   bytes?: Uint8Array | ArrayBuffer;
-  /** 安装预览里展示的可选来源说明（上限 60 字） */
+  /** 安装预览里展示的可选来源说明（上限 40 字） */
   sourceLabel?: string;
 }
 
@@ -1509,13 +1516,17 @@ export type SubtitleFetchHandlerResponse =
 export interface VideoRefreshHandlerRequest {
   trackId: string;
   index: number;
-  reason: 'expiring' | 'error';
-  currentUrl: string;
+  /** 当前播放进度（毫秒） */
+  positionMs: number;
 }
 
 export interface VideoRefreshHandlerResponse {
+  source?: QingyeAudioSource;
+  assetPath?: string;
+  dataPath?: string;
   url?: string;
   headers?: Record<string, string>;
+  /** 新播放地址的过期时间戳（毫秒） */
   expiresAt?: number;
 }
 

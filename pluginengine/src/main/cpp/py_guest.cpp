@@ -324,9 +324,8 @@ class _PluginNamespace:
             meta['dataPath'] = meta.pop('data_path')
         if 'source_label' in meta and 'sourceLabel' not in meta:
             meta['sourceLabel'] = meta.pop('source_label')
-        bin_data = data_bytes
-        if bin_data is None and isinstance(meta.get('bytes'), bytes):
-            bin_data = meta.pop('bytes')
+        spec_bytes = meta.pop('bytes', None)
+        bin_data = data_bytes if data_bytes is not None else (spec_bytes if isinstance(spec_bytes, bytes) else None)
         return _raw_call('plugin.install', meta, bin_data)
 
 class _SyncNamespace:
@@ -596,7 +595,7 @@ class _UiTabsNamespace:
     def get_bottom_bar(self):
         return _raw_call('ui.tabs.getBottomBar', {})
     getBottomBar = get_bottom_bar
-    def is_mounted(self, tab_id):
+    def is_mounted(self, tab_id=None):
         return _raw_call('ui.tabs.isMounted', {'tabId': '' if tab_id is None else str(tab_id)})
     isMounted = is_mounted
     def open_settings(self):
@@ -724,14 +723,14 @@ public:
             pkpy::PyVar inst = vm_->call(clsObj);
             for (const char* attrName : {
                      "raw_call", "env", "config", "secrets", "kv", "fs",
-                     "http", "parser", "crypto", "reader", "source", "sync",
+                     "http", "parser", "crypto", "reader", "source", "plugin", "sync",
                      "account", "mimo", "cast",
                      "aiSuperRes", "ai_super_res",
                      "aiColor", "ai_color",
                      "aiTranslate", "ai_translate",
                      "aiSubtitle", "ai_subtitle",
                      "eyeTurn", "eye_turn",
-                     "audio", "ui", "log" }) {
+                     "audio", "video", "ui", "log" }) {
                 qyMod->attr().set(attrName, vm_->getattr(inst, attrName));
             }
             pkpy::PyVar wasmNsCls = vm_->_main->attr().try_get("_WasmNamespace");
