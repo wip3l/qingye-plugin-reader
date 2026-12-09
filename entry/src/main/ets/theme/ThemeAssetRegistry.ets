@@ -1,6 +1,11 @@
 import { ThemeIds } from './ThemeModels';
 import { InstalledThemePack, InstalledThemePackReader, ThemePackRegistry } from './ThemePackRegistry';
-import { ThemeImageCrop, ThemePackageShelfBackdropDisplay } from './share/ThemePackageFormat';
+import {
+  backdropFillFor,
+  ThemeImageCrop,
+  ThemePackageBackdropFill,
+  ThemePackageShelfBackdropDisplay
+} from './share/ThemePackageFormat';
 import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { ThemeAccessPolicy } from '../account/ThemeAccessPolicy';
 
@@ -277,6 +282,31 @@ export class ThemeAssetRegistry {
     return pack ? pack.shelfBackdropDisplay : null;
   }
 
+  /** 主题包设的书架纯色背景（只认主题包）；没设时为 null。 */
+  static shelfBackdropFill(themeId: string, darkMode: boolean): ThemePackageBackdropFill | null {
+    if (!ThemePackRegistry.isPackId(themeId)) return null;
+    const pack = ThemePackRegistry.get(themeId);
+    return pack ? backdropFillFor(pack.shelfBackdropFill, darkMode) : null;
+  }
+
+  /**
+   * 主题包设的页签顶部纯色背景。shelfLayout 只有书架页会传：这种布局（或所有布局通用）有专属的书架图时
+   * 书架照样用图，返回 null。
+   */
+  static homeBackdropFill(themeId: string, darkMode: boolean, shelfLayout: string = ''): ThemePackageBackdropFill | null {
+    if (!ThemePackRegistry.isPackId(themeId)) return null;
+    const pack = ThemePackRegistry.get(themeId);
+    if (!pack) return null;
+    const fill = backdropFillFor(pack.homeBackdropFill, darkMode);
+    if (!fill) return null;
+    return shelfLayout && pack.shelfBackdrop(shelfLayout, darkMode) ? null : fill;
+  }
+
+  /**
+   * 首页三个页签顶部的主题背景图（宽高比 HOME_BACKDROP_ASPECT，画面集中在上部、向下淡成纯底色）；没有的主题返回 null。
+   * 主题包只取对应模式那一张，深浅色不互相借用：浅色图放进深色模式会是一大块亮斑。
+   * 主题包还可以按书架布局分别给图（parts.shelfBackdrop）；内置主题所有布局共用一张。
+   */
   static homeBackdrop(themeId: string, darkMode: boolean = false, shelfLayout: string = ''): ResourceStr | null {
     if (ThemePackRegistry.isPackId(themeId)) {
       const pack = ThemePackRegistry.get(themeId);

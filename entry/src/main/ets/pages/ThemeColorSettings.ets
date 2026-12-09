@@ -60,14 +60,26 @@ import {
   bookShelfFrameOff,
   SHELF_BACKDROP_MAX_BLUR,
   SHELF_BACKDROP_MAX_WASH,
-  ThemePackageShelfBackdropDisplay
+  ThemePackageShelfBackdropDisplay,
+  backdropFillFor,
+  normalizeBackdropFill,
+  normalizeBackdropFillPair,
+  ThemePackageBackdropFill,
+  ThemePackageBackdropFillPair
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
+import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
 import {
+  CHAPTER_HEAD_ALIGN_NAMES,
+  CHAPTER_HEAD_ALIGNS,
+  CHAPTER_HEAD_GAP_MAX,
   CHAPTER_HEAD_NONE,
   CHAPTER_HEAD_PLACEMENT_NAMES,
+  chapterHeadDefaultGap,
+  normalizeChapterHeadGap,
+  normalizeChapterHeadOffset,
   CHAPTER_HEAD_PLACEMENTS,
   chapterHeadIsEmpty,
   normalizeChapterHead,
@@ -93,6 +105,7 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingNavRow, SettingRow, SettingSwitchRow } from '../components/common/SettingRow';
+import { SettingSegment } from '../components/common/SettingSegment';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { ThemeModeSwitch } from '../components/theme/ThemeModeSwitch';
 import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
@@ -308,6 +321,9 @@ struct ThemeColorSettingsPage {
   @State leadingInsetDrag: number = -1;
   @State trailingInsetDrag: number = -1;
   @State chapterHeadScaleDrag: number = -1;
+  // 拖动左右微调、间距滑块时的临时值（百分数）；NaN 表示没在拖，显示存下来的值。
+  @State chapterHeadOffsetDrag: number = NaN;
+  @State chapterHeadGapDrag: number = NaN;
   @State dropCapRatioDrag: number = -1;
   @State appFontFamily: string = '';
   @State fontLibrary: SchemeFontOption[] = [];
@@ -362,6 +378,8 @@ struct ThemeColorSettingsPage {
   @State assetIssues: ThemeEditorIssue[] = [];
   /** 书架显示（全屏）拖动滑条途中的值，松手写进素材包后清空。 */
   @State shelfDisplayDraft: ThemePackageShelfBackdropDisplay | null = null;
+  // 纯色背景的纹理强度滑条拖动中显示的值；-1 表示用存下的。
+  @State fillStrengthDraft: number = -1;
   /** 书架背景分组里“按书架布局单独换”是否展开。 */
   @State shelfLayoutsOpen: boolean = false;
   /** 本次编辑已把书架设置里的背景放进方案，不再提示。 */
@@ -1499,7 +1517,7 @@ struct ThemeColorSettingsPage {
   }
 
   setCurrentAccentColor(color: string): void {
-    const normalized = AppThemeSettingsStore.normalizeColor(color, this.currentAccentColor());
+    const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, this.currentAccentColor());
     if (normalized === this.currentAccentColor()) return;
     this.rememberChange();
     if (this.selectedMode === 'dark') {
@@ -1511,7 +1529,7 @@ struct ThemeColorSettingsPage {
   }
 
   setCurrentButtonColor(color: string): void {
-    const normalized = AppThemeSettingsStore.normalizeColor(color, this.currentButtonColor());
+    const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, this.currentButtonColor());
     if (normalized === this.currentButtonColor()) return;
     this.rememberChange();
     if (this.selectedMode === 'dark') {
@@ -1817,7 +1835,12 @@ struct ThemeColorSettingsPage {
       if (this.openGroup === 'shelfBackdrop') {
         this.componentSourceRow('homeBackdrop')
         if (this.assetRevision >= 0) {
-          this.shelfBackdropGroup()
+          this.fillModeStrip('shelf')
+          if (this.fillActive('shelf')) {
+            this.fillEditor('shelf')
+          } else {
+            this.shelfBackdropGroup()
+          }
         }
       }
     }
@@ -1827,7 +1850,12 @@ struct ThemeColorSettingsPage {
       if (this.openGroup === 'homeBackdrop') {
         this.componentSourceRow('homeBackdrop')
         if (this.assetRevision >= 0) {
-          this.homeBackdropSlot()
+          this.fillModeStrip('home')
+          if (this.fillActive('home')) {
+            this.fillEditor('home')
+          } else {
+            this.homeBackdropSlot()
+          }
         }
       }
     }
@@ -2241,7 +2269,9 @@ struct ThemeColorSettingsPage {
   setPaletteColor(key: string, color: string): void {
     if (this.advancedLocked()) return;
     const current = this.colorTokenValue(this.effectiveColors(), key);
-    const normalized = AppThemeSettingsStore.normalizeColor(color, current);
+    // 页面底色要铺满不透明；其余可带透明度。
+    const normalized = key === 'pageColor' ? AppThemeSettingsStore.normalizeColor(color, current) :
+      AppThemeSettingsStore.normalizeAlphaColor(color, current);
     if (normalized === current && this.overrideValue(this.currentPalette(), key)) return;
     if (normalized === current && !this.overrideValue(this.currentPalette(), key)) return;
     this.rememberChange();
@@ -2369,6 +2399,7 @@ struct ThemeColorSettingsPage {
       description: this.paletteDescription(key),
       color: this.colorTokenValue(this.effectiveColors(), key),
       showDivider: key !== 'dangerColor' || AppThemeSettingsStore.hasPaletteOverride(this.currentPalette()),
+      allowAlpha: key !== 'pageColor',
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
       primaryTextColor: this.primaryTextColor(),
@@ -2634,7 +2665,7 @@ struct ThemeColorSettingsPage {
     .alignItems(VerticalAlign.Top)
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
     if (this.chapterHeadAdjustable()) {
-      SettingRow({ title: '饰图位置', description: '左侧时贴版心左边并对齐标题；上方、下方时单独一行' }) {
+      SettingRow({ title: '饰图位置', description: '左侧时紧贴标题，跟标题一起对齐；上方、下方时单独一行' }) {
         Select(this.chapterHeadPlacementOptions())
           .id('theme_editor_chapter_head_placement')
           .width('44%')
@@ -2658,6 +2689,56 @@ struct ThemeColorSettingsPage {
           .menuBackgroundBlurStyle(BlurStyle.NONE)
           .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
           .onSelect((index: number) => this.setChapterHeadPlacement(index))
+      }
+      if (this.chapterHeadStacked()) {
+        SettingRow({ title: '横向对齐', description: this.chapterHeadAlignHint(), showDivider: false })
+        SettingSegment({
+          labels: CHAPTER_HEAD_ALIGN_NAMES,
+          selected: this.chapterHeadAlignIndex(),
+          onSelect: (index: number) => {
+            this.setChapterHeadAlign(index);
+          }
+        })
+        Column({ space: AppSpacing.XS }) {
+          Row({ space: AppSpacing.MD }) {
+            Text('左右微调')
+              .fontSize(AppFontSize.BODY)
+              .fontColor(this.primaryTextColor())
+              .layoutWeight(1)
+            Text(this.chapterHeadOffsetLabel())
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor())
+            if (this.chapterHeadOffsetPercent() !== 0) {
+              Text('归位')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+                .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
+                .accessibilityText('标题饰图左右微调归位')
+                .onClick(() => {
+                  this.setChapterHeadOffset(0);
+                })
+            }
+          }
+          .width('100%')
+          Slider({ value: this.chapterHeadOffsetPercent(), min: -100, max: 100, step: 2, style: SliderStyle.OutSet })
+            .id('theme_editor_chapter_head_offset')
+            .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
+            .width('100%')
+            .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .accessibilityText('标题饰图左右微调')
+            .onChange((value: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.setChapterHeadOffset(value);
+              } else {
+                this.chapterHeadOffsetDrag = Math.round(value);
+              }
+            })
+          Text('在对齐位置上再挪，挪不出版心')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
       }
       Column({ space: AppSpacing.XS }) {
         Row() {
@@ -2683,6 +2764,47 @@ struct ThemeColorSettingsPage {
               this.chapterHeadScaleDrag = Math.round(value);
             }
           })
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
+      Column({ space: AppSpacing.XS }) {
+        Row({ space: AppSpacing.MD }) {
+          Text('与标题间距')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
+          Text(this.chapterHeadGapLabel())
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+          if (this.ownChapterHead().gap >= 0) {
+            Text('默认')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
+              .accessibilityText('标题饰图间距恢复默认')
+              .onClick(() => {
+                this.setChapterHeadGap(-1);
+              })
+          }
+        }
+        .width('100%')
+        Slider({ value: this.chapterHeadGapPercent(), min: 0, max: CHAPTER_HEAD_GAP_MAX * 100, step: 5,
+          style: SliderStyle.OutSet })
+          .id('theme_editor_chapter_head_gap')
+          .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
+          .width('100%')
+          .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .accessibilityText('标题饰图与标题间距')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              this.setChapterHeadGap(value);
+            } else {
+              this.chapterHeadGapDrag = Math.round(value);
+            }
+          })
+        Text('按标题字高计；留白跟着变，不会压到正文')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
       }
       .width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
@@ -3844,7 +3966,8 @@ struct ThemeColorSettingsPage {
   setReaderColor(key: string, color: string): void {
     if (this.advancedLocked()) return;
     const current = this.readerColorValue(key);
-    const normalized = AppThemeSettingsStore.normalizeColor(color, current);
+    const normalized = key === 'backgroundColor' ? AppThemeSettingsStore.normalizeColor(color, current) :
+      AppThemeSettingsStore.normalizeAlphaColor(color, current);
     if (normalized === current) return;
     this.rememberChange();
     const next = this.copyReader(this.currentReader());
@@ -3911,6 +4034,7 @@ struct ThemeColorSettingsPage {
       title: title,
       description: this.readerColorDescription(key),
       color: this.readerColorValue(key),
+      allowAlpha: key !== 'backgroundColor',
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
       primaryTextColor: this.primaryTextColor(),
@@ -4465,6 +4589,8 @@ struct ThemeColorSettingsPage {
     settings.frameRepeat = bubble.frameRepeat;
     settings.frameBreak = bubble.frameBreak;
     settings.frameTint = bubble.frameTint;
+    settings.frameBand = bubble.frameBand;
+    settings.frameShift = bubble.frameShift;
     return settings;
   }
 
@@ -4583,7 +4709,7 @@ struct ThemeColorSettingsPage {
       title: title,
       description: key === 'glow' ? '播放区的强调光，可带透明度' : (key === 'surface' ? '不透明，接近页面色，保证文字看得清' : '插画背后的渐变起点'),
       color: this.ttsColorValue(key),
-      allowAlpha: key === 'glow',
+      allowAlpha: true,
       showDivider: key !== 'glow' || this.ownTtsPanel(),
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
@@ -4598,8 +4724,7 @@ struct ThemeColorSettingsPage {
   async setTtsColor(key: string, color: string): Promise<void> {
     if (!this.ownTtsPanel() || this.advancedLocked()) return;
     const current = this.ttsColorValue(key);
-    const normalized = key === 'glow' ? HexColor.normalizeAlpha(color, current) :
-      AppThemeSettingsStore.normalizeColor(color, current);
+    const normalized = HexColor.normalizeAlpha(color, current);
     if (normalized.toUpperCase() === current.toUpperCase()) return;
     const dark = this.selectedMode === 'dark';
     await this.runAssetUpload((): Promise<SchemeAssetResult> => SchemeAssetService.setTtsColors(getContext(this),
@@ -4734,7 +4859,7 @@ struct ThemeColorSettingsPage {
     }
     .width('100%')
     .opacity(this.ownNavigationActive() ? this.advancedOpacity() : 0.45)
-    SettingNavRow({ title: '一次选多个图标', description: '文件名含 bookshelf、explore、listen、footprint、mine 时自动对号',
+    SettingNavRow({ title: '一次选多个图标', description: '按文件名自动对号，如 bookshelf、mine',
       showDivider: this.ownNavigationActive(), onTap: () => {
         if (this.advancedLocked()) this.ensureAdvanced();
         else this.uploadNavigation();
@@ -5206,7 +5331,112 @@ struct ThemeColorSettingsPage {
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
   }
 
-  // ---- 书架背景（parts.shelfBackdrop.all，四种布局共用）----
+  // ---- 纯色背景（parts.shelfBackdropFill / homeBackdropFill，key 为 shelf 或 home）----
+
+  fillPair(key: string): ThemePackageBackdropFillPair | null {
+    if (this.assetRevision < 0) return null;
+    return SchemeAssetService.backdropFill(this.ownPackageId, key);
+  }
+
+  /** 方案设了纯色背景，且“首页背景”来源指着方案自己的素材包（不然颜色不会显示）。 */
+  fillActive(key: string): boolean {
+    const own = this.ownThemeId();
+    return !!own && this.currentSources().homeBackdropThemeId === own && !!this.fillPair(key);
+  }
+
+  defaultFill(dark: boolean): ThemePackageBackdropFill {
+    const fill = new ThemePackageBackdropFill();
+    fill.color = dark ? '#1D1E21' : '#F3EEE4';
+    fill.texture = 'xuan';
+    fill.strength = dark ? 50 : 60;
+    return fill;
+  }
+
+  /** 当前模式在编辑的那份（没写过的模式先按另一种模式的显示）。 */
+  fillEntry(key: string): ThemePackageBackdropFill {
+    return backdropFillFor(this.fillPair(key), this.selectedMode === 'dark') ?? this.defaultFill(this.selectedMode === 'dark');
+  }
+
+  @Builder
+  fillModeStrip(key: string) {
+    Column({ space: AppSpacing.SM }) {
+      ReaderSettingTabStrip({
+        labels: ['图片', '纯色纹理'],
+        selected: this.fillActive(key) ? 1 : 0,
+        dense: true,
+        dark: this.appDarkMode,
+        textColor: this.primaryTextColor(),
+        subTextColor: this.subTextColor(),
+        onSelect: (index: number): void => {
+          this.selectFillMode(key, index === 1);
+        }
+      })
+      if (this.fillActive(key)) {
+        Text(key === 'shelf' ? '铺满整个书架页，所有布局和分组页共用。上传过的图片留着，切回“图片”就恢复' :
+          '铺在发现、我的页顶部，往下淡成页面底色；书架没设背景时也用它。上传过的图片留着')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG })
+  }
+
+  @Builder
+  fillEditor(key: string) {
+    BackdropFillEditor({
+      color: this.fillEntry(key).color,
+      texture: this.fillEntry(key).texture,
+      strength: this.fillStrengthDraft >= 0 ? this.fillStrengthDraft : this.fillEntry(key).strength,
+      editDark: this.selectedMode === 'dark',
+      appDarkMode: this.appDarkMode,
+      accentColor: ThemeRuntime.accentColor(this.appDarkMode),
+      onColorChange: (color: string): void => {
+        this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.color = color; });
+      },
+      onTextureChange: (texture: string): void => {
+        this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.texture = texture; });
+      },
+      onStrengthChange: (strength: number, commit: boolean): void => {
+        this.fillStrengthDraft = strength;
+        if (commit) this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.strength = strength; });
+      }
+    })
+  }
+
+  async selectFillMode(key: string, on: boolean): Promise<void> {
+    if (on === this.fillActive(key)) return;
+    if (!on) {
+      await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+        SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, null, '', ''), '', false, false, '');
+      return;
+    }
+    if (!(await this.ensureAdvanced())) return;
+    // 以前设过（来源后来换走了）就接着用那份，没设过两种模式各给一个默认色。
+    const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
+    if (!pair.light) pair.light = this.defaultFill(false);
+    if (!pair.dark) pair.dark = this.defaultFill(true);
+    await this.saveFill(key, pair);
+  }
+
+  async changeFill(key: string, change: (fill: ThemePackageBackdropFill) => void): Promise<void> {
+    const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
+    const entry = normalizeBackdropFill(this.fillEntry(key)) ?? this.defaultFill(this.selectedMode === 'dark');
+    change(entry);
+    if (this.selectedMode === 'dark') pair.dark = entry; else pair.light = entry;
+    await this.saveFill(key, pair);
+    this.fillStrengthDraft = -1;
+  }
+
+  async saveFill(key: string, pair: ThemePackageBackdropFillPair): Promise<void> {
+    await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, pair,
+        this.sourceValueFor(this.lightSources, 'homeBackdrop'), this.sourceValueFor(this.darkSources, 'homeBackdrop')),
+      'homeBackdrop', true, true, '');
+  }
+
+  // ---- 书架背景（parts.shelfBackdrop.all，所有布局共用）----
 
   /** 书架背景这个模式实际显示的图：方案的书架背景，没有就是页签顶部那张。 */
   shelfAllImage(): ResourceStr {
@@ -5284,7 +5514,7 @@ struct ThemeColorSettingsPage {
             '顶部淡出：按 4 : 5 取景，铺在书架顶部往下淡出')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
-          Text('四种书架布局和分组页共用；发现、我的页不受影响，用“页签顶部背景”。没传时书架也用那张')
+          Text('所有书架布局和分组页共用；发现、我的页不受影响，用“页签顶部背景”。没传时书架也用那张')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
         }
@@ -5320,6 +5550,7 @@ struct ThemeColorSettingsPage {
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[1], SHELF_BACKDROP_LAYOUT_NAMES[1])
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[2], SHELF_BACKDROP_LAYOUT_NAMES[2])
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[3], SHELF_BACKDROP_LAYOUT_NAMES[3])
+          this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[4], SHELF_BACKDROP_LAYOUT_NAMES[4])
         }
         .width('100%')
         .justifyContent(FlexAlign.SpaceBetween)
@@ -5568,7 +5799,7 @@ struct ThemeColorSettingsPage {
     } else if (choice === 1) {
       await this.runAssetUpload((): Promise<SchemeAssetResult> =>
         SchemeAssetService.copyShelfBackdropToOtherLayouts(getContext(this), this.schemeId, layout, dark),
-        'homeBackdrop', !dark, dark, `四种布局的${dark ? '深色' : '浅色'}书架背景已换成同一张`);
+        'homeBackdrop', !dark, dark, `所有布局的${dark ? '深色' : '浅色'}书架背景已换成同一张`);
     } else if (choice === 2) {
       await this.clearHomeBackdrop(layout, dark);
     }
@@ -6293,6 +6524,7 @@ struct ThemeColorSettingsPage {
     if (this.selectedMode === 'dark') {
       ThemeColorOption({
         title: '按钮色',
+        allowAlpha: true,
         color: this.darkButtonColor,
         appDarkMode: this.appDarkMode,
         cardColor: this.cardColor(),
@@ -6304,6 +6536,7 @@ struct ThemeColorSettingsPage {
       })
       ThemeColorOption({
         title: '强调色',
+        allowAlpha: true,
         color: this.darkAccentColor,
         showDivider: false,
         appDarkMode: this.appDarkMode,
@@ -6317,6 +6550,7 @@ struct ThemeColorSettingsPage {
     } else {
       ThemeColorOption({
         title: '按钮色',
+        allowAlpha: true,
         color: this.lightButtonColor,
         appDarkMode: this.appDarkMode,
         cardColor: this.cardColor(),
@@ -6328,6 +6562,7 @@ struct ThemeColorSettingsPage {
       })
       ThemeColorOption({
         title: '强调色',
+        allowAlpha: true,
         color: this.lightAccentColor,
         showDivider: false,
         appDarkMode: this.appDarkMode,
@@ -6966,6 +7201,8 @@ struct ThemeColorSettingsPage {
     settings.frameRepeat = bubble.frameRepeat;
     settings.frameBreak = bubble.frameBreak;
     settings.frameTint = bubble.frameTint;
+    settings.frameBand = bubble.frameBand;
+    settings.frameShift = bubble.frameShift;
     return settings;
   }
 
@@ -7114,6 +7351,48 @@ struct ThemeColorSettingsPage {
   chapterHeadScalePercent(): number {
     if (this.chapterHeadScaleDrag >= 0) return this.chapterHeadScaleDrag;
     return Math.round(this.ownChapterHead().scale * 100);
+  }
+
+  /** 上方、下方才有横向对齐和左右微调；左侧时饰图紧贴标题、跟标题一起对齐。 */
+  chapterHeadStacked(): boolean {
+    const placement = this.ownChapterHead().placement;
+    return placement === 'top' || placement === 'bottom';
+  }
+
+  chapterHeadAlignIndex(): number {
+    return Math.max(0, CHAPTER_HEAD_ALIGNS.indexOf(this.ownChapterHead().align));
+  }
+
+  chapterHeadAlignHint(): string {
+    return this.ownChapterHead().align ? '固定在这一侧，不管读者的标题怎么对齐' : '跟着读者的标题对齐走';
+  }
+
+  chapterHeadOffsetPercent(): number {
+    if (!Number.isNaN(this.chapterHeadOffsetDrag)) return this.chapterHeadOffsetDrag;
+    return Math.round(this.ownChapterHead().offset * 100);
+  }
+
+  chapterHeadOffsetLabel(): string {
+    const percent = this.chapterHeadOffsetPercent();
+    if (percent === 0) return '不偏移';
+    return `${percent > 0 ? '向右' : '向左'} ${Math.abs(percent)}%`;
+  }
+
+  /** 间距没设时滑块停在默认值上。 */
+  chapterHeadGapPercent(): number {
+    if (!Number.isNaN(this.chapterHeadGapDrag)) return this.chapterHeadGapDrag;
+    const head = this.ownChapterHead();
+    return Math.round((head.gap >= 0 ? head.gap : chapterHeadDefaultGap(head.placement)) * 100);
+  }
+
+  chapterHeadGapLabel(): string {
+    const value = `${Math.round(this.chapterHeadGapPercent()) / 100} 字`;
+    return Number.isNaN(this.chapterHeadGapDrag) && this.ownChapterHead().gap < 0 ? `默认 ${value}` : value;
+  }
+
+  /** 这个模式饰图的位置设置副本，改一项后交给 setChapterHeadLayout。 */
+  chapterHeadLayoutCopy(dark: boolean): ThemePackageChapterHead {
+    return normalizeChapterHead(this.ownChapterHead(dark));
   }
 
   ownChapterHeadNumberColor(): string {
@@ -7309,13 +7588,57 @@ struct ThemeColorSettingsPage {
     if (index < 0 || index >= CHAPTER_HEAD_PLACEMENTS.length || index === this.chapterHeadPlacementIndex()) return;
     if (!(await this.ensureAdvanced())) return;
     const dark = this.selectedMode === 'dark';
-    const placement = index === 0 ? '' : CHAPTER_HEAD_PLACEMENTS[index];
-    const scale = this.ownChapterHead(dark).scale;
+    const layout = this.chapterHeadLayoutCopy(dark);
+    layout.placement = index === 0 ? '' : CHAPTER_HEAD_PLACEMENTS[index];
+    await this.saveChapterHeadLayout(dark, layout);
+  }
+
+  private async saveChapterHeadLayout(dark: boolean, layout: ThemePackageChapterHead): Promise<void> {
     const previous = this.ownThemeId();
     await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-      SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, placement, scale),
+      SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, layout),
       '', false, false, '');
     this.syncChapterHeadOverride(previous);
+  }
+
+  async setChapterHeadAlign(index: number): Promise<void> {
+    if (index < 0 || index >= CHAPTER_HEAD_ALIGNS.length || index === this.chapterHeadAlignIndex()) return;
+    if (!(await this.ensureAdvanced())) return;
+    const dark = this.selectedMode === 'dark';
+    const layout = this.chapterHeadLayoutCopy(dark);
+    layout.align = CHAPTER_HEAD_ALIGNS[index];
+    await this.saveChapterHeadLayout(dark, layout);
+  }
+
+  async setChapterHeadOffset(percent: number): Promise<void> {
+    this.chapterHeadOffsetDrag = Math.round(percent);
+    try {
+      if (!(await this.ensureAdvanced())) return;
+      const dark = this.selectedMode === 'dark';
+      const layout = this.chapterHeadLayoutCopy(dark);
+      const offset = normalizeChapterHeadOffset(percent / 100);
+      if (offset === layout.offset) return;
+      layout.offset = offset;
+      await this.saveChapterHeadLayout(dark, layout);
+    } finally {
+      this.chapterHeadOffsetDrag = NaN;
+    }
+  }
+
+  /** 负数改回默认间距。 */
+  async setChapterHeadGap(percent: number): Promise<void> {
+    if (percent >= 0) this.chapterHeadGapDrag = Math.round(percent);
+    try {
+      if (!(await this.ensureAdvanced())) return;
+      const dark = this.selectedMode === 'dark';
+      const layout = this.chapterHeadLayoutCopy(dark);
+      const gap = percent < 0 ? -1 : normalizeChapterHeadGap(percent / 100);
+      if (gap === layout.gap) return;
+      layout.gap = gap;
+      await this.saveChapterHeadLayout(dark, layout);
+    } finally {
+      this.chapterHeadGapDrag = NaN;
+    }
   }
 
   async setChapterHeadScale(percent: number): Promise<void> {
@@ -7323,12 +7646,9 @@ struct ThemeColorSettingsPage {
     try {
       if (!(await this.ensureAdvanced())) return;
       const dark = this.selectedMode === 'dark';
-      const placement = this.ownChapterHead(dark).placement;
-      const previous = this.ownThemeId();
-      await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-        SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, placement,
-          normalizeChapterHeadScale(percent / 100)), '', false, false, '');
-      this.syncChapterHeadOverride(previous);
+      const layout = this.chapterHeadLayoutCopy(dark);
+      layout.scale = normalizeChapterHeadScale(percent / 100);
+      await this.saveChapterHeadLayout(dark, layout);
     } finally {
       this.chapterHeadScaleDrag = -1;
     }
@@ -7564,6 +7884,7 @@ struct ThemeColorSettingsPage {
   startupTextControls() {
     ThemeColorOption({
       title: '标题颜色',
+      allowAlpha: true,
       description: this.currentStartupText().titleColor ? '自定义' : '默认白色',
       color: this.currentStartupText().titleColor || '#FFFFFF',
       appDarkMode: this.appDarkMode,
@@ -7571,7 +7892,7 @@ struct ThemeColorSettingsPage {
       primaryTextColor: this.primaryTextColor(),
       accentColor: ThemeRuntime.accentColor(this.appDarkMode),
       onColorChange: (color: string) => {
-        const normalized = AppThemeSettingsStore.normalizeColor(color, '#FFFFFF');
+        const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, '#FFFFFF');
         this.updateStartupText((next: ThemeStartupTextStyle): void => {
           next.titleColor = normalized;
         });
@@ -7579,6 +7900,7 @@ struct ThemeColorSettingsPage {
     })
     ThemeColorOption({
       title: '副标题颜色',
+      allowAlpha: true,
       description: this.currentStartupText().subtitleColor ? '自定义' : '默认白色',
       color: this.currentStartupText().subtitleColor || '#FFFFFF',
       appDarkMode: this.appDarkMode,
@@ -7586,7 +7908,7 @@ struct ThemeColorSettingsPage {
       primaryTextColor: this.primaryTextColor(),
       accentColor: ThemeRuntime.accentColor(this.appDarkMode),
       onColorChange: (color: string) => {
-        const normalized = AppThemeSettingsStore.normalizeColor(color, '#FFFFFF');
+        const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, '#FFFFFF');
         this.updateStartupText((next: ThemeStartupTextStyle): void => {
           next.subtitleColor = normalized;
         });
@@ -7770,10 +8092,11 @@ struct ThemeColorSettingsPage {
     if (layout === 'tile') return '平铺';
     if (layout === 'loose') return '宽松';
     if (layout === 'compact') return '紧凑';
+    if (layout === 'bookcase') return '书柜';
     return '陪伴';
   }
 
-  /** 放大预览底部画面格里的布局切换：点开弹出菜单选四种书架布局。 */
+  /** 放大预览底部画面格里的布局切换：点开弹出菜单选书架布局。 */
   @Builder
   shelfLayoutCell() {
     Column({ space: AppSpacing.XXS }) {
@@ -7806,7 +8129,7 @@ struct ThemeColorSettingsPage {
     }))
   }
 
-  /** 预览标题行里的布局按钮（不盖在画面上）：沉浸光感胶囊，点开弹出菜单选四种书架布局。 */
+  /** 预览标题行里的布局按钮（不盖在画面上）：沉浸光感胶囊，点开弹出菜单选书架布局。 */
   @Builder
   shelfLayoutButton(expanded: boolean) {
     Column() {
@@ -7848,7 +8171,7 @@ struct ThemeColorSettingsPage {
   @Builder
   shelfLayoutMenuContent() {
     Column() {
-      ForEach(['companion', 'tile', 'loose', 'compact'], (layout: string) => {
+      ForEach(SHELF_BACKDROP_LAYOUTS, (layout: string) => {
         PopupMenuAction(undefined, this.shelfLayoutLabel(layout), layout === this.previewShelfLayout ?
           ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor(), () => {
           this.showShelfLayoutMenu = false;

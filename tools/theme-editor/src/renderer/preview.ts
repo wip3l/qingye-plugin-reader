@@ -2,11 +2,33 @@
 // 阅读角饰尺寸取 ReaderThemeDecorationLayout（短边 × 0.36，夹在 112–260），朗读面板的分层取 TtsPanelThemeBackground。
 import { assetFontFamily, assetUrl, h, project, S, type Mode } from './state.ts';
 import { baseTheme, bubbleLabel, effective, GENERIC_BUBBLES, type Effective } from './tokens.ts';
-import { cssColor, luminance, withAlpha } from './colors.ts';
+import { cssColor, luminance, over, withAlpha } from './colors.ts';
 import { NAV_TABS, EXTRA_NAV_TABS } from './sections.ts';
 import { frameAspect, frameSettingsOf, frameSpanStyle, tintedUrl } from './frameStretch.ts';
 import { commentImageSettingsOf, imageBubble } from './commentStretch.ts';
-import { bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
+import {
+  backdropFillFor, bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay, type ThemePackageBackdropFill
+} from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
+
+/** 应用自带的纹理素材（BackdropFillLayer），同样按 128 平铺。 */
+const TEXTURE_URLS: Record<string, string> = {
+  xuan: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_xuan.png', import.meta.url).href,
+  kraft: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_kraft.png', import.meta.url).href,
+  linen: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_linen.png', import.meta.url).href,
+  water: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_water.png', import.meta.url).href,
+  crumple: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_crumple.png', import.meta.url).href,
+  grain: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_grain.png', import.meta.url).href
+};
+
+/** 纯色背景的两层：颜色，再按强度盖一层纹理。 */
+function fillLayers(fill: ThemePackageBackdropFill): HTMLElement[] {
+  const layers = [h('i', { style: `background:${cssColor(fill.color)}` })];
+  const texture = TEXTURE_URLS[fill.texture];
+  if (texture && fill.strength > 0) {
+    layers.push(h('i', { style: `background:url("${texture}") repeat;background-size:128px 128px;opacity:${fill.strength / 100}` }));
+  }
+  return layers;
+}
 
 export const PHONE_W = 360;
 /** 预览正文的行高倍数，同 styles.css 的 .reader .content。 */
@@ -35,18 +57,21 @@ function themeVars(mode: Mode, e: Effective): string {
   const c = e.c;
   const r = e.reader;
   const vars: Record<string, string> = {
-    '--p-page': c.pageColor, '--p-card': c.cardColor, '--p-input': c.inputColor, '--p-text': c.primaryTextColor,
-    '--p-sub': c.subTextColor, '--p-divider': c.dividerColor, '--p-accent': c.accentColor, '--p-button': c.buttonColor,
-    '--p-danger': c.dangerColor, '--p-rbg': r.backgroundColor, '--p-rtext': r.textColor, '--p-rsub': r.subTextColor,
+    // 卡片、文字等可带透明度（#AARRGGBB 转 CSS）；强调、按钮、危险色同应用一样先叠到页面底色上。
+    '--p-page': c.pageColor, '--p-card': cssColor(c.cardColor), '--p-input': cssColor(c.inputColor),
+    '--p-text': cssColor(c.primaryTextColor), '--p-sub': cssColor(c.subTextColor), '--p-divider': cssColor(c.dividerColor),
+    '--p-accent': over(c.accentColor, c.pageColor), '--p-button': over(c.buttonColor, c.pageColor),
+    '--p-danger': over(c.dangerColor, c.pageColor), '--p-rbg': r.backgroundColor, '--p-rtext': cssColor(r.textColor),
+    '--p-rsub': cssColor(r.subTextColor),
     '--p-em': cssColor(e.e.color), '--p-em-text': cssColor(e.e.textColor)
   };
   for (const [key, value] of Object.entries(e.radius)) vars[`--p-r-${key}`] = `${value}px`;
   if (e.tts) {
-    vars['--p-tsky'] = e.tts.skyColor;
-    vars['--p-tsurf'] = e.tts.surfaceColor;
+    vars['--p-tsky'] = cssColor(e.tts.skyColor);
+    vars['--p-tsurf'] = cssColor(e.tts.surfaceColor);
     vars['--p-tglow'] = cssColor(e.tts.glowColor);
   } else {
-    vars['--p-tsky'] = c.cardColor;
+    vars['--p-tsky'] = cssColor(c.cardColor);
     vars['--p-tsurf'] = c.pageColor;
     vars['--p-tglow'] = 'transparent';
   }
@@ -144,6 +169,17 @@ function homeBackdrop(mode: Mode, e: Effective, visibleHeight: number, strength:
   const shelfParts = project().parts.shelfBackdrop || {};
   const own = shelfLayout ? shelfParts[shelfLayout] || {} : {};
   const all = shelfLayout ? shelfParts.all || {} : {};
+  // 纯色背景优先于图片（同应用 ShelfBackdropStore.resolve / ThemeAssetRegistry.homeBackdropFill）：书架纯色铺满整页；
+  // 页签顶部纯色在书架这种布局有专属图时让给图。
+  const shelfFill = shelfLayout ? backdropFillFor(project().parts.shelfBackdropFill, mode === 'dark') : null;
+  if (shelfFill) return h('div', { class: 'hbg hbg-full', 'data-sec': 'shelfBackdrop' }, ...fillLayers(shelfFill));
+  const homeFill = backdropFillFor(project().parts.homeBackdropFill, mode === 'dark');
+  if (homeFill && !assetUrl(own[mode]) && !assetUrl(all[mode])) {
+    const page = cssColor(e.c.pageColor);
+    return h('div', { class: 'hbg', 'data-sec': 'homeBackdrop', style: visibleHeight ? `height:${visibleHeight}px` : 'aspect-ratio:4 / 5' },
+      h('div', { class: 'hbg-fill', style: `opacity:${strength}` }, ...fillLayers(homeFill)),
+      h('i', { style: `background:linear-gradient(transparent, transparent 45%, ${page})` }));
+  }
   const parts = assetUrl(own[mode]) ? own : assetUrl(all[mode]) ? all : project().parts.homeBackdrop || {};
   const sec = shelfLayout && parts !== project().parts.homeBackdrop ? 'shelfBackdrop' : 'homeBackdrop';
   const url = assetUrl(parts[mode]);
@@ -249,6 +285,62 @@ function shelfList(loose: boolean): HTMLElement[] {
   return [...shelfHeader(), rows];
 }
 
+/** 书柜的示例书：书名、书脊宽、书高（应用里宽 27–38、高为最高 138 的 78%–100%，按书散列）。 */
+const CASE_BOOKS: [string, number, number][] = [
+  ['山海拾遗', 31, 128], ['夜航船', 28, 116], ['长安客', 35, 134], ['北窗', 27, 108], ['雾港来信', 33, 124],
+  ['松风阁笔谈', 30, 119], ['青灯志异', 36, 131], ['旧城往事', 29, 112], ['星海归航', 34, 126], ['长夜渡', 32, 121],
+  ['半窗明月', 28, 114], ['远客', 37, 133]
+];
+const CASE_SPINE_COLORS = ['#5B4A3F', '#2F4858', '#6B3E3E', '#3E5641', '#4A4063', '#7A6145', '#34495E', '#5E3A50'];
+// 尺寸同应用 ShelfBookcaseLayout：一层放书高 148，书底压进搁板上表面 6，搁板上表面 8、前沿 9。
+const CASE_WALL = 148;
+const CASE_PAD = 10;
+const CASE_END_W = 20;
+
+/** 一本书的书脊：封面按 cover 裁进书脊，叠圆柱明暗和两道压槽，书名写在题签上（应用里书名样式由用户在书架设置里选）。 */
+function caseSpine(index: number, title: string, x: number, y: number, w: number, hgt: number, lying = false): HTMLElement {
+  const { covers } = coversFor(project().parts.book || {}, screenMode);
+  const spine = h('div', { class: `sp${lying ? ' lying' : ''}`, 'data-sec': 'book',
+    style: `left:${x}px;top:${y}px;width:${w}px;height:${hgt}px;background-color:${CASE_SPINE_COLORS[index % CASE_SPINE_COLORS.length]}` });
+  if (covers.length) spine.append(h('img', { src: assetUrl(covers[index % covers.length]), alt: '' }));
+  spine.append(h('i', { class: 'groove' }), h('span', { class: 'slip' }, lying ? title : title.slice(0, Math.max(2, Math.floor((hgt - 28) / 11)))));
+  return spine;
+}
+
+/**
+ * 书柜：白搁板（上表面一条、前沿一条）上立着书脊，第二层开头平放一摞，每层末尾立一块书挡，和应用 BookshelfPage 的书柜布局
+ * 同一套层次。主题的封面贴在书脊上；摆件、书名样式、羊皮纸是用户在书架设置里选的，不归主题包，这里只画默认样子。
+ */
+function shelfBookcase(): HTMLElement[] {
+  const limit = PHONE_W - 24 - CASE_PAD;
+  const rows: HTMLElement[] = [];
+  let next = 0;
+  for (let r = 0; r < 3; r++) {
+    const row = h('div', { class: 'case-row' }, h('i', { class: 'lt' }), h('i', { class: 'lf' }));
+    let x = CASE_PAD;
+    if (r === 1) {
+      const a = CASE_BOOKS[next % CASE_BOOKS.length];
+      row.append(caseSpine(next, a[0], x, CASE_WALL - 24, 112, 24, true));
+      next++;
+      const b = CASE_BOOKS[next % CASE_BOOKS.length];
+      row.append(caseSpine(next, b[0], x + 5, CASE_WALL - 45, 102, 21, true));
+      next++;
+      x += 112 + 7;
+    }
+    const slack = r === 2 ? 46 : 12;
+    for (let guard = 0; guard < 20; guard++) {
+      const [title, w, hgt] = CASE_BOOKS[next % CASE_BOOKS.length];
+      if (x + w > limit - CASE_END_W - 2 - slack) break;
+      row.append(caseSpine(next, title, x, CASE_WALL - hgt, w, hgt));
+      next++;
+      x += w + 2;
+    }
+    row.append(h('i', { class: 'case-end', style: `left:${x}px` }));
+    rows.push(row);
+  }
+  return [...shelfHeader(), h('div', { class: 'case' }, ...rows)];
+}
+
 /** 精装书：深色底板 + 书页 + 封面压槽，和应用陪伴布局的 shelfHardcoverBook 同一套层次。 */
 function hardcover(index: number, title: string, scale = 1, lean = 0, art?: HTMLElement): HTMLElement {
   const book = h('div', { class: 'hc', 'data-sec': 'book', style: `--s:${scale};transform:rotate(${lean}deg)` });
@@ -292,7 +384,8 @@ function shelfCompanion(): HTMLElement[] {
 
 function screenShelf(mode: Mode, e: Effective): HTMLElement {
   const layout = S.ui.shelfLayout;
-  const content = layout === 'companion' ? shelfCompanion() : layout === 'tile' ? shelfTile() : shelfList(layout === 'loose');
+  const content = layout === 'companion' ? shelfCompanion() : layout === 'tile' ? shelfTile() :
+    layout === 'bookcase' ? shelfBookcase() : shelfList(layout === 'loose');
   return homeScreen(mode, e, 0, `shelf shelf-${layout}`, homeBackdrop(mode, e, 0, 1, layout), ...content);
 }
 
@@ -470,9 +563,16 @@ function chapterTitle(e: Effective, fontPx: number, columnWidth: number): HTMLEl
   const url = head ? assetUrl(head.image) : '';
   if (!head || !url) return title;
   const scale = head.scale > 0 ? head.scale : 1;
-  const wrap = h('div', { class: `chapter-head ${head.placement || 'side'}`, 'data-sec': 'chapterHead' });
-  if (head.placement === 'top' || head.placement === 'bottom') {
-    const img = h('img', { src: url, alt: '', style: `height:${fontPx * 0.9 * scale}px;max-width:100%` });
+  const stacked = head.placement === 'top' || head.placement === 'bottom';
+  const gap = head.gap >= 0 ? head.gap : (stacked ? 0.3 : 0.35);
+  const wrap = h('div', { class: `chapter-head ${head.placement || 'side'}`, 'data-sec': 'chapterHead',
+    style: `gap:${fontPx * gap}px` });
+  if (stacked) {
+    // 横向对齐（预览里标题靠左，跟随标题按靠左），再按微调平移半个版心宽的若干倍；预览不夹到版心里。
+    const self = head.align === 'center' ? 'center' : (head.align === 'right' ? 'flex-end' : 'flex-start');
+    const shift = (head.offset || 0) * columnWidth / 2;
+    const img = h('img', { src: url, alt: '', style: `height:${fontPx * 0.9 * scale}px;max-width:100%;` +
+      `align-self:${self};transform:translateX(${shift}px)` });
     if (head.placement === 'top') wrap.append(img, title);
     else wrap.append(title, img);
     return wrap;

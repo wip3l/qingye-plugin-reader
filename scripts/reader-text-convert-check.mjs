@@ -78,7 +78,7 @@ assert.ok(Convert.enabled('t2s') && !Convert.enabled('off') && !Convert.enabled(
 assert.ok(Convert.undecided('') && !Convert.undecided('off') && !Convert.undecided('t2s'));
 
 // 阅读页接入点。
-const readBook = fs.readFileSync(path.join(root, 'entry/src/main/ets/pages/ReadBook.ets'), 'utf8');
+const readBook = fs.readFileSync(path.join(root, 'entry/src/main/ets/pages/ReadBook.ets'), 'utf8').replace(/\r\n/g, '\n');
 const method = (name) => {
   const start = readBook.indexOf(`\n  ${name}(`);
   assert.ok(start >= 0, `缺少 ${name}`);

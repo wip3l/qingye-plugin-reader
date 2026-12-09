@@ -106,7 +106,8 @@ struct MimoSettingsPage {
     const settings = MimoStore.load();
     if (includeVoice) this.voice = settings.voice;
     try { this.voiceName = MimoStore.library().defaultPreset.name; } catch (_) { this.voiceName = settings.voice; }
-    this.mimoEnabled = settings.enabled;
+    // 开关表示“启用 MiMo”（留在音色列表里），不是“此刻在用”：在朗读面板换别的音色不会把它关掉。
+    this.mimoEnabled = settings.listed;
     this.multi = settings.multi; this.analysisAvailable = settings.analysisAvailable;
   }
   private async load(): Promise<void> {
@@ -404,7 +405,8 @@ struct MimoSettingsPage {
     Column() {
       SettingSwitchRow({ title: '使用 MiMo 朗读', isOn: this.mimoEnabled,
         onChange: (value: boolean) => {
-          ReaderTtsFloatingSession.stop(); this.mimoEnabled = value; MimoStore.setEnabled(value);
+          if (MimoStore.load().enabled !== value) ReaderTtsFloatingSession.stop();
+          this.mimoEnabled = value; MimoStore.setListed(value);
         } })
       SettingSwitchRow({ title: '自动多角色', isOn: this.multi, switchEnabled: this.analysisAvailable,
         description: this.analysisAvailable ? '识别旁白与人物，分别使用不同音色' : '角色分析未通过测试，暂不可用',
@@ -437,6 +439,8 @@ struct MimoSettingsPage {
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'default' } }) })
       SettingNavRow({ title: '音色与提示词', description: '新增、编辑和试听自定义声音',
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'library' } }) })
+      SettingNavRow({ title: '我的嗓音', description: '用文字设计或导入录音，在“基础音色”里选用',
+        onTap: () => router.pushUrl({ url: 'pages/MimoVoiceSamples' }) })
       SettingNavRow({ title: '默认音色方案', description: '只在方案候选内为新人物分配声音', showDivider: false,
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'schemes' } }) })
     }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())

@@ -1,15 +1,17 @@
 import http from '@ohos.net.http';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
-import { MimoAnalysis, MimoAssignment, MimoRole, MimoRoleProposal, MimoUnit, MimoPolicy, MimoSseParser } from '../../core/mimo/MimoPolicy';
+import { MimoAnalysis, MimoAssignment, MimoRole, MimoRoleProposal, MimoUnit, MimoPolicy } from '../../core/mimo/MimoPolicy';
 import { CastVoicePolicy } from '../../core/mimo/CastVoicePolicy';
+import { MimoVoiceSamples } from './MimoVoiceSamples';
 
 class MimoMessage {
   role: string = '';
   content: string = '';
   constructor(role: string, content: string) { this.role = role; this.content = content; }
 }
-class MimoAudioOptions { format: string = 'pcm16'; voice: string = '白桦'; }
+/** 音色设计模型不收 voice：留空时 JSON 里不写这个字段。 */
+class MimoAudioOptions { format: string = 'pcm16'; voice?: string; }
 class MimoThinking { type: string = 'disabled'; }
 /** OpenRouter 关思考：reasoning: {enabled: false}。 */
 class MimoReasoningOff { enabled: boolean = false; }
@@ -75,6 +77,21 @@ class MimoHttpError extends Error {
     this.status = status; this.retryAfter = retryAfter;
   }
 }
+/**
+ * 没连上或超时：合成是整段返回的，还没出声，再发一次不会重复念。按 name 区分（stream 里的 failure 是 Error 类型，
+ * ArkTS 不让把 Error 的子类赋给它）。
+ */
+function transientError(message: string): Error {
+  const error = new Error(message);
+  error.name = 'MimoTransientError';
+  return error;
+}
+/** 排队等合成名额的一路请求。 */
+class MimoSynthWaiter {
+  foreground: boolean;
+  wake: () => void;
+  constructor(foreground: boolean, wake: () => void) { this.foreground = foreground; this.wake = wake; }
+}
 
 /** 分析接口提供的模型名；status 是列模型请求的 HTTP 状态码，0 表示没连上或回复看不懂。 */
 export class AnalysisModelList {
@@ -110,6 +127,53 @@ export class MimoClient {
   private static readonly STRICT_HOSTS: string[] = ['openai.com', 'googleapis.com', 'openrouter.ai'];
   private generation: number = 0;
   private aborters: (() => void)[] = [];
+  /**
+   * 合成请求全进程排一条队，一次只发一个：正在播的那段、提前合成、下一章准备、试听共用。以前几路各发各的，
+   * 切换人物时短句一句一请求、几路叠在一起，最容易被限流。正在播的那段（foreground）插到提前合成前面。
+   */
+  private static synthBusy: boolean = false;
+  private static synthQueue: MimoSynthWaiter[] = [];
+  /** 被限流后到这个时刻之前不发合成请求，所有客户端一起等。 */
+  private static coolUntil: number = 0;
+  /** 连续被限流的次数，和这一轮限流从什么时候开始（中间有一次合成成功就清掉）。 */
+  private static limitStrikes: number = 0;
+  private static limitedSince: number = 0;
+  private static lastLimitAt: number = 0;
+  private static lastSendAt: number = 0;
+
+  /** 还要等多久才会发下一个合成请求（被限流后的冷却），没在冷却时为 0。 */
+  static coolingRemaining(): number {
+    return Math.max(0, MimoClient.coolUntil - Date.now());
+  }
+  private static nextSendAt(): number {
+    if (MimoClient.limitStrikes > 0 && Date.now() - MimoClient.lastLimitAt > MimoPolicy.RATE_LIMIT_FORGET) {
+      MimoClient.limitStrikes = 0;
+    }
+    return Math.max(MimoClient.coolUntil, MimoClient.lastSendAt + MimoPolicy.requestSpacing(MimoClient.limitStrikes));
+  }
+  private async acquireSynth(foreground: boolean, generation: number): Promise<void> {
+    if (!MimoClient.synthBusy && MimoClient.synthQueue.length === 0) { MimoClient.synthBusy = true; return; }
+    let abort: () => void = (): void => {};
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const waiter = new MimoSynthWaiter(foreground, resolve);
+        abort = (): void => {
+          MimoClient.synthQueue = MimoClient.synthQueue.filter((item: MimoSynthWaiter): boolean => item !== waiter);
+          reject(new Error('MiMo 请求已停止'));
+        };
+        this.aborters.push(abort);
+        const at = foreground ?
+          MimoClient.synthQueue.findIndex((item: MimoSynthWaiter): boolean => !item.foreground) : -1;
+        if (at < 0) MimoClient.synthQueue.push(waiter); else MimoClient.synthQueue.splice(at, 0, waiter);
+      });
+    } finally { this.aborters = this.aborters.filter((item: () => void): boolean => item !== abort); }
+    // 名额已经交到这里（releaseSynth 不会先置空闲）：停了就还回去。
+    if (generation !== this.generation) { MimoClient.releaseSynth(); throw new Error('MiMo 请求已停止'); }
+  }
+  private static releaseSynth(): void {
+    const next = MimoClient.synthQueue.shift();
+    if (next) next.wake(); else MimoClient.synthBusy = false;
+  }
 
   /**
    * 向兼容 OpenAI 的接口要模型列表（GET {地址}/models，不产生用量）。拿不到时不抛错，
@@ -146,12 +210,12 @@ export class MimoClient {
     this.aborters.slice().forEach((abort: () => void): void => abort());
     this.aborters = [];
   }
-  private options(key: string, body: MimoRequest): http.HttpRequestOptions {
+  private options(key: string, body: MimoRequest, maxLimit: number = 8 * 1024 * 1024): http.HttpRequestOptions {
     return {
       method: http.RequestMethod.POST,
       header: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
       extraData: JSON.stringify(body), usingProxy: false, usingCache: false,
-      connectTimeout: 15000, readTimeout: 90000, maxLimit: 8 * 1024 * 1024,
+      connectTimeout: 15000, readTimeout: 90000, maxLimit: maxLimit,
       expectDataType: http.HttpDataType.STRING
     };
   }
@@ -447,47 +511,110 @@ export class MimoClient {
     }
   }
 
+  /**
+   * 合成一段。被限流（429）时不马上报错：所有客户端一起冷却一会儿再发（MimoPolicy.rateLimitDelay），之后请求之间
+   * 拉开间隔，持续被拒超过 RATE_LIMIT_PATIENCE 才把错误抛给调用方。没连上、超时或服务端 5xx 再试一次。
+   * background：提前合成，排队时让正在播的那段先发。onRetry：要冷却等待时告诉调用方还要等多久。
+   */
   async synthesize(key: string, text: string, voice: string, style: string,
-    receive: (pcm: ArrayBuffer) => Promise<void>, onRetry?: (delay: number) => void): Promise<ArrayBuffer> {
+    receive: (pcm: ArrayBuffer) => Promise<void>, onRetry?: (delay: number) => void,
+    background: boolean = false): Promise<ArrayBuffer> {
     const generation = this.generation;
     let delivered = false;
+    let retried = false;
     for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.stream(key, text, voice, style, async (pcm: ArrayBuffer): Promise<void> => {
-          delivered = true; await receive(pcm);
-        });
-      } catch (error) {
-        // Never replay a partly audible request or retry an ambiguous transport failure.
-        if (delivered || !(error instanceof MimoHttpError) || error.status !== 429 ||
-          error.retryAfter > 30000 || attempt >= 2) throw error as Error;
-        const delay = Math.max(error.retryAfter, 1000 * Math.pow(2, attempt));
-        if (onRetry) onRetry(delay);
-        await this.backoff(delay, generation);
+      const wait = MimoClient.nextSendAt() - Date.now();
+      if (wait > 0) {
+        if (onRetry && MimoClient.coolUntil > Date.now()) onRetry(MimoClient.coolUntil - Date.now());
+        await this.backoff(wait, generation);
       }
+      await this.acquireSynth(!background, generation);
+      // 拿到名额前就被停了（stop 在两次 await 之间）：不再发出去。
+      if (generation !== this.generation) { MimoClient.releaseSynth(); throw new Error('MiMo 请求已停止'); }
+      // 排队期间别的请求又被限流了：放开名额接着等。
+      if (MimoClient.nextSendAt() > Date.now()) { MimoClient.releaseSynth(); continue; }
+      MimoClient.lastSendAt = Date.now();
+      const startedAt = Date.now();
+      let failure: Error | null = null;
+      try {
+        const pcm = await this.stream(key, MimoClient.speechBody(text, voice, style), async (data: ArrayBuffer): Promise<void> => {
+          delivered = true; await receive(data);
+        });
+        MimoClient.limitedSince = 0;
+        console.info(`[TTS] mimo synth: chars=${text.length},ms=${Date.now() - startedAt},background=${background},` +
+          `attempt=${attempt}`);
+        return pcm;
+      } catch (error) {
+        failure = error as Error;
+      } finally {
+        MimoClient.releaseSynth();
+      }
+      const error = failure as Error;
+      if (delivered || generation !== this.generation) throw error;
+      if (error instanceof MimoHttpError && error.status === 429) {
+        const now = Date.now();
+        if (!MimoClient.limitedSince) MimoClient.limitedSince = now;
+        MimoClient.limitStrikes++;
+        MimoClient.lastLimitAt = now;
+        const delay = MimoPolicy.rateLimitDelay(error.retryAfter, MimoClient.limitStrikes);
+        MimoClient.coolUntil = Math.max(MimoClient.coolUntil, now + delay);
+        const limitedFor = now - MimoClient.limitedSince;
+        console.warn(`[TTS] mimo synth rate limited: strikes=${MimoClient.limitStrikes},retryAfter=${error.retryAfter},` +
+          `delay=${delay},limitedFor=${limitedFor},background=${background}`);
+        if (limitedFor >= MimoPolicy.RATE_LIMIT_PATIENCE) throw error;
+        continue;
+      }
+      const transient = error.name === 'MimoTransientError' ||
+        (error instanceof MimoHttpError && error.status >= 500);
+      if (!transient || retried) throw error;
+      retried = true;
+      console.warn(`[TTS] mimo synth retry after: ${error.message}`);
+      await this.backoff(1500, generation);
     }
   }
-  private async stream(key: string, text: string, voice: string, style: string,
-    receive: (pcm: ArrayBuffer) => Promise<void>): Promise<ArrayBuffer> {
-    const generation = this.generation;
+  /**
+   * 非流式合成。实测（2026-12）流式接口基本不理会 user 里的风格指令（“极慢耳语”下语速不变），非流式会照做，
+   * 不带指令时也读得更从容；代价是整段合成完才返回（约 3.5 倍实时），开头几段由短到长（MimoPolicy.segmentCap），
+   * 首段等待约 3 秒，之后提前合成追得上播放。拿到整段后按约半秒一块交给 receive，调用方的播放流程不变。
+   */
+  /**
+   * 朗读请求。预置音色走 mimo-v2.5-tts；自己的嗓音（clone:样本 id）走音色复刻模型，样本以 data URI 放在
+   * audio.voice 里，user 的风格指令和正文开头的情绪标签照常起作用。
+   */
+  private static speechBody(text: string, voice: string, style: string): MimoRequest {
     const body = new MimoRequest();
-    body.model = 'mimo-v2.5-tts';
-    body.stream = true;
+    const sample = MimoPolicy.cloneId(voice);
+    body.model = sample ? 'mimo-v2.5-tts-voiceclone' : 'mimo-v2.5-tts';
+    body.stream = false;
     body.audio = new MimoAudioOptions();
-    body.audio.voice = voice;
+    body.audio.format = 'wav';
+    body.audio.voice = sample ? MimoVoiceSamples.dataUri(sample) : voice;
     // 官方约定：user 只放风格描述（不会被念出来），要念的正文只放 assistant。
     body.messages = [new MimoMessage('user', style), new MimoMessage('assistant', text)];
+    return body;
+  }
+  /**
+   * 音色设计：user 写嗓音描述，assistant 是试音台词，返回 24 kHz PCM。同一段描述每次可能编出不同的人，
+   * 界面一次出几条候选，挑中的一条存成复刻样本。失败不重试，由界面提示后让用户再出。
+   */
+  async design(key: string, description: string, line: string): Promise<Uint8Array> {
+    const body = new MimoRequest();
+    body.model = 'mimo-v2.5-tts-voicedesign';
+    body.stream = false;
+    body.audio = new MimoAudioOptions();
+    body.audio.format = 'wav';
+    body.messages = [new MimoMessage('user', description), new MimoMessage('assistant', line)];
+    const audio = await this.stream(key, body, async (_pcm: ArrayBuffer): Promise<void> => {});
+    return new Uint8Array(audio);
+  }
+  private async stream(key: string, body: MimoRequest,
+    receive: (pcm: ArrayBuffer) => Promise<void>): Promise<ArrayBuffer> {
+    const generation = this.generation;
     const client = http.createHttp();
-    const parser = new MimoSseParser();
-    const decoder = util.TextDecoder.create('utf-8');
     const chunks: Uint8Array[] = [];
-    let bytes = 0;
     let receivedBytes = 0;
-    // Error responses are plain JSON rather than SSE; keep the start of the body to explain them.
-    let head = '';
-    let done = false;
     let retryAfter: number = 0;
     let failure: Error | null = null;
-    let chain: Promise<void> = Promise.resolve();
     let resolveEnd: () => void = (): void => {};
     let rejectEnd: (error: Error) => void = (_error: Error): void => {};
     const ended = new Promise<void>((resolve, reject) => { resolveEnd = resolve; rejectEnd = reject; });
@@ -495,71 +622,66 @@ export class MimoClient {
     ended.catch((): void => {});
     const abort = (): void => { rejectEnd(new Error('MiMo 请求已停止')); client.destroy(); };
     this.aborters.push(abort);
-    const consume = (events: string[]): void => {
-      for (const event of events) {
-        if (event === '[DONE]') { done = true; continue; }
-        let packet: MimoResponse;
-        try { packet = JSON.parse(event) as MimoResponse; } catch (_) { throw new Error('MiMo 流式响应格式无效'); }
-        if (packet.error) {
-          const detail = MimoPolicy.errorDetail(JSON.stringify(packet));
-          throw new Error('MiMo 合成未完成' + (detail ? '：' + detail : '，请重试当前片段'));
-        }
-        if (packet.choices?.[0]?.finish_reason === 'length') throw new Error('MiMo 音频被截断，请重试');
-        const encoded = packet.choices?.[0]?.delta?.audio?.data;
-        if (!encoded) continue;
-        const pcm = new util.Base64Helper().decodeSync(encoded);
-        bytes += pcm.byteLength;
-        if (bytes > 4 * 1024 * 1024) throw new Error('MiMo 音频过长，已停止本段');
-        chunks.push(pcm);
-        chain = chain.then(async (): Promise<void> => {
-          if (generation !== this.generation || failure) throw new Error('MiMo 请求已停止');
-          await receive(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
-        });
-        chain.catch((error: Error): void => { failure = error; rejectEnd(error); client.destroy(); });
-      }
-    };
     client.on('headersReceive', (headers: Object): void => { retryAfter = this.retryDelay(headers); });
     client.on('dataReceive', (data: ArrayBuffer): void => {
       if (generation !== this.generation || failure) return;
-      try {
-        receivedBytes += data.byteLength;
-        if (receivedBytes > 8 * 1024 * 1024) throw new Error('MiMo 响应过大，已停止');
-        const text = decoder.decodeWithStream(new Uint8Array(data), { stream: true });
-        if (head.length < 4096) head += text.slice(0, 4096 - head.length);
-        consume(parser.push(text));
-      } catch (error) {
-        failure = error instanceof Error ? error : new Error('MiMo 音频响应无效，请重试当前片段');
-        rejectEnd(failure);
-        client.destroy();
+      receivedBytes += data.byteLength;
+      // 220 字一段在 0.5 倍速时约两分钟：wav 约 6 MB，base64 再加三分之一。
+      if (receivedBytes > 24 * 1024 * 1024) {
+        failure = new Error('MiMo 响应过大，已停止'); rejectEnd(failure); client.destroy(); return;
       }
+      chunks.push(new Uint8Array(data.slice(0)));
     });
-    client.on('dataEnd', (): void => {
-      try { consume(parser.push(decoder.decodeWithStream(new Uint8Array(0), { stream: false }))); consume(parser.finish()); resolveEnd(); }
-      catch (_) { rejectEnd(new Error('MiMo 流式音频不完整')); }
-    });
+    client.on('dataEnd', (): void => { resolveEnd(); });
     const timeout = setTimeout((): void => {
-      failure = new Error('MiMo 合成超时，请重试当前片段'); rejectEnd(failure); client.destroy();
+      failure = transientError('MiMo 合成超时，请重试当前片段'); rejectEnd(failure); client.destroy();
     }, 120000);
+    const joined = (): Uint8Array => {
+      const all = new Uint8Array(receivedBytes);
+      let offset = 0;
+      for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
+      return all;
+    };
     try {
       let status: number;
-      try { status = await client.requestInStream(MimoPolicy.endpoint(key), this.options(key, body)); }
-      catch (_) { throw failure || new Error(generation !== this.generation ? 'MiMo 请求已停止' : MimoPolicy.error(0)); }
+      try { status = await client.requestInStream(MimoPolicy.endpoint(key), this.options(key, body, 32 * 1024 * 1024)); }
+      catch (_) {
+        throw failure || (generation !== this.generation ? new Error('MiMo 请求已停止') : transientError(MimoPolicy.error(0)));
+      }
       if (status !== 200) {
         // The status can resolve before the short error body arrives; wait briefly for it.
         let wait: number = -1;
         await Promise.race([ended.catch((): void => {}),
           new Promise<void>((resolve) => { wait = setTimeout(resolve, 1500); })]);
         clearTimeout(wait);
+        const head = util.TextDecoder.create('utf-8').decodeWithStream(joined().subarray(0, 4096), { stream: false });
         throw new MimoHttpError(status, retryAfter, key, head);
       }
       await ended;
-      await chain;
       if (generation !== this.generation) throw new Error('MiMo 请求已停止');
-      if (!done || bytes === 0 || bytes % 2 !== 0) throw new Error('MiMo 音频不完整，请重试当前片段');
-      const joined = new Uint8Array(bytes);
-      let offset = 0;
-      for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.length; }
-      return joined.buffer;
+      let packet: MimoResponse;
+      try {
+        packet = JSON.parse(util.TextDecoder.create('utf-8').decodeWithStream(joined(), { stream: false })) as MimoResponse;
+      } catch (_) { throw new Error('MiMo 合成结果格式无效，请重试当前片段'); }
+      chunks.length = 0;
+      if (packet.error) {
+        const detail = MimoPolicy.errorDetail(JSON.stringify(packet));
+        throw new Error('MiMo 合成未完成' + (detail ? '：' + detail : '，请重试当前片段'));
+      }
+      const choice = packet.choices?.[0];
+      if (choice?.finish_reason === 'length') throw new Error('MiMo 音频被截断，请重试');
+      const encoded = choice?.message?.audio?.data;
+      if (!encoded) throw new Error('MiMo 没有返回音频，请重试当前片段');
+      const pcm = MimoPolicy.wavPcm(new util.Base64Helper().decodeSync(encoded));
+      if (pcm.byteLength > 8 * 1024 * 1024) throw new Error('MiMo 音频过长，已停止本段');
+      if (pcm.byteLength === 0) throw new Error('MiMo 音频不完整，请重试当前片段');
+      const audio = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+      // 约半秒一块交给播放器：第一块写进去就开始出声，不用等整段拷进播放缓冲。
+      for (let offset = 0; offset < audio.byteLength; offset += 24000) {
+        if (generation !== this.generation) throw new Error('MiMo 请求已停止');
+        await receive(audio.slice(offset, Math.min(audio.byteLength, offset + 24000)));
+      }
+      return audio;
     } finally {
       clearTimeout(timeout);
       this.aborters = this.aborters.filter((item: () => void): boolean => item !== abort);

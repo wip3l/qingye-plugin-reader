@@ -124,7 +124,6 @@ export class SystemTtsReader {
   private static readonly CUSTOM_TTS_PREFETCH_WINDOW: number = 3;
   private static readonly LOCAL_TTS_PREFETCH_WINDOW: number = 2;
   private static readonly SYNTHESIS_WAIT_GAP_FILL_DELAY_MS: number = 250;
-  private static readonly SYNTHESIS_WAIT_GAP_FILL_MAX_MS: number = HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS;
   private static readonly CUSTOM_TTS_HIDDEN_GAP_LENGTH: number = 8;
   // Custom voices return the whole clip only after synthesizing it, so the wait before the first sound grows
   // with the first chunk (a 60-character WAV is ~430KB and 1-2s on Baidu). A shorter opening chunk starts
@@ -823,9 +822,15 @@ export class SystemTtsReader {
    * 直接按新倍速放，不停下、不重新请求。其他音色返回 false，调用方照旧停下从当前句按新倍速重读。
    */
   applyLiveSpeed(speed: number): boolean {
-    const voice = this.activeCustomVoice;
-    if (!this.active || !voice) return false;
+    if (!this.active) return false;
     const normalized = Math.max(0.5, Math.min(3, speed || 1));
+    // MiMo 音色由输出流变速：就地换倍速，不停下重新合成（见 MimoReadingSession.applyLiveSpeed）。
+    if (this.mimoReader.applyLiveSpeed(normalized)) {
+      if (this.optionSpeed !== null) this.optionSpeed = normalized;
+      return true;
+    }
+    const voice = this.activeCustomVoice;
+    if (!voice) return false;
     if (!this.httpReader.applyLiveSpeed(voice, normalized)) return false;
     if (this.optionSpeed !== null) this.optionSpeed = normalized;
     return true;
@@ -1438,7 +1443,7 @@ export class SystemTtsReader {
     let gapTimer: number = setTimeout((): void => {
       gapTimer = -1;
       if (this.readGeneration !== generation || !this.active || this.paused) return;
-      this.httpReader.startGapFill(SystemTtsReader.SYNTHESIS_WAIT_GAP_FILL_MAX_MS);
+      this.httpReader.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
     }, SystemTtsReader.SYNTHESIS_WAIT_GAP_FILL_DELAY_MS);
     try {
       const result = await job.promise;

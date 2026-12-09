@@ -30,6 +30,9 @@ export class ThemePackageFeatures {
   static readonly READER_SINGLE_CORNER: string = 'reader-single-corner-v1';
   // covers 超过 8 张（现在最多 16 张）；老版本最多收 8 张，多了导入直接报错，所以只在用到时写进 requires。
   static readonly BOOK_COVERS_16: string = 'book-covers-16-v1';
+  // covers 或 coversDark 超过 16 张（现在各最多 32 张）；只认得 16 张的版本两套都按 16 张查，多了导入直接报错，
+  // 所以只在用到时写进 requires。
+  static readonly BOOK_COVERS_32: string = 'book-covers-32-v1';
   // 气泡边框用了位图（PNG / WebP / JPG），或只有边框没有端饰；老版本只收 SVG 边框且要求端饰，导入会直接报错，
   // 所以只在用到时写进 requires。拉伸设置（frameSlice 等）老版本会忽略，不用声明。
   static readonly BUBBLE_FRAME: string = 'bubble-frame-v1';
@@ -38,6 +41,11 @@ export class ThemePackageFeatures {
   static readonly BITMAP_CAP_SHELF_FRAME: string = 'bitmap-cap-shelf-frame-v1';
   // 素材超过 64 个（现在最多 128 个）；老版本最多收 64 个，多了导入直接报错，所以只在用到时写进 requires。
   static readonly ASSETS_128: string = 'assets-128-v1';
+  // 素材超过 128 个（现在最多 192 个）；只认得 128 个的版本多了导入直接报错，所以只在用到时写进 requires。
+  static readonly ASSETS_192: string = 'assets-192-v1';
+  // 卡片、输入框、文字、分割线、强调、按钮、危险色，阅读正文与页眉页脚色，听书天空色与面板底色，
+  // 或方案里的这些颜色、启动文案颜色用了 #AARRGGBB；老版本这些只收六位，导入会报错或丢掉颜色，所以只在用到时写进 requires。
+  static readonly COLOR_ALPHA: string = 'color-alpha-v1';
   static readonly KNOWN: string[] = [
     ThemePackageFeatures.CUSTOM_SCHEME,
     ThemePackageFeatures.READER_LAYOUT,
@@ -49,7 +57,10 @@ export class ThemePackageFeatures {
     ThemePackageFeatures.BOOK_COVERS_16,
     ThemePackageFeatures.BUBBLE_FRAME,
     ThemePackageFeatures.BITMAP_CAP_SHELF_FRAME,
-    ThemePackageFeatures.ASSETS_128
+    ThemePackageFeatures.ASSETS_128,
+    ThemePackageFeatures.COLOR_ALPHA,
+    ThemePackageFeatures.BOOK_COVERS_32,
+    ThemePackageFeatures.ASSETS_192
   ];
 }
 
@@ -61,36 +72,54 @@ export class ThemePackageLimits {
   static readonly MAX_FONT_BYTES: number = 40 * 1024 * 1024;
   static readonly MAX_VECTOR_BYTES: number = 5 * 1024 * 1024;
   static readonly MAX_JSON_BYTES: number = 1024 * 1024;
-  // 素材总数上限。超过 LEGACY_MAX_ASSETS 时清单要声明 assets-128-v1。
-  static readonly MAX_ASSETS: number = 128;
+  // 素材总数上限。超过 MID_MAX_ASSETS 时清单要声明 assets-192-v1，超过 LEGACY_MAX_ASSETS 时要声明 assets-128-v1。
+  static readonly MAX_ASSETS: number = 192;
+  // 只认得 assets-128-v1 的版本的素材上限。
+  static readonly MID_MAX_ASSETS: number = 128;
   // 老版本应用的素材上限。
   static readonly LEGACY_MAX_ASSETS: number = 64;
   // 素材之外还有 manifest.json、theme.json 和目录条目，留出余量。
-  static readonly MAX_ZIP_ENTRIES: number = 144;
+  static readonly MAX_ZIP_ENTRIES: number = 208;
   static readonly MAX_RULES: number = 200;
   static readonly MAX_NAME_LENGTH: number = 24;
   static readonly MAX_AUTHOR_LENGTH: number = 24;
   static readonly MAX_DESCRIPTION_LENGTH: number = 120;
   static readonly MAX_VERSION_LENGTH: number = 32;
   // 浅色（covers）和深色（coversDark）各自的上限。
-  static readonly MAX_COVERS: number = 16;
+  static readonly MAX_COVERS: number = 32;
+  // 只认得 book-covers-16-v1 的版本的上限（两套都查）：任一套超过它时清单要声明 book-covers-32-v1。
+  static readonly MID_MAX_COVERS: number = 16;
   // 老版本应用的封面上限：covers 超过它时清单要声明 book-covers-16-v1。
   static readonly LEGACY_MAX_COVERS: number = 8;
   static readonly MAX_STARTUP_TEXT_LENGTH: number = 40;
 }
 
-/** 这份清单允许的素材个数：声明了 assets-128-v1 才放到 128 个，否则按老版本的 64 个。 */
+/** 这份清单允许的素材个数：声明了 assets-192-v1 放到 192 个，assets-128-v1 放到 128 个，否则按老版本的 64 个。 */
 export function maxAssetsFor(requires: string[]): number {
-  return requires.includes(ThemePackageFeatures.ASSETS_128) ? ThemePackageLimits.MAX_ASSETS :
+  if (requires.includes(ThemePackageFeatures.ASSETS_192)) return ThemePackageLimits.MAX_ASSETS;
+  return requires.includes(ThemePackageFeatures.ASSETS_128) ? ThemePackageLimits.MID_MAX_ASSETS :
     ThemePackageLimits.LEGACY_MAX_ASSETS;
 }
 
-/** 素材数量超出时的提示：超过 64 个没声明 assets-128-v1 要单独说明。 */
+/** 素材数量超出时的提示：没超总上限、只是少声明了功能时说明要声明哪个。 */
 export function tooManyAssetsMessage(count: number, requires: string[]): string {
-  if (count <= ThemePackageLimits.MAX_ASSETS && !requires.includes(ThemePackageFeatures.ASSETS_128)) {
-    return `主题包素材超过 ${ThemePackageLimits.LEGACY_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_128}`;
+  if (count <= ThemePackageLimits.MAX_ASSETS && !requires.includes(ThemePackageFeatures.ASSETS_192)) {
+    if (count > ThemePackageLimits.MID_MAX_ASSETS) {
+      return `主题包素材超过 ${ThemePackageLimits.MID_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_192}`;
+    }
+    if (!requires.includes(ThemePackageFeatures.ASSETS_128)) {
+      return `主题包素材超过 ${ThemePackageLimits.LEGACY_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_128}`;
+    }
   }
   return '主题包素材数量超出上限';
+}
+
+/** 导出时按素材个数要声明的功能（超过 64 个要 assets-128-v1，再超过 128 个还要 assets-192-v1）。 */
+export function assetFeaturesFor(count: number): string[] {
+  const features: string[] = [];
+  if (count > ThemePackageLimits.LEGACY_MAX_ASSETS) features.push(ThemePackageFeatures.ASSETS_128);
+  if (count > ThemePackageLimits.MID_MAX_ASSETS) features.push(ThemePackageFeatures.ASSETS_192);
+  return features;
 }
 
 export class ThemePackageAssetKinds {
@@ -511,6 +540,18 @@ export class ThemePackageChapterHead {
   placement: string = '';
   /** 饰图大小倍数 0.5–10。左侧时 1 表示和整组标题一样高，上方、下方时 1 表示约一个标题字高。 */
   scale: number = 1;
+  /**
+   * 上方、下方时饰图的横向对齐：CHAPTER_HEAD_ALIGNS 之一，空串跟着读者的标题对齐。左侧时不用（饰图紧贴标题，
+   * 整组跟标题对齐）。旧版本应用不认，按跟随标题显示。
+   */
+  align: string = '';
+  /** 上方、下方时在对齐位置上再左右挪：-1–1，单位是半个版心宽，正数向右；挪不出版心。旧版本应用不认，按 0 显示。 */
+  offset: number = 0;
+  /**
+   * 饰图与标题文字的间距，单位是标题字号，0–CHAPTER_HEAD_GAP_MAX；-1 用默认（上方、下方 0.3，左侧 0.35）。
+   * 留给饰图的空白跟着变，不会压到正文。旧版本应用不认，按默认显示。
+   */
+  gap: number = -1;
   /** 分段标题第一段的颜色（可带透明度）；空串和标题同色。读者没开标题分段时不生效。 */
   numberColor: string = '';
   /**
@@ -553,9 +594,34 @@ export function normalizeDropCapRatio(value: number | null | undefined): number 
   return Math.round(Math.max(DROP_CAP_RATIO_MIN, Math.min(DROP_CAP_RATIO_MAX, value)) * 100) / 100;
 }
 
-/** side：贴版心左边、上下居中于整组标题；top / bottom：在标题上方、下方单独占一行，跟着标题的对齐方式。 */
+/** side：紧贴标题文字、上下居中于整组标题；top / bottom：在标题上方、下方单独占一行，横向按 align 摆。 */
 export const CHAPTER_HEAD_PLACEMENTS: string[] = ['side', 'top', 'bottom'];
 export const CHAPTER_HEAD_PLACEMENT_NAMES: string[] = ['标题左侧', '标题上方', '标题下方'];
+/** 上方、下方饰图的横向对齐；空串跟着读者的标题对齐。 */
+export const CHAPTER_HEAD_ALIGNS: string[] = ['', 'left', 'center', 'right'];
+export const CHAPTER_HEAD_ALIGN_NAMES: string[] = ['跟随标题', '靠左', '居中', '靠右'];
+export const CHAPTER_HEAD_GAP_MAX: number = 2;
+
+export function normalizeChapterHeadAlign(value: string | null | undefined): string {
+  return value === 'left' || value === 'center' || value === 'right' ? value : '';
+}
+
+/** 左右微调：缺省或非法值当 0，夹在 -1–1，保留两位小数。 */
+export function normalizeChapterHeadOffset(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value)) return 0;
+  return Math.round(Math.max(-1, Math.min(1, value)) * 100) / 100;
+}
+
+/** 与标题的间距：缺省、负数或非法值当 -1（用默认），其余夹在 0–CHAPTER_HEAD_GAP_MAX，保留两位小数。 */
+export function normalizeChapterHeadGap(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value) || value < 0) return -1;
+  return Math.round(Math.min(CHAPTER_HEAD_GAP_MAX, value) * 100) / 100;
+}
+
+/** 间距没设时的默认值（单位标题字号）：左侧略宽一点，竖向排列的标题和图之间不显挤。 */
+export function chapterHeadDefaultGap(placement: string): number {
+  return placement === 'top' || placement === 'bottom' ? 0.3 : 0.35;
+}
 /** 方案覆盖里表示“不用章首装饰”（来源主题带了也不显示）。 */
 export const CHAPTER_HEAD_NONE: string = 'none';
 
@@ -565,6 +631,10 @@ export function normalizeChapterHead(value: ThemePackageChapterHead | null | und
   result.image = typeof value.image === 'string' ? value.image : '';
   result.placement = value.placement === 'top' || value.placement === 'bottom' ? value.placement : '';
   result.scale = normalizeChapterHeadScale(value.scale);
+  // 本机旧记录里没有这三项。
+  result.align = normalizeChapterHeadAlign(value.align);
+  result.offset = normalizeChapterHeadOffset(value.offset);
+  result.gap = normalizeChapterHeadGap(value.gap);
   result.numberColor = typeof value.numberColor === 'string' && HEX_COLOR.test(value.numberColor) ?
     value.numberColor.toUpperCase() : '';
   // 本机旧记录里没有首字这几项。只写了印章图没写行数时按 2 行。
@@ -583,7 +653,7 @@ export function chapterHeadIsEmpty(value: ThemePackageChapterHead | null | undef
 }
 
 /**
- * 某个模式下实际用的章首装饰：饰图取这个模式的，没有就用另一种模式的（位置、大小跟着那张图）；
+ * 某个模式下实际用的章首装饰：饰图取这个模式的，没有就用另一种模式的（位置、大小、对齐、微调、间距跟着那张图）；
  * 序号行颜色各模式用各的。什么都没有时返回 null。
  */
 export function chapterHeadFor(parts: ThemePackageParts | null | undefined, dark: boolean): ThemePackageChapterHead | null {
@@ -598,6 +668,9 @@ export function chapterHeadFor(parts: ThemePackageParts | null | undefined, dark
     result.image = imageSource.image;
     result.placement = imageSource.placement;
     result.scale = imageSource.scale;
+    result.align = imageSource.align;
+    result.offset = imageSource.offset;
+    result.gap = imageSource.gap;
   }
   result.numberColor = own.numberColor;
   const capSource = own.dropCapLines > 0 ? own : (other.dropCapLines > 0 ? other : null);
@@ -719,6 +792,17 @@ export function partsUseManyCovers(parts: ThemePackageParts | null | undefined):
 }
 
 /**
+ * 写进包的 covers 或 coversDark 超过 16 张：导出时清单要声明 book-covers-32-v1（只认得 16 张的版本两套都查）。
+ * 只有深色那套时它写成 covers、不再写 coversDark，和 encodeParts 一致。
+ */
+export function partsUseCovers32(parts: ThemePackageParts | null | undefined): boolean {
+  if (!parts || !parts.book) return false;
+  const light = bookCoversFor(parts.book, false).length;
+  const dark = parts.book.covers.length > 0 && Array.isArray(parts.book.coversDark) ? parts.book.coversDark.length : 0;
+  return Math.max(light, dark) > ThemePackageLimits.MID_MAX_COVERS;
+}
+
+/**
  * 某个模式下这一项选了“不用”：这个模式没有自己的图，并且自己选了不用；深色没单独设时跟着浅色
  * （浅色既没图又选了不用，深色也不用）。
  */
@@ -772,11 +856,14 @@ export function bookIsEmpty(book: ThemePackageBook | null | undefined): boolean 
     !book.shelfFolderDark && !bookHasOffParts(book));
 }
 
-/** 书架的四种布局，取值同应用的 bookshelfLayoutMode。 */
-export const SHELF_BACKDROP_LAYOUTS: string[] = ['companion', 'tile', 'loose', 'compact'];
+/**
+ * 书架的各种布局，取值同应用的 bookshelfLayoutMode。bookcase（书柜）是后加的：只认前四种的旧版本应用解码时
+ * 只读认得的键，会忽略 shelfBackdrop.bookcase，书柜照旧用 all 或 homeBackdrop，所以不用加 requires。
+ */
+export const SHELF_BACKDROP_LAYOUTS: string[] = ['companion', 'tile', 'loose', 'compact', 'bookcase'];
 
 /**
- * 书架通用背景的键（包里写在 shelfBackdrop.all）：四种布局共用，只在书架页显示，发现、我的页不用。
+ * 书架通用背景的键（包里写在 shelfBackdrop.all）：各种布局共用，只在书架页显示，发现、我的页不用。
  * 书架页取图顺序：这种布局专属的 → all → 通用首页背景。旧版本应用不认 all，书架照旧显示通用首页背景。
  */
 export const SHELF_BACKDROP_ALL: string = 'all';
@@ -785,7 +872,7 @@ export const SHELF_BACKDROP_ALL: string = 'all';
 export const SHELF_BACKDROP_KEYS: string[] = [SHELF_BACKDROP_ALL, ...SHELF_BACKDROP_LAYOUTS];
 
 /**
- * 书架专属的背景（包里写在 shelfBackdrop.<键>）：layout 是 all（四种布局共用）或某种布局，只在书架页显示，
+ * 书架专属的背景（包里写在 shelfBackdrop.<键>）：layout 是 all（各种布局共用）或某种布局，只在书架页显示，
  * 没写的模式沿用下一级（布局 → all → 通用首页背景）。浅色、深色互不借用。旧版本应用不认这一节，书架照旧显示通用那张。
  */
 export class ThemePackageShelfBackdrop {
@@ -797,7 +884,7 @@ export class ThemePackageShelfBackdrop {
 }
 
 /** 与 SHELF_BACKDROP_LAYOUTS 一一对应的名称。 */
-export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑'];
+export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑', '书柜'];
 
 /** 认得的书架布局原样返回，其余（含空）返回空串。 */
 export function normalizeShelfBackdropLayout(layout: string | null | undefined): string {
@@ -898,6 +985,93 @@ function encodeShelfBackdropDisplay(display: ThemePackageShelfBackdropDisplay): 
   return record;
 }
 
+/**
+ * 不用图片、只铺颜色的背景（书架写在 shelfBackdropFill，页签顶部写在 homeBackdropFill），可以再叠一层内置纹理。
+ * - color：#RRGGBB 或带透明度的 #AARRGGBB。
+ * - texture：BACKDROP_FILL_TEXTURES 之一，空串表示纯色；纹理是应用自带的可平铺小图（白色提亮、黑色压暗），
+ *   strength 0~100 是这层的不透明度。
+ * 只写了一种模式时两种模式都用它。设了它就不用那一处的背景图。旧版本应用不认这一节，照旧用图片或页面底色，
+ * 所以不用声明 requires。
+ */
+export class ThemePackageBackdropFill {
+  color: string = '';
+  texture: string = '';
+  strength: number = 60;
+}
+
+export class ThemePackageBackdropFillPair {
+  light: ThemePackageBackdropFill | null = null;
+  dark: ThemePackageBackdropFill | null = null;
+}
+
+export const BACKDROP_FILL_TEXTURES: string[] = ['xuan', 'kraft', 'linen', 'water', 'crumple', 'grain'];
+export const BACKDROP_FILL_DEFAULT_STRENGTH: number = 60;
+
+/** 纹理的中文名，编辑器和导入预览用。 */
+export function backdropFillTextureName(texture: string): string {
+  const names: Record<string, string> = {
+    'xuan': '宣纸', 'kraft': '牛皮纸', 'linen': '细麻布', 'water': '水彩', 'crumple': '手揉纸', 'grain': '细噪点'
+  };
+  return names[texture] || '无';
+}
+
+function backdropFillColor(value: Object | undefined): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().replace(/^#/, '');
+  return /^(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(text) ? `#${text.toUpperCase()}` : '';
+}
+
+/** 整理成合法取值；没有颜色时返回 null。 */
+export function normalizeBackdropFill(value: ThemePackageBackdropFill | Record<string, Object> | null |
+  undefined): ThemePackageBackdropFill | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Object as Record<string, Object>;
+  const color = backdropFillColor(record['color']);
+  if (!color) return null;
+  const fill = new ThemePackageBackdropFill();
+  fill.color = color;
+  const texture = typeof record['texture'] === 'string' ? record['texture'] as string : '';
+  fill.texture = BACKDROP_FILL_TEXTURES.includes(texture) ? texture : '';
+  fill.strength = clampDisplayNumber(record['strength'], 100, BACKDROP_FILL_DEFAULT_STRENGTH);
+  return fill;
+}
+
+/** 两种模式都没有颜色时返回 null。 */
+export function normalizeBackdropFillPair(value: ThemePackageBackdropFillPair | Record<string, Object> | null |
+  undefined): ThemePackageBackdropFillPair | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Object as Record<string, Object>;
+  const pair = new ThemePackageBackdropFillPair();
+  pair.light = normalizeBackdropFill(record['light'] as Record<string, Object> | undefined);
+  pair.dark = normalizeBackdropFill(record['dark'] as Record<string, Object> | undefined);
+  return pair.light || pair.dark ? pair : null;
+}
+
+/** 某个模式实际用的颜色背景：这个模式没写就用另一种模式的。 */
+export function backdropFillFor(pair: ThemePackageBackdropFillPair | null | undefined,
+  dark: boolean): ThemePackageBackdropFill | null {
+  const normalized = normalizeBackdropFillPair(pair);
+  if (!normalized) return null;
+  return (dark ? normalized.dark : normalized.light) || (dark ? normalized.light : normalized.dark);
+}
+
+function encodeBackdropFill(fill: ThemePackageBackdropFill): Record<string, Object> {
+  const record: Record<string, Object> = {};
+  record['color'] = fill.color;
+  if (fill.texture) {
+    record['texture'] = fill.texture;
+    record['strength'] = fill.strength;
+  }
+  return record;
+}
+
+function encodeBackdropFillPair(pair: ThemePackageBackdropFillPair): Record<string, Object> {
+  const record: Record<string, Object> = {};
+  if (pair.light) record['light'] = encodeBackdropFill(pair.light);
+  if (pair.dark) record['dark'] = encodeBackdropFill(pair.dark);
+  return record;
+}
+
 export class ThemePackageStartup {
   image: string = '';
   title: string = '';
@@ -937,10 +1111,39 @@ export class ThemePackageBubble {
   frameBreak: string = '';
   /** 染成气泡底色（强调设置里的底色，浅深各用各的）。 */
   frameTint: boolean = false;
+  /**
+   * 文字带高度是字号的几倍（BUBBLE_FRAME_BAND_MIN–MAX），0 表示默认 BUBBLE_FRAME_BAND_DEFAULT。图片四周没留边时用它
+   * 把气泡收紧。旧版本忽略，照默认画。
+   */
+  frameBand: number = 0;
+  /** 文字带相对字形中心上下挪动多少，按字号的比例，正数往下，最多 ±BUBBLE_FRAME_SHIFT_MAX。 */
+  frameShift: number = 0;
 }
 
 /** 拉伸线每一项允许的范围：两端合起来、上下合起来都不能吃掉整张图。 */
 export const BUBBLE_FRAME_SLICE_MAX: number = 0.49;
+export const BUBBLE_FRAME_BAND_DEFAULT: number = 1.36;
+export const BUBBLE_FRAME_BAND_MIN: number = 1;
+export const BUBBLE_FRAME_BAND_MAX: number = 1.6;
+export const BUBBLE_FRAME_SHIFT_MAX: number = 0.2;
+
+/** 存盘用的文字带倍数：不合法或等于默认时为 0，其余夹到范围内、保留两位小数。 */
+export function normalizeBubbleFrameBand(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value) || value <= 0) return 0;
+  const clamped = Math.round(Math.max(BUBBLE_FRAME_BAND_MIN, Math.min(BUBBLE_FRAME_BAND_MAX, value)) * 100) / 100;
+  return Math.abs(clamped - BUBBLE_FRAME_BAND_DEFAULT) < 0.005 ? 0 : clamped;
+}
+
+/** 实际用的文字带倍数。 */
+export function bubbleFrameBandOrDefault(value: number | null | undefined): number {
+  return normalizeBubbleFrameBand(value) || BUBBLE_FRAME_BAND_DEFAULT;
+}
+
+export function normalizeBubbleFrameShift(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value)) return 0;
+  const clamped = Math.round(Math.max(-BUBBLE_FRAME_SHIFT_MAX, Math.min(BUBBLE_FRAME_SHIFT_MAX, value)) * 100) / 100;
+  return clamped === 0 ? 0 : clamped;
+}
 
 /**
  * 没设拉伸线时的默认位置：上下贴图边，左右各留“图高 × 0.6”，最多各占图宽的 30%。aspect 是原图宽 / 高。
@@ -977,6 +1180,8 @@ function copyBubbleFrame(target: ThemePackageBubble, source: ThemePackageBubble)
   target.frameRepeat = source.frameRepeat || '';
   target.frameBreak = source.frameBreak || '';
   target.frameTint = source.frameTint === true;
+  target.frameBand = normalizeBubbleFrameBand(source.frameBand);
+  target.frameShift = normalizeBubbleFrameShift(source.frameShift);
 }
 
 /**
@@ -1012,7 +1217,9 @@ function bubblePairFor(lightBubble: ThemePackageBubble | null, darkBubble: Theme
 function sameBubbleFrame(a: ThemePackageBubble, b: ThemePackageBubble): boolean {
   return a.frame === b.frame && JSON.stringify(normalizeBubbleFrameSlice(a.frameSlice)) ===
     JSON.stringify(normalizeBubbleFrameSlice(b.frameSlice)) && (a.frameRepeat || '') === (b.frameRepeat || '') &&
-    (a.frameBreak || '') === (b.frameBreak || '') && (a.frameTint === true) === (b.frameTint === true);
+    (a.frameBreak || '') === (b.frameBreak || '') && (a.frameTint === true) === (b.frameTint === true) &&
+    normalizeBubbleFrameBand(a.frameBand) === normalizeBubbleFrameBand(b.frameBand) &&
+    normalizeBubbleFrameShift(a.frameShift) === normalizeBubbleFrameShift(b.frameShift);
 }
 
 /**
@@ -1051,6 +1258,50 @@ export function partsUseBitmapCapOrShelfFrame(parts: ThemePackageParts | null | 
     (!!parts.book && (bitmap(parts.book.shelfFrame) || bitmap(parts.book.shelfFrameDark)));
 }
 
+const ALPHA_COLOR: RegExp = /^#[0-9A-Fa-f]{8}$/;
+
+/** 部件里允许带透明度的颜色用了 #AARRGGBB：导出时清单要声明 color-alpha-v1。 */
+export function partsUseColorAlpha(parts: ThemePackageParts | null | undefined): boolean {
+  if (!parts) return false;
+  const values: string[] = [];
+  // 桌面编辑器传进来的是 theme.json 里的原始对象，colors、reader 可能没写。
+  for (const variant of [parts.light, parts.dark]) {
+    const colors = variant?.colors;
+    if (colors) {
+      values.push(colors.cardColor, colors.inputColor, colors.primaryTextColor, colors.subTextColor, colors.dividerColor,
+        colors.accentColor, colors.buttonColor, colors.dangerColor);
+    }
+    const reader = variant?.reader;
+    if (reader) values.push(reader.textColor, reader.subTextColor);
+  }
+  for (const tts of [parts.ttsPanelLight, parts.ttsPanelDark]) {
+    if (tts) values.push(tts.skyColor, tts.surfaceColor);
+  }
+  return values.some((value: string): boolean => ALPHA_COLOR.test(value || ''));
+}
+
+/** 方案设置（theme.json 的 settings）里允许带透明度的颜色用了 #AARRGGBB。 */
+export function settingsUseColorAlpha(settings: Record<string, Object> | null | undefined): boolean {
+  if (!settings) return false;
+  const alpha = (value: Object | undefined): boolean => typeof value === 'string' && ALPHA_COLOR.test(value);
+  for (const mode of ['Light', 'Dark']) {
+    for (const key of [`custom${mode}AccentColor`, `custom${mode}ButtonColor`, `custom${mode}ReaderTextColor`,
+      `custom${mode}ReaderSubTextColor`]) {
+      if (alpha(settings[key])) return true;
+    }
+    for (const key of [`custom${mode}Palette`, `custom${mode}StartupText`]) {
+      const nested = settings[key];
+      if (nested && typeof nested === 'object') {
+        for (const value of Object.values(nested as Record<string, Object>)) {
+          if (alpha(value)) return true;
+        }
+      }
+    }
+  }
+  return ['lightAccentColor', 'darkAccentColor', 'lightButtonColor', 'darkButtonColor']
+    .some((key: string): boolean => alpha(settings[key]));
+}
+
 function fileExtensionOf(path: string): string {
   const match = /\.([A-Za-z0-9]{2,5})$/.exec(path || '');
   if (!match) return '';
@@ -1086,6 +1337,9 @@ export class ThemePackageParts {
   shelfBackdrops: ThemePackageShelfBackdrop[] = [];
   // 书架页背景铺满整屏的设置；null 表示按原来的顶部淡出。本机旧记录里没有。
   shelfBackdropDisplay: ThemePackageShelfBackdropDisplay | null = null;
+  // 书架、页签顶部只铺颜色（可叠纹理）的背景，设了就不用那一处的图片；本机旧记录里没有。
+  shelfBackdropFill: ThemePackageBackdropFillPair | null = null;
+  homeBackdropFill: ThemePackageBackdropFillPair | null = null;
   logo: string = '';
   preview: string = '';
   radius: Record<string, number> | null = null;
@@ -1719,21 +1973,21 @@ function decodeVariantParts(record: Record<string, Object>, manifest: ThemePacka
   const colors = objectField(record, 'colors');
   if (colors) {
     result.colors.pageColor = colorField(colors, 'pageColor', `${label}.colors`, false);
-    result.colors.cardColor = colorField(colors, 'cardColor', `${label}.colors`, false);
-    result.colors.inputColor = colorField(colors, 'inputColor', `${label}.colors`, false);
-    result.colors.primaryTextColor = colorField(colors, 'primaryTextColor', `${label}.colors`, false);
-    result.colors.subTextColor = colorField(colors, 'subTextColor', `${label}.colors`, false);
-    result.colors.dividerColor = colorField(colors, 'dividerColor', `${label}.colors`, false);
-    result.colors.accentColor = colorField(colors, 'accentColor', `${label}.colors`, false);
-    result.colors.buttonColor = colorField(colors, 'buttonColor', `${label}.colors`, false);
-    result.colors.dangerColor = colorField(colors, 'dangerColor', `${label}.colors`, false);
+    result.colors.cardColor = colorField(colors, 'cardColor', `${label}.colors`, true);
+    result.colors.inputColor = colorField(colors, 'inputColor', `${label}.colors`, true);
+    result.colors.primaryTextColor = colorField(colors, 'primaryTextColor', `${label}.colors`, true);
+    result.colors.subTextColor = colorField(colors, 'subTextColor', `${label}.colors`, true);
+    result.colors.dividerColor = colorField(colors, 'dividerColor', `${label}.colors`, true);
+    result.colors.accentColor = colorField(colors, 'accentColor', `${label}.colors`, true);
+    result.colors.buttonColor = colorField(colors, 'buttonColor', `${label}.colors`, true);
+    result.colors.dangerColor = colorField(colors, 'dangerColor', `${label}.colors`, true);
   }
   const reader = objectField(record, 'reader');
   if (reader) {
     const readerLabel = `${label}.reader`;
     result.reader.backgroundColor = colorField(reader, 'backgroundColor', readerLabel, false);
-    result.reader.textColor = colorField(reader, 'textColor', readerLabel, false);
-    result.reader.subTextColor = colorField(reader, 'subTextColor', readerLabel, false);
+    result.reader.textColor = colorField(reader, 'textColor', readerLabel, true);
+    result.reader.subTextColor = colorField(reader, 'subTextColor', readerLabel, true);
     const tone = stringField(reader, 'contentTone').trim();
     if (tone && tone !== 'light' && tone !== 'dark') {
       throw new Error(`主题包的${readerLabel}.contentTone 只能是 light 或 dark`);
@@ -1807,6 +2061,10 @@ function decodeVariantParts(record: Record<string, Object>, manifest: ThemePacka
     const placement = stringField(head, 'placement').trim();
     parsed.placement = placement === 'top' || placement === 'bottom' ? placement : '';
     parsed.scale = normalizeChapterHeadScale(numberField(head, 'scale'));
+    // 对齐不认得时按跟随标题（以后的版本可能加新值）；没写间距时用默认。
+    parsed.align = normalizeChapterHeadAlign(stringField(head, 'align').trim());
+    parsed.offset = normalizeChapterHeadOffset(numberField(head, 'offset'));
+    parsed.gap = typeof head['gap'] === 'number' ? normalizeChapterHeadGap(numberField(head, 'gap')) : -1;
     parsed.numberColor = colorField(head, 'numberColor', headLabel, true);
     parsed.dropCapImage = partAssetRef(head, 'dropCapImage', manifest,
       [ThemePackageAssetKinds.VECTOR, ThemePackageAssetKinds.IMAGE], headLabel);
@@ -1889,6 +2147,8 @@ function decodeBubble(bubble: Record<string, Object>, manifest: ThemePackageMani
   const lineBreak = stringField(bubble, 'frameBreak');
   result.frameBreak = lineBreak === BubbleFrameBreak.CUT || lineBreak === BubbleFrameBreak.FULL ? lineBreak : '';
   result.frameTint = bubble['frameTint'] === true;
+  result.frameBand = normalizeBubbleFrameBand(numberField(bubble, 'frameBand'));
+  result.frameShift = normalizeBubbleFrameShift(numberField(bubble, 'frameShift'));
   return result;
 }
 
@@ -1903,6 +2163,10 @@ export function encodeBubble(bubble: ThemePackageBubble): Record<string, Object>
     if (bubble.frameRepeat === BubbleFrameRepeat.ROUND) record['frameRepeat'] = BubbleFrameRepeat.ROUND;
     if (bubble.frameBreak === BubbleFrameBreak.CUT) record['frameBreak'] = BubbleFrameBreak.CUT;
     if (bubble.frameTint) record['frameTint'] = true;
+    const band = normalizeBubbleFrameBand(bubble.frameBand);
+    if (band) record['frameBand'] = band;
+    const shift = normalizeBubbleFrameShift(bubble.frameShift);
+    if (shift) record['frameShift'] = shift;
   }
   return record;
 }
@@ -1913,8 +2177,8 @@ function decodeTtsPanel(record: Record<string, Object> | null, manifest: ThemePa
   const result = new ThemePackageTtsPanel();
   result.artwork = partAssetRef(record, 'artwork', manifest,
     [ThemePackageAssetKinds.IMAGE, ThemePackageAssetKinds.VECTOR], label);
-  result.skyColor = colorField(record, 'skyColor', label, false);
-  result.surfaceColor = colorField(record, 'surfaceColor', label, false);
+  result.skyColor = colorField(record, 'skyColor', label, true);
+  result.surfaceColor = colorField(record, 'surfaceColor', label, true);
   result.glowColor = colorField(record, 'glowColor', label, true);
   if (!result.artwork || !result.skyColor || !result.surfaceColor || !result.glowColor) {
     throw new Error(`主题包的${label} 需要 artwork、skyColor、surfaceColor 和 glowColor`);
@@ -2096,8 +2360,14 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     };
     parts.book.covers = decodeCovers('covers');
     parts.book.coversDark = decodeCovers('coversDark');
+    if (Math.max(parts.book.covers.length, parts.book.coversDark.length) > ThemePackageLimits.MID_MAX_COVERS &&
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_32)) {
+      throw new Error(`主题包的 parts.book.covers、coversDark 超过 ${ThemePackageLimits.MID_MAX_COVERS} 张时 requires 要包含 ` +
+        ThemePackageFeatures.BOOK_COVERS_32);
+    }
     if (parts.book.covers.length > ThemePackageLimits.LEGACY_MAX_COVERS &&
-      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_16)) {
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_16) &&
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_32)) {
       throw new Error(`主题包的 parts.book.covers 超过 ${ThemePackageLimits.LEGACY_MAX_COVERS} 张时 requires 要包含 ` +
         ThemePackageFeatures.BOOK_COVERS_16);
     }
@@ -2184,6 +2454,14 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     }
     parts.shelfBackdropDisplay = normalizeShelfBackdropDisplay(shelfBackdropDisplay as Record<string, Object>);
   }
+  for (const key of ['shelfBackdropFill', 'homeBackdropFill']) {
+    const fill = record[key];
+    if (fill === undefined || fill === null) continue;
+    if (typeof fill !== 'object' || Array.isArray(fill)) throw new Error(`主题包的 parts.${key} 要是对象`);
+    const pair = normalizeBackdropFillPair(fill as Record<string, Object>);
+    if (key === 'shelfBackdropFill') parts.shelfBackdropFill = pair;
+    else parts.homeBackdropFill = pair;
+  }
   const radius = objectField(record, 'radius');
   if (radius) {
     const result: Record<string, number> = {};
@@ -2233,6 +2511,9 @@ function encodeVariantParts(variant: ThemePackageVariantParts): Record<string, O
       headRecord['image'] = head.image;
       if (head.placement) headRecord['placement'] = head.placement;
       if (head.scale !== 1) headRecord['scale'] = head.scale;
+      if (head.align) headRecord['align'] = head.align;
+      if (head.offset !== 0) headRecord['offset'] = head.offset;
+      if (head.gap >= 0) headRecord['gap'] = head.gap;
     }
     if (head.numberColor) headRecord['numberColor'] = head.numberColor;
     if (head.dropCapLines > 0) {
@@ -2369,6 +2650,10 @@ export function encodeParts(parts: ThemePackageParts): Record<string, Object> {
   if (Object.keys(shelfBackdrop).length > 0) record['shelfBackdrop'] = shelfBackdrop;
   const shelfDisplay = normalizeShelfBackdropDisplay(parts.shelfBackdropDisplay);
   if (shelfDisplay) record['shelfBackdropDisplay'] = encodeShelfBackdropDisplay(shelfDisplay);
+  const shelfFill = normalizeBackdropFillPair(parts.shelfBackdropFill);
+  if (shelfFill) record['shelfBackdropFill'] = encodeBackdropFillPair(shelfFill);
+  const homeFill = normalizeBackdropFillPair(parts.homeBackdropFill);
+  if (homeFill) record['homeBackdropFill'] = encodeBackdropFillPair(homeFill);
   if (parts.logo) record['logo'] = parts.logo;
   if (parts.preview) record['preview'] = parts.preview;
   if (parts.radius) record['radius'] = parts.radius;
@@ -2540,6 +2825,8 @@ export function mapPartsAssetRefs(parts: ThemePackageParts, map: (ref: string) =
   });
   // 本机旧记录里没有。
   copy.shelfBackdropDisplay = normalizeShelfBackdropDisplay(copy.shelfBackdropDisplay);
+  copy.shelfBackdropFill = normalizeBackdropFillPair(copy.shelfBackdropFill);
+  copy.homeBackdropFill = normalizeBackdropFillPair(copy.homeBackdropFill);
   copy.logo = swap(copy.logo);
   copy.preview = swap(copy.preview);
   copy.appFont = swap(copy.appFont);
@@ -2621,6 +2908,8 @@ export function describeParts(parts: ThemePackageParts): string[] {
   if (parts.shelfBackdropDisplay && (parts.homeBackdropLight || parts.homeBackdropDark || shelfLayouts.length > 0)) {
     items.push('书架背景全屏');
   }
+  if (normalizeBackdropFillPair(parts.shelfBackdropFill)) items.push('书架背景纯色');
+  if (normalizeBackdropFillPair(parts.homeBackdropFill)) items.push('页签顶部纯色');
   if (parts.logo) items.push('主题标识');
   if (parts.radius) items.push('圆角');
   if (parts.appFont || parts.appFontFamily) items.push('界面字体');

@@ -48,7 +48,7 @@ my-theme/
 | `description` | 否 | 一句话说明，最多 120 个字符，显示在主题详情。 |
 | `baseTheme` | 否 | 包里没写的部件回退到哪个内置主题，默认 `plain-default`。内置主题 ID 见主题开发指南。选付费主题时，导入的人没有那套主题，基底会换成 `plain-default`（导入预览里会列出）；要所有人看到一样的效果，就用 `plain-default` 或把部件都写进包里。`obsidian-archive`、`celestial-vault` 这类专属主题不要作基底。 |
 | `baseRevision` | 否 | `baseTheme` 里 `plain-default` 指哪一版默认主题。写 `2` 表示现在的默认主题“素笺”；不写时按改版前的“原默认主题”（`plain-base`：灰白、没有封面边框和章首饰图）补齐没写的部件，旧包导入后样子不变。想让没写的部件跟随素笺就写 `2`。 |
-| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个）。 |
+| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；`covers` 或 `coversDark` 超过 16 张时包含 `book-covers-32-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个），超过 128 个时再包含 `assets-192-v1`；界面配色、阅读文字色、朗读面板颜色或方案设置里的这些颜色用了 `#AARRGGBB` 时包含 `color-alpha-v1`（旧版本应用这些颜色只收六位）。 |
 | `assets` | 否 | 可以不写：应用导入时枚举 `assets/` 目录。写了就按 `[{ "path": "assets/x.png", "sha256": "...", "size": 123 }]` 登记，`sha256` 和 `size` 可省略，写了会核对。 |
 | `credits` | 否 | 再导出的混搭方案记录原主题包：`{ "packageId", "name", "author" }`。手写包不用填。 |
 
@@ -74,33 +74,35 @@ my-theme/
 
 | 节 | 字段 | 说明 |
 | --- | --- | --- |
-| `light` / `dark` | `colors` | 界面配色：`pageColor`、`cardColor`、`inputColor`、`primaryTextColor`、`subTextColor`、`dividerColor`、`accentColor`、`buttonColor`、`dangerColor`。可以只写一部分。 |
-| | `reader` | 阅读页：`backgroundColor`（必须是铺满任意尺寸的底色）、`textColor`、`subTextColor`、`contentTone`（`light` / `dark`，决定系统栏图标明暗）、`backgroundMode`（`ornaments` 角饰 / `image` 整图 / `none` 只有底色）。角饰模式填 `leading`（左上）与 `trailing`（右下）图片（SVG 或透明底位图），可以只填一张，另一角空着（此时 `requires` 要加 `reader-single-corner-v1`）；两项填同一个素材时右下角旋转 180° 显示；`leadingScale`、`trailingScale` 分别是左上、右下角饰的显示大小，相对默认尺寸（屏幕短边 × 0.36，夹在 112–260vp）的倍数，0.5–3，默认 1，最大到屏幕短边（手机上约 2.8 倍起铺满屏幕宽度，边距为 0 时贴边），只认到 2 的应用版本按 2 显示，更早的版本忽略这两项按 1 显示；`leadingInset`、`trailingInset` 分别是左上、右下角饰离屏幕边缘的距离，相对默认边距（屏幕短边 × 0.025，夹在 8–22vp）的倍数，0–3，默认 1，填 0 时角饰贴着屏幕边缘，旧版本应用忽略这两项按默认边距显示。整图模式填 `image` 和 `imageFit`（`cover` / `contain` / `fill`），还可以同时填 `leading` / `trailing`（及各自的大小、边距），角饰叠在整图上面；旧版本应用只显示整图。 |
+| `light` / `dark` | `colors` | 界面配色：`pageColor`、`cardColor`、`inputColor`、`primaryTextColor`、`subTextColor`、`dividerColor`、`accentColor`、`buttonColor`、`dangerColor`。可以只写一部分。除 `pageColor` 外都可带透明度（此时 `requires` 要加 `color-alpha-v1`）：卡片半透明时透出书架背景；强调、按钮、危险色带透明度时应用先把它叠到页面底色上，当作不透明色用。 |
+| | `reader` | 阅读页：`backgroundColor`（必须是铺满任意尺寸的不透明底色）、`textColor`、`subTextColor`（这两项可带透明度）、`contentTone`（`light` / `dark`，决定系统栏图标明暗）、`backgroundMode`（`ornaments` 角饰 / `image` 整图 / `none` 只有底色）。角饰模式填 `leading`（左上）与 `trailing`（右下）图片（SVG 或透明底位图），可以只填一张，另一角空着（此时 `requires` 要加 `reader-single-corner-v1`）；两项填同一个素材时右下角旋转 180° 显示；`leadingScale`、`trailingScale` 分别是左上、右下角饰的显示大小，相对默认尺寸（屏幕短边 × 0.36，夹在 112–260vp）的倍数，0.5–3，默认 1，最大到屏幕短边（手机上约 2.8 倍起铺满屏幕宽度，边距为 0 时贴边），只认到 2 的应用版本按 2 显示，更早的版本忽略这两项按 1 显示；`leadingInset`、`trailingInset` 分别是左上、右下角饰离屏幕边缘的距离，相对默认边距（屏幕短边 × 0.025，夹在 8–22vp）的倍数，0–3，默认 1，填 0 时角饰贴着屏幕边缘，旧版本应用忽略这两项按默认边距显示。整图模式填 `image` 和 `imageFit`（`cover` / `contain` / `fill`），还可以同时填 `leading` / `trailing`（及各自的大小、边距），角饰叠在整图上面；旧版本应用只显示整图。 |
 | | `emphasis` | 正文强调：`mode`（`none` / `text` / `highlight` / `bubble`）、`bubbleStyle`（内置气泡 ID，见主题开发指南；包里带了 `bubble` 节时自动用包内气泡）、`color`、`textColor`（可带透明度）。 |
 | | `commentBubble` | 可选：段评气泡（含本章说）的外观，见下文“段评气泡”。旧版本应用会忽略。 |
 | | `titleEmphasis` | 可选：章节标题的强调，见下文“标题强调”。不写表示主题不设置，标题保持原样。旧版本应用会忽略。 |
 | | `chapterHead` | 可选：章首装饰（标题旁的饰图、序号行颜色、首字装饰），见下文“章首装饰”。旧版本应用会忽略。 |
-| `ttsPanel` | `light` / `dark` | 朗读与有声书面板：`artwork`（720 × 520 的 SVG 或位图，贴顶等比缩放）、`skyColor`（插画背后的天空色）、`surfaceColor`（不透明的面板底色）、`glowColor`（带透明度的强调光）。四项都要写；只写一种模式时另一种模式沿用它。 |
+| `ttsPanel` | `light` / `dark` | 朗读与有声书面板：`artwork`（720 × 520 的 SVG 或位图，贴顶等比缩放）、`skyColor`（插画背后的天空色）、`surfaceColor`（面板底色）、`glowColor`（带透明度的强调光）。四项都要写；只写一种模式时另一种模式沿用它。 |
 | `navigation` | `bookshelf`、`explore`、`mine` | 首页底栏的三个图标，缺一不可。SVG 按主题色着色，位图保持原色。 |
 | | `bookshelfSelected`、`exploreSelected`、`mineSelected` | 选中态图标，可选；没写的页签选中时仍用普通图标。旧版本应用会忽略这几项。 |
 | | `listen`、`footprint`（及 `listenSelected`、`footprintSelected`） | 可选第四个页签“听”“足迹”的图标（外观 › 底栏里开启），可以不写；没写时这个页签用基底主题的图标。旧版本应用会忽略。 |
 | | `search`、`searchSelected` | 旧版本应用底栏“搜索”页签的图标。本应用读包时照收但不显示；旧版本应用要求有 `search` 才肯导入，应用和桌面编辑器导出时缺了就用 `explore`（与 `exploreSelected`）的图标补上。 |
 | | `labels` | 写 `hidden` 时底栏只显示图标，不显示“书架”等文字。 |
 | `navigationDark` | 同 `navigation` 的图标字段 | 可选：深色模式单独的图标，每一项都可以不写，没写的沿用 `navigation`；给了深色普通图标却没给深色选中态时，选中也用深色普通图标。没有 `navigation` 时整节不读，`labels` 只看 `navigation`。SVG 图标本来就按主题色着色，一般只有彩色位图才需要另给。旧版本应用会忽略。 |
-| `book` | `covers`、`shelfFrame`、`shelfFolder` | 书籍封面数组（最多 16 张，书架按书轮播；超过 8 张时 `requires` 要包含 `book-covers-16-v1`，旧版本应用最多只收 8 张）、书架边框（SVG 或透明底位图；用位图时 `requires` 要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新）、分组文件夹插画。 |
-| | `coversDark` | 可选：深色模式单独的一套封面（最多 16 张）。不写时深色模式也用 `covers`。和 `covers` 张数相同、顺序对应时，同一本书切换深浅色落在同一序号上，适合放同一幅画的两个版本。旧版本应用会忽略，两种模式都显示 `covers`，所以 `covers` 要始终写。 |
+| `book` | `covers`、`shelfFrame`、`shelfFolder` | 书籍封面数组（最多 32 张，书架按书轮播；超过 8 张时 `requires` 要包含 `book-covers-16-v1`，超过 16 张时还要包含 `book-covers-32-v1`，旧版本应用最多只收 8 张或 16 张）、书架边框（SVG 或透明底位图；用位图时 `requires` 要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新）、分组文件夹插画。 |
+| | `coversDark` | 可选：深色模式单独的一套封面（最多 32 张；超过 16 张时 `requires` 要包含 `book-covers-32-v1`）。不写时深色模式也用 `covers`。和 `covers` 张数相同、顺序对应时，同一本书切换深浅色落在同一序号上，适合放同一幅画的两个版本。旧版本应用会忽略，两种模式都显示 `covers`，所以 `covers` 要始终写。 |
 | | `shelfFrameDark` | 可选：深色模式单独的书架边框，格式要求同 `shelfFrame`（这张是位图也要声明 `bitmap-cap-shelf-frame-v1`）。边框按原色显示，深色描边在深色书架上看不清时再给。不写时深色模式也用 `shelfFrame`。旧版本应用会忽略，两种模式都显示 `shelfFrame`。 |
 | | `shelfFolderDark` | 可选：深色模式单独的文件夹插画。不写时深色模式也用 `shelfFolder`。旧版本应用会忽略，两种模式都显示 `shelfFolder`。 |
 | | `noShelfFrame`、`noShelfFrameDark`、`noShelfFolder`、`noShelfFolderDark` | 可选，写 `true`：这个模式不画书架边框 / 分组不用文件夹插画（照普通分组样式画），而不是沿用基底主题的那张。只在同一模式没有对应图片时起作用；深色既没图又没写 `…Dark` 时跟着浅色。浅色写了 `noShelfFrame` 又给了 `shelfFrameDark` 时，深色那张照样写在 `shelfFrameDark`，不并到 `shelfFrame`（文件夹同理）。旧版本应用会忽略，显示基底主题的那张。 |
 | | `coverCrops`、`coverCropsDark`、`shelfFolderCrop`、`shelfFolderCropDark` | 可选的显示区域（见下文“显示区域”）：`coverCrops` 是数组，按 `image` 对应到 `covers` 里的某张封面；`coverCropsDark` 同理，对应 `coversDark`；`shelfFolderCrop`、`shelfFolderCropDark` 分别对应两张文件夹插画。 |
 | `startup` | `light` / `dark` | 启动封面：`image`（竖屏位图）、`title`、`subtitle`（各最多 40 个字符；省略 `title` 时启动页不显示标题）。 |
-| `bubble` | `frame`、`cap`、`frameSlice`、`frameRepeat`、`frameBreak`、`frameTint` | 强调气泡的端饰与边框（都是 SVG 或透明底位图），至少给一样；边框是位图或没有端饰时 `requires` 要包含 `bubble-frame-v1`，端饰是位图时（`bubbleDark` 里的也算）要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新。写了这一节，`emphasis.bubbleStyle` 自动指向包内气泡。边框的拉伸设置见下文“气泡边框”，旧版本应用忽略这些字段、也不画边框。 |
+| `bubble` | `frame`、`cap`、`frameSlice`、`frameRepeat`、`frameBreak`、`frameTint`、`frameBand`、`frameShift` | 强调气泡的端饰与边框（都是 SVG 或透明底位图），至少给一样；边框是位图或没有端饰时 `requires` 要包含 `bubble-frame-v1`，端饰是位图时（`bubbleDark` 里的也算）要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新。写了这一节，`emphasis.bubbleStyle` 自动指向包内气泡。边框的拉伸设置见下文“气泡边框”，旧版本应用忽略这些字段、也不画边框。 |
 | `titleBubble` / `titleBubbleDark` | 同 `bubble` | 可选：只给标题强调用的端饰与边框（标题气泡），深色那套按项沿用浅色，规则同 `bubbleDark`。素材 SVG、位图都收，不用声明 `requires`；旧版本应用会忽略。 |
 | `bubbleDark` | 同 `bubble` | 可选：深色模式单独的端饰与边框。端饰、边框各自沿用：深色没写的那一项用 `bubble` 的（边框连同它的拉伸设置）；某一项只在一种模式里有时，两种模式都用它。端饰按原色显示、边框不开 `frameTint` 时也是原色，浅色那套放在深色纸面上看不清时再给。位图边框不用另外声明 `bubble-frame-v1`。旧版本应用会忽略，两种模式都用 `bubble`。 |
 | `homeBackdrop` | `light` / `dark` | 书架、发现和我的页顶部的背景图（位图）。只写一种模式时，另一种模式不显示背景。旧版本应用会忽略这一节。 |
-| `shelfBackdrop` | `all` / `companion` / `tile` / `loose` / `compact` | 可选：书架页专用的背景，每个键下写 `light` / `dark`（及可选的 `lightCrop` / `darkCrop`）。`all` 是书架背景，四种布局和分组页共用；`companion` 等按书架布局（陪伴、平铺、宽松、紧凑）单独给。书架页取图顺序：这种布局的 → `all` → `homeBackdrop`；发现、我的等页签始终用 `homeBackdrop`。浅色、深色互不借用。旧版本应用会忽略这一节，不认 `all` 的版本书架用 `homeBackdrop`。 |
+| `shelfBackdrop` | `all` / `companion` / `tile` / `loose` / `compact` / `bookcase` | 可选：书架页专用的背景，每个键下写 `light` / `dark`（及可选的 `lightCrop` / `darkCrop`）。`all` 是书架背景，所有布局和分组页共用；`companion` 等按书架布局（陪伴、平铺、宽松、紧凑、书柜）单独给。书架页取图顺序：这种布局的 → `all` → `homeBackdrop`；发现、我的等页签始终用 `homeBackdrop`。浅色、深色互不借用。旧版本应用会忽略这一节，不认 `all` 的版本书架用 `homeBackdrop`；没有书柜布局的版本只读认得的键，会忽略 `bookcase`，所以加它不用写 `requires`。 |
 | | `lightCrop` / `darkCrop` | 可选的显示区域，对应同一模式的背景图。 |
-| `shelfBackdropDisplay` | `mode` | 可选：书架页背景的显示方式。`full` 时书架页铺满整屏（书架实际用的那张，不论来自 `shelfBackdrop` 还是 `homeBackdrop`，都这样显示），发现、我的页仍只衬在顶部；不写或其他值按原来的顶部淡出。整个包一份，四种布局共用。旧版本应用会忽略这一节，照旧铺在顶部。 |
+| `shelfBackdropDisplay` | `mode` | 可选：书架页背景的显示方式。`full` 时书架页铺满整屏（书架实际用的那张，不论来自 `shelfBackdrop` 还是 `homeBackdrop`，都这样显示），发现、我的页仍只衬在顶部；不写或其他值按原来的顶部淡出。整个包一份，所有布局共用。旧版本应用会忽略这一节，照旧铺在顶部。 |
+| `shelfBackdropFill` | `light` / `dark` | 可选：书架页只铺颜色、不用图片。每种模式写 `color`（可带透明度），可再叠一层应用自带的纹理：`texture` 为 `xuan`（宣纸）、`kraft`（牛皮纸）、`linen`（细麻布）、`water`（水彩）、`crumple`（手揉纸）、`grain`（细噪点）之一，`strength` 是纹理浓淡 0–100（默认 60），不写 `texture` 是纯色。写了就铺满整个书架页，不用 `shelfBackdrop`、`homeBackdrop` 的图；只写一种模式时另一种模式也用它。 |
+| `homeBackdropFill` | `light` / `dark` | 可选：页签顶部只铺颜色，字段同 `shelfBackdropFill`。铺在发现、我的页顶部并向下淡成页面底色，书架没有自己的背景图时书架也这样显示；写了就不用 `homeBackdrop` 的图。 |
 | | `fit` | `cover`（默认，裁切铺满）、`contain`（完整显示）、`fill`（拉伸铺满）、`tile`（按原始大小平铺），同阅读背景的整图显示方式。 |
 | | `position` | 0–100，默认 50。只对 `cover` 有效：沿被裁掉的那条轴取景（图比屏幕瘦是上→下，比屏幕胖是左→右）。 |
 | | `gap` | 只对 `contain` 有效：`blur`（默认，空白处用这张图模糊垫底）或 `color`（露出页面底色）。 |
@@ -170,7 +172,7 @@ my-theme/
 
 正文里每一行强调文字各画一段边框：边框图按比例缩放到文字行的高度，两端花纹保持原样，中间按这段文字的长度拉长或平铺。
 
-- 文字带高度是强调文字字号的 1.36 倍，以文字中线为准。
+- 文字带高度默认是强调文字字号的 1.36 倍，以汉字字面的中线为准。`frameBand` 改这个倍数（1–1.6），图片四周没留边、显得文字离边太远时调小；`frameShift` 把边框整体上下挪，单位是字号的倍数（-0.2–0.2，负数往上）。都省略时按默认，旧版本应用忽略这两项。
 - `frameSlice`：四条拉伸线，都是占原图宽或高的比例（0–0.49）。`left` / `right` 是左右两端不拉伸的宽度；`top` / `bottom` 是文字带上下留在外面的高度，线外的部分照样画出来（阴影、出头的花纹）。省略时上下贴图边，左右各留“图高 × 0.6”，最多占图宽的 30%。
 - `frameRepeat`：`stretch`（默认）中段拉伸；`round` 中段整块重复，略微压缩或拉宽，花纹不会停在半块上。
 - `frameBreak`：`full`（默认）换行处每一行都画两端，换行处的端头画进页边距、不会让文字重新换行；`cut` 换行处不画端头，边框在断开处平切。
@@ -216,9 +218,12 @@ my-theme/
 
 `light.chapterHead`、`dark.chapterHead` 给每章的标题加一张饰图，可以单独给序号行上色，还可以把正文第一个字放大。字段都可以不写：
 
-- `image`：饰图，SVG 或透明底位图。只写了一种模式时另一种模式沿用它（连同 `placement`、`scale`）。
-- `placement`：`side`（缺省，标题左侧）、`top`（标题上方）、`bottom`（标题下方）。左侧时饰图贴版心左边、上下居中于整组标题，标题在剩下的宽度里按读者设的对齐方式排；上方、下方时饰图单独占一行，左右跟着标题的对齐方式。
-- `scale`：大小倍数 0.5–2，缺省 1。左侧时 1 表示和整组标题一样高（按每段标题一行估算，宽度最多占版心的 30%）；上方、下方时 1 表示约 0.9 个标题字高。
+- `image`：饰图，SVG 或透明底位图。只写了一种模式时另一种模式沿用它（连同 `placement`、`scale`、`align`、`offset`、`gap`）。
+- `placement`：`side`（缺省，标题左侧）、`top`（标题上方）、`bottom`（标题下方）。左侧时饰图紧贴标题文字、上下居中于整组标题，和标题一起按读者设的对齐方式排；上方、下方时饰图单独占一行，横向按 `align` 摆。
+- `scale`：大小倍数 0.5–10，缺省 1。左侧时 1 表示和整组标题一样高（按每段标题一行估算，宽度最多占版心的 30%）；上方、下方时 1 表示约 0.9 个标题字高。
+- `align`：上方、下方时饰图的横向对齐，`left`、`center` 或 `right`；不写时跟着读者的标题对齐。左侧时不生效。旧版本应用不认，按跟随标题显示。
+- `offset`：上方、下方时在对齐位置上再左右挪，-1–1，单位是半个版心宽，正数向右；缺省 0。饰图始终留在版心里。左侧时不生效。
+- `gap`：饰图与标题文字的间距，单位是标题字号，0–2；不写时上方、下方 0.3，左侧 0.35。给饰图留的空白跟着变，不会压到正文。
 - `numberColor`：分段标题第一段（“第十二章”那一行）的颜色，可带透明度；不写时和标题同色。读者在阅读设置里开了标题分段才生效，各模式写各的。
 
 - `dropCapLines`：首字装饰占几行，`2`、`3` 或 `4`；不写表示不处理。这个模式没写时沿用另一种模式的整套首字设置。
@@ -305,7 +310,7 @@ my-theme/
 限制：
 
 - SVG 必须自包含：不得出现 `<script>`、`<image>`、`<use>`、`<filter>`、`<foreignObject>`、`href=`、`url(`，单个不超过 5 MB。
-- 位图单个不超过 25 MB，字体单个不超过 40 MB，素材总数不超过 128 个（超过 64 个时 `requires` 要包含 `assets-128-v1`），整包不超过 80 MB，解压后不超过 160 MB。
+- 位图单个不超过 25 MB，字体单个不超过 40 MB，素材总数不超过 192 个（超过 64 个时 `requires` 要包含 `assets-128-v1`，超过 128 个时还要包含 `assets-192-v1`），整包不超过 80 MB，解压后不超过 160 MB。
 - 文件扩展名必须与实际格式一致（按文件头识别），`jpeg` 按 `jpg` 处理。
 - 素材只能放在 `assets/` 一层，文件名 `[A-Za-z0-9][A-Za-z0-9_-]*`。
 
@@ -315,8 +320,9 @@ my-theme/
 
 - 比当前应用新的 `formatVersion`，或 `requires` 里有应用不认识的能力，导入时提示更新应用。
 - 没写的部件按 `baseTheme` 显示，所以只带配色的小包也能完整使用。
+- `shelfBackdropFill`、`homeBackdropFill` 在旧版本应用上被忽略，照旧显示图片（没有图时是页面底色），所以不用声明 `requires`。
 - 没有 `shelfBackdropDisplay` 的主题包书架背景按顶部淡出显示；带着它的包在旧版本应用上也照旧铺在顶部，竖图会被居中裁成 4:5。
-- 没有 `shelfBackdrop` 的主题包四种书架布局都用 `homeBackdrop`。只写 `shelfBackdrop`、不写 `homeBackdrop` 也可以，但旧版本应用上就没有背景，发现、我的页也没有，所以通用那张建议始终保留。`shelfBackdrop.all` 在不认它的旧版本应用上被忽略，书架照旧用 `homeBackdrop`。
+- 没有 `shelfBackdrop` 的主题包所有书架布局都用 `homeBackdrop`。只写 `shelfBackdrop`、不写 `homeBackdrop` 也可以，但旧版本应用上就没有背景，发现、我的页也没有，所以通用那张建议始终保留。`shelfBackdrop.all` 在不认它的旧版本应用上被忽略，书架照旧用 `homeBackdrop`。
 - 只有 `covers`、`shelfFrame`、`shelfFolder` 的主题包（此前制作的都是这样）照常使用，浅色、深色显示同一套封面、同一张书架边框和文件夹插画。只写了 `coversDark`、`shelfFrameDark` 或 `shelfFolderDark` 时浅色模式也用它；应用和桌面编辑器导出这种包时会把它写成 `covers`、`shelfFrame`、`shelfFolder`。
 - 没有 `bubbleDark` 的主题包两种模式用同一套端饰和边框。只写了 `bubbleDark` 时浅色也用它，导出时写成 `bubble`；`bubbleDark` 里和 `bubble` 相同的项导出时不重复写。
 - 没有 `commentBubble` 的主题包，段评气泡跟着强调气泡样式走；带包内气泡的主题包，段评按强调底色推导（此前是中性灰）。

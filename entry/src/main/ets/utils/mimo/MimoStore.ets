@@ -4,10 +4,22 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import fs from '@ohos.file.fs';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { MimoPolicy, MimoRole, MIMO_VOICES } from '../../core/mimo/MimoPolicy';
-import { MimoVoiceLibrary, MimoVoiceScheme, MimoVoicePreset, MimoVoicePolicy, MimoVoiceChange, MimoVoiceChoice } from '../../core/mimo/MimoVoicePolicy';
+import { MimoVoiceLibrary, MimoVoiceScheme, MimoVoicePreset, MimoVoicePolicy, MimoVoiceChange, MimoVoiceChoice,
+  MimoVoiceSample } from '../../core/mimo/MimoVoicePolicy';
+import { MimoVoiceSamples } from './MimoVoiceSamples';
+
+/** 写好的样本文件：格式与秒数（mp3 不解析，记 0）。 */
+export class MimoVoiceSampleFile { mime: string = 'audio/wav'; seconds: number = 0; }
 
 export class MimoSettings {
+  /** MiMo is the voice in use right now; picking another voice in a voice list turns only this off. */
   enabled: boolean = false;
+  /**
+   * The “使用 MiMo 朗读” switch: MiMo stays in the voice lists (so it can be picked again) until the user
+   * turns it off there. Settings saved before this field existed read as on, which brings MiMo back for
+   * users whose switch was flipped off by picking another voice.
+   */
+  listed: boolean = false;
   multi: boolean = false;
   analysisAvailable: boolean = false;
   voice: string = '白桦';
@@ -117,6 +129,7 @@ export class MimoStore {
       }
     }
     MimoStore.load().multi = choice.multi;
+    MimoStore.load().listed = true;
     MimoStore.setEnabled(true);
     return true;
   }
@@ -133,14 +146,64 @@ export class MimoStore {
     valid.revision++;
     MimoStore.write(MimoStore.root() + '/voices.json', JSON.stringify(valid));
     MimoStore.choicesCache = null;
-    MimoStore.load().voice = valid.defaultPreset.voice;
+    // settings.voice 只记预置音色（首次配置时选的那个）；默认声音用自己的嗓音时保留原值。
+    if (MIMO_VOICES.includes(valid.defaultPreset.voice)) MimoStore.load().voice = valid.defaultPreset.voice;
     MimoStore.saveSettings();
   }
   /** Reload only non-secret voice data after a settings backup is restored. */
   static reloadVoices(): void {
     MimoStore.choicesCache = null; MimoStore.bookChoicesRevision = -1;
-    MimoStore.load().voice = MimoStore.library().defaultPreset.voice;
+    MimoVoiceSamples.reset();
+    const voice = MimoStore.library().defaultPreset.voice;
+    if (MIMO_VOICES.includes(voice)) MimoStore.load().voice = voice;
     MimoStore.saveSettings();
+  }
+  /** 保存一个自己的嗓音：先写样本文件，再登记进音色库；登记失败时删掉刚写的文件。 */
+  static addSample(name: string, source: string, description: string, write: (id: string) => MimoVoiceSampleFile): MimoVoiceSample {
+    const library = MimoStore.library();
+    const title = name.trim();
+    if (!title || title.length > 30) throw new Error('请给嗓音起一个 30 字以内的名字');
+    if (library.samples.some((s: MimoVoiceSample): boolean => s.name === title)) throw new Error('已有同名嗓音，请换个名字');
+    if (library.samples.length >= 200) throw new Error('最多保存 200 个嗓音');
+    const sample = new MimoVoiceSample();
+    sample.id = MimoVoiceSamples.newId(); sample.name = title; sample.source = source;
+    sample.description = description.slice(0, 600); sample.createdAt = Date.now();
+    const file = write(sample.id);
+    sample.mime = file.mime; sample.seconds = file.seconds;
+    try { library.samples.push(sample); MimoStore.saveLibrary(library); }
+    catch (error) { MimoVoiceSamples.remove(sample.id); throw error as Error; }
+    return sample;
+  }
+  static renameSample(id: string, name: string): void {
+    const library = MimoStore.library();
+    const title = name.trim();
+    if (!title || title.length > 30) throw new Error('请给嗓音起一个 30 字以内的名字');
+    if (library.samples.some((s: MimoVoiceSample): boolean => s.id !== id && s.name === title)) throw new Error('已有同名嗓音，请换个名字');
+    const sample = library.samples.find((s: MimoVoiceSample): boolean => s.id === id);
+    if (!sample) throw new Error('嗓音已删除');
+    sample.name = title; MimoStore.saveLibrary(library);
+  }
+  /** 被预设、默认声音或人物用着的嗓音不能删，和删除预设同样的规矩。 */
+  static sampleUsers(id: string): number {
+    const library = MimoStore.library(), voice = MimoVoicePolicy.cloneVoice(id);
+    let count = library.presets.filter((p: MimoVoicePreset): boolean => p.voice === voice).length;
+    if (library.defaultPreset.voice === voice) count++;
+    return count;
+  }
+  static deleteSample(id: string): void {
+    const library = MimoStore.library(), voice = MimoVoicePolicy.cloneVoice(id);
+    if (library.presets.some((p: MimoVoicePreset): boolean => p.voice === voice) || library.defaultPreset.voice === voice) {
+      throw new Error('嗓音正在被提示词预设或默认声音使用，请先换掉');
+    }
+    for (const summary of MimoStore.castSummaries()) {
+      if (!summary.book) throw new Error('存在未关联书籍的人物档案，请先打开人物档案列表后重试');
+      if (MimoStore.cast(summary.book).roles.some((r: MimoRole): boolean => r.voice === voice || r.preset?.voice === voice)) {
+        throw new Error('嗓音正在被人物使用，请先更换人物声音');
+      }
+    }
+    library.samples = library.samples.filter((s: MimoVoiceSample): boolean => s.id !== id);
+    MimoStore.saveLibrary(library);
+    MimoVoiceSamples.remove(id);
   }
   static savePreset(preset: MimoVoicePreset): void {
     if (!MimoVoicePolicy.validPreset(preset) || !preset.id) throw new Error('请填写有效的预设名称与提示词');
@@ -152,7 +215,19 @@ export class MimoStore {
     const saved = MimoVoicePolicy.clone(preset); saved.name = saved.name.trim();
     if (index >= 0) { saved.revision = library.presets[index].revision + 1; library.presets[index] = saved; }
     else { if (library.presets.length >= 500) throw new Error('音色库最多保存 500 个预设'); library.presets.push(saved); }
+    // 改了提示词就要听得出来：默认声音和各书里绑着这个预设的人物（含锁定的）一起换成新版本。
+    // 锁定只表示“重新分配时别换掉这个预设”，不表示冻结预设内容。
+    if (index >= 0 && library.defaultPreset.id === saved.id) library.defaultPreset = MimoVoicePolicy.clone(saved);
     MimoStore.saveLibrary(library);
+    if (index < 0) return;
+    for (const summary of MimoStore.castSummaries()) {
+      if (!summary.book) continue;
+      const cast = MimoStore.cast(summary.book);
+      const bound = cast.roles.filter((r: MimoRole): boolean => r.preset?.id === saved.id);
+      if (!bound.length) continue;
+      for (const role of bound) MimoVoicePolicy.bind(role, saved);
+      MimoStore.saveCast(summary.book, cast);
+    }
   }
   static deletePreset(id: string): void {
     const library = MimoStore.library();
@@ -237,6 +312,7 @@ export class MimoStore {
       try {
         const value = JSON.parse(fs.readTextSync(path)) as MimoSettings;
         MimoStore.settings.enabled = value.enabled === true;
+        MimoStore.settings.listed = value.listed !== false;
         MimoStore.settings.multi = value.multi === true;
         MimoStore.settings.analysisAvailable = value.analysisAvailable === true;
         MimoStore.settings.voice = MIMO_VOICES.includes(value.voice) ? value.voice : '白桦';
@@ -268,6 +344,9 @@ export class MimoStore {
     if (AppStorage.get<boolean>('mimoEnabled') === undefined) {
       AppStorage.setOrCreate('mimoEnabled', false);
     }
+    if (AppStorage.get<boolean>('mimoListed') === undefined) {
+      AppStorage.setOrCreate('mimoListed', false);
+    }
     if (AppStorage.get<boolean>('mimoMulti') === undefined) {
       AppStorage.setOrCreate('mimoMulti', false);
     }
@@ -295,13 +374,22 @@ export class MimoStore {
     if (AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) return false;
     return MimoStore.load().enabled;
   }
+  /** Whether MiMo is the current voice. Leaving MiMo for another voice must not touch `listed`. */
   static setEnabled(enabled: boolean): void {
     if (enabled && AppStorage.get<boolean>(MimoStore.STORAGE_MIMO_MANAGER_ENABLED) === false) return;
     const wasEnabled = MimoStore.load().enabled;
     MimoStore.load().enabled = enabled;
+    if (enabled) MimoStore.settings.listed = true;
     if (wasEnabled && !enabled) MimoStore.invalidateCredentials();
     MimoStore.saveSettings();
   }
+  /** The “使用 MiMo 朗读” switch: on lists MiMo and reads with it; off also takes it out of the voice lists. */
+  static setListed(listed: boolean): void {
+    MimoStore.load().listed = listed;
+    MimoStore.setEnabled(listed);
+  }
+  /** MiMo choices and the “MiMo 朗读设置…” entry appear in voice lists: a key is saved and the switch is on. */
+  static listed(): boolean { return MimoStore.isConfigured() && MimoStore.load().listed; }
   /** Records a re-test of the saved key; multi-role reading cannot stay on without working analysis. */
   static setAnalysisAvailable(available: boolean): void {
     const settings = MimoStore.load();
@@ -324,6 +412,7 @@ export class MimoStore {
     AppStorage.setOrCreate('mimoConfigured', pluginActive && MimoStore.configured);
     AppStorage.setOrCreate('mimoAnalysisAvailable', pluginActive && MimoStore.settings.analysisAvailable);
     AppStorage.setOrCreate('mimoEnabled', pluginActive && MimoStore.settings.enabled);
+    AppStorage.setOrCreate('mimoListed', pluginActive && MimoStore.configured && MimoStore.settings.listed);
     AppStorage.setOrCreate('mimoMulti', pluginActive && MimoStore.settings.multi);
     AppStorage.setOrCreate('mimoVoice', MimoStore.settings.voice);
     AppStorage.setOrCreate('mimoVoicesRevision', MimoStore.voiceRevision);
@@ -358,11 +447,12 @@ export class MimoStore {
     try { await asset.add(attributes); } catch (_) { throw new Error('密钥安全保存失败，未启用 MiMo'); }
     const settings = MimoStore.load();
     settings.enabled = true;
+    settings.listed = true;
     settings.multi = analysis;
     settings.analysisAvailable = analysis;
     settings.voice = MIMO_VOICES.includes(voice) ? voice : '白桦';
     const library = MimoStore.library();
-    if (library.defaultPreset.voice !== settings.voice) {
+    if (!MimoPolicy.cloneId(library.defaultPreset.voice) && library.defaultPreset.voice !== settings.voice) {
       library.defaultPreset = MimoVoicePolicy.preset('', '原声 · ' + settings.voice, settings.voice);
       MimoStore.saveLibrary(library);
     }

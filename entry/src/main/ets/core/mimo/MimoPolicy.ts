@@ -82,6 +82,7 @@ export class MimoAnalysis {
 }
 
 /** Pure policy: every byte of spoken text comes from the original, never the model. */
+export class MimoAudioSniff { mime: string = ''; seconds: number = 0; }
 export class MimoPolicy {
   static split(text: string, limit: number = 100): MimoUnit[] {
     const units: MimoUnit[] = [];
@@ -640,18 +641,138 @@ export class MimoPolicy {
    * Short pieces such as a speech tag ("林晚答：") get their own request only at the cost of a gap;
    * merge them into a neighbour that shares the same voice and style instead.
    */
-  static canMerge(group: string, next: string): boolean {
-    return group.length + next.length <= 120 && (MimoPolicy.letters(group) < 12 || MimoPolicy.letters(next) < 12);
+  static canMerge(group: string, next: string, narration: boolean = false): boolean {
+    const length = group.length + next.length;
+    if (length <= 120 && (MimoPolicy.letters(group) < 12 || MimoPolicy.letters(next) < 12)) return true;
+    // 旁白按自然段合成：一句一请求时每句各自起调收尾，听起来像在念句子；同一段放进一次请求，语气才连得上。
+    // 不跨段（段末带换行），也不超过 220 字，免得高亮和跟读翻页落后太多。
+    return narration && length <= MimoPolicy.NARRATION_MERGE && !/\n\s*$/.test(group);
+  }
+  static readonly NARRATION_MERGE: number = 220;
+  /**
+   * 合成是非流式的，一段要整段合成完才出声（约 3.5 倍实时）。从开始朗读处起，第一段不超过 40 字（短的说话提示仍能并进去），
+   * 之后按已读过的字数逐段放宽到旁白上限：后一段在前一段播放期间就能合成好，首段等待约 3 秒。
+   * 只看这段在本次正文里的起点，播放与提前合成算出的分段一致，缓存命中不受影响。
+   */
+  static segmentCap(start: number): number {
+    return start <= 0 ? 40 : Math.min(MimoPolicy.NARRATION_MERGE, 60 + start);
+  }
+  /**
+   * 合成被限流（429）后等多久再发：服务端给了 Retry-After 就照它（最多 60 秒）；没给就按连续被限流的次数
+   * 2、4、8、16 秒…封顶 30 秒。strikes 从 1 起算。
+   */
+  static rateLimitDelay(retryAfter: number, strikes: number): number {
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(60000, Math.max(1000, retryAfter));
+    return Math.min(30000, 1000 * Math.pow(2, Math.max(1, Math.min(strikes, 6))));
+  }
+  /**
+   * 被限流过以后，两次合成请求的发出至少隔多久：连续被限流越多隔得越久（最多 6 秒）。
+   * 切换人物时一句一请求，短句合成快，几句连着发最容易撞上每分钟次数的上限。没被限流时不限。
+   */
+  static requestSpacing(strikes: number): number {
+    return strikes <= 0 ? 0 : Math.min(6000, 1500 * strikes);
+  }
+  /**
+   * 朗读暂停弹框里能不能直接“继续朗读”：限流、网络、超时、服务端出错这类，过一会儿再发多半就好；
+   * 余额不足、密钥无效、被拒绝或拦截、没配置、音色不可用这类，再试也一样，只给“稍后再试”。
+   */
+  static resumable(message: string): boolean {
+    return !/余额不足|Key 无效|密钥无效|拒绝访问|审核拦截|模型权限|模型可用性|请先|还没有|已不可用|无法解码|不支持此功能/.test(message || '');
+  }
+  /** 被限流多久不再自动重试：持续这么久都发不出去，多半是额度用完而不是请求太密，交给用户决定。 */
+  static readonly RATE_LIMIT_PATIENCE: number = 120000;
+  /** 连续这么久没再被限流，就当限流已经过去，请求间隔恢复不限。 */
+  static readonly RATE_LIMIT_FORGET: number = 180000;
+  /**
+   * MiMo 提前合成到“后面约这么多秒的内容已经在路上”为止，至少两段、最多 6 段。非流式合成整段完成才出声，
+   * 几句短对白后面接一段两百字的旁白时，只提前两段会追不上。按每字约 0.22 秒、再除以倍速估时长。
+   */
+  static readonly AHEAD_SECONDS: number = 40;
+  static readonly AHEAD_MAX_SEGMENTS: number = 6;
+  static aheadEnough(count: number, seconds: number): boolean {
+    return count >= MimoPolicy.AHEAD_MAX_SEGMENTS || (count >= 2 && seconds >= MimoPolicy.AHEAD_SECONDS);
+  }
+  /** 预设里自己的嗓音（音色复刻样本）写成 clone:样本 id；预置音色返回空串。 */
+  static cloneId(voice: string): string {
+    const match = /^clone:([A-Za-z0-9_-]{1,40})$/.exec(voice || '');
+    return match ? match[1] : '';
+  }
+  /** 24 kHz 单声道 16 位 PCM 包成 wav，存成复刻样本。 */
+  static wavFile(pcm: Uint8Array): Uint8Array {
+    const out = new Uint8Array(44 + pcm.length);
+    const view = new DataView(out.buffer);
+    const tag = (o: number, s: string): void => { for (let i = 0; i < 4; i++) out[o + i] = s.charCodeAt(i); };
+    tag(0, 'RIFF'); view.setUint32(4, 36 + pcm.length, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 24000, true); view.setUint32(28, 48000, true); view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true); tag(36, 'data'); view.setUint32(40, pcm.length, true);
+    out.set(pcm, 44);
+    return out;
+  }
+  /**
+   * 导入的录音按文件头认格式（官方复刻只收 mp3 和 wav），返回 MIME；认不出返回空串。
+   * wav 顺带按 fmt 段的字节率算出秒数，mp3 不解析帧，秒数记 0。
+   */
+  static sniffAudio(bytes: Uint8Array): MimoAudioSniff {
+    const result = new MimoAudioSniff();
+    const tag = (o: number): string => o + 4 <= bytes.length ?
+      String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]) : '';
+    const u32 = (o: number): number => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+    if (tag(0) === 'RIFF' && tag(8) === 'WAVE') {
+      result.mime = 'audio/wav';
+      let offset = 12, rate = 0;
+      while (offset + 8 <= bytes.length) {
+        const id = tag(offset), size = u32(offset + 4), start = offset + 8;
+        if (id === 'fmt ' && start + 12 <= bytes.length) rate = u32(start + 8);
+        else if (id === 'data') {
+          const length = size === 0 || size === 0xFFFFFFFF ? bytes.length - start : Math.min(size, bytes.length - start);
+          result.seconds = rate > 0 ? Math.round(length / rate * 10) / 10 : 0;
+          break;
+        }
+        offset = start + size + (size % 2);
+      }
+      return result;
+    }
+    const id3 = bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
+    const sync = bytes.length >= 2 && bytes[0] === 0xFF && (bytes[1] & 0xE0) === 0xE0;
+    if (id3 || sync) result.mime = 'audio/mpeg';
+    return result;
+  }
+  /** 非流式返回的 wav 里取出 PCM；只接受 24 kHz 单声道 16 位，其他格式报错而不是放出杂音。 */
+  static wavPcm(bytes: Uint8Array): Uint8Array {
+    const tag = (o: number): string => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+    const u16 = (o: number): number => bytes[o] | (bytes[o + 1] << 8);
+    const u32 = (o: number): number => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+    if (bytes.length < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('MiMo 返回的音频格式无效');
+    let offset = 12;
+    let format = false;
+    while (offset + 8 <= bytes.length) {
+      const id = tag(offset);
+      const size = u32(offset + 4);
+      const start = offset + 8;
+      if (id === 'fmt ') {
+        if (start + 16 > bytes.length || u16(start) !== 1 || u16(start + 2) !== 1 || u32(start + 4) !== 24000 ||
+          u16(start + 14) !== 16) throw new Error('MiMo 返回的音频不是 24 kHz 单声道 16 位');
+        format = true;
+      } else if (id === 'data') {
+        if (!format) throw new Error('MiMo 返回的音频格式无效');
+        // 边写边出的 wav 可能把长度写成 0 或 0xFFFFFFFF：取到文件末尾。
+        const end = size === 0 || size === 0xFFFFFFFF || start + size > bytes.length ? bytes.length : start + size;
+        return bytes.subarray(start, end - (end - start) % 2);
+      }
+      offset = start + size + (size % 2);
+    }
+    throw new Error('MiMo 返回的音频缺少数据段');
   }
 
   /**
-   * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.5 秒再加 3 秒，
-   * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，这个上限只拦把提示词整段念出来这类多念。
+   * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.7 秒再加 3 秒，
+   * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，提示词要求放慢时可到 0.45 秒；这个上限只拦把提示词整段念出来这类多念。
    */
   static audioTooLong(bytes: number, text: string, speed: number): boolean {
     const rate = Math.max(0.5, Math.min(3, speed || 1));
     const chars = text.replace(/\s+/g, '').length;
-    return bytes / 48000 > (chars * 0.5 + 3) / rate;
+    return bytes / 48000 > (chars * 0.7 + 3) / rate;
   }
 
   static emotion(value: string): string {

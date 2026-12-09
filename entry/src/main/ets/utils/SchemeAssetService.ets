@@ -32,6 +32,8 @@ import {
   ThemePackageBubbleSlice,
   BubbleFrameBreak,
   BubbleFrameRepeat,
+  normalizeBubbleFrameBand,
+  normalizeBubbleFrameShift,
   normalizeBubbleFrameSlice,
   ThemePackageLimits,
   ThemePackageNavigation,
@@ -41,6 +43,8 @@ import {
   ThemePackageVariantParts,
   tidyImageCrops,
   normalizeShelfBackdropDisplay,
+  normalizeBackdropFillPair,
+  ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay
 } from '../theme/share/ThemePackageFormat';
 import {
@@ -671,17 +675,14 @@ export class SchemeAssetService {
 
   // ---- 章首装饰：写在素材包这个模式的 chapterHead 里，方案覆盖用 pack:<id> 指过来 ----
 
-  /** 上传标题饰图。这个模式原来沿用另一模式那张时，位置和大小接着用那张的。 */
+  /** 上传标题饰图。这个模式原来沿用另一模式那张时，位置、大小、对齐、微调和间距接着用那张的。 */
   static async setChapterHeadImage(context: Context, schemeId: string, uri: string, baseTheme: string,
     dark: boolean): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       if (!head.image) {
         const other = SchemeAssetService.chapterHeadOf(record, !dark);
-        if (other.image) {
-          head.placement = other.placement;
-          head.scale = other.scale;
-        }
+        if (other.image) SchemeAssetService.copyChapterHeadLayout(other, head);
       }
       head.image = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.ARTWORK,
         '标题饰图');
@@ -690,11 +691,11 @@ export class SchemeAssetService {
   }
 
   /**
-   * 改饰图的位置和大小。这个模式没有自己的图（沿用另一模式那张）时，先把那张记到这个模式，
-   * 这样改动只影响这个模式。
+   * 改饰图的位置、大小、横向对齐、左右微调和间距（取 layout 里这几项）。这个模式没有自己的图（沿用另一模式那张）时，
+   * 先把那张记到这个模式，这样改动只影响这个模式。
    */
-  static async setChapterHeadLayout(context: Context, schemeId: string, dark: boolean, placement: string,
-    scale: number): Promise<SchemeAssetResult> {
+  static async setChapterHeadLayout(context: Context, schemeId: string, dark: boolean,
+    layout: ThemePackageChapterHead): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       if (!head.image) {
@@ -702,10 +703,17 @@ export class SchemeAssetService {
         if (!other.image) throw new Error('标题饰图已不存在');
         head.image = other.image;
       }
-      head.placement = placement;
-      head.scale = scale;
+      SchemeAssetService.copyChapterHeadLayout(layout, head);
       SchemeAssetService.storeChapterHead(record, dark, head);
     });
+  }
+
+  private static copyChapterHeadLayout(from: ThemePackageChapterHead, to: ThemePackageChapterHead): void {
+    to.placement = from.placement;
+    to.scale = from.scale;
+    to.align = from.align;
+    to.offset = from.offset;
+    to.gap = from.gap;
   }
 
   /** 序号行颜色；空串改回和标题同色。 */
@@ -723,8 +731,7 @@ export class SchemeAssetService {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       head.image = '';
-      head.placement = '';
-      head.scale = 1;
+      SchemeAssetService.copyChapterHeadLayout(new ThemePackageChapterHead(), head);
       SchemeAssetService.storeChapterHead(record, dark, head);
     });
   }
@@ -982,7 +989,7 @@ export class SchemeAssetService {
   }
 
   /**
-   * 首页背景：浅色、深色各一张，互不借用。shelfLayout 给了 all 时设的是书架背景（四种布局共用，只在书架页显示）；
+   * 首页背景：浅色、深色各一张，互不借用。shelfLayout 给了 all 时设的是书架背景（所有布局共用，只在书架页显示）；
    * 给了书架布局（companion / tile / loose / compact）时，设的是那种布局专属的那张；不给就是页签顶部的通用背景。
    */
   static async setHomeBackdrop(context: Context, schemeId: string, uri: string, darkMode: boolean,
@@ -1036,12 +1043,35 @@ export class SchemeAssetService {
     });
   }
 
-  /** 书架背景的显示方式：null 是顶部淡出，否则书架页铺满整屏（整个方案一份，四种布局共用）。 */
+  /** 书架背景的显示方式：null 是顶部淡出，否则书架页铺满整屏（整个方案一份，所有布局共用）。 */
   static async setShelfBackdropDisplay(context: Context, schemeId: string,
     display: ThemePackageShelfBackdropDisplay | null): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       record.parts.shelfBackdropDisplay = normalizeShelfBackdropDisplay(display);
     });
+  }
+
+  /**
+   * 书架（key 为 shelf）或页签顶部（home）只铺颜色的背景，null 改回用图片（图片留着）。
+   * 来源还是内置主题时两种模式都记下（见 rememberHomeBackdropFallback），设了颜色后来源会改指方案自己的素材包。
+   */
+  static async setBackdropFill(context: Context, schemeId: string, key: string,
+    pair: ThemePackageBackdropFillPair | null, lightSource: string, darkSource: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, lightSource, async (record: ThemePackRecord): Promise<void> => {
+      const value = normalizeBackdropFillPair(pair);
+      if (value) {
+        SchemeAssetService.rememberHomeBackdropFallback(record, lightSource, false);
+        SchemeAssetService.rememberHomeBackdropFallback(record, darkSource, true);
+      }
+      if (key === 'shelf') record.parts.shelfBackdropFill = value;
+      else record.parts.homeBackdropFill = value;
+    });
+  }
+
+  static backdropFill(packageId: string, key: string): ThemePackageBackdropFillPair | null {
+    const pack = packageId ? ThemePackRegistry.getByPackageId(packageId) : null;
+    if (!pack) return null;
+    return normalizeBackdropFillPair(key === 'shelf' ? pack.record.parts.shelfBackdropFill : pack.record.parts.homeBackdropFill);
   }
 
   static shelfBackdropDisplay(packageId: string): ThemePackageShelfBackdropDisplay | null {
@@ -1216,6 +1246,8 @@ export class SchemeAssetService {
     target.frameRepeat = settings.frameRepeat === BubbleFrameRepeat.ROUND ? BubbleFrameRepeat.ROUND : '';
     target.frameBreak = settings.frameBreak === BubbleFrameBreak.CUT ? BubbleFrameBreak.CUT : '';
     target.frameTint = settings.frameTint === true;
+    target.frameBand = normalizeBubbleFrameBand(settings.frameBand);
+    target.frameShift = normalizeBubbleFrameShift(settings.frameShift);
   }
 
   /** 浅色、深色两套气泡素材一起清掉。 */
@@ -1454,6 +1486,8 @@ export class SchemeAssetService {
       bubble.frameRepeat = '';
       bubble.frameBreak = '';
       bubble.frameTint = false;
+      bubble.frameBand = 0;
+      bubble.frameShift = 0;
       SchemeAssetService.storeBubble(record, dark, bubble, title);
     });
   }
@@ -1628,7 +1662,7 @@ export class SchemeAssetService {
       parts.book || parts.startupLight || parts.startupDark || parts.bubble || parts.bubbleDark || parts.titleBubble ||
       parts.titleBubbleDark || parts.homeBackdropLight ||
       parts.homeBackdropDark || (parts.shelfBackdrops || []).length > 0 || parts.logo || parts.preview ||
-      parts.radius || parts.appFont || parts.appFontFamily);
+      parts.radius || parts.appFont || parts.appFontFamily || parts.shelfBackdropFill || parts.homeBackdropFill);
   }
 
   static fileName(uri: string): string {

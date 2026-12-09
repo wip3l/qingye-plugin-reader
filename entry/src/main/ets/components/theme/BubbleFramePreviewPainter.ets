@@ -31,6 +31,10 @@ export class BubbleFramePreviewParams {
   round: boolean = false;
   cut: boolean = false;
   tint: boolean = false;
+  /** 文字带高度是字号的几倍（ThemePackageBubble.frameBand 解析后的值）。 */
+  band: number = 1.36;
+  /** 文字带上下挪动，按字号的比例，正数往下。 */
+  shift: number = 0;
   /** 端饰：画在边框外侧，右端旋转 180°；没有时只画边框。 */
   capMap: PixelMap | undefined = undefined;
   capSize: number = 0;
@@ -80,8 +84,8 @@ class FrameMetrics {
 }
 
 /**
- * 编辑器里的气泡边框小样（拉伸区域页、强调气泡卡片、主题预览的强调示例）。规则与正文一致：文字带高度是字号的
- * 1.36 倍（ReaderV2BubbleFrame.BAND_EM），整段强调文字首尾给端头和端饰留位，端饰在边框外侧；换行处的两端画到
+ * 编辑器里的气泡边框小样（拉伸区域页、强调气泡卡片、主题预览的强调示例）。规则与正文一致：文字带高度默认是字号的
+ * 1.36 倍（ReaderV2BubbleFrame.BAND_EM，主题包可改），以字形中心为准上下挪，整段强调文字首尾给端头和端饰留位，端饰在边框外侧；换行处的两端画到
  * 边距里，或在断开处平切。
  */
 export class BubbleFramePreviewPainter {
@@ -89,6 +93,8 @@ export class BubbleFramePreviewPainter {
   static readonly LINE: number = 32;
   static readonly PADDING: number = 16;
   static readonly BAND_EM: number = 1.36;
+  /** 汉字字面中心在基线上方几个字号，同 ReaderV2BubbleFrame.INK_CENTER_EM。 */
+  static readonly INK_CENTER_EM: number = 0.38;
 
   /** 画到 context 上，返回小样需要的高度（vp）；画布还没尺寸时返回 0。 */
   static draw(context: CanvasRenderingContext2D, params: BubbleFramePreviewParams,
@@ -96,7 +102,7 @@ export class BubbleFramePreviewPainter {
     const width = context.width;
     if (!width || width <= 0) return 0;
     const metrics = new FrameMetrics();
-    metrics.band = params.fontSize * BubbleFramePreviewPainter.BAND_EM;
+    metrics.band = params.fontSize * (params.band > 0 ? params.band : BubbleFramePreviewPainter.BAND_EM);
     metrics.fullHeight = metrics.band / Math.max(0.02, 1 - params.sliceTop - params.sliceBottom);
     metrics.fullWidth = metrics.fullHeight * Math.max(0.05, params.aspect);
     metrics.lead = params.map ? params.sliceLeft * metrics.fullWidth : 0;
@@ -113,7 +119,8 @@ export class BubbleFramePreviewPainter {
       for (let index = 0; index < lines.length; index++) {
         const centerY = BubbleFramePreviewPainter.lineCenter(params, index);
         for (const run of lines[index].runs) {
-          BubbleFramePreviewPainter.drawFrame(context, map, params, run, centerY, metrics, width);
+          BubbleFramePreviewPainter.drawFrame(context, map, params, run, centerY + params.shift * params.fontSize,
+            metrics, width);
         }
       }
       if (params.tint) {
@@ -129,14 +136,18 @@ export class BubbleFramePreviewPainter {
       for (let index = 0; index < lines.length; index++) {
         const centerY = BubbleFramePreviewPainter.lineCenter(params, index);
         for (const run of lines[index].runs) {
-          BubbleFramePreviewPainter.drawCaps(context, capMap, params, run, centerY, metrics);
+          BubbleFramePreviewPainter.drawCaps(context, capMap, params, run, centerY + params.shift * params.fontSize,
+            metrics);
         }
       }
     }
     context.font = font;
-    context.textBaseline = 'middle';
+    // 与正文同一规则：汉字字面中心（基线上 INK_CENTER_EM 个字号）放在行中心，边框也以它为准再上下挪。
+    // 不用画布的 middle 对齐，它按字体的上升/下降量取中，换字体时会和正文差出一截。
+    context.textBaseline = 'alphabetic';
     for (let index = 0; index < lines.length; index++) {
       const centerY = BubbleFramePreviewPainter.lineCenter(params, index);
+      const baselineY = centerY + BubbleFramePreviewPainter.INK_CENTER_EM * params.fontSize;
       for (const glyph of lines[index].glyphs) {
         const image = glyph.image;
         if (image) {
@@ -145,7 +156,7 @@ export class BubbleFramePreviewPainter {
           continue;
         }
         context.fillStyle = glyph.emphasis ? params.textColor : params.normalTextColor;
-        context.fillText(glyph.text, params.paddingX + glyph.x, centerY);
+        context.fillText(glyph.text, params.paddingX + glyph.x, baselineY);
       }
     }
     return height;

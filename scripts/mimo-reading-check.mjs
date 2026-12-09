@@ -15,9 +15,23 @@ const voicePolicy=vm.runInNewContext(stripTypeScriptTypes(voiceSource+'\n({MimoV
 // 风格提示拼成一行、句号不重复，不夹带“照原文读”这类指令（模型偶尔会把它们念出来）。
 {
   const { MimoVoicePolicy } = voicePolicy;
-  const style = MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', '清亮、天真；\n  短句自然。\n'), '平静', '自然', 1);
+  const style = MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', '清亮、天真；\n  短句自然。\n'), '自然', 1);
   assert.ok(!/\n/.test(style) && !/。。/.test(style) && !/朗读原文/.test(style), style);
-  assert.ok(style.includes('清亮、天真；短句自然。本段情绪'), style);
+  // 用户的提示词就是整条指令，不再被“保持音色稳定”“平静克制”之类的固定句压住；1 倍速不写语速。
+  assert.equal(style, '清亮、天真；短句自然。');
+  assert.ok(!/音色稳定|自然克制|本段情绪/.test(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', ''), '生动', 1.25)));
+  assert.match(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', ''), '自然', 1.25), /^有声书主播.*1\.25 倍/,
+    'an empty prompt falls back to the audiobook narration directive');
+  assert.match(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', 'x'), '克制', 1), /克制/);
+  assert.equal(MimoVoicePolicy.emotionTag('悲伤', '自然'), '(悲伤)');
+  assert.equal(MimoVoicePolicy.emotionTag('平静', '生动'), '');
+  assert.equal(MimoVoicePolicy.emotionTag('悲伤', '克制'), '', 'restrained books never tag emotions');
+  // 旁白同一自然段合成一次（不跨段、不超过上限），人物对白仍按短句规则。
+  const sentence = '雨落在青石板上，溅起细碎的水花。';
+  assert.equal(MimoPolicy.canMerge(sentence, sentence), false);
+  assert.equal(MimoPolicy.canMerge(sentence, sentence, true), true);
+  assert.equal(MimoPolicy.canMerge(sentence + '\n', sentence, true), false, 'narration never crosses a paragraph');
+  assert.equal(MimoPolicy.canMerge('甲'.repeat(210), sentence, true), false);
   // 24 kHz PCM16：10 个字正常 2～3 秒；把一百多字的提示念出来要二三十秒。
   assert.equal(MimoPolicy.audioTooLong(48000 * 3, '荆雨脑中闪过劫运天尊的', 1), false);
   assert.equal(MimoPolicy.audioTooLong(48000 * 25, '荆雨脑中闪过劫运天尊的', 1), true);
@@ -75,12 +89,20 @@ const clientSource=fs.readFileSync(new URL('../entry/src/main/ets/utils/mimo/Mim
 let transport;
 let castPolicyLate=null;
 const fakeHttp={RequestMethod:{POST:'POST',GET:'GET'},HttpDataType:{STRING:1},createHttp:()=>typeof transport==='function'?transport():transport};
+// 客户端的时钟停住、只由重试等待拨快：限流冷却、重试间隔不用真的等，算出的等待也是整数。
+const clock={offset:0,base:Date.now()};
+class FakeDate extends Date{static now(){return clock.base+clock.offset;}}
 const FakeClient=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\nMimoClient'),{
-  http:fakeHttp, MimoPolicy, MimoSseParser, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console,
+  http:fakeHttp, MimoPolicy, MimoSseParser, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console, Date:FakeDate,
   get CastVoicePolicy(){return castPolicyLate;},
+  MimoVoiceSamples:{dataUri:id=>'data:audio/wav;base64,'+id},
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
     Base64Helper:class {decodeSync(s){return new Uint8Array(Buffer.from(s,'base64'));}}},
 });
+function wavOf(pcm,rate=24000){const h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVE',8);
+  h.write('fmt ',12);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);
+  h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40);return Buffer.concat([h,Buffer.from(pcm)]);}
+let pcmBytes=[1,2,3,4];let lastBody=null;
 function fakeStream({status=200,complete=true,stall=false,errorBody='',url='https://api.xiaomimimo.com/v1/chat/completions'}={}){
   const events={};let reject;
   return {
@@ -88,13 +110,13 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
     destroy:()=>reject?.(new Error('destroyed')),
     requestInStream:async(requestUrl,options)=>{
       assert.equal(requestUrl,url);assert.equal(options.usingProxy,false);
-      const body=JSON.parse(options.extraData);assert.equal(body.messages[1].role,'assistant');
-      assert.equal(body.audio.format,'pcm16');
+      const body=JSON.parse(options.extraData);assert.equal(body.messages[1].role,'assistant');lastBody=body;
+      // 非流式：整段合成完一次返回 wav（流式接口不理会 user 里的风格指令）。
+      assert.equal(body.stream,false);assert.equal(body.audio.format,'wav');
       if(stall)return new Promise((_,r)=>reject=r);
       if(status!==200){if(errorBody)events.dataReceive(Uint8Array.from(Buffer.from(errorBody)).buffer);events.dataEnd();return status;}
-      const content='data: '+JSON.stringify({choices:[{delta:{audio:{data:Buffer.from([1,2,3,4]).toString('base64')}}}]})+'\n\n'+
-        (complete?'data: [DONE]\n\n':'');
-      const data=Buffer.from(content);
+      const json=JSON.stringify({choices:[{message:{audio:{data:wavOf(pcmBytes).toString('base64')}}}]});
+      const data=Buffer.from(complete?json:json.slice(0,json.length>>1));
       for(let i=0;i<data.length;i+=7){const part=Uint8Array.from(data.subarray(i,i+7));events.dataReceive(part.buffer);}
       events.dataEnd();return 200;
     },
@@ -103,19 +125,89 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
 transport=fakeStream();const client=new FakeClient();const received=[];
 const audio=await client.synthesize('test-key','你好。','白桦','平静',async pcm=>received.push(...new Uint8Array(pcm)));
 assert.deepEqual(received,[1,2,3,4]);assert.equal(audio.byteLength,4);
-transport=fakeStream({complete:false});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/不完整/);
+assert.equal(lastBody.model,'mimo-v2.5-tts');assert.equal(lastBody.audio.voice,'白桦');
+// 自己的嗓音走音色复刻模型，样本以 data URI 放在 audio.voice；风格指令照常放 user。
+transport=fakeStream();await client.synthesize('test-key','你好。','clone:v7','平静',async()=>{});
+assert.equal(lastBody.model,'mimo-v2.5-tts-voiceclone');assert.equal(lastBody.audio.voice,'data:audio/wav;base64,v7');
+assert.equal(lastBody.messages[0].content,'平静');
+// 音色设计：user 是嗓音描述，不带 voice 字段。
+transport=fakeStream();const designed=await client.design('test-key','三十多岁的男性讲书人','这个故事要从冬天说起。');
+assert.equal(lastBody.model,'mimo-v2.5-tts-voicedesign');assert.ok(!('voice' in lastBody.audio));
+assert.equal(lastBody.messages[0].content,'三十多岁的男性讲书人');assert.deepEqual(Array.from(designed),[1,2,3,4]);
+{ const pcm=new Uint8Array(Array.from({length:4800},(_,i)=>i%200));const file=MimoPolicy.wavFile(pcm);
+  assert.deepEqual(Array.from(MimoPolicy.wavPcm(file)),Array.from(pcm),'saved samples are 24 kHz wav the reader can decode');
+  const sniff=MimoPolicy.sniffAudio(file);assert.equal(sniff.mime,'audio/wav');assert.equal(sniff.seconds,0.1);
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array([0x49,0x44,0x33,4,0])).mime,'audio/mpeg');
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array([0xFF,0xFB,0x90,0])).mime,'audio/mpeg');
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array(Buffer.from('OggS....'))).mime,'');
+  assert.equal(MimoPolicy.cloneId('clone:v7'),'v7');assert.equal(MimoPolicy.cloneId('白桦'),''); }
+transport=fakeStream({complete:false});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/格式无效/);
+// 整段音频按约半秒（24000 字节）一块交给播放器，拼起来与原样一致。
+pcmBytes=Array.from({length:50000},(_,i)=>i%251);transport=fakeStream();const pieces=[];
+const whole=await client.synthesize('test','x','白桦','',async pcm=>pieces.push(pcm.byteLength));
+assert.deepEqual(pieces,[24000,24000,2000]);assert.equal(whole.byteLength,50000);pcmBytes=[1,2,3,4];
+assert.throws(()=>MimoPolicy.wavPcm(new Uint8Array(wavOf([1,2],48000))),/24 kHz/);
+assert.throws(()=>MimoPolicy.wavPcm(new Uint8Array(Buffer.from('not a wav file'))),/格式无效/);
+{ const streamed=wavOf([5,6,7,8]);streamed.writeUInt32LE(0xFFFFFFFF,40);
+  assert.deepEqual(Array.from(MimoPolicy.wavPcm(new Uint8Array(streamed))),[5,6,7,8],'unknown data length reads to the end'); }
+// 开头几段由短到长：首段不超过 40 字，之后按读过的字数放宽，最长到旁白上限。
+assert.equal(MimoPolicy.segmentCap(0),40);assert.equal(MimoPolicy.segmentCap(20),80);
+assert.equal(MimoPolicy.segmentCap(400),MimoPolicy.NARRATION_MERGE);
+// 限流：照 Retry-After（1～60 秒），没给就 2、4、8…秒封顶 30 秒；被限流后请求之间拉开间隔，最多 6 秒。
+assert.equal(MimoPolicy.rateLimitDelay(5000,1),5000);assert.equal(MimoPolicy.rateLimitDelay(300000,1),60000);
+assert.equal(MimoPolicy.rateLimitDelay(0,1),2000);assert.equal(MimoPolicy.rateLimitDelay(0,3),8000);
+assert.equal(MimoPolicy.rateLimitDelay(0,9),30000);
+assert.equal(MimoPolicy.requestSpacing(0),0);assert.equal(MimoPolicy.requestSpacing(2),3000);assert.equal(MimoPolicy.requestSpacing(10),6000);
+// 提前合成按时长：至少两段，凑够 40 秒或到 6 段为止。
+assert.equal(MimoPolicy.aheadEnough(1,99),false);assert.equal(MimoPolicy.aheadEnough(2,10),false);
+assert.equal(MimoPolicy.aheadEnough(2,40),true);assert.equal(MimoPolicy.aheadEnough(6,0),true);
+// 暂停弹框：限流、网络、服务端出错可以直接继续朗读；余额、密钥、审核拦截不行。
+assert.equal(MimoPolicy.resumable(MimoPolicy.error(429)),true);assert.equal(MimoPolicy.resumable(MimoPolicy.error(0)),true);
+assert.equal(MimoPolicy.resumable(MimoPolicy.error(503)),true);assert.equal(MimoPolicy.resumable('MiMo 合成超时，请重试当前片段'),true);
+for(const status of [401,402,403,404,421,418])assert.equal(MimoPolicy.resumable(MimoPolicy.error(status)),false,String(status));
+assert.equal(MimoPolicy.resumable(MimoPolicy.error(401,'',true)),false);
 transport=fakeStream({status:401});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/Key 无效/);
 transport=fakeStream({stall:true});const pending=client.synthesize('test','x','白桦','',async()=>{});client.stop();await assert.rejects(pending,/已停止/);
 let retryRequests=0;const waits=[];
-client.backoff=async delay=>{waits.push(delay);};
+client.backoff=async delay=>{waits.push(delay);clock.offset+=delay;};
 transport=()=>fakeStream({status:++retryRequests<3?429:200});
 const retryNotices=[];
 await client.synthesize('test','x','白桦','',async()=>{},delay=>retryNotices.push(delay));
-assert.equal(retryRequests,3);assert.deepEqual(waits,[1000,2000]);
-assert.deepEqual(retryNotices,[1000,2000]);
-retryRequests=0;transport=()=>{retryRequests++;return fakeStream({status:429});};
+// 合成被限流：冷却 2、4 秒再发，并告诉调用方要等多久。
+assert.equal(retryRequests,3);assert.deepEqual(waits,[2000,4000]);
+assert.deepEqual(retryNotices,[2000,4000]);
+// 一直被限流：自动重试约两分钟才把错误报出去，而不是试两次就停。
+retryRequests=0;waits.length=0;transport=()=>{retryRequests++;return fakeStream({status:429});};
 await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/限流/);
-assert.equal(retryRequests,3,'rate-limit retries are bounded');
+const limitedWait=waits.reduce((a,b)=>a+b,0);
+assert.ok(retryRequests>3&&limitedWait>=MimoPolicy.RATE_LIMIT_PATIENCE&&limitedWait<MimoPolicy.RATE_LIMIT_PATIENCE+60000,
+  `rate-limit retries keep going for about two minutes: requests=${retryRequests},waited=${limitedWait}`);
+clock.offset+=MimoPolicy.RATE_LIMIT_FORGET+60000;
+// 没连上或服务端 5xx：再试一次；连着两次才报错。
+retryRequests=0;transport=()=>fakeStream({status:++retryRequests<2?503:200});
+await client.synthesize('test','x','白桦','',async()=>{});assert.equal(retryRequests,2);
+retryRequests=0;transport=()=>{retryRequests++;return fakeStream({status:502});};
+await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/暂时不可用/);assert.equal(retryRequests,2);
+// 合成一次只发一个，正在播的那段排在提前合成前面。
+{
+  const order=[];const gates=[];
+  transport=()=>{const inner=fakeStream();return {on:inner.on,destroy:inner.destroy,requestInStream:async(u,o)=>{
+    order.push(JSON.parse(o.extraData).messages[1].content);
+    await new Promise(r=>gates.push(r));return inner.requestInStream(u,o);}};};
+  const a=new FakeClient(),b=new FakeClient();a.backoff=client.backoff;b.backoff=client.backoff;
+  const tick=()=>new Promise(r=>setTimeout(r,5));
+  const first=a.synthesize('test','bg1','白桦','',async()=>{},undefined,true);
+  await tick();
+  const second=a.synthesize('test','bg2','白桦','',async()=>{},undefined,true);
+  const third=b.synthesize('test','fg','白桦','',async()=>{});
+  await tick();
+  assert.deepEqual(order,['bg1'],'only one synthesis request is in flight');
+  gates.shift()();await first;await tick();
+  assert.deepEqual(order,['bg1','fg'],'the segment being played jumps ahead of prefetches');
+  gates.shift()();await third;await tick();
+  gates.shift()();await second;
+  assert.deepEqual(order,['bg1','fg','bg2']);
+}
 let analysisRequests=0;
 const analysisNotices=[];
 transport=()=>({
@@ -354,7 +446,8 @@ transport=fakeStream({status:401,url:'https://token-plan-cn.xiaomimimo.com/v1/ch
 await assert.rejects(client.synthesize('tp-a','x','白桦','',async()=>{}),/Token Plan/);
 transport=fakeStream({status:401,url:'https://token-plan-cn.xiaomimimo.com/v1/chat/completions'});
 await assert.rejects(client.synthesize('ttp-a','x','白桦','',async()=>{}),/Token Plan/);
-const sseError='data: '+JSON.stringify({error:{message:'voice not found'}})+'\n\n';
+// 状态 200 但回复里带 error：照实报出小米的说明。
+const sseError=JSON.stringify({error:{message:'voice not found'}});
 {
   const events={};
   transport={on:(n,f)=>events[n]=f,destroy:()=>{},requestInStream:async()=>{
@@ -425,9 +518,15 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   openSync:(p,mode)=>({fd:p}),OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4,READ_ONLY:8},
   writeSync:(p,b)=>{files.set(p,Buffer.from(b));return files.get(p).length},closeSync:()=>{},
   readSync:(p,b)=>{new Uint8Array(b).set(files.get(p));return files.get(p).length},
-  renameSync:(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlinkSync:p=>files.delete(p)};
-class Player {write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
+  renameSync:(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlinkSync:p=>files.delete(p),
+  open:async(p,mode)=>({fd:p}),write:async(p,b)=>{files.set(p,Buffer.from(b));return files.get(p).length},close:async()=>{},
+  rename:async(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlink:async p=>{files.delete(p)},
+  listFile:async p=>[...files.keys()].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1)),
+  stat:async p=>{if(!files.has(p))throw Error('missing');return {size:files.get(p).length,mtime:0}}};
+let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
+class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
 class Client {
+  static coolingRemaining(){return 0;}
   stop(){clientStops++;}
   async analyze(key,units,roles,context,onRetry,target){
     if(truncateNext>0){truncateNext--;const e=new Error('分析模型的回复超出长度上限被截断');e.name='AnalysisTruncatedError';e.thinking=truncateThinking;throw e;}
@@ -436,7 +535,7 @@ class Client {
     return {roles:proposals,assignments:units.map(u=>({unitId:u.id,roleId:assignRole?assignRole(u):'narrator',emotion:'平静',confidence:1}))};
   }
   async synthesize(key,text,voice,style,receive){
-    speechVoices.push(voice);
+    speechVoices.push(voice);speechStyles.push(style);
     networkCount++;events.push('synth:'+text);
     if(networkCount===failAt)throw Error('offline');
     inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
@@ -456,12 +555,27 @@ const Session=vm.runInNewContext(stripTypeScriptTypes(readingSource+'\nMimoReadi
   CastVoiceRef:policy.CastVoiceRef,CastVoicePolicy:castPolicy,CastVoiceStore:castStore,HttpTtsReader:FakeHttpReader,
   LocalTtsEngine:localEngine,PcmTimeStretch:stretch,TtsAudioDecodeTask:decodeTask,MimoAnalysisTarget:class{url='';model='';},
   AppStorage:{get:k=>storage.get(k),setOrCreate:(k,v)=>storage.set(k,v)},
-  HdsFeedback:{showToast:t=>toasts.push(t)}});
+  HdsFeedback:{showToast:t=>toasts.push(t)},setInterval,clearInterval});
 const toasts=[];
 const session=new Session();const focus=[];
 const options={book:'book',chapter:'one',sourceOffset:0,speed:1,onAudio:()=>{},onFocus:u=>focus.push(u.text)};
 await session.read('甲说：“走吧。”乙说：“好。”',options);
 assert.equal(focus.join(''),'甲说：“走吧。”乙说：“好。”');
+// 倍速交给输出流：MiMo 按 1 倍合成（风格指令不写倍速，缓存与倍速无关），朗读中改倍速就地生效、不重新合成。
+{
+  playerSpeeds.length=0;speechStyles.length=0;
+  let live=null;const spoken=session.read('他推开门走了进去。屋里一个人也没有。',{...options,speed:1.5,onFocus:()=>{if(live===null)live=session.applyLiveSpeed(2);}});
+  await spoken;
+  assert.equal(playerSpeeds[0],1.5,'the renderer plays MiMo at the chosen speed');
+  assert.ok(speechStyles.length>0&&speechStyles.every(s=>!/倍/.test(s)),'speed is not written into the style prompt');
+  assert.equal(live,true);assert.equal(playerSpeeds.at(-1),2,'a live speed change goes straight to the renderer');
+  assert.equal(session.applyLiveSpeed(1),false,'nothing to change once reading has stopped');
+  rendererSpeed=false;speechStyles.length=0;
+  await session.read('他推开门走了进去。',{...options,speed:1.5});
+  assert.ok(speechStyles.some(s=>/1\.5 倍/.test(s)),'without renderer speed the prompt carries the speed');
+  assert.equal(playerSpeeds.at(-1),1);
+  rendererSpeed=true;
+}
 const calls=networkCount;focus.length=0;
 await session.read('甲说：“走吧。”乙说：“好。”',options);assert.equal(networkCount,calls,'replay hits audio cache');
 assert.equal(focus.join(''),'甲说：“走吧。”乙说：“好。”');
@@ -474,10 +588,15 @@ files.clear();focus.length=0;
 await session.read('他说：“好。”她把这封信又仔细读了一遍才放下。',options);
 assert.deepEqual(focus,['他说：“好。”她把这封信又仔细读了一遍才放下。']);
 assert.equal(storage.get('mimoCorrectionKey').split(',').length,3,'a correction covers every merged unit');
+// 旁白同一自然段的几句合成一次请求，换段才分开。
+files.clear();focus.length=0;
+await session.read('第一句话足够长不会被合并到别处。第二句话也足够长。\n第三句话另起一段，也足够长不会被合并。',options);
+assert.deepEqual(focus,['第一句话足够长不会被合并到别处。第二句话也足够长。\n','第三句话另起一段，也足够长不会被合并。']);
 
 // The next segment is synthesised while the current one plays, at most two requests at once.
 files.clear();focus.length=0;slowSynth=true;maxInFlight=0;
-const longText='第一句话足够长不会被合并到别处。第二句话也足够长不会被合并。第三句话同样足够长不会合并。第四句话同样足够长不会合并。';
+// 旁白同段会合成一次，这里每句单独成段。
+const longText='第一句话足够长不会被合并到别处。\n第二句话也足够长不会被合并。\n第三句话同样足够长不会合并。\n第四句话同样足够长不会合并。';
 await session.read(longText,options);slowSynth=false;
 assert.equal(focus.join(''),longText,'prefetched audio plays in order');
 assert.equal(focus.length,4);
@@ -485,7 +604,7 @@ assert.equal(maxInFlight,2,'one prefetch overlaps the current stream');
 
 // Multi-role: the next analysis batch is requested before the current batch finishes playing.
 files.clear();events.length=0;focus.length=0;settings.multi=true;
-const many=Array.from({length:9},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。').join('');
+const many=Array.from({length:9},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。').join('\n');
 await session.read(many,options);settings.multi=false;
 assert.equal(focus.join(''),many);
 const analyzeNext=events.indexOf('analyze:5');
@@ -594,7 +713,9 @@ assert.deepEqual(voiceOfLine('那我们就在这里'),['http:f1']);
 assert.deepEqual(voiceOfLine('我去前面看看').at(-1),'local:m1','a voice whose audio cannot be decoded is dropped and another pool voice reads the line');
 assert.ok(voiceOfLine('我去前面看看').includes('http:mp3'));
 assert.ok(castUnsupported.has('http:mp3'),'the undecodable voice is remembered');
-assert.ok(castSpoken.every(([,,speed])=>speed===1.5),'the reading speed reaches every voice');
+// 各音色按 1 倍合成，倍速由共用的输出流变（改倍速不用作废提前合成好的音频）。
+assert.ok(castSpoken.every(([,,speed])=>speed===1),'voices synthesize at 1x');
+assert.equal(playerSpeeds.at(-1),1.5,'the shared output plays at the reading speed');
 assert.ok(castPcmWrites.length>0&&castPcmWrites.every(([,rate])=>rate===24000),'all voices are written at one sample rate');
 assert.ok(castPcmWrites.some(([bytes])=>bytes===4800),'22.05 kHz offline audio is resampled to 24 kHz');
 assert.equal(localOverlap,false,'offline synthesis is serialised');
@@ -612,7 +733,23 @@ await session.read(castText,castOptions);
 assert.equal(focus.join(''),castText);
 assert.deepEqual(voiceOfLine('我去前面看看'),['http:mp3'],'the decoded MP3 voice reads its own line');
 assert.ok(!castUnsupported.has('http:mp3'));
-assert.ok(castPcmWrites.some(([bytes])=>bytes===Math.floor(24000/1.5)*2),'decoded audio is slowed or sped up locally, not by the shared player');
+assert.ok(castPcmWrites.some(([bytes])=>bytes===48000),'decoded audio is not stretched locally; the shared output applies the speed');
+// 多角色朗读中改倍速：就地交给输出流，不重新合成。
+{
+  savedCast=null;files.clear();castSpoken.length=0;focus.length=0;
+  let live=null;await session.read(castText,{...castOptions,onFocus:u=>{focus.push(u.text);if(live===null)live=session.applyLiveSpeed(2);}});
+  assert.equal(live,true);assert.equal(playerSpeeds.at(-1),2);
+  assert.ok(castSpoken.every(([,,speed])=>speed===1),'a live change does not resynthesize at the new speed');
+}
+// 渲染器不支持变速：退回各音色按倍速合成，输出流保持 1 倍，改倍速交给调用方重读。
+{
+  rendererSpeed=false;savedCast=null;files.clear();castSpoken.length=0;focus.length=0;castPcmWrites=[];
+  let live=null;await session.read(castText,{...castOptions,onFocus:u=>{focus.push(u.text);if(live===null)live=session.applyLiveSpeed(2);}});
+  assert.equal(live,false);assert.equal(playerSpeeds.at(-1),1);
+  assert.ok(castSpoken.length>0&&castSpoken.every(([,,speed])=>speed===1.5),'without renderer speed each voice gets the speed');
+  assert.ok(castPcmWrites.some(([bytes])=>bytes===Math.floor(24000/1.5)*2),'player-speed voices are stretched locally instead');
+  rendererSpeed=true;
+}
 
 // 重读同一段：识别结果按人物档案和原文缓存，不再请求模型。
 const analysesBefore=events.filter(e=>e.startsWith('analyze:')).length;

@@ -32,8 +32,17 @@ library.presets.find(p => p.id === 'child').prompt = '新版提示词';
 assert.notEqual(snapshot.prompt, '新版提示词', 'role presets are snapshots');
 assert.throws(() => policy.normalize({presets:[{...snapshot,voice:'invented'}],schemes:[]}, '白桦'), /格式无效/);
 assert.throws(() => policy.normalize({presets:[{...snapshot,prompt:'字'.repeat(1201)}],schemes:[]}, '白桦'), /格式无效/);
-assert.match(policy.prompt(snapshot, '开心', '克制', 1.5), /本段情绪：平静/);
-assert.match(policy.prompt(snapshot, '开心', '自然', 1.5), /1.5 倍/);
+assert.match(policy.prompt(snapshot, '克制', 1.5), /克制/);
+assert.match(policy.prompt(snapshot, '自然', 1.5), /1.5 倍/);
+assert.equal(policy.latest(library, snapshot).prompt, '新版提示词', 'a binding resolves to the edited library preset');
+assert.equal(policy.latest(library, {...snapshot, id: 'gone'}).prompt, snapshot.prompt, 'a removed preset keeps its saved copy');
+// 用户没改过的旧出厂提示词升级成新文本；改过的（版本号大于 1）或自己写的原样保留。
+const legacy = {...policy.clone(snapshot), id: 'male', prompt: '成年男性的沉着表达，咬字清晰，句尾自然收束。', revision: 1};
+const upgraded = policy.normalize({presets: [legacy, {...legacy, id: 'teen', prompt: '我自己写的'},
+  {...legacy, id: 'female', prompt: '成年女性的温和表达，亲近自然，避免过度气声。', revision: 3}], schemes: []}, '白桦');
+assert.match(upgraded.presets[0].prompt, /^沉稳可靠/);
+assert.equal(upgraded.presets[1].prompt, '我自己写的');
+assert.equal(upgraded.presets[2].prompt, '成年女性的温和表达，亲近自然，避免过度气声。');
 const choices = policy.choices(library, true);
 assert.equal(choices.filter(c=>c.multi).length,1);
 assert.ok(choices.some(c=>c.presetId==='extra-child'), 'manual selection includes presets outside the automatic scheme');
@@ -48,7 +57,9 @@ assert.ok(policy.choices(disabledLibrary,true).some(c=>c.presetId==='male'&&c.cu
 
 // Run the actual store with a private in-memory filesystem, without looking up a credential or device.
 const files = new Map();
+const removedSamples = [];let sampleSeq = 0;
 Object.assign(context, {
+  MimoVoiceSamples: { reset() {}, newId: () => 'vtest' + (++sampleSeq), remove: id => removedSamples.push(id) },
   AppStorage: { get: key => key === 'appFilesDir' ? '/private' : '', setOrCreate() {} },
   asset: { Tag:{ALIAS:1,RETURN_TYPE:2}, ReturnType:{ALL:1}, query:async()=>[], ErrorCode:{NOT_FOUND:1} },
   util: { TextEncoder:class{encodeInto(text){return new TextEncoder().encode(text)}},
@@ -107,11 +118,12 @@ assert.equal(store.selectedVoiceKey('test-book'),'mimo_preset:female','book-spec
 assert.equal(store.selectedVoiceTitle('test-book'),'MiMo · 温柔女声');
 assert.equal(store.selectedVoiceTitle(),'MiMo · 儿童·清亮');
 const editedFemale=policy.clone(store.library().presets.find(p=>p.id==='female'));editedFemale.prompt='已编辑的新版本';store.savePreset(editedFemale);
-assert.equal(store.selectedVoiceKey('test-book'),'mimo_book_current','old bound snapshots remain selectable');
-assert.match(store.selectedVoiceTitle('test-book'),/本书.*已保存版本/);
-const savedPrompt=store.cast('test-book').roles[0].preset.prompt;
-store.selectVoice(store.voiceChoices('test-book').find(c=>c.key==='mimo_book_current'),'test-book');
-assert.equal(store.cast('test-book').roles[0].preset.prompt,savedPrompt,'reselecting a saved book version does not replace it with the global voice');
+assert.equal(store.selectedVoiceKey('test-book'),'mimo_preset:female','an edited preset stays the same selection');
+assert.equal(store.selectedVoiceTitle('test-book'),'MiMo · 温柔女声');
+assert.equal(store.cast('test-book').roles[0].preset.prompt,'已编辑的新版本','book narrators bound to the preset take the edit');
+const lockedGlobal=store.library();lockedGlobal.defaultPreset=policy.clone(lockedGlobal.presets.find(p=>p.id==='female'));store.saveLibrary(lockedGlobal);
+editedFemale.prompt='第三版';store.savePreset(editedFemale);
+assert.equal(store.library().defaultPreset.prompt,'第三版','the default voice takes the edit too');
 const schemeLibrary = store.library();
 schemeLibrary.schemes.push({ id: 'new-plan', name: '新建方案', presetIds: ['child'] });
 store.saveLibrary(schemeLibrary);
@@ -140,4 +152,38 @@ const libraryPath='/private/mimo_private/voices.json';files.set(libraryPath,'{br
 assert.throws(()=>store.library(), /原文件已保留/);assert.equal(files.get(libraryPath),'{broken');
 assert.throws(()=>store.reloadVoices(), /原文件已保留/);
 assert.doesNotThrow(()=>store.selectedVoiceTitle(),'a corrupt library must not crash a settings title');
+
+// 自己的嗓音：预设可以引用 clone:样本 id，样本名单存在音色库里，坏记录丢掉而不让整库读不出来。
+files.delete(libraryPath);
+assert.equal(policy.validVoice('clone:v123'),true);assert.equal(policy.validVoice('clone:'),false);
+assert.equal(policy.validVoice('clone:../x'),false,'sample ids cannot carry path characters');
+const cloneSample={id:'v1',name:'炉边讲书人',source:'design',description:'温厚低沉',mime:'audio/wav',seconds:9.6,createdAt:1};
+const withSamples=policy.normalize({...library,samples:[cloneSample,{...cloneSample,id:'v1'},{...cloneSample,id:'bad id'},{...cloneSample,id:'v2',mime:'audio/ogg'}],
+  presets:[...library.presets,{...policy.clone(snapshot),id:'own',name:'说书',voice:'clone:v1',revision:1}]},'白桦');
+assert.equal(withSamples.samples.length,1,'duplicate, malformed and unsupported samples are dropped');
+assert.equal(policy.voiceLabel(withSamples,'clone:v1'),'炉边讲书人');assert.equal(policy.voiceLabel(withSamples,'clone:v9'),'已删除的嗓音');
+assert.equal(policy.voiceLabel(withSamples,'苏打'),'苏打');
+assert.deepEqual(Array.from(policy.voiceOptions(withSamples)),['白桦','苏打','茉莉','冰糖','clone:v1']);
+assert.equal(policy.normalize({presets:[],schemes:[]},'白桦').samples.length,0,'libraries saved before samples existed read as empty');
+const teenGirl=new Role();teenGirl.name='阿棠';teenGirl.age='teen';teenGirl.gender='female';teenGirl.ageEvidence='灯塔守夜人的女儿';
+assert.match(policy.roleDescription(teenGirl),/^十六七岁的少女，小说人物“阿棠”，灯塔守夜人的女儿。/);
+teenGirl.ageEvidence='用户手动确认';assert.ok(!policy.roleDescription(teenGirl).includes('用户手动确认'));
+assert.match(policy.designLine(policy.roleDescription(teenGirl)),/我才不怕/);
+assert.match(policy.designLine('六十多岁的老人'),/年轻人/);
+const added=store.addSample(' 炉边讲书人 ','design','温厚低沉',id=>({mime:'audio/wav',seconds:9.6,id}));
+assert.equal(added.name,'炉边讲书人');assert.equal(store.library().samples.length,1);
+assert.throws(()=>store.addSample('炉边讲书人','design','',()=>({mime:'audio/wav',seconds:1})),/同名/);
+assert.throws(()=>store.addSample('','design','',()=>({mime:'audio/wav',seconds:1})),/名字/);
+store.renameSample(added.id,'老派说书人');assert.equal(store.library().samples[0].name,'老派说书人');
+const own={...policy.clone(snapshot),id:'own-voice',name:'专属',voice:'clone:'+added.id,revision:1};
+store.savePreset(own);assert.equal(store.sampleUsers(added.id),1);
+assert.throws(()=>store.deleteSample(added.id),/预设或默认声音/,'a voice a preset uses cannot be deleted');
+const defaultBefore=store.load().voice;const ownLibrary=store.library();ownLibrary.defaultPreset=policy.clone(own);store.saveLibrary(ownLibrary);
+assert.equal(store.load().voice,defaultBefore,'settings keep a preset voice when the default speaks with an own voice');
+const resetLibrary=store.library();resetLibrary.defaultPreset=policy.clone(resetLibrary.presets[0]);store.saveLibrary(resetLibrary);
+store.deletePreset('own-voice');
+const usingCast=store.cast('voice-book');usingCast.roles[0].voice='clone:'+added.id;store.saveCast('voice-book',usingCast,'书');
+assert.throws(()=>store.deleteSample(added.id),/人物使用/,'a voice a character speaks with cannot be deleted');
+store.deleteCast('voice-book');
+store.deleteSample(added.id);assert.equal(store.library().samples.length,0);assert.ok(removedSamples.includes(added.id),'deleting removes the sample file');
 console.log('MiMo voice checks passed: age-aware bounded matching, missing/unknown fallback, library CRUD, immutable role versions, reference guards, locked/manual reallocation and corrupted-file preservation.');

@@ -1,6 +1,8 @@
 // 左侧部件与检查器字段的定义，与 theme.json 的 parts 一一对应（见 docs/theme-package-format.md）。
 import { BUBBLES, baseThemeOptions } from './tokens.ts';
 import {
+  BACKDROP_FILL_TEXTURES,
+  backdropFillTextureName,
   COMMENT_BUBBLE_ORNAMENT_NAMES,
   COMMENT_BUBBLE_ORNAMENTS,
   COMMENT_BUBBLE_SHAPE_NAMES,
@@ -42,8 +44,8 @@ export interface Field {
   when?: (mode: Mode) => boolean;
 }
 
-/** 应用“书架布局”的四个选项（键同应用的 bookshelfLayoutMode）；陪伴是新装应用的默认值。预览的布局切换和按布局的书架背景都用它。 */
-export const SHELF_LAYOUTS: [string, string][] = [['companion', '陪伴'], ['tile', '平铺'], ['loose', '宽松'], ['compact', '紧凑']];
+/** 应用“书架布局”的各个选项（键同应用的 bookshelfLayoutMode）；陪伴是新装应用的默认值。预览的布局切换和按布局的书架背景都用它。 */
+export const SHELF_LAYOUTS: [string, string][] = [['companion', '陪伴'], ['tile', '平铺'], ['loose', '宽松'], ['compact', '紧凑'], ['bookcase', '书柜']];
 
 export interface Section {
   id: string;
@@ -59,6 +61,20 @@ export interface Section {
 
 const mode = (m: Mode, path: string): any => getPath(`${m}.${path}`);
 const shelfFull = (): boolean => getPath('shelfBackdropDisplay.mode') === 'full';
+const TEXTURE_OPTIONS: [string, string][] = [['', '无（纯色）'],
+  ...BACKDROP_FILL_TEXTURES.map((key: string): [string, string] => [key, backdropFillTextureName(key)])];
+
+/** 纯色背景（shelfBackdropFill / homeBackdropFill）：颜色、纹理、纹理强度，浅色深色各一套。 */
+function backdropFillFields(key: string, hint: string): Field[] {
+  return [
+    { g: '纯色纹理（可选）' },
+    { k: `${key}.{m}.color`, label: '底色', type: 'color', alpha: true, hint },
+    { k: `${key}.{m}.texture`, label: '纹理', type: 'select', options: TEXTURE_OPTIONS,
+      when: (m: Mode) => !!getPath(`${key}.${m}.color`) },
+    { k: `${key}.{m}.strength`, label: '纹理强度', type: 'range', min: 0, max: 100, fallback: 60, resetLabel: '默认',
+      when: (m: Mode) => !!getPath(`${key}.${m}.color`) && !!getPath(`${key}.${m}.texture`) }
+  ];
+}
 // 浅色或深色任一套有端饰或边框，强调就用包内气泡（同应用 bubbleFor）。
 const packBubble = (): boolean => !!(getPath('bubble.cap') || getPath('bubble.frame') || getPath('bubbleDark.cap') ||
   getPath('bubbleDark.frame'));
@@ -98,16 +114,16 @@ export const SECTIONS: Section[] = [
     desc: '书架、发现、我的等界面的配色。留空沿用基底主题。', fields: [
       { g: '底色' },
       { k: '{m}.colors.pageColor', label: '页面', type: 'color' },
-      { k: '{m}.colors.cardColor', label: '卡片', type: 'color' },
-      { k: '{m}.colors.inputColor', label: '输入框', type: 'color' },
-      { k: '{m}.colors.dividerColor', label: '分割线', type: 'color' },
+      { k: '{m}.colors.cardColor', label: '卡片', type: 'color', alpha: true },
+      { k: '{m}.colors.inputColor', label: '输入框', type: 'color', alpha: true },
+      { k: '{m}.colors.dividerColor', label: '分割线', type: 'color', alpha: true },
       { g: '文字' },
-      { k: '{m}.colors.primaryTextColor', label: '主文字', type: 'color', vs: '{m}.colors.pageColor' },
-      { k: '{m}.colors.subTextColor', label: '副文字', type: 'color', vs: '{m}.colors.pageColor' },
+      { k: '{m}.colors.primaryTextColor', label: '主文字', type: 'color', alpha: true, vs: '{m}.colors.pageColor' },
+      { k: '{m}.colors.subTextColor', label: '副文字', type: 'color', alpha: true, vs: '{m}.colors.pageColor' },
       { g: '强调' },
-      { k: '{m}.colors.accentColor', label: '强调色', type: 'color' },
-      { k: '{m}.colors.buttonColor', label: '按钮', type: 'color' },
-      { k: '{m}.colors.dangerColor', label: '危险', type: 'color' }
+      { k: '{m}.colors.accentColor', label: '强调色', type: 'color', alpha: true },
+      { k: '{m}.colors.buttonColor', label: '按钮', type: 'color', alpha: true },
+      { k: '{m}.colors.dangerColor', label: '危险', type: 'color', alpha: true }
     ]
   },
   {
@@ -115,8 +131,8 @@ export const SECTIONS: Section[] = [
     desc: '阅读配色选“应用主题”时生效。底色必须能铺满任意尺寸的屏幕。', fields: [
       { g: '颜色' },
       { k: '{m}.reader.backgroundColor', label: '阅读底色', type: 'color' },
-      { k: '{m}.reader.textColor', label: '正文', type: 'color', vs: '{m}.reader.backgroundColor' },
-      { k: '{m}.reader.subTextColor', label: '页眉页脚', type: 'color', vs: '{m}.reader.backgroundColor' },
+      { k: '{m}.reader.textColor', label: '正文', type: 'color', alpha: true, vs: '{m}.reader.backgroundColor' },
+      { k: '{m}.reader.subTextColor', label: '页眉页脚', type: 'color', alpha: true, vs: '{m}.reader.backgroundColor' },
       { k: '{m}.reader.contentTone', label: '内容明暗', type: 'select',
         options: [['', '沿用基底'], ['light', '浅（系统栏用深色图标）'], ['dark', '深（系统栏用浅色图标）']] },
       { g: '背景' },
@@ -229,13 +245,23 @@ export const SECTIONS: Section[] = [
       { g: '标题饰图' },
       { k: '{m}.chapterHead.image', label: '饰图', type: 'asset', kinds: ['vector', 'image'],
         spec: 'SVG 或透明底位图。放左侧适合竖长的图，放上方、下方适合横长的花纹',
-        hint: '深色空着时沿用浅色那张（连同位置和大小）' },
+        hint: '深色空着时沿用浅色那张（连同位置、大小、对齐、微调和间距）' },
       { k: '{m}.chapterHead.placement', label: '位置', type: 'select',
         options: [['', '标题左侧'], ['top', '标题上方'], ['bottom', '标题下方']],
-        hint: '左侧：贴版心左边、上下对齐整组标题，标题在剩下的宽度里按读者的对齐方式排。上方、下方：单独占一行，跟着标题的对齐方式',
+        hint: '左侧：紧贴标题文字、上下对齐整组标题，跟标题一起按读者的对齐方式排。上方、下方：单独占一行，横向按下面的对齐摆',
         when: (m) => !!mode(m, 'chapterHead.image') },
+      { k: '{m}.chapterHead.align', label: '横向对齐', type: 'select',
+        options: [['', '跟随标题'], ['left', '靠左'], ['center', '居中'], ['right', '靠右']],
+        hint: '跟随标题：跟着读者的标题对齐走。旧版本应用按跟随标题显示',
+        when: (m) => !!mode(m, 'chapterHead.image') && ['top', 'bottom'].includes(mode(m, 'chapterHead.placement')) },
+      { k: '{m}.chapterHead.offset', label: '左右微调', type: 'range', min: -1, max: 1, step: 0.02, fallback: 0, resetLabel: '归位',
+        hint: '在对齐位置上再挪，单位是半个版心宽，正数向右；挪不出版心',
+        when: (m) => !!mode(m, 'chapterHead.image') && ['top', 'bottom'].includes(mode(m, 'chapterHead.placement')) },
       { k: '{m}.chapterHead.scale', label: '大小', type: 'range', min: 0.5, max: 10, step: 0.1, fallback: 1, resetLabel: '默认',
         hint: '左侧时 1 表示和整组标题一样高（最宽占版心的 30%）；上方、下方时 1 表示约一个标题字高',
+        when: (m) => !!mode(m, 'chapterHead.image') },
+      { k: '{m}.chapterHead.gap', label: '与标题间距', type: 'range', min: 0, max: 2, step: 0.05, fallback: 0.3, resetLabel: '默认',
+        hint: '单位是标题字号，留白跟着变、不会压到正文。不设时上方、下方 0.3，左侧 0.35',
         when: (m) => !!mode(m, 'chapterHead.image') },
       { g: '序号行' },
       { k: '{m}.chapterHead.numberColor', label: '序号行颜色', type: 'color', alpha: true, vs: '{m}.reader.backgroundColor',
@@ -279,9 +305,9 @@ export const SECTIONS: Section[] = [
   {
     id: 'book', group: '素材', name: '书籍素材', screen: 'shelf',
     desc: '书架按书轮播封面。封面是完整插画，不叠书名和作者。深色模式可以单独给一套封面、书架边框和文件夹插画，不给就两种模式都用默认的。', fields: [
-      { g: '封面（最多 16 张，450 × 660）' },
+      { g: '封面（最多 32 张，450 × 660）' },
       { k: 'book.covers', type: 'covers', target: [450, 660] },
-      { g: '深色封面（可选，最多 16 张）' },
+      { g: '深色封面（可选，最多 32 张）' },
       { k: 'book.coversDark', type: 'covers', target: [450, 660],
         hint: '空着时深色模式沿用上面那套。和上面张数相同、顺序对应时，同一本书切换深浅色还是同一幅画。旧版本应用只认上面那套；上面那套超过 8 张时，旧版本应用会提示先更新' },
       { g: '书架' },
@@ -306,7 +332,7 @@ export const SECTIONS: Section[] = [
   },
   {
     id: 'shelfBackdrop', group: '素材', name: '书架背景', screen: 'shelf', modal: true,
-    desc: '只在书架页显示，四种布局和分组页共用；发现、我的页用“页签顶部背景”。没做时书架也用页签顶部那张。浅色、深色各做一张，互不借用。', fields: [
+    desc: '只在书架页显示，所有布局和分组页共用；发现、我的页用“页签顶部背景”。没做时书架也用页签顶部那张。浅色、深色各做一张，互不借用。', fields: [
       { g: '背景图' },
       { k: 'shelfBackdrop.all.{m}', label: '书架背景', type: 'asset', kinds: ['image'], target: [1080, 1350],
         spec: '顶部淡出用 1080 × 1350（4:5），画面放在上半部分；全屏用竖图（约 9 : 20）',
@@ -331,8 +357,11 @@ export const SECTIONS: Section[] = [
       ...SHELF_LAYOUTS.map(([key, label]): Field => ({
         k: `shelfBackdrop.${key}.{m}`, label, type: 'asset', kinds: ['image'], target: [1080, 1350],
         spec: '空着时沿用上面的书架背景',
-        hint: key === 'compact' ? '只在书架用这种布局时显示' : undefined
-      }))
+        hint: key === 'bookcase' ? '只在书架用这种布局时显示；旧版本应用没有书柜布局，不认这一张' :
+          key === 'compact' ? '只在书架用这种布局时显示' : undefined
+      })),
+      ...backdropFillFields('shelfBackdropFill',
+        '设了底色就不用上面的图，铺满整个书架页；只设一种模式时另一种也用它。旧版本应用照旧用图片')
     ]
   },
   {
@@ -340,7 +369,9 @@ export const SECTIONS: Section[] = [
     desc: '发现和我的页顶部的背景，不随列表滚动，向下自动淡成页面底色；没做书架背景时书架也用这张。浅色、深色各做一张；只做一种时另一种模式不显示背景。', fields: [
       { g: '背景图' },
       { k: 'homeBackdrop.{m}', label: '背景图', type: 'asset', kinds: ['image'], target: [1080, 1350],
-        spec: '1080 × 1350（4:5），画面放在上半部分；比例不同时居中裁成 4:5' }
+        spec: '1080 × 1350（4:5），画面放在上半部分；比例不同时居中裁成 4:5' },
+      ...backdropFillFields('homeBackdropFill',
+        '设了底色就不用上面的图，铺在顶部往下淡成页面底色；只设一种模式时另一种也用它。旧版本应用照旧用图片')
     ]
   },
   {
@@ -350,8 +381,8 @@ export const SECTIONS: Section[] = [
       { k: 'ttsPanel.{m}.artwork', label: '插画', type: 'asset', kinds: ['vector', 'image'], target: [720, 520], viewBox: [720, 520],
         spec: '720 × 520，贴顶等比缩放，下半部分渐隐到面板底色' },
       { g: '颜色' },
-      { k: 'ttsPanel.{m}.skyColor', label: '天空色', type: 'color', hint: '插画背后的渐变起点' },
-      { k: 'ttsPanel.{m}.surfaceColor', label: '面板底色', type: 'color', hint: '不透明；接近页面色，保证文字对比度' },
+      { k: 'ttsPanel.{m}.skyColor', label: '天空色', type: 'color', alpha: true, hint: '插画背后的渐变起点' },
+      { k: 'ttsPanel.{m}.surfaceColor', label: '面板底色', type: 'color', alpha: true, hint: '接近页面色，保证文字对比度；带透明度时透出底下的页面' },
       { k: 'ttsPanel.{m}.glowColor', label: '柔光', type: 'color', alpha: true, hint: '播放区的强调光，带透明度：#AARRGGBB，透明度在前（不是网页常用的 #RRGGBBAA）' }
     ]
   },

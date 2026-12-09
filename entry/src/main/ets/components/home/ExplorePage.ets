@@ -97,6 +97,13 @@ export struct ExplorePage {
   @Prop navBarHeight: number = 0;
   @Prop @Watch('onActiveChanged') isActive: boolean = false;
   @State entries: ExploreEntry[] = [];
+  private pageKeysCache: string[] = [];
+  private pageKeysEntries: ExploreEntry[] | null = null;
+  private pageKeysSignature: string = '';
+  /** getActiveEntries 的结果与它对应的分类列表、筛选条件。 */
+  private activeEntriesCache: ExploreEntry[] = [];
+  private activeEntriesOf: ExploreEntry[] | null = null;
+  private activeEntriesSignature: string = '';
   @State sourceOptions: ExploreSourceOption[] = [];
   private exploreSourceDataSource: ExploreSourceOptionDataSource = new ExploreSourceOptionDataSource();
   @StorageLink('bookSourceGroupOrder') @Watch('onSourceGroupOrderChanged') sourceGroupOrderRaw: string = '';
@@ -684,7 +691,7 @@ export struct ExplorePage {
         this.exploreHeaderCollapseValue(),
         statusBarHeight: this.statusBarHeight,
         backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-        reveal: ThemeRuntime.homeBackdrop(this.appDarkMode) ? this.exploreHeaderBackdropReveal : 1 })
+        reveal: ThemeRuntime.hasHomeBackdrop(this.appDarkMode) ? this.exploreHeaderBackdropReveal : 1 })
         .width('100%')
         .position({ x: 0, y: 0 })
         .zIndex(3)
@@ -1401,9 +1408,19 @@ export struct ExplorePage {
     })
   }
 
+  /**
+   * 各分类页的键。键生成器每项调一次、滑动每帧经 isCurrentExplorePage 调好几次，每次都整份筛选加逐项
+   * JSON.stringify 会变成平方级；按分类数组和筛选条件记住，分类数组总是整份换新。
+   */
   explorePageKeys(): string[] {
-    return this.getActiveEntries().map((entry: ExploreEntry, index: number): string =>
+    const entries = this.entries;
+    const signature = `${this.selectedSourceUrl}\n${this.selectedPlatform}\n${this.entryGroupMode}\n${entries.length}`;
+    if (this.pageKeysEntries === entries && this.pageKeysSignature === signature) return this.pageKeysCache;
+    this.pageKeysCache = this.getActiveEntries().map((entry: ExploreEntry, index: number): string =>
       JSON.stringify([entry.sourceUrl, this.selectedPlatform, entry.title, entry.url, index]));
+    this.pageKeysEntries = entries;
+    this.pageKeysSignature = signature;
+    return this.pageKeysCache;
   }
 
   isCurrentExplorePage(key: string): boolean {
@@ -1510,6 +1527,7 @@ export struct ExplorePage {
         claimArrival: (book: SearchBook): number => this.claimExploreResultArrival(key, book),
         onResultReady: (book: SearchBook): void => this.onExploreResultReady(key, book),
         orderedReveal: true,
+        newCoverAsyncDecode: true,
         layoutMode: this.exploreListLayoutMode(key),
         showRankNumbers: this.exploreShowsRankNumbers(key),
         gridViewportWidth: this.exploreViewportWidth,
@@ -2322,7 +2340,22 @@ export struct ExplorePage {
     });
   }
 
+  /**
+   * 当前书源、当前模式下的分类。侧栏、总览每画一行都按下标取标题，几百行时每行都整份过滤一遍，
+   * 第一次进发现要卡一百多毫秒；分类列表与筛选条件没变时复用上次的结果。
+   * 每次都先读这几个状态变量，界面绑定的依赖照常登记。调用方不得修改返回的数组。
+   */
   getActiveEntries(): ExploreEntry[] {
+    const entries = this.entries;
+    const signature = `${this.selectedSourceUrl}\n${this.selectedPlatform}\n${this.entryGroupMode}\n${entries.length}`;
+    if (this.activeEntriesOf === entries && this.activeEntriesSignature === signature) return this.activeEntriesCache;
+    this.activeEntriesCache = this.computeActiveEntries();
+    this.activeEntriesOf = entries;
+    this.activeEntriesSignature = signature;
+    return this.activeEntriesCache;
+  }
+
+  computeActiveEntries(): ExploreEntry[] {
     const sourceEntries = !this.selectedSourceUrl ? this.entries :
       this.entries.filter(entry => entry.sourceUrl === this.selectedSourceUrl);
     if (!this.selectedPlatform) return sourceEntries;

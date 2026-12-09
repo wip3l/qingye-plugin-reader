@@ -7,6 +7,8 @@ import { SearchExplorePendingBook } from '../utils/SearchExplorePendingBook';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { PrivateShelfStore } from '../utils/PrivateShelfStore';
+import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
+import { common } from '@kit.AbilityKit';
 import { BiometricAuth, BiometricAuthOutcome } from '../utils/BiometricAuth';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -73,6 +75,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   @StorageLink('bookshelfBookcaseTidy') bookshelfBookcaseTidy: boolean = false;
   @StorageLink('bookshelfBookcaseSlack') bookshelfBookcaseSlack: string = 'some';
+  @StorageLink('bookshelfBookcaseSpacing') bookshelfBookcaseSpacing: string = 'scatter';
   @StorageLink('bookshelfBookcaseEnds') bookshelfBookcaseEnds: boolean = true;
   @StorageLink('bookshelfBookcaseEndStyle') bookshelfBookcaseEndStyle: string = 'board';
   @StorageLink('bookshelfBookcaseFolderStyle') bookshelfBookcaseFolderStyle: string = 'filebox';
@@ -169,7 +172,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingNavRow({
       title: '书架背景',
-      description: '默认跟随主题；可单独上传一张，铺在顶部或全屏',
+      description: '默认跟随主题，也可自选图片或纯色纹理',
       value: this.shelfBackdropSummary(),
       showDivider: false,
       onTap: () => {
@@ -264,7 +267,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '文件夹使用主题图片',
-        description: '主题带了文件夹图片时铺在盒面上；关闭后，或主题没有这张图时，按主题色取色',
+        description: '主题带文件夹图片时铺在盒面上，否则按主题色',
         isOn: this.bookshelfBookcaseFolderThemeImage,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -289,9 +292,17 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         })
       this.itemDivider()
+      this.selectItem('每层空位', '散开时空位分到书与书、书与摆件之间，每层不一样，拖到空处松手就停在那里；靠左时都挤在左边',
+        [{ value: '散开' }, { value: '靠左' }],
+        BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing) === 'left' ? 1 : 0,
+        (index: number) => {
+          this.bookshelfBookcaseSpacing = index === 1 ? 'left' : 'scatter';
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
       SettingSwitchRow({
         title: '没放满的层放书挡',
-        description: '空出来的那一截立一个书挡，最后一本书可以斜靠在上面',
+        description: '书右边空出来的地方立一个书挡，斜靠的书可以靠在上面',
         isOn: this.bookshelfBookcaseEnds,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -311,7 +322,7 @@ struct BookshelfSettingsPage {
           })
       }
       this.itemDivider()
-      SettingRow({ title: '恢复默认摆放', description: '清掉手动排的顺序、每层放了什么，以及每本书单独设的摆放' }) {
+      SettingRow({ title: '恢复默认摆放', description: '清掉手动排的顺序和每本书的单独摆放' }) {
         Text('恢复')
           .fontSize(AppFontSize.BODY)
           .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
@@ -321,7 +332,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
-        description: '书架上摆闹钟、干花、收音机等小摆件，可以长按拖动摆放；文件夹里不摆',
+        description: '书架上摆闹钟、干花等小摆件，长按可拖动',
         isOn: this.bookshelfBookcaseDecor,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -343,7 +354,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '操作提示',
-        description: '抽出一本书、点收音机时，在旁边出一个小气泡提示下一步；关闭后不再出现',
+        description: '抽书、点收音机时用小气泡提示下一步',
         isOn: this.bookshelfBookcaseHints,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -496,7 +507,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingSwitchRow({
       title: '继续阅读',
-      description: '打开应用时直接进入上次阅读的书，返回即回到书架；隐私书架里的书不会自动打开',
+      description: '打开应用直接进入上次读的书，隐私书架除外',
       isOn: this.bookshelfContinueReadingOnLaunch,
       showDivider: false,
       onChange: (value: boolean) => {
@@ -689,6 +700,7 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseHints = settings.bookcaseHints;
       this.bookshelfBookcaseTidy = settings.bookcaseTidy;
       this.bookshelfBookcaseSlack = settings.bookcaseSlack;
+      this.bookshelfBookcaseSpacing = settings.bookcaseSpacing;
       this.bookshelfBookcaseEnds = settings.bookcaseEnds;
       this.bookshelfBookcaseEndStyle = settings.bookcaseEndStyle;
       this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
@@ -770,12 +782,69 @@ struct BookshelfSettingsPage {
 
   async applyPrivateShelfEnabled(enabled: boolean): Promise<void> {
     try {
-      await PrivateShelfStore.setEnabled(getContext(this), enabled);
+      if (enabled) {
+        await PrivateShelfStore.setEnabled(getContext(this), true);
+      } else {
+        await this.disablePrivateShelf();
+      }
     } catch (e) {
       console.warn('保存隐私书架开关失败:', e);
       HdsFeedback.showToast('保存失败');
     }
     this.privateShelfSwitchOn = this.privateShelfEnabled;
+  }
+
+  /**
+   * 关闭隐私书架。有隐私书籍时先问用户：移回普通书架，或保留（继续隐藏，重新开启后还在隐私书架里）。
+   * 移出时先移书再关开关，移到一半失败时剩下的书仍能从隐私书架里找到。取消则什么都不改。
+   */
+  async disablePrivateShelf(): Promise<void> {
+    const context = getContext(this);
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(context);
+    const privateBooks = (await db.getAllBooks()).filter((book: Book) => book.isPrivate);
+    if (privateBooks.length === 0) {
+      await PrivateShelfStore.setEnabled(context, false);
+      return;
+    }
+    let choice = 0;
+    try {
+      const picked = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '关闭隐私书架',
+        message: `隐私书架里有 ${privateBooks.length} 本书。移回普通书架后它们会正常显示；选择保留则继续隐藏，重新开启隐私书架后仍在里面。`,
+        buttons: [
+          { text: '取消', color: this.subTextColor() },
+          { text: '保留在隐私书架', color: this.primaryTextColor() },
+          { text: '移回普通书架', color: this.primaryTextColor() }
+        ]
+      });
+      choice = picked.index;
+    } catch (_e) {
+      choice = 0;
+    }
+    if (choice === 1) {
+      await PrivateShelfStore.setEnabled(context, false);
+      return;
+    }
+    if (choice !== 2) return;
+    let moved = 0;
+    for (const book of privateBooks) {
+      try {
+        await db.setBookPrivate(book.bookUrl, false);
+        moved++;
+      } catch (e) {
+        console.error('关闭隐私书架时移出书籍失败:', book.name, e);
+      }
+    }
+    if (moved < privateBooks.length) {
+      throw new Error(`隐私书籍有 ${privateBooks.length - moved} 本没能移出`);
+    }
+    await PrivateShelfStore.setEnabled(context, false);
+    AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    RecentReadCardUpdater.reload(context as common.UIAbilityContext).catch((e: Error) => {
+      console.warn('刷新最近阅读卡片失败:', e);
+    });
+    HdsFeedback.showToast(`已将 ${moved} 本隐私书籍移回书架`);
   }
 
   openPrivatePasswordDialog(mode: string): void {
@@ -794,13 +863,13 @@ struct BookshelfSettingsPage {
     });
   }
 
-  closePrivatePasswordDialog(): void {
+  closePrivatePasswordDialog(syncSwitch: boolean = true): void {
     this.privatePasswordDialogSession.close(this.getUIContext());
     this.privatePasswordCurrent = '';
     this.privatePasswordNew = '';
     this.privatePasswordConfirm = '';
     this.privatePasswordError = '';
-    this.privateShelfSwitchOn = this.privateShelfEnabled;
+    if (syncSwitch) this.privateShelfSwitchOn = this.privateShelfEnabled;
   }
 
   async submitPrivatePasswordDialog(): Promise<void> {
@@ -814,8 +883,15 @@ struct BookshelfSettingsPage {
         return;
       }
       if (this.privatePasswordDialogMode === 'disable') {
-        await PrivateShelfStore.setEnabled(context, false);
-        this.closePrivatePasswordDialog();
+        // 先收起密码框再问移出还是保留；开关在选完之前停在“关”的位置。
+        this.closePrivatePasswordDialog(false);
+        try {
+          await this.disablePrivateShelf();
+        } catch (e) {
+          console.warn('关闭隐私书架失败:', e);
+          HdsFeedback.showToast('部分书籍没能移出，隐私书架保持开启');
+        }
+        this.privateShelfSwitchOn = this.privateShelfEnabled;
         return;
       }
       if (this.privatePasswordNew !== this.privatePasswordConfirm) {
@@ -921,6 +997,7 @@ struct BookshelfSettingsPage {
     settings.bookcaseHints = this.bookshelfBookcaseHints;
     settings.bookcaseTidy = this.bookshelfBookcaseTidy;
     settings.bookcaseSlack = this.bookshelfBookcaseSlack;
+    settings.bookcaseSpacing = this.bookshelfBookcaseSpacing;
     settings.bookcaseEnds = this.bookshelfBookcaseEnds;
     settings.bookcaseEndStyle = this.bookshelfBookcaseEndStyle;
     settings.bookcaseFolderStyle = this.bookshelfBookcaseFolderStyle;
@@ -1189,6 +1266,7 @@ struct BookshelfSettingsPage {
   shelfBackdropSummary(): string {
     if (this.shelfBackdropRevision < 0) return '';
     const config = ShelfBackdropStore.current();
+    if (config.source === ShelfBackdropStore.SOURCE_COLOR) return '纯色纹理';
     if (config.source !== ShelfBackdropStore.SOURCE_CUSTOM || !config.lightImage) return '跟随主题';
     return config.display === ShelfBackdropStore.DISPLAY_FULL ? '自定义 · 全屏' : '自定义 · 顶部';
   }
@@ -1273,7 +1351,7 @@ struct BookshelfSettingsPage {
   privateShelfSwitchItem() {
     SettingSwitchRow({
       title: '隐私书架',
-      description: '双击书架顶部空白处进出；关闭后隐私书籍仍隐藏',
+      description: '双击书架顶部空白处进出；关闭时可选移回书架或继续隐藏',
       isOn: this.privateShelfSwitchOn,
       showDivider: false,
       onChange: (checked: boolean) => {

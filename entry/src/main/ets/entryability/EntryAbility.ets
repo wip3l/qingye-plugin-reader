@@ -90,6 +90,7 @@ import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { syncDesktopTitleBar, releaseSystemBarListeners } from '../utils/SystemBars';
 import { ReaderContentPreprocessor } from '../core/concurrency/ReaderContentPreprocessor';
+import { GenericHtmlFallbackTask } from '../core/concurrency/GenericHtmlFallbackTask';
 import { WebBookService } from '../core/book/WebBookService';
 import { systemBarContentColor } from '../platform/SystemInsets';
 import { receivedShareFile } from '../platform/Share';
@@ -125,6 +126,9 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('startupT0', Date.now());
     // 书源正文替换规则改在 TaskPool 里执行，长正则不再卡住界面。
     WebBookService.contentRegexReplacer = ReaderContentPreprocessor.replaceSourceContent;
+    // 书源规则取不到目录/正文时按网页结构猜的兜底也放到后台，大网页不再卡死界面。
+    WebBookService.genericCatalogLinksBuilder = GenericHtmlFallbackTask.catalogLinks;
+    WebBookService.genericContentExtractor = GenericHtmlFallbackTask.readableContent;
     // 本次运行的状态（页面、内存采样）先开始记：上次运行的崩溃事件到达时要按进程号取它那次的记录。
     CrashContextTrail.start(this.context);
     // 上次运行的闪退/卡死/被系统结束事件在订阅后由系统投递，越早订阅越早拿到。

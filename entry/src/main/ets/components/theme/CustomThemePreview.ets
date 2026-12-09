@@ -1,6 +1,6 @@
 import { ThemePack, ThemeVariant } from '../../theme/ThemeModels';
 import { ResolvedBubbleFrame, ThemeImageSlots, ThemePackRegistry } from '../../theme/ThemePackRegistry';
-import { BubbleFrameBreak, BubbleFrameRepeat, ThemeImageCrop, ThemePackageBubble } from '../../theme/share/ThemePackageFormat';
+import { BubbleFrameBreak, BubbleFrameRepeat, ThemeImageCrop, ThemePackageBackdropFill, ThemePackageBubble } from '../../theme/share/ThemePackageFormat';
 import { ThemeBubbleFramePreview } from './ThemeBubbleFramePreview';
 import { ThemeCroppedImage } from './ThemeCroppedImage';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
@@ -16,6 +16,7 @@ import { TtsPanelThemeBackground } from '../TtsPanelThemeBackground';
 import { BookCover } from '../book/BookCover';
 import { HomeTabBarSettingsStore } from '../../utils/HomeTabBarSettingsStore';
 import { PluginHomeTabBridge } from '../../core/plugin/PluginHomeTabBridge';
+import { BackdropFillFade } from '../home/BackdropFillLayer';
 import { ThemeDetailScene } from './ThemeDetailScene';
 import { ThemeChapterHeadSampleMetrics, ThemeChapterHeadTitle, ThemeDropCapParagraph } from './ThemeChapterHeadSample';
 import { normalizeChapterHead, ThemePackageChapterHead } from '../../theme/share/ThemePackageFormat';
@@ -89,7 +90,13 @@ export struct CustomThemePreview {
       } else if (this.scene !== 'explore' && this.scene !== 'mine') {
         this.shelfScene()
       } else {
-        if (this.homeBackdrop()) {
+        if (this.homeFill()) {
+          BackdropFillFade({ color: this.homeFill()?.color ?? '', texture: this.homeFill()?.texture ?? '',
+            strength: this.homeFill()?.strength ?? 0, pageColor: this.variant().colors.pageColor })
+            .width('100%')
+            .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
+            .position({ x: 0, y: 0 })
+        } else if (this.homeBackdrop()) {
           this.homeBackdropLayer()
         }
         Column({ space: AppSpacing.MD }) {
@@ -123,7 +130,7 @@ export struct CustomThemePreview {
   }
 
   /**
-   * 书架画面用主题详情那套实景（四种布局的版式、字号、间距都按真实书架画），不另画一套示意。
+   * 书架画面用主题详情那套实景（各种布局的版式、字号、间距都按真实书架画），不另画一套示意。
    * 先按 1/缩放 倍的画布排好，再以左上角为中心整体缩小填满预览框。
    */
   @Builder
@@ -160,6 +167,11 @@ export struct CustomThemePreview {
   homeBackdrop(): ResourceStr | null {
     return this.homeBackdropThemeId ?
       ThemeAssetRegistry.homeBackdrop(this.homeBackdropThemeId, this.previewDark, this.backdropShelfLayout()) : null;
+  }
+
+  homeFill(): ThemePackageBackdropFill | null {
+    return this.homeBackdropThemeId ?
+      ThemeAssetRegistry.homeBackdropFill(this.homeBackdropThemeId, this.previewDark, this.backdropShelfLayout()) : null;
   }
 
   /** 首页背景：贴顶铺满宽度，和首页一样向下淡成页面底色。 */
@@ -746,6 +758,8 @@ export struct CustomThemePreview {
     settings.frameRepeat = frame.round ? BubbleFrameRepeat.ROUND : '';
     settings.frameBreak = frame.cut ? BubbleFrameBreak.CUT : '';
     settings.frameTint = frame.tint;
+    settings.frameBand = frame.band;
+    settings.frameShift = frame.shift;
     return settings;
   }
 
@@ -782,6 +796,8 @@ export struct CustomThemePreview {
     settings.frameRepeat = frame.round ? BubbleFrameRepeat.ROUND : '';
     settings.frameBreak = frame.cut ? BubbleFrameBreak.CUT : '';
     settings.frameTint = frame.tint;
+    settings.frameBand = frame.band;
+    settings.frameShift = frame.shift;
     return settings;
   }
 

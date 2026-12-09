@@ -1,10 +1,8 @@
-import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { router } from '@kit.ArkUI';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
 import { PopupMenuAction } from '../common/PopupMenuAction';
 import { Book, BookTypeSupport } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
-import { AudioOfflineStore } from '../../core/book/AudioOfflineStore';
 import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 import { PlaybackSpeed } from '../../utils/PlaybackSpeed';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -17,6 +15,9 @@ import { BookCover } from '../book/BookCover';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { RecentTtsEntry, RecentTtsStore } from '../../utils/RecentTtsStore';
 import { LocalBookService } from '../../core/book/LocalBookService';
+import { PrivateShelfStore } from '../../utils/PrivateShelfStore';
+import { SearchExplorePendingBook } from '../../utils/SearchExplorePendingBook';
+import { ShelfPreload } from '../../utils/ShelfPreload';
 
 class ListenBookItem {
   book: Book = new Book();
@@ -126,9 +127,13 @@ export struct ListenTabPage {
     const version = ++this.loadVersion;
     try {
       await appDb.init(getContext(this));
-      const allBooks = await appDb.getAllBooks();
+      // 页签每次切过来都重建：书架刚读过、之后没再改过时直接用那份，不再整表读库。
+      const shelfChangedAt = AppStorage.get<number>('shelfUpdateTime') || 0;
+      // 和桌面卡片等书架外的入口一样：不显示隐私书架的书、还没加进书架的书，网页解析关闭时隐藏来自网页解析的书。
+      const allBooks = PrivateShelfStore.publicBooks(SearchExplorePendingBook.filterShelfBooks(
+        ShelfPreload.booksReadAfter(shelfChangedAt) ?? await appDb.getAllBooks()));
       const books = allBooks
-        .filter((book: Book): boolean => BookTypeSupport.isAudio(book) && WebParseSettingsStore.visibleBook(book.origin))
+        .filter((book: Book): boolean => BookTypeSupport.isAudio(book))
         .sort((a: Book, b: Book): number => (b.durChapterTime || 0) - (a.durChapterTime || 0));
       const ttsItems = await this.loadTtsBooks(allBooks);
       if (!this.alive || version !== this.loadVersion) return;
@@ -140,14 +145,14 @@ export struct ListenTabPage {
       });
       this.audioBooks = items;
       this.loaded = true;
-      // “已下载”角标要逐本查离线目录，列表先出来再补。
-      const flags = await Promise.all(items.map(async (item: ListenBookItem): Promise<boolean> => {
-        try {
-          return await AudioOfflineStore.bookBytes(item.book.bookUrl) > 0;
-        } catch (_) {
-          return false;
-        }
-      }));
+      // “已下载”角标：列表先出来再补，一条汇总查询查出下载过的书。
+      let offlineUrls = new Set<string>();
+      try {
+        offlineUrls = await appDb.getAudioOfflineBookUrlsWithBytes();
+      } catch (_) {
+        offlineUrls = new Set<string>();
+      }
+      const flags = items.map((item: ListenBookItem): boolean => offlineUrls.has(item.book.bookUrl));
       if (!this.alive || version !== this.loadVersion) return;
       if (!flags.some((flag: boolean): boolean => flag)) return;
       this.audioBooks = items.map((item: ListenBookItem, index: number): ListenBookItem => {
@@ -163,7 +168,7 @@ export struct ListenTabPage {
     }
   }
 
-  /** 最近朗读：记录里的书要还在书架上，不是有声书，网页解析关闭时隐藏来自网页解析的书。 */
+  /** 最近朗读：记录里的书要在 allBooks 里（已滤掉隐私书架、未加书架和网页解析关闭时的书），且不是有声书。 */
   async loadTtsBooks(allBooks: Book[]): Promise<ListenTtsItem[]> {
     let entries: RecentTtsEntry[] = [];
     try {
@@ -178,7 +183,7 @@ export struct ListenTabPage {
     const items: ListenTtsItem[] = [];
     for (const entry of entries) {
       const book = byUrl.get(entry.bookUrl);
-      if (!book || BookTypeSupport.isAudio(book) || !WebParseSettingsStore.visibleBook(book.origin)) continue;
+      if (!book || BookTypeSupport.isAudio(book)) continue;
       const item = new ListenTtsItem();
       item.book = book;
       item.voice = entry.voice;
@@ -300,7 +305,7 @@ export struct ListenTabPage {
       HeaderBackdrop({ backdropHeight: this.statusBarHeight + 56 - this.headerCollapse,
         statusBarHeight: this.statusBarHeight,
         backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-        reveal: ThemeRuntime.homeBackdrop(this.appDarkMode) ? this.headerBackdropReveal : 1 })
+        reveal: ThemeRuntime.hasHomeBackdrop(this.appDarkMode) ? this.headerBackdropReveal : 1 })
         .width('100%')
 
       Column() {
