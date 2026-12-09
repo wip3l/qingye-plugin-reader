@@ -22,6 +22,11 @@ export function openAccountSecurityAction() {
   return '已打开账号安全设置';
 }
 
+export function openCloudFilesAction() {
+  qingye.account.openRoute('CloudFiles');
+  return '已打开我的云空间';
+}
+
 export function logoutAction() {
   qingye.account.logout();
   return '已退出登录';

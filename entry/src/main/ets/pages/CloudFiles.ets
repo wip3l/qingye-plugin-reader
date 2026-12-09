@@ -5,9 +5,9 @@ import picker from '@ohos.file.picker';
 import fs from '@ohos.file.fs';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { AccountSessionStore } from '../account/AccountSessionStore';
 import { CloudFileClient } from '../account/CloudFileClient';
 import { CloudAutoSync } from '../account/CloudAutoSync';
-import { CloudSyncSettingsStore } from '../account/CloudSyncSettingsStore';
 import { CloudThemeSync } from '../account/CloudThemeSync';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
 import { CustomThemeSchemeStore } from '../utils/CustomThemeSchemeStore';
@@ -55,8 +55,8 @@ struct CloudFilesPage {
   @State themeCount: number = 0;
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   aboutToAppear(): void {
-    if (!CloudSyncSettingsStore.isFileSyncPluginEnabled()) {
-      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用官方云同步插件');
+    if (!AccountSessionStore.isAccountPluginEnabled()) {
+      HdsFeedback.showToast('请先在“我的 › 插件管理”中安装并启用账号登录插件');
       router.back();
       return;
     }

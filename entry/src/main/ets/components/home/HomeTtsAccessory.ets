@@ -15,7 +15,6 @@ export struct HomeTtsAccessory {
   @Prop coverBackdropColor: string = '#F2F3F5';
   @Prop textColor: string = '#202124';
   @Prop subTextColor: string = '#8A8A8A';
-  @Prop trackColor: string = '#1F000000';
   /** 播放面板展开时封面由首页画的飞行封面接走，这里先藏起来（只改透明度，不动布局）。 */
   @Prop coverHidden: boolean = false;
   onOpen: () => void = (): void => {
@@ -30,10 +29,6 @@ export struct HomeTtsAccessory {
   @StorageProp('globalTtsBusy') @Watch('syncSpin') busy: boolean = false;
   @StorageProp('globalTtsCanPrevious') canPrevious: boolean = false;
   @StorageProp('globalTtsCanNext') canNext: boolean = false;
-  @StorageProp('globalTtsProgress') bookProgress: number = 0;
-  @StorageProp('globalTtsChapterPercent') chapterPercent: number = -1;
-  @StorageProp('globalTtsAudioPositionMs') audioPositionMs: number = 0;
-  @StorageProp('globalTtsAudioDurationMs') audioDurationMs: number = 0;
   @State coverAngle: number = 0;
   private spinning: boolean = false;
   private spinBaseAngle: number = 0;
@@ -103,22 +98,6 @@ export struct HomeTtsAccessory {
       .width('100%')
       .height('100%')
       .padding({ left: AppSpacing.SM, right: AppSpacing.XS })
-
-      if (this.hasProgress()) {
-        Stack({ alignContent: Alignment.Start }) {
-          Column()
-            .width(`${(this.progress() * 100).toFixed(1)}%`)
-            .height(2)
-            .borderRadius(1)
-            .backgroundColor(this.accentColor)
-        }
-        .width('82%')
-        .height(2)
-        .borderRadius(1)
-        .backgroundColor(this.trackColor)
-        .margin({ bottom: 3 })
-        .hitTestBehavior(HitTestMode.None)
-      }
     }
     .width('100%')
     .height('100%')
@@ -245,7 +224,7 @@ export struct HomeTtsAccessory {
     });
   }
 
-  /** 听视频、听书和插件主音频按播放器进度显示进度线。 */
+  /** 听视频、听书和插件主音频按有声媒体文案展示。 */
   isAudio(): boolean {
     return this.mode === 'audio' || this.mode === 'video' || this.mode === 'plugin_audio';
   }
@@ -263,19 +242,5 @@ export struct HomeTtsAccessory {
     const chapter = this.chapterTitle || (this.isVideo() ? '听视频中' :
       (this.isPluginAudio() ? '播客播放中' : (this.isAudio() ? '听书中' : '朗读中')));
     return this.paused ? `已暂停 · ${chapter}` : chapter;
-  }
-
-  /** 有进度来源就一直显示轨道，进度为 0（章首、刚切章）时只是填充为空，不让整条线忽隐忽现。 */
-  hasProgress(): boolean {
-    return this.isAudio() ? this.audioDurationMs > 0 : (this.chapterPercent >= 0 || this.bookProgress > 0);
-  }
-
-  /** 听书显示本集进度，朗读显示本章进度；朗读页没给本章进度时退回整本进度。 */
-  progress(): number {
-    if (this.isAudio()) {
-      return this.audioDurationMs > 0 ? Math.max(0, Math.min(1, this.audioPositionMs / this.audioDurationMs)) : 0;
-    }
-    const percent = this.chapterPercent >= 0 ? this.chapterPercent : (this.bookProgress || 0);
-    return Math.max(0, Math.min(1, percent / 100));
   }
 }

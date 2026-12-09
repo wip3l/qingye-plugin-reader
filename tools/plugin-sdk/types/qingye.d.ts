@@ -797,7 +797,8 @@ export interface QingyeSyncRunResult {
 export type QingyeAccountRouteTarget =
   | 'AccountCenter'
   | 'AccountPasswordLogin'
-  | 'AccountSecurity';
+  | 'AccountSecurity'
+  | 'CloudFiles';
 
 export interface QingyeAccountSummary {
   loggedIn: boolean;
@@ -1594,13 +1595,15 @@ export interface QingyePluginManifest {
   settings?: Array<{
     key: string;
     label: string;
-    type: 'text' | 'secret' | 'boolean' | 'number' | 'select' | 'textarea';
+    type: 'text' | 'secret' | 'boolean' | 'number' | 'slider' | 'select' | 'multiselect' | 'sortable' | 'textarea';
     description?: string;
-    default?: string | number | boolean;
+    default?: string | number | boolean | string[];
     options?: Array<{ label: string; value: string }>;
     min?: number;
     max?: number;
     step?: number;
+    unit?: string;
+    toggleable?: boolean;
     placeholder?: string;
   }>;
   actions?: Array<{ id: string; label: string; handler: string }>;

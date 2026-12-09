@@ -222,7 +222,7 @@
       mPending.textContent = String(s.pendingCount ?? 0);
       mIssues.textContent = String(s.issueCount ?? 0);
       mMode.textContent = !s.enabled ? '已关闭' : (s.autoSyncEnabled ? (s.wifiOnly ? '仅 Wi-Fi' : '已开启') : '仅手动');
-      if (s.fileSyncEnabled && s.isSuperMember) {
+      if (s.loggedIn && s.isSuperMember) {
         cloudFilesBtn.classList.remove('hidden');
       } else {
         cloudFilesBtn.classList.add('hidden');

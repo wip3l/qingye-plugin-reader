@@ -53,6 +53,7 @@ export struct SettingsSearchLayer {
   @StorageProp('webParseEnabled') @Watch('onOnlineStateChanged') webParseEnabled: boolean = false;
   @StorageProp('sourceManagerEnabled') @Watch('onOnlineStateChanged') sourceManagerEnabled: boolean = false;
   @StorageProp('syncManagerEnabled') @Watch('onOnlineStateChanged') syncManagerEnabled: boolean = false;
+  @StorageProp('accountManagerEnabled') @Watch('onOnlineStateChanged') accountManagerEnabled: boolean = false;
   @StorageProp('mimoReadingManagerEnabled') @Watch('onOnlineStateChanged') mimoReadingManagerEnabled: boolean = false;
   @StorageProp('castReadingManagerEnabled') @Watch('onOnlineStateChanged') castReadingManagerEnabled: boolean = false;
   @StorageProp('aiSuperResManagerEnabled') @Watch('onOnlineStateChanged') aiSuperResManagerEnabled: boolean = false;
@@ -189,6 +190,7 @@ export struct SettingsSearchLayer {
     if (entry.requiresMimoReadingManager && !this.mimoReadingManagerEnabled) return true;
     if (entry.requiresCastReadingManager && !this.castReadingManagerEnabled) return true;
     if (entry.requiresSyncManager && !this.syncManagerEnabled) return true;
+    if (entry.requiresAccountManager && !this.accountManagerEnabled) return true;
     if (entry.requiresSourceManager && !this.sourceManagerEnabled) return true;
     if (entry.requiresWebParse && !this.webParseEnabled) return true;
     return false;

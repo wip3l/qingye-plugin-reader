@@ -1279,7 +1279,6 @@ struct Index {
           hostDownloadAvailable: this.globalAudioOffline() !== null,
           hostOnShelf: this.globalAudioOffline()?.onShelf ?? true,
           onAddToShelf: () => this.globalAudioOffline()?.addToShelf(),
-          onOpenDownload: () => this.globalAudioOffline()?.openDownload(this.getUIContext()),
           showOpenReader: this.globalTtsMode !== 'audio' && this.globalTtsMode !== 'video' &&
             this.globalTtsMode !== 'plugin_audio',
           onOpenReader: () => this.openGlobalTtsReader()
@@ -1405,7 +1404,6 @@ struct Index {
               coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
               textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
               subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
-              trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
               coverHidden: this.globalTtsMotion.shown && this.globalTtsMotion.heroWidth > 0,
               onOpen: (): void => this.openGlobalTtsPanel()
             })

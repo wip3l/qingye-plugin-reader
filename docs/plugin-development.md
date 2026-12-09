@@ -239,18 +239,50 @@ my-plugin.qyplugin (ZIP)
 
 ### 3.2 声明式设置表单（`settings`）
 
-宿主会自动将 `settings` 渲染为原生设置页，并在读取 `qingye.config.get()` 时自动合并默认值并按 `min`/`max` 裁剪数值。
+宿主会自动将 `settings` 渲染为原生设置页，并在读取 `qingye.config.get()` 时自动合并默认值、按 `min`/`max`/`step` 裁剪数值，以及按合法 `options` 过滤数组项。
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `key` | `string` | 是 | 唯一配置键（最多 64 字符） |
 | `label` | `string` | 是 | 显示标题（最多 48 字符） |
-| `type` | `string` | 是 | `"text"` \| `"secret"` \| `"boolean"` \| `"number"` \| `"select"` \| `"textarea"` |
+| `type` | `string` | 是 | `"text"` \| `"secret"` \| `"boolean"` \| `"number"` \| `"slider"` \| `"select"` \| `"multiselect"` \| `"sortable"` \| `"textarea"` |
 | `description` | `string` | 否 | 辅助说明文字（最多 160 字符） |
 | `placeholder` | `string` | 否 | 输入框占位提示（最多 80 字符） |
-| `default` | `string \| number \| boolean` | 否 | 默认值（`secret` 类型不支持明文默认值） |
-| `min` / `max` / `step` | `number` | 否 | 仅 `number` 类型使用，`min`/`max` 在保存与加载时自动钳位 |
-| `options` | `{ label, value }[]` | `select` 必填 | 下拉/胶囊选项列表 |
+| `default` | `string \| number \| boolean \| string[]` | 否 | 默认值（`secret` 不支持明文默认值；`multiselect`/`sortable` 为 `string[]`） |
+| `min` / `max` / `step` | `number` | 否 | `number` 与 `slider` 使用；`slider` 默认 `0` / `100` / `1`（要求 `max > min` 且 `step > 0`），自动按步长对齐并钳位 |
+| `unit` | `string` | 否 | `slider` 数值后缀单位（最多 12 字符，如 `"%"`、`"x"`、`"ms"`），用于设置页实时回显 |
+| `options` | `{ label, value }[]` | `select` / `multiselect` / `sortable` 必填 | 选项列表（自动按 `value` 去重） |
+| `toggleable` | `boolean` | 否 | 仅 `sortable` 使用，默认 `true`（允许在排序列表中隐藏/恢复项）；设为 `false` 时仅排序不可隐藏，升级新增选项自动追加至末尾 |
+
+`slider`、`multiselect` 与 `sortable` 声明示例：
+
+```json
+"settings": [
+  {
+    "key": "volume",
+    "type": "slider",
+    "label": "播放音量",
+    "min": 0,
+    "max": 100,
+    "step": 5,
+    "unit": "%",
+    "default": 80
+  },
+  {
+    "key": "enabledSites",
+    "type": "sortable",
+    "label": "站点排序与显隐",
+    "description": "调整展示顺序或隐藏不需要的站点",
+    "toggleable": true,
+    "options": [
+      { "label": "起点", "value": "qidian" },
+      { "label": "番茄", "value": "fanqie" },
+      { "label": "晋江", "value": "jjwxc" }
+    ],
+    "default": ["qidian", "fanqie", "jjwxc"]
+  }
+]
+```
 
 > [!IMPORTANT]
 > `type: "secret"` 的配置项**不会**出现在 `qingye.config.get()` 中，而是由宿主加密写入硬件级密钥库（HUKS）。插件代码必须声明 `"secrets"` 权限，并通过 `qingye.secrets.get(key)` 读取。
@@ -1245,7 +1277,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 
 ### 6.9.2 `accountManager`（账号登录模块）
 
-按需挂载宿主的官方账号登录、注册、后台会话续签与账号中心入口（「我的」顶部账号卡片、`AccountCenter`、`AccountPasswordLogin`、`AccountSecurity`），未安装或停用时应用保持纯离线本地模式，且已保存的本地会话安全保留、重新启用即恢复。
+按需挂载宿主的官方账号登录、注册、后台会话续签、账号中心与我的云空间入口（「我的」顶部账号卡片、`AccountCenter`、`CloudFiles`、`AccountPasswordLogin`、`AccountSecurity`），未安装或停用时应用保持纯离线本地模式，且已保存的本地会话安全保留、重新启用即恢复。
 
 ```json
 "accountManager": {
@@ -1256,7 +1288,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 ```
 
 - **必需权限**：`account.manage`（不触发《在线内容扩展使用须知》）。
-- **配套宿主 API**：`qingye.account.getSummary()`（仅返回展示摘要，绝不暴露会话令牌与密码）、`qingye.account.openRoute(target)`（`AccountCenter` / `AccountPasswordLogin` / `AccountSecurity`）、`qingye.account.logout()`。
+- **配套宿主 API**：`qingye.account.getSummary()`（仅返回展示摘要，绝不暴露会话令牌与密码）、`qingye.account.openRoute(target)`（`AccountCenter` / `AccountPasswordLogin` / `AccountSecurity` / `CloudFiles`）、`qingye.account.logout()`。
 
 ### 6.9.3 `mimoManager`（MiMo 朗读模块）
 

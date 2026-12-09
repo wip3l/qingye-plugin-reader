@@ -71,7 +71,18 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'ai.eyeturn.manage'
 ]);
 
-export type PluginSettingType = 'text' | 'secret' | 'boolean' | 'number' | 'select' | 'textarea';
+export type PluginSettingType =
+  | 'text'
+  | 'secret'
+  | 'boolean'
+  | 'number'
+  | 'slider'
+  | 'select'
+  | 'multiselect'
+  | 'sortable'
+  | 'textarea';
+
+export type PluginSettingValue = string | number | boolean | string[];
 
 export interface PluginSettingOption {
   label: string;
@@ -83,11 +94,14 @@ export interface PluginSettingField {
   label: string;
   type: PluginSettingType;
   description?: string;
-  default?: string | number | boolean;
+  default?: PluginSettingValue;
   options?: PluginSettingOption[];
   min?: number;
   max?: number;
   step?: number;
+  unit?: string;
+  /** 仅 sortable 类型使用；默认 true（允许在排序列表中隐藏/启用项），false 时仅排序不可隐藏。 */
+  toggleable?: boolean;
   placeholder?: string;
 }
 
@@ -693,7 +707,7 @@ function parseSettings(raw: unknown): PluginSettingField[] {
     const label = asTrimmedString(item['label'], 48);
     const type = asTrimmedString(item['type'], 16) as PluginSettingType;
     if (!key || !label || seen.has(key)) continue;
-    if (!['text', 'secret', 'boolean', 'number', 'select', 'textarea'].includes(type)) {
+    if (!['text', 'secret', 'boolean', 'number', 'slider', 'select', 'multiselect', 'sortable', 'textarea'].includes(type)) {
       throw new Error(`设置项 ${key} 的类型无效: ${type}`);
     }
     seen.add(key);
@@ -704,20 +718,56 @@ function parseSettings(raw: unknown): PluginSettingField[] {
       description: asTrimmedString(item['description'], 160) || undefined,
       placeholder: asTrimmedString(item['placeholder'], 80) || undefined
     };
-    if (typeof item['default'] === 'string' || typeof item['default'] === 'number' || typeof item['default'] === 'boolean') {
-      field.default = item['default'];
+    const unit = asTrimmedString(item['unit'], 12);
+    if (unit) field.unit = unit;
+    if (type === 'sortable' && typeof item['toggleable'] === 'boolean') {
+      field.toggleable = item['toggleable'];
     }
-    if (typeof item['min'] === 'number') field.min = item['min'];
-    if (typeof item['max'] === 'number') field.max = item['max'];
-    if (typeof item['step'] === 'number') field.step = item['step'];
-    if (type === 'select' && Array.isArray(item['options'])) {
+    if (typeof item['min'] === 'number' && Number.isFinite(item['min'])) field.min = item['min'];
+    if (typeof item['max'] === 'number' && Number.isFinite(item['max'])) field.max = item['max'];
+    if (typeof item['step'] === 'number' && Number.isFinite(item['step'])) field.step = item['step'];
+    if (type === 'slider') {
+      const min = field.min !== undefined ? field.min : 0;
+      const max = field.max !== undefined ? field.max : 100;
+      const step = field.step !== undefined ? field.step : 1;
+      if (max <= min) {
+        throw new Error(`slider 设置项 ${key} 的 max 必须大于 min`);
+      }
+      if (step <= 0) {
+        throw new Error(`slider 设置项 ${key} 的 step 必须大于 0`);
+      }
+      field.min = min;
+      field.max = max;
+      field.step = step;
+    }
+    if ((type === 'select' || type === 'multiselect' || type === 'sortable') && Array.isArray(item['options'])) {
+      const seenOpt: Set<string> = new Set();
       field.options = item['options']
         .filter(isRecord)
         .map((opt) => ({
           label: asTrimmedString(opt['label'] ?? opt['value'], 48),
           value: asTrimmedString(opt['value'], 128)
         }))
-        .filter((opt) => opt.label.length > 0 && opt.value.length > 0);
+        .filter((opt) => {
+          if (opt.label.length === 0 || opt.value.length === 0 || seenOpt.has(opt.value)) return false;
+          seenOpt.add(opt.value);
+          return true;
+        });
+    }
+    if ((type === 'multiselect' || type === 'sortable') && (!field.options || field.options.length === 0)) {
+      throw new Error(`${type} 设置项 ${key} 必须提供非空 options`);
+    }
+    if (type === 'multiselect' || type === 'sortable') {
+      if (Array.isArray(item['default'])) {
+        const defaults: string[] = [];
+        for (const d of item['default']) {
+          const val = asTrimmedString(d, 128);
+          if (val && !defaults.includes(val)) defaults.push(val);
+        }
+        field.default = defaults;
+      }
+    } else if (typeof item['default'] === 'string' || typeof item['default'] === 'number' || typeof item['default'] === 'boolean') {
+      field.default = item['default'];
     }
     out.push(field);
   }
@@ -1361,11 +1411,42 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
   return result;
 }
 
+function decimalPlacesOf(num: number): number {
+  const text = String(num);
+  const dot = text.indexOf('.');
+  if (dot < 0 || text.includes('e') || text.includes('E')) return 0;
+  return Math.min(6, text.length - dot - 1);
+}
+
+function snapSliderNumber(value: number, min: number, max: number, step: number): number {
+  const clamped = Math.max(min, Math.min(max, Number.isFinite(value) ? value : min));
+  if (!(step > 0)) return clamped;
+  const steps = Math.round((clamped - min) / step);
+  const digits = Math.max(decimalPlacesOf(min), decimalPlacesOf(step));
+  const raw = min + steps * step;
+  const rounded = digits > 0 ? Number(raw.toFixed(digits)) : Math.round(raw);
+  return Math.max(min, Math.min(max, rounded));
+}
+
+function sanitizeStringArray(raw: unknown, allowed: ReadonlySet<string>): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen: Set<string> = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const val = item.trim();
+    if (!val || !allowed.has(val) || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+  }
+  return out;
+}
+
 export function normalizePluginSettings(
   manifest: PluginManifest,
   saved?: Record<string, unknown> | null
-): Record<string, string | number | boolean> {
-  const out: Record<string, string | number | boolean> = {};
+): Record<string, PluginSettingValue> {
+  const out: Record<string, PluginSettingValue> = {};
   const src = saved && isRecord(saved) ? saved : {};
   for (const field of manifest.settings) {
     if (field.type === 'secret') continue;
@@ -1378,6 +1459,46 @@ export function normalizePluginSettings(
       if (field.min !== undefined) clamped = Math.max(field.min, clamped);
       if (field.max !== undefined) clamped = Math.min(field.max, clamped);
       out[field.key] = clamped;
+    } else if (field.type === 'slider') {
+      const min = field.min !== undefined ? field.min : 0;
+      const max = field.max !== undefined ? field.max : 100;
+      const step = field.step !== undefined && field.step > 0 ? field.step : 1;
+      const fallback = typeof field.default === 'number' && Number.isFinite(field.default) ? field.default : min;
+      const n = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : fallback;
+      out[field.key] = snapSliderNumber(n, min, max, step);
+    } else if (field.type === 'multiselect') {
+      const opts = field.options || [];
+      const allowed: Set<string> = new Set(opts.map((o) => o.value));
+      if (Array.isArray(rawVal)) {
+        out[field.key] = sanitizeStringArray(rawVal, allowed);
+      } else if (Array.isArray(field.default)) {
+        out[field.key] = sanitizeStringArray(field.default, allowed);
+      } else {
+        out[field.key] = [];
+      }
+    } else if (field.type === 'sortable') {
+      const opts = field.options || [];
+      const allValues = opts.map((o) => o.value);
+      const allowed: Set<string> = new Set(allValues);
+      const toggleable = field.toggleable !== false;
+      let ordered: string[];
+      if (Array.isArray(rawVal)) {
+        ordered = sanitizeStringArray(rawVal, allowed);
+      } else if (Array.isArray(field.default)) {
+        ordered = sanitizeStringArray(field.default, allowed);
+      } else {
+        ordered = allValues.slice();
+      }
+      if (!toggleable) {
+        const present: Set<string> = new Set(ordered);
+        for (const v of allValues) {
+          if (!present.has(v)) {
+            ordered.push(v);
+            present.add(v);
+          }
+        }
+      }
+      out[field.key] = ordered;
     } else {
       out[field.key] = typeof rawVal === 'string' ? rawVal : String(field.default ?? '');
     }

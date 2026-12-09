@@ -37,6 +37,7 @@ import {
   PluginReaderActionContribution,
   PluginReaderEventName,
   PluginReaderEventsContribution,
+  PluginSettingValue,
   PluginSourceManagerContribution,
   PluginSyncManagerContribution,
   PluginSubtitleContribution,
@@ -48,27 +49,43 @@ import {
   validatePluginManifest
 } from '../spec/PluginManifest';
 
+export type PluginSortMode = 'custom' | 'updated' | 'installed' | 'name';
+
+export interface PluginSortPreference {
+  mode: PluginSortMode;
+  ascending: boolean;
+}
+
 export interface InstalledPluginRecord {
   manifest: PluginManifest;
   installDir: string;
   enabled: boolean;
   installedAt: number;
   updatedAt: number;
-  settings: Record<string, string | number | boolean>;
+  settings: Record<string, PluginSettingValue>;
   /** 首次安装时绑定的签名者指纹；未签名为空串。之后的升级必须来自同一签名者。 */
   signer: string;
+  /** 手动排序权重（越小越靠前）。 */
+  sortOrder: number;
+  /** 用户自定义分组名；空串表示未分组。 */
+  group: string;
 }
 
 interface PersistedRegistryState {
   version: number;
+  sortMode?: PluginSortMode;
+  sortAscending?: boolean;
+  customGroups?: string[];
   plugins: {
     manifest: PluginManifest;
     installDir: string;
     enabled: boolean;
     installedAt: number;
     updatedAt: number;
-    settings: Record<string, string | number | boolean>;
+    settings: Record<string, PluginSettingValue>;
     signer?: string;
+    sortOrder?: number;
+    group?: string;
   }[];
 }
 
@@ -82,6 +99,9 @@ export type PluginRegistryListener = (revision: number) => void;
 export class PluginRegistry {
   private static instance: PluginRegistry | null = null;
   private records: Map<string, InstalledPluginRecord> = new Map();
+  private customGroups: string[] = [];
+  private sortMode: PluginSortMode = 'updated';
+  private sortAscending: boolean = false;
   private dispatcher: PluginHostDispatcher | null = null;
   private pool: PluginSessionPool | null = null;
   private initialized: boolean = false;
@@ -160,25 +180,72 @@ export class PluginRegistry {
     await port.mkdirs(port.pluginsRootDir());
     const raw = await port.loadRegistryJson();
     this.records.clear();
+    this.customGroups = [];
+    this.sortMode = 'updated';
+    this.sortAscending = false;
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as PersistedRegistryState;
+        if (parsed) {
+          if (parsed.sortMode === 'custom' || parsed.sortMode === 'updated' ||
+            parsed.sortMode === 'installed' || parsed.sortMode === 'name') {
+            this.sortMode = parsed.sortMode;
+          }
+          if (typeof parsed.sortAscending === 'boolean') {
+            this.sortAscending = parsed.sortAscending;
+          }
+          if (Array.isArray(parsed.customGroups)) {
+            for (const g of parsed.customGroups) {
+              const name = this.normalizeGroupName(g);
+              if (name && !this.customGroups.includes(name)) {
+                this.customGroups.push(name);
+              }
+            }
+          }
+        }
         if (parsed && Array.isArray(parsed.plugins)) {
+          const loaded: InstalledPluginRecord[] = [];
+          let hasMissingOrder = false;
           for (const item of parsed.plugins) {
             try {
               const manifest = validatePluginManifest(item.manifest);
               if (await port.exists(item.installDir)) {
-                this.records.set(manifest.id, {
+                const group = this.normalizeGroupName(item.group);
+                if (group && !this.customGroups.includes(group)) {
+                  this.customGroups.push(group);
+                }
+                const orderValid = typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder);
+                if (!orderValid) hasMissingOrder = true;
+                loaded.push({
                   manifest,
                   installDir: item.installDir,
                   enabled: Boolean(item.enabled),
                   installedAt: Number(item.installedAt) || Date.now(),
                   updatedAt: Number(item.updatedAt) || Date.now(),
                   settings: normalizePluginSettings(manifest, item.settings),
-                  signer: typeof item.signer === 'string' ? item.signer : ''
+                  signer: typeof item.signer === 'string' ? item.signer : '',
+                  sortOrder: orderValid ? Number(item.sortOrder) : Number.MAX_SAFE_INTEGER,
+                  group
                 });
               }
             } catch (_) {}
+          }
+          if (hasMissingOrder) {
+            const byUpdated = loaded.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+            let nextOrder = 0;
+            for (const rec of loaded) {
+              if (rec.sortOrder !== Number.MAX_SAFE_INTEGER && rec.sortOrder >= nextOrder) {
+                nextOrder = rec.sortOrder + 1;
+              }
+            }
+            for (const rec of byUpdated) {
+              if (rec.sortOrder === Number.MAX_SAFE_INTEGER) {
+                rec.sortOrder = nextOrder++;
+              }
+            }
+          }
+          for (const rec of loaded) {
+            this.records.set(rec.manifest.id, rec);
           }
         }
       } catch (_) {}
@@ -194,10 +261,28 @@ export class PluginRegistry {
     this.bumpRevision();
   }
 
+  private normalizeGroupName(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const clean = raw.trim();
+    return clean.length > 20 ? clean.slice(0, 20) : clean;
+  }
+
+  private nextTopSortOrder(): number {
+    if (this.records.size === 0) return 0;
+    let min = Number.MAX_SAFE_INTEGER;
+    for (const rec of this.records.values()) {
+      if (rec.sortOrder < min) min = rec.sortOrder;
+    }
+    return min === Number.MAX_SAFE_INTEGER ? 0 : min - 1;
+  }
+
   private async persist(): Promise<void> {
     const port = PluginEngineHost.port();
     const state: PersistedRegistryState = {
       version: 1,
+      sortMode: this.sortMode,
+      sortAscending: this.sortAscending,
+      customGroups: this.customGroups.slice(),
       plugins: Array.from(this.records.values()).map((r) => ({
         manifest: r.manifest,
         installDir: r.installDir,
@@ -205,14 +290,196 @@ export class PluginRegistry {
         installedAt: r.installedAt,
         updatedAt: r.updatedAt,
         settings: r.settings,
-        signer: r.signer
+        signer: r.signer,
+        sortOrder: r.sortOrder,
+        group: r.group
       }))
     };
     await port.saveRegistryJson(JSON.stringify(state));
   }
 
+  getSortPreference(): PluginSortPreference {
+    return {
+      mode: this.sortMode,
+      ascending: this.sortAscending
+    };
+  }
+
+  async setSortPreference(mode: PluginSortMode, ascending?: boolean): Promise<void> {
+    await this.ensureInitialized();
+    this.sortMode = mode;
+    if (typeof ascending === 'boolean') {
+      this.sortAscending = ascending;
+    } else if (mode === 'name') {
+      this.sortAscending = true;
+    } else if (mode === 'custom') {
+      this.sortAscending = true;
+    } else {
+      this.sortAscending = false;
+    }
+    await this.persist();
+    this.bumpRevision();
+  }
+
+  getCustomGroups(): string[] {
+    return this.customGroups.slice();
+  }
+
+  async createCustomGroup(rawName: string): Promise<string> {
+    await this.ensureInitialized();
+    const name = this.normalizeGroupName(rawName);
+    if (!name) {
+      throw new Error('分组名称不能为空');
+    }
+    if (!this.customGroups.includes(name)) {
+      this.customGroups.push(name);
+      await this.persist();
+      this.bumpRevision();
+    }
+    return name;
+  }
+
+  async renameCustomGroup(oldName: string, rawNewName: string): Promise<string> {
+    await this.ensureInitialized();
+    const prev = this.normalizeGroupName(oldName);
+    const next = this.normalizeGroupName(rawNewName);
+    if (!prev || !next) {
+      throw new Error('分组名称不能为空');
+    }
+    if (prev === next) return next;
+    if (this.customGroups.includes(next)) {
+      throw new Error(`分组「${next}」已存在`);
+    }
+    const idx = this.customGroups.indexOf(prev);
+    if (idx >= 0) {
+      this.customGroups[idx] = next;
+    } else {
+      this.customGroups.push(next);
+    }
+    for (const rec of this.records.values()) {
+      if (rec.group === prev) {
+        rec.group = next;
+      }
+    }
+    await this.persist();
+    this.bumpRevision();
+    return next;
+  }
+
+  async deleteCustomGroup(groupName: string): Promise<void> {
+    await this.ensureInitialized();
+    const target = this.normalizeGroupName(groupName);
+    if (!target) return;
+    this.customGroups = this.customGroups.filter((g) => g !== target);
+    for (const rec of this.records.values()) {
+      if (rec.group === target) {
+        rec.group = '';
+      }
+    }
+    await this.persist();
+    this.bumpRevision();
+  }
+
+  async setPluginGroup(pluginId: string, rawGroup: string): Promise<void> {
+    await this.ensureInitialized();
+    const rec = this.records.get(pluginId);
+    if (!rec) return;
+    const nextGroup = this.normalizeGroupName(rawGroup);
+    if (nextGroup && !this.customGroups.includes(nextGroup)) {
+      this.customGroups.push(nextGroup);
+    }
+    rec.group = nextGroup;
+    await this.persist();
+    this.bumpRevision();
+  }
+
+  async reorderPlugins(orderedIds: string[]): Promise<void> {
+    await this.ensureInitialized();
+    const current = this.listAll();
+    const seen: Set<string> = new Set();
+    const merged: InstalledPluginRecord[] = [];
+    for (const id of orderedIds) {
+      const rec = this.records.get(id);
+      if (rec && !seen.has(id)) {
+        seen.add(id);
+        merged.push(rec);
+      }
+    }
+    for (const rec of current) {
+      if (!seen.has(rec.manifest.id)) {
+        seen.add(rec.manifest.id);
+        merged.push(rec);
+      }
+    }
+    for (let i = 0; i < merged.length; i++) {
+      merged[i].sortOrder = i;
+    }
+    this.sortMode = 'custom';
+    this.sortAscending = true;
+    await this.persist();
+    this.bumpRevision();
+  }
+
+  async movePluginToTop(pluginId: string): Promise<void> {
+    await this.ensureInitialized();
+    if (!this.records.has(pluginId)) return;
+    const ids = this.listAll().map((r) => r.manifest.id);
+    const next = [pluginId, ...ids.filter((id) => id !== pluginId)];
+    await this.reorderPlugins(next);
+  }
+
+  async movePluginByStep(pluginId: string, delta: number, scopedIds?: string[]): Promise<void> {
+    await this.ensureInitialized();
+    if (!this.records.has(pluginId) || delta === 0) return;
+    const fullIds = this.listAll().map((r) => r.manifest.id);
+    if (!scopedIds || scopedIds.length === 0) {
+      const idx = fullIds.indexOf(pluginId);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= fullIds.length) return;
+      const item = fullIds[idx];
+      fullIds.splice(idx, 1);
+      fullIds.splice(target, 0, item);
+      await this.reorderPlugins(fullIds);
+      return;
+    }
+    const scopeIdx = scopedIds.indexOf(pluginId);
+    const scopeTarget = scopeIdx + delta;
+    if (scopeIdx < 0 || scopeTarget < 0 || scopeTarget >= scopedIds.length) return;
+    const neighborId = scopedIds[scopeTarget];
+    const fullA = fullIds.indexOf(pluginId);
+    const fullB = fullIds.indexOf(neighborId);
+    if (fullA < 0 || fullB < 0) return;
+    fullIds[fullA] = neighborId;
+    fullIds[fullB] = pluginId;
+    await this.reorderPlugins(fullIds);
+  }
+
   listAll(): InstalledPluginRecord[] {
-    return Array.from(this.records.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    const arr = Array.from(this.records.values());
+    const asc = this.sortAscending;
+    if (this.sortMode === 'custom') {
+      return arr.sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return b.updatedAt - a.updatedAt;
+      });
+    }
+    if (this.sortMode === 'installed') {
+      return arr.sort((a, b) => {
+        const diff = asc ? (a.installedAt - b.installedAt) : (b.installedAt - a.installedAt);
+        return diff !== 0 ? diff : a.manifest.id.localeCompare(b.manifest.id);
+      });
+    }
+    if (this.sortMode === 'name') {
+      return arr.sort((a, b) => {
+        const cmp = a.manifest.name.localeCompare(b.manifest.name, 'zh-CN');
+        const diff = asc ? cmp : -cmp;
+        return diff !== 0 ? diff : a.manifest.id.localeCompare(b.manifest.id);
+      });
+    }
+    return arr.sort((a, b) => {
+      const diff = asc ? (a.updatedAt - b.updatedAt) : (b.updatedAt - a.updatedAt);
+      return diff !== 0 ? diff : a.manifest.id.localeCompare(b.manifest.id);
+    });
   }
 
   listEnabled(webParseEnabled: boolean = PluginEngineHost.isInstalled() ? PluginEngineHost.port().isWebParseEnabled() : false): InstalledPluginRecord[] {
@@ -227,10 +494,15 @@ export class PluginRegistry {
     return this.records.get(pluginId);
   }
 
-  getSettings(pluginId: string): Record<string, string | number | boolean> {
+  getSettings(pluginId: string): Record<string, PluginSettingValue> {
     const rec = this.records.get(pluginId);
     if (!rec) return {};
-    return { ...rec.settings };
+    const copy: Record<string, PluginSettingValue> = {};
+    for (const k of Object.keys(rec.settings)) {
+      const val = rec.settings[k];
+      copy[k] = Array.isArray(val) ? val.slice() : val;
+    }
+    return copy;
   }
 
   async updateSettingValue(pluginId: string, key: string, value: unknown): Promise<void> {
@@ -288,7 +560,9 @@ export class PluginRegistry {
       installedAt: prev ? prev.installedAt : now,
       updatedAt: now,
       settings: normalizePluginSettings(preview.manifest, prev ? prev.settings : null),
-      signer: preview.signerFingerprint
+      signer: preview.signerFingerprint,
+      sortOrder: prev ? prev.sortOrder : this.nextTopSortOrder(),
+      group: prev ? prev.group : ''
     };
     this.records.set(record.manifest.id, record);
     await this.persist();

@@ -7,6 +7,7 @@ import {
   isPluginTicketStyleId,
   parsePluginTicketStyleId,
   PluginRegistry,
+  PluginSettingValue,
   PluginTicketStyleContribution
 } from '@legado/pluginengine';
 import { fileUri } from '../../platform/FileUri';
@@ -45,7 +46,7 @@ export class ResolvedPluginTicketStyle {
   coverWidth: number = 100;
   frontDoc: TicketTemplateDoc = new TicketTemplateDoc();
   backDoc: TicketTemplateDoc | null = null;
-  settings: Record<string, string | number | boolean> = {};
+  settings: Record<string, PluginSettingValue> = {};
   fontMap: Map<string, string> = new Map();
   fontFiles: Map<string, string> = new Map();
   revisionKey: string = '';

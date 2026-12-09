@@ -135,7 +135,7 @@
       <span class="hero-title">账号登录模块</span>
       <span class="badge" id="statusBadge">加载中</span>
     </div>
-    <p class="hero-desc">当前插件已解锁「我的」顶部账号卡片、登录注册与后台会话续签。停用或卸载本插件即可切回纯离线本地模式，本地会话凭证安全保留。</p>
+    <p class="hero-desc">当前插件已解锁「我的」顶部账号卡片、登录注册、我的云空间与后台会话续签。停用或卸载本插件即可切回纯离线本地模式，本地会话凭证安全保留。</p>
     <div class="metrics">
       <div class="metric-box">
         <div class="metric-val" id="mName">--</div>
@@ -163,6 +163,14 @@
       <span class="arrow">›</span>
     </button>
 
+    <button class="action-btn hidden" id="cloudFilesBtn" data-route="CloudFiles">
+      <div class="action-main">
+        <span class="action-name">我的云空间</span>
+        <span class="action-sub">手动上传、下载与删除云端书籍、自定义字体和主题</span>
+      </div>
+      <span class="arrow">›</span>
+    </button>
+
     <button class="action-btn" id="passwordLoginBtn" data-route="AccountPasswordLogin">
       <div class="action-main">
         <span class="action-name">用户名登录 / 注册</span>
@@ -186,6 +194,7 @@
     const mTier = document.getElementById('mTier');
     const mPoints = document.getElementById('mPoints');
     const primaryActionBtn = document.getElementById('primaryActionBtn');
+    const cloudFilesBtn = document.getElementById('cloudFilesBtn');
     const passwordLoginBtn = document.getElementById('passwordLoginBtn');
     const securityBtn = document.getElementById('securityBtn');
 
@@ -214,6 +223,11 @@
         primaryActionBtn.textContent = '立即登录 / 注册';
         passwordLoginBtn.classList.remove('hidden');
         securityBtn.classList.add('hidden');
+      }
+      if (s.loggedIn && s.membershipSku === 'SUPER_LIFETIME') {
+        cloudFilesBtn.classList.remove('hidden');
+      } else {
+        cloudFilesBtn.classList.add('hidden');
       }
     }
 

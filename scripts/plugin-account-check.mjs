@@ -277,7 +277,7 @@ try {
   assert.equal('sessionToken' in summary, false, 'summary must never expose sessionToken');
   assert.equal('userId' in summary, false, 'summary must never expose raw userId');
 
-  for (const routeTarget of ['AccountCenter', 'AccountPasswordLogin', 'AccountSecurity']) {
+  for (const routeTarget of ['AccountCenter', 'AccountPasswordLogin', 'AccountSecurity', 'CloudFiles']) {
     const res = await dispatcher.dispatch(
       accountManifest,
       pluginsRoot,
@@ -328,6 +328,10 @@ assert.ok(readEntry('pages/AccountPasswordLogin.ets').includes('AccountSessionSt
   'AccountPasswordLogin must guard direct route entry');
 assert.ok(readEntry('pages/AccountSecurity.ets').includes('AccountSessionStore.isAccountPluginEnabled()'),
   'AccountSecurity must guard direct route entry');
+assert.ok(readEntry('pages/CloudFiles.ets').includes('AccountSessionStore.isAccountPluginEnabled()'),
+  'CloudFiles must guard direct route entry behind account login plugin');
+assert.ok(readEntry('components/home/SettingsSearchLayer.ets').includes('entry.requiresAccountManager'),
+  'SettingsSearchLayer must gate account-only entries behind accountManagerEnabled');
 assert.ok(readEntry('pages/DataSync.ets').includes('this.accountManagerEnabled'),
   'DataSync must guide user to PluginManager when account login plugin is not enabled');
 assert.ok(readEntry('account/HuaweiAccountService.ets').includes('AccountSessionStore.isAccountPluginEnabled()'),

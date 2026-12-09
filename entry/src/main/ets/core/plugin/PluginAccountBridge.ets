@@ -17,7 +17,7 @@ export interface AccountPluginEffectiveState {
  * 账号登录扩展状态桥接（插件驱动）。
  *
  * 未安装或未启用声明 `contributes.accountManager` 的插件（如 `io.qingye.account`）时：
- * - “我的”页隐藏账号登录卡片，账号中心 / 用户名登录 / 账号安全页面均不可直接进入；
+ * - “我的”页隐藏账号登录卡片与「我的云空间」，账号中心 / 我的云空间 / 用户名登录 / 账号安全页面均不可直接进入；
  * - 后台会话续签、账号刷新及登录/注册操作全部停用；
  * - 本机已保存的账号会话与权益快照保留在本地存储中，重新启用插件后即刻恢复。
  */
@@ -99,6 +99,11 @@ export class PluginAccountBridge {
     if (target === 'AccountSecurity') {
       PluginAccountBridge.requestClosePanels();
       await router.pushUrl({ url: 'pages/AccountSecurity' });
+      return true;
+    }
+    if (target === 'CloudFiles') {
+      PluginAccountBridge.requestClosePanels();
+      await router.pushUrl({ url: 'pages/CloudFiles' });
       return true;
     }
     return false;

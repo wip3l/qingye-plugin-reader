@@ -82,6 +82,11 @@ export struct SettingsPage {
 
           Column() {
             this.syncMenuItem()
+            if (this.accountManagerEnabled && this.accountLoggedIn && this.membershipSku === 'SUPER_LIFETIME') {
+              this.menuItem($r('sys.symbol.folder'), '我的云空间', true, () => {
+                router.pushUrl({ url: 'pages/CloudFiles' });
+              })
+            }
             this.menuItem($r('sys.symbol.timer'), '阅读统计', true, () => {
               router.pushUrl({ url: 'pages/ReadingStats' });
             }, this.readStatsRecording ? '' : '已暂停')

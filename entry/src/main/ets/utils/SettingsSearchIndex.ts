@@ -20,6 +20,8 @@ export interface SettingsSearchPage {
   requiresSourceManager?: boolean;
   /** 只有启用官方云同步插件（contributes.syncManager）后才能进入。 */
   requiresSyncManager?: boolean;
+  /** 只有启用账号登录插件（contributes.accountManager）后才能进入。 */
+  requiresAccountManager?: boolean;
   /** 只有启用 MiMo 朗读插件（contributes.mimoManager）后才能进入。 */
   requiresMimoReadingManager?: boolean;
   /** 只有启用多角色朗读插件（contributes.castManager）后才能进入。 */
@@ -50,6 +52,7 @@ export interface SettingsSearchEntry {
   requiresWebParse: boolean;
   requiresSourceManager: boolean;
   requiresSyncManager: boolean;
+  requiresAccountManager: boolean;
   requiresMimoReadingManager: boolean;
   requiresCastReadingManager: boolean;
   requiresAiSuperResManager: boolean;
@@ -299,11 +302,12 @@ const ROWS: Row[] = [
   [SYNC, '存储空间', '离线音频上限', '超出后先删最早的边听边下章节', '空间 存储', true]
 ];
 
-/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读, 需书源管理插件, 需云同步插件]。 */
-type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean, boolean?, boolean?];
+/** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读, 需书源管理插件, 需云同步插件, 需账号登录插件]。 */
+type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean, boolean?, boolean?, boolean?];
 
 const NAVS: Nav[] = [
   ['我的', '数据与存储', '云同步、备份与迁移、缓存占用与清理', '数据同步 云端 备份 多设备 存储 缓存 清理', 'pages/DataSync', undefined, false],
+  ['我的', '我的云空间', '上传、下载与删除云端书籍、字体和自定义主题', '云空间 网盘 云文件 上传 下载 删除 1GB', 'pages/CloudFiles', undefined, false, false, false, true],
   ['我的', '阅读统计', '按日、周、月查看阅读时长和书籍排行', '时长 统计 排行', 'pages/ReadingStats', undefined, false],
   ['我的', '我的标记', '打分、状态、标签与短评', '评分 短评 想读 弃读', 'pages/BookMarkList', undefined, false],
   ['我的', '票夹', '读过、在读、弃读的书各一张票，可存图分享', '票根 藏书卡 电影票 读完 出票', 'pages/TicketAlbum', undefined, false],
@@ -342,10 +346,11 @@ function buildEntries(): SettingsSearchEntry[] {
   const push = (page: SettingsSearchPage, section: string, title: string, description: string, aliases: string,
     focus: string, requiresWebParse: boolean, requiresSourceManager: boolean = false,
     requiresSyncManager: boolean = false, requiresMimoReadingManager: boolean = false,
-    requiresCastReadingManager: boolean = false, aiGate?: AiPluginGate): void => {
+    requiresCastReadingManager: boolean = false, aiGate?: AiPluginGate, requiresAccountManager: boolean = false): void => {
     entries.push({ id: entries.length, page: page, section: section, title: title, description: description,
       aliases: splitAliases(aliases), focus: focus, requiresWebParse: requiresWebParse,
       requiresSourceManager: requiresSourceManager, requiresSyncManager: requiresSyncManager,
+      requiresAccountManager: requiresAccountManager,
       requiresMimoReadingManager: requiresMimoReadingManager,
       requiresCastReadingManager: requiresCastReadingManager,
       requiresAiSuperResManager: page.requiresAiSuperResManager === true || aiGate === 'superres',
@@ -358,9 +363,11 @@ function buildEntries(): SettingsSearchEntry[] {
   NAVS.forEach((nav: Nav) => {
     const reqSourceMgr = nav[7] === true;
     const reqSyncMgr = nav[8] === true;
+    const reqAccountMgr = nav[9] === true;
     const page: SettingsSearchPage = { key: 'Mine', path: nav[0], url: nav[4], params: nav[5],
-      requiresWebParse: nav[6], requiresSourceManager: reqSourceMgr, requiresSyncManager: reqSyncMgr };
-    push(page, '', nav[1], nav[2], nav[3], '', nav[6], reqSourceMgr, reqSyncMgr);
+      requiresWebParse: nav[6], requiresSourceManager: reqSourceMgr, requiresSyncManager: reqSyncMgr,
+      requiresAccountManager: reqAccountMgr };
+    push(page, '', nav[1], nav[2], nav[3], '', nav[6], reqSourceMgr, reqSyncMgr, false, false, undefined, reqAccountMgr);
   });
   TYPOGRAPHY_SLIDERS.forEach((item: string[]) => {
     push(NOVEL_TYPO, '排版', item[0], item[1], item[2], '', false);

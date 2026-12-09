@@ -3,13 +3,44 @@
   "formatVersion": 1,
   "id": "io.qingye.sample.source_discover",
   "name": "书源榜单发现页",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "QingYe SDK",
-  "description": "source.read 示例：用你已启用书源的发现菜单拼出自定义榜单页（轮播、分区封面条、完整榜单），点书可打开详情或全网搜索。",
+  "description": "支持书源筛选隐藏与排序、榜单分区自定义顺序、四列封面网格/横滑双布局与切源缓存的高颜值发现榜单页。",
   "runtime": "html",
   "permissions": [
     "source.read",
     "storage"
+  ],
+  "settings": [
+    {
+      "key": "homeLayout",
+      "label": "首页榜单布局",
+      "type": "select",
+      "description": "选择每个榜单分区的默认陈列样式（也可在榜单页顶栏实时切换）",
+      "default": "grid",
+      "options": [
+        { "label": "四列封面网格", "value": "grid" },
+        { "label": "横向封面条", "value": "strip" }
+      ]
+    },
+    {
+      "key": "maxSections",
+      "label": "首页展示分区数",
+      "type": "slider",
+      "description": "单次在榜单首页最多加载的发现分区数量",
+      "min": 4,
+      "max": 16,
+      "step": 1,
+      "unit": "个",
+      "default": 8
+    },
+    {
+      "key": "autoPlayHero",
+      "label": "顶部精选自动轮播",
+      "type": "boolean",
+      "description": "每隔 5 秒自动切换顶部精选推荐卡片",
+      "default": true
+    }
   ],
   "contributes": {
     "homeTabs": [
@@ -17,7 +48,7 @@
         "id": "discover_tab",
         "title": "榜单",
         "panelTitle": "书源榜单",
-        "description": "用已启用书源的发现菜单拼成榜单首页",
+        "description": "支持书源筛选排序与高颜值排版的书源发现榜单首页",
         "icon": "assets/tab_icon.svg",
         "panel": "assets/index.html",
         "presentation": "page",

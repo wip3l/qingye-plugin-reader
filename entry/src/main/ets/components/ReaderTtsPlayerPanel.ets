@@ -151,8 +151,6 @@ export struct ReaderTtsPlayerPanel {
   @Prop showOpenReader: boolean = false;
   onOpenReader: () => void = () => {};
   onOpenVoice: () => void = () => ReaderTtsFloatingSession.openVoice();
-  /** 听书页的离线下载入口（下载、边听边下设置）。 */
-  onOpenDownload: () => void = () => {};
   onTogglePlayback: () => void = () => {
     ReaderTtsFloatingSession.toggle();
   };
@@ -169,9 +167,9 @@ export struct ReaderTtsPlayerPanel {
   @Prop hostBusy: boolean = false;
   @Prop hostVoiceTitles: string[] = [];
   @Prop hostVoiceIndex: number = 0;
-  /** 在线有声书显示"下载"：听书页自己，或书架胶囊打开的面板（听书页发布了离线信息时）。 */
+  /** 是否在线有声书（用于试听未加入书架时在顶栏右上角展示“加入书架”）。 */
   @Prop hostDownloadAvailable: boolean = false;
-  /** 试听、还没加入书架的有声书把右上角的“下载”换成“加入书架”。 */
+  /** 试听、还没加入书架的有声书在右上角显示“加入书架”。 */
   @Prop hostOnShelf: boolean = true;
   onAddToShelf: () => void = () => {};
   onSelectHostVoice: (index: number) => void = () => {};
@@ -495,11 +493,9 @@ export struct ReaderTtsPlayerPanel {
       .layoutWeight(1)
       .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
       .alignItems(HorizontalAlign.Center)
-      // 在线有声书的下载放在右上角；没有时用等宽占位让标题真正居中。
+      // 试听未加入书架的有声书在右上角放“加入书架”；其余情况用等宽占位让标题真正居中（离线下载统一留在目录内）。
       if (this.hostDownloadAvailable && this.isAudio() && !this.hostOnShelf) {
         this.circleButton($r('sys.symbol.bookshelf_badge_plus'), '加入书架', () => this.onAddToShelf())
-      } else if (this.hostDownloadAvailable && this.isAudio()) {
-        this.circleButton($r('sys.symbol.download'), '下载', () => this.onOpenDownload())
       } else {
         Column()
           .width(PANEL_CONTROL_SIZE)
@@ -1020,7 +1016,7 @@ export struct ReaderTtsPlayerPanel {
 
   /**
    * 底部一排：定时、倍速（含音量增益）、[跳过/看画面/回插件]、目录、停止。跳过只有听书有；
-   * 在线有声书的下载在顶栏右边，音色统一使用内容下方的整行下拉框。
+   * 在线有声书的离线下载入口位于目录弹窗内，音色统一使用内容下方的整行下拉框。
    */
   @Builder
   secondaryActions() {

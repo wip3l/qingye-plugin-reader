@@ -514,7 +514,7 @@ export class TicketTemplateContext {
 
   static build(
     ticket: ReadingTicket,
-    settings: Record<string, string | number | boolean> | null = null,
+    settings: Record<string, string | number | boolean | string[]> | null = null,
     back: TicketTemplateBackInput | null = null
   ): TicketTemplateContext {
     const ctx = new TicketTemplateContext();
@@ -609,6 +609,10 @@ export class TicketTemplateContext {
         } else if (typeof val === 'string') {
           ctx.vars.set(varKey, val);
           ctx.flags.set(varKey, val.trim().length > 0);
+        } else if (Array.isArray(val)) {
+          const joined = val.join(', ');
+          ctx.vars.set(varKey, joined);
+          ctx.flags.set(varKey, val.length > 0);
         }
       }
     }

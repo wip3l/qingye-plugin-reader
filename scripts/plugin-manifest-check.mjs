@@ -14,11 +14,12 @@ const compile = (src) =>
 const ctx = vm.createContext({ console });
 vm.runInContext(
   compile(readEtsModule('spec/PluginManifest.ts')) +
-    '\nglobalThis.api = { validatePluginManifest, normalizeSafePluginRelPath, pluginReaderContextFields, buildPluginShadowSourceUrl, parsePluginShadowSourceUrl, getManifestContentSources, getManifestShadowSourceEntries, resolveManifestContentSource, requiresWebParseGate, buildPluginTicketStyleId, parsePluginTicketStyleId, isPluginTicketStyleId, buildPluginHomeTabId, parsePluginHomeTabId, isPluginHomeTabId };',
+    '\nglobalThis.api = { validatePluginManifest, normalizePluginSettings, normalizeSafePluginRelPath, pluginReaderContextFields, buildPluginShadowSourceUrl, parsePluginShadowSourceUrl, getManifestContentSources, getManifestShadowSourceEntries, resolveManifestContentSource, requiresWebParseGate, buildPluginTicketStyleId, parsePluginTicketStyleId, isPluginTicketStyleId, buildPluginHomeTabId, parsePluginHomeTabId, isPluginHomeTabId };',
   ctx
 );
 const {
   validatePluginManifest,
+  normalizePluginSettings,
   normalizeSafePluginRelPath,
   pluginReaderContextFields,
   buildPluginShadowSourceUrl,
@@ -521,6 +522,111 @@ assert.throws(
         }
       }),
     /declarative/
+  );
+}
+
+// 4e. Extended setting controls: slider / multiselect / sortable
+{
+  const m = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.extsettings',
+    name: 'ExtSettings',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    settings: [
+      { key: 'volume', label: '音量', type: 'slider', min: 0, max: 100, step: 5, unit: '%', default: 75 },
+      { key: 'rate', label: '倍速', type: 'slider', min: 0.5, max: 2.0, step: 0.1, unit: 'x', default: 1.0 },
+      {
+        key: 'hiddenSites',
+        label: '启用站点',
+        type: 'multiselect',
+        options: [
+          { label: '起点', value: 'qd' },
+          { label: '番茄', value: 'fq' },
+          { label: '晋江', value: 'jj' }
+        ],
+        default: ['qd', 'fq']
+      },
+      {
+        key: 'siteOrder',
+        label: '站点排序与显隐',
+        type: 'sortable',
+        options: [
+          { label: '起点', value: 'qd' },
+          { label: '番茄', value: 'fq' },
+          { label: '晋江', value: 'jj' }
+        ],
+        default: ['fq', 'qd']
+      },
+      {
+        key: 'strictOrder',
+        label: '必显排序',
+        type: 'sortable',
+        toggleable: false,
+        options: [
+          { label: '甲', value: 'a' },
+          { label: '乙', value: 'b' },
+          { label: '丙', value: 'c' }
+        ]
+      }
+    ],
+    contributes: {
+      tools: [{ id: 't1', title: '工具', panel: 'assets/panel.html' }]
+    }
+  });
+
+  const defaults = normalizePluginSettings(m, null);
+  assert.equal(defaults.volume, 75);
+  assert.equal(defaults.rate, 1);
+  assert.deepEqual(Array.from(defaults.hiddenSites), ['qd', 'fq']);
+  assert.deepEqual(Array.from(defaults.siteOrder), ['fq', 'qd']);
+  assert.deepEqual(Array.from(defaults.strictOrder), ['a', 'b', 'c']);
+
+  const normalized = normalizePluginSettings(m, {
+    volume: 123,
+    rate: 1.24,
+    hiddenSites: ['jj', 'unknown', 'jj', 'qd'],
+    siteOrder: ['jj', 'fq', 'bad'],
+    strictOrder: ['c', 'a']
+  });
+  assert.equal(normalized.volume, 100);
+  assert.equal(normalized.rate, 1.2);
+  assert.deepEqual(Array.from(normalized.hiddenSites), ['jj', 'qd']);
+  assert.deepEqual(Array.from(normalized.siteOrder), ['jj', 'fq']);
+  assert.deepEqual(Array.from(normalized.strictOrder), ['c', 'a', 'b'], 'toggleable=false must append missing/new options');
+
+  const clearedToggleable = normalizePluginSettings(m, { siteOrder: [] });
+  assert.deepEqual(Array.from(clearedToggleable.siteOrder), [], 'toggleable=true allows hiding all items');
+
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.badslider',
+        name: 'BadSlider',
+        version: '1.0.0',
+        runtime: 'html',
+        settings: [{ key: 'vol', label: '音量', type: 'slider', min: 100, max: 50 }],
+        contributes: { tools: [{ id: 't1', title: '工具', panel: 'assets/panel.html' }] }
+      }),
+    /max 必须大于 min/
+  );
+  assert.throws(
+    () =>
+      validatePluginManifest({
+        format: 'qyplugin',
+        formatVersion: 1,
+        id: 'io.qingye.test.badsortable',
+        name: 'BadSortable',
+        version: '1.0.0',
+        runtime: 'html',
+        settings: [{ key: 'ord', label: '排序', type: 'sortable', options: [] }],
+        contributes: { tools: [{ id: 't1', title: '工具', panel: 'assets/panel.html' }] }
+      }),
+    /非空 options/
   );
 }
 

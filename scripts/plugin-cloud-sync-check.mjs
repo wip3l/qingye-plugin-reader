@@ -42,6 +42,7 @@ const ctx = vm.createContext({
   AccountSessionStore: {
     load: async () => {},
     isLoggedIn: () => true,
+    isAccountPluginEnabled: () => true,
     account: () => ({ userId: 'u1' }),
     activeMembershipSku: () => 'SUPER_LIFETIME'
   },
@@ -328,13 +329,15 @@ const cloudFilesPage = fs.readFileSync(
   path.join(projectRoot, 'entry/src/main/ets/pages/CloudFiles.ets'),
   'utf8'
 );
-assert.ok(cloudFilesPage.includes('CloudSyncSettingsStore.isFileSyncPluginEnabled()'), 'CloudFiles must guard direct route entry');
+assert.ok(cloudFilesPage.includes('AccountSessionStore.isAccountPluginEnabled()'), 'CloudFiles must guard direct route entry behind account plugin');
 
-const accountCenter = fs.readFileSync(
-  path.join(projectRoot, 'entry/src/main/ets/pages/AccountCenter.ets'),
-  'utf8'
-);
-assert.ok(accountCenter.includes('this.fileSyncManagerEnabled'), 'AccountCenter must gate CloudFiles behind fileSyncManagerEnabled');
+const dataSyncHasFileSyncGate = dataSyncPage.includes('this.fileSyncManagerEnabled');
+assert.ok(dataSyncHasFileSyncGate, 'DataSync must still gate auto file-sync switches behind fileSyncManagerEnabled');
+
+const cloudSpaceEntry = searchSettings('我的云空间')[0];
+assert.equal(cloudSpaceEntry?.title, '我的云空间');
+assert.equal(cloudSpaceEntry?.requiresAccountManager, true, '我的云空间 search entry must require account plugin');
+assert.notEqual(cloudSpaceEntry?.requiresSyncManager, true, '我的云空间 search entry must not require sync plugin');
 
 // “数据与存储”页同时放云同步、备份与迁移和存储空间：页面本身不随同步插件隐藏，只有云同步那几项要求插件。
 const storageEntry = searchSettings('数据与存储')[0];

@@ -12,6 +12,7 @@ import {
   PluginInstallPreview,
   PluginPanelOpenSpec,
   PluginRegistry,
+  PluginSortMode,
   requiresWebParseGate
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -67,13 +68,28 @@ struct PluginManagerPage {
   @StorageProp('pendingPluginApiInstallNonce') @Watch('checkPendingApiInstall') pendingPluginApiInstallNonce: number = 0;
 
   @State plugins: InstalledPluginRecord[] = [];
+  @State customGroups: string[] = [];
   @State selectedCategory: string = 'all';
+  @State selectedGroup: string = '__all__';
+  @State sortMode: PluginSortMode = 'updated';
+  @State sortAscending: boolean = false;
+  @State reorderMode: boolean = false;
   @State searchKeyword: string = '';
   @State busyMessage: string = '';
   @State showAddMenu: boolean = false;
   @State showPageMoreMenu: boolean = false;
+  @State pageMoreSubmenu: string = '';
   /** 卡片「⋯」菜单正展开的插件 id，空串表示都没展开。 */
   @State actionPluginId: string = '';
+
+  @State showGroupManagerSheet: boolean = false;
+  @State newGroupNameInput: string = '';
+  @State renamingGroupOld: string = '';
+  @State renamingGroupInput: string = '';
+
+  @State showGroupPickerSheet: boolean = false;
+  @State groupPickerPluginId: string = '';
+  @State quickGroupInput: string = '';
 
   @State showUrlImportDialog: boolean = false;
   @State importUrlInput: string = '';
@@ -241,6 +257,11 @@ struct PluginManagerPage {
       this.actionPluginId = '';
       this.showAddMenu = false;
       this.showPageMoreMenu = false;
+      this.pageMoreSubmenu = '';
+      return true;
+    }
+    if (this.reorderMode) {
+      this.reorderMode = false;
       return true;
     }
     return false;
@@ -250,14 +271,26 @@ struct PluginManagerPage {
     syncSystemBars(getContext(this), this.appDarkMode, ThemeRuntime.pageColor(this.appDarkMode));
   }
 
+  private applyRegistrySnapshot(registry: PluginRegistry): void {
+    this.plugins = registry.listAll();
+    const groups = registry.getCustomGroups();
+    this.customGroups = groups;
+    const pref = registry.getSortPreference();
+    this.sortMode = pref.mode;
+    this.sortAscending = pref.ascending;
+    if (this.selectedGroup !== '__all__' && this.selectedGroup !== '__ungrouped__' && !groups.includes(this.selectedGroup)) {
+      this.selectedGroup = '__all__';
+    }
+  }
+
   private reloadList(): void {
     const registry = PluginRegistry.getInstance();
     const cached = registry.listAll();
     if (cached.length > 0) {
-      this.plugins = cached;
+      this.applyRegistrySnapshot(registry);
     }
     registry.ensureInitialized().then(() => {
-      this.plugins = registry.listAll();
+      this.applyRegistrySnapshot(registry);
     }).catch(() => {});
   }
 
@@ -378,13 +411,145 @@ struct PluginManagerPage {
     return true;
   }
 
-  private categoryCount(category: string): number {
-    return this.plugins.filter((rec: InstalledPluginRecord): boolean => this.inCategory(rec, category)).length;
+  private inGroup(rec: InstalledPluginRecord, group: string): boolean {
+    if (group === '__all__') return true;
+    if (group === '__ungrouped__') return !rec.group;
+    return rec.group === group;
   }
 
-  /** 不搜索时按“已启用 / 已关闭”分组显示；两组都有插件才出组标题，否则就是一整列。 */
+  private categoryCount(category: string): number {
+    return this.plugins.filter((rec: InstalledPluginRecord): boolean =>
+      this.inGroup(rec, this.selectedGroup) && this.inCategory(rec, category)
+    ).length;
+  }
+
+  private groupCount(group: string): number {
+    return this.plugins.filter((rec: InstalledPluginRecord): boolean => this.inGroup(rec, group)).length;
+  }
+
+  private sortModeLabel(): string {
+    if (this.sortMode === 'custom') return '自定义排序';
+    if (this.sortMode === 'installed') return this.sortAscending ? '安装时间 ↑' : '安装时间 ↓';
+    if (this.sortMode === 'name') return this.sortAscending ? '名称 A-Z' : '名称 Z-A';
+    return this.sortAscending ? '最近更新 ↑' : '最近更新 ↓';
+  }
+
+  private selectSortMode(mode: PluginSortMode): void {
+    let nextAsc: boolean;
+    if (mode === 'custom') {
+      nextAsc = true;
+    } else if (this.sortMode === mode) {
+      nextAsc = !this.sortAscending;
+    } else if (mode === 'name') {
+      nextAsc = true;
+    } else {
+      nextAsc = false;
+    }
+    PluginRegistry.getInstance().setSortPreference(mode, nextAsc).then(() => {
+      this.reloadList();
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '切换排序失败');
+    });
+  }
+
+  private movePluginInView(pluginId: string, delta: number): void {
+    const visibleIds = this.filteredPlugins().map((rec: InstalledPluginRecord): string => rec.manifest.id);
+    PluginRegistry.getInstance().movePluginByStep(pluginId, delta, visibleIds).then(() => {
+      this.reloadList();
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '调整顺序失败');
+    });
+  }
+
+  private movePluginTop(pluginId: string, name: string): void {
+    PluginRegistry.getInstance().movePluginToTop(pluginId).then(() => {
+      this.reloadList();
+      HdsFeedback.showToast(`已将「${name}」置顶`);
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '置顶失败');
+    });
+  }
+
+  private openGroupPicker(pluginId: string): void {
+    this.groupPickerPluginId = pluginId;
+    this.quickGroupInput = '';
+    this.showGroupPickerSheet = true;
+  }
+
+  private assignPluginGroup(pluginId: string, groupName: string): void {
+    PluginRegistry.getInstance().setPluginGroup(pluginId, groupName).then(() => {
+      this.reloadList();
+      this.showGroupPickerSheet = false;
+      HdsFeedback.showToast(groupName ? `已移入分组「${groupName}」` : '已移出自定义分组');
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '设置分组失败');
+    });
+  }
+
+  private createGroupFromManager(): void {
+    const name = this.newGroupNameInput.trim();
+    if (!name) {
+      HdsFeedback.showToast('请输入分组名称');
+      return;
+    }
+    PluginRegistry.getInstance().createCustomGroup(name).then((created: string) => {
+      this.newGroupNameInput = '';
+      this.reloadList();
+      HdsFeedback.showToast(`已创建分组「${created}」`);
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '创建分组失败');
+    });
+  }
+
+  private commitRenameGroup(): void {
+    const oldName = this.renamingGroupOld;
+    const nextName = this.renamingGroupInput.trim();
+    if (!oldName || !nextName) {
+      HdsFeedback.showToast('请输入新的分组名称');
+      return;
+    }
+    PluginRegistry.getInstance().renameCustomGroup(oldName, nextName).then((renamed: string) => {
+      if (this.selectedGroup === oldName) {
+        this.selectedGroup = renamed;
+      }
+      this.renamingGroupOld = '';
+      this.renamingGroupInput = '';
+      this.reloadList();
+      HdsFeedback.showToast(`已重命名为「${renamed}」`);
+    }).catch((e: Object) => {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '重命名分组失败');
+    });
+  }
+
+  private confirmDeleteGroup(groupName: string): void {
+    ThemedDialog.showDialog(this.getUIContext(), {
+      title: `删除分组「${groupName}」？`,
+      message: '删除分组不会卸载插件，该分组内的插件将变为未分组。',
+      buttons: [
+        { text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+        { text: '删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }
+      ]
+    }, this.appDarkMode).then((res) => {
+      if (res.index !== 1) return;
+      PluginRegistry.getInstance().deleteCustomGroup(groupName).then(() => {
+        if (this.selectedGroup === groupName) {
+          this.selectedGroup = '__all__';
+        }
+        if (this.renamingGroupOld === groupName) {
+          this.renamingGroupOld = '';
+          this.renamingGroupInput = '';
+        }
+        this.reloadList();
+        HdsFeedback.showToast(`已删除分组「${groupName}」`);
+      }).catch((e: Object) => {
+        HdsFeedback.showToast(e instanceof Error ? e.message : '删除分组失败');
+      });
+    }).catch(() => {});
+  }
+
+  /** 不搜索且非手动排序时按“已启用 / 已关闭”分组显示；两组都有插件才出组标题，否则就是一整列。 */
   private groupedView(list: InstalledPluginRecord[]): boolean {
-    if (this.searchKeyword.trim()) return false;
+    if (this.reorderMode || this.searchKeyword.trim()) return false;
     const enabled = list.filter((rec: InstalledPluginRecord): boolean => rec.enabled).length;
     return enabled > 0 && enabled < list.length;
   }
@@ -393,13 +558,15 @@ struct PluginManagerPage {
     const kw = this.searchKeyword.trim().toLowerCase();
     return this.plugins.filter((rec: InstalledPluginRecord): boolean => {
       const m = rec.manifest;
+      if (!this.inGroup(rec, this.selectedGroup)) return false;
       if (!this.inCategory(rec, this.selectedCategory)) return false;
       if (!kw) return true;
       return (
         m.name.toLowerCase().includes(kw) ||
         m.id.toLowerCase().includes(kw) ||
         m.description.toLowerCase().includes(kw) ||
-        m.author.toLowerCase().includes(kw)
+        m.author.toLowerCase().includes(kw) ||
+        rec.group.toLowerCase().includes(kw)
       );
     });
   }
@@ -876,6 +1043,7 @@ struct PluginManagerPage {
         icon: $r('sys.symbol.more'),
         accessibilityLabel: '更多',
         onTap: (): void => {
+          this.pageMoreSubmenu = '';
           this.showPageMoreMenu = !this.showPageMoreMenu;
         }
       })
@@ -884,6 +1052,7 @@ struct PluginManagerPage {
             this.pageMoreMenu();
           }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
             this.showPageMoreMenu = false;
+            this.pageMoreSubmenu = '';
           }))
     }
     .margin({ right: AppSpacing.XL })
@@ -939,15 +1108,114 @@ struct PluginManagerPage {
   }
 
   @Builder
+  sortOptionRow(mode: PluginSortMode, title: string, directionHint: string) {
+    Row({ space: AppSpacing.SM }) {
+      Text(title)
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.sortMode === mode
+          ? ThemeRuntime.accentColor(this.appDarkMode)
+          : ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .fontWeight(this.sortMode === mode ? FontWeight.Medium : FontWeight.Regular)
+        .layoutWeight(1)
+      if (this.sortMode === mode && directionHint) {
+        Text(directionHint)
+          .fontSize(11)
+          .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+      }
+      if (this.sortMode === mode) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+      }
+    }
+    .width('100%')
+    .height(40)
+    .padding({ left: 12, right: 12 })
+    .borderRadius(8)
+    .onClick(() => {
+      this.selectSortMode(mode);
+    })
+  }
+
+  @Builder
   pageMoreMenu() {
     Column() {
-      PopupMenuAction($r('sys.symbol.doc_text'), '插件调试', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
-        this.showPageMoreMenu = false;
-        router.pushUrl({ url: 'pages/PluginDebug' }).catch(() => {});
-      })
+      if (this.pageMoreSubmenu === 'sort') {
+        Row({ space: AppSpacing.XS }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(15)
+            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+          Text('排序方式')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        }
+        .width('100%')
+        .height(34)
+        .padding({ left: 10, right: 10 })
+        .onClick(() => {
+          this.pageMoreSubmenu = '';
+        })
+
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 10, right: 10, bottom: 4 })
+
+        this.sortOptionRow('custom', '自定义排序', '')
+        this.sortOptionRow('updated', '最近更新', this.sortAscending ? '旧→新' : '新→旧')
+        this.sortOptionRow('installed', '安装时间', this.sortAscending ? '旧→新' : '新→旧')
+        this.sortOptionRow('name', '插件名称', this.sortAscending ? 'A→Z' : 'Z→A')
+      } else {
+        PopupMenuAction($r('sys.symbol.sort'), '排序方式', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.pageMoreSubmenu = 'sort';
+        })
+        PopupMenuAction(
+          $r('sys.symbol.text_arrow_up_and_down'),
+          this.reorderMode ? '完成排序' : '手动排序',
+          this.reorderMode ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
+          () => {
+            this.showPageMoreMenu = false;
+            this.pageMoreSubmenu = '';
+            this.reorderMode = !this.reorderMode;
+          }
+        )
+        PopupMenuAction($r('sys.symbol.folder'), '分组管理', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showPageMoreMenu = false;
+          this.pageMoreSubmenu = '';
+          this.newGroupNameInput = '';
+          this.renamingGroupOld = '';
+          this.renamingGroupInput = '';
+          this.showGroupManagerSheet = true;
+        })
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ left: 12, right: 12, top: 4, bottom: 4 })
+        PopupMenuAction($r('sys.symbol.doc_text'), '插件调试', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+          this.showPageMoreMenu = false;
+          this.pageMoreSubmenu = '';
+          router.pushUrl({ url: 'pages/PluginDebug' }).catch(() => {});
+        })
+      }
     }
-    .width(170)
+    .width(196)
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  @Builder
+  groupChip(id: string, label: string) {
+    Text(`${label} ${this.groupCount(id)}`)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(this.selectedGroup === id ? '#FFFFFF' : ThemeRuntime.primaryTextColor(this.appDarkMode))
+      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+      .borderRadius(14)
+      .backgroundColor(this.selectedGroup === id
+        ? ThemeRuntime.accentColor(this.appDarkMode)
+        : ThemeRuntime.inputColor(this.appDarkMode))
+      .onClick(() => {
+        this.selectedGroup = id;
+      })
   }
 
   @Builder
@@ -1155,6 +1423,19 @@ struct PluginManagerPage {
           .color(ThemeRuntime.hairlineColor(this.appDarkMode))
           .margin({ left: 12, right: 12, top: 4, bottom: 4 })
       }
+      PopupMenuAction($r('sys.symbol.arrow_up_to_line'), '移至顶部', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.actionPluginId = '';
+        this.movePluginTop(rec.manifest.id, rec.manifest.name);
+      })
+      PopupMenuAction($r('sys.symbol.folder'), rec.group ? `分组：${rec.group}` : '设置分组',
+        rec.group ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.actionPluginId = '';
+        this.openGroupPicker(rec.manifest.id);
+      })
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .margin({ left: 12, right: 12, top: 4, bottom: 4 })
       PopupMenuAction($r('sys.symbol.gearshape'), '配置', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
         this.actionPluginId = '';
         this.openPluginSettings(rec.manifest.id);
@@ -1177,7 +1458,7 @@ struct PluginManagerPage {
   }
 
   @Builder
-  pluginCard(rec: InstalledPluginRecord) {
+  pluginCard(rec: InstalledPluginRecord, reorderIndex: number = -1, reorderTotal: number = 0) {
     Column({ space: AppSpacing.SM }) {
       Row({ space: AppSpacing.MD }) {
         Column({ space: 4 }) {
@@ -1215,19 +1496,68 @@ struct PluginManagerPage {
         .layoutWeight(1)
         .opacity(rec.enabled ? 1 : 0.6)
 
-        AdaptiveSwitch({
-          isOn: rec.enabled,
-          onChange: (isOn: boolean) => {
-            PluginRegistry.getInstance().setPluginEnabled(rec.manifest.id, isOn).then(() => {
-              this.reloadList();
-              if (isOn && requiresWebParseGate(rec.manifest) && !WebParseSettingsStore.isNoticeAccepted()) {
-                router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
-              }
-            }).catch((e: Object) => {
-              HdsFeedback.showToast(e instanceof Error ? e.message : '切换状态失败');
-            });
+        if (this.reorderMode) {
+          Row({ space: 6 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.arrow_up_to_line'))
+                .fontSize(15)
+                .fontColor([reorderIndex > 0 ? ThemeRuntime.primaryTextColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode)])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .opacity(reorderIndex > 0 ? 1 : 0.35)
+            .enabled(reorderIndex > 0)
+            .accessibilityText(`置顶${rec.manifest.name}`)
+            .onClick(() => this.movePluginTop(rec.manifest.id, rec.manifest.name))
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_up'))
+                .fontSize(15)
+                .fontColor([reorderIndex > 0 ? ThemeRuntime.primaryTextColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode)])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .opacity(reorderIndex > 0 ? 1 : 0.35)
+            .enabled(reorderIndex > 0)
+            .accessibilityText(`上移${rec.manifest.name}`)
+            .onClick(() => this.movePluginInView(rec.manifest.id, -1))
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(15)
+                .fontColor([reorderIndex >= 0 && reorderIndex < reorderTotal - 1
+                  ? ThemeRuntime.primaryTextColor(this.appDarkMode)
+                  : ThemeRuntime.subTextColor(this.appDarkMode)])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .opacity(reorderIndex >= 0 && reorderIndex < reorderTotal - 1 ? 1 : 0.35)
+            .enabled(reorderIndex >= 0 && reorderIndex < reorderTotal - 1)
+            .accessibilityText(`下移${rec.manifest.name}`)
+            .onClick(() => this.movePluginInView(rec.manifest.id, 1))
           }
-        })
+          .flexShrink(0)
+        } else {
+          AdaptiveSwitch({
+            isOn: rec.enabled,
+            onChange: (isOn: boolean) => {
+              PluginRegistry.getInstance().setPluginEnabled(rec.manifest.id, isOn).then(() => {
+                this.reloadList();
+                if (isOn && requiresWebParseGate(rec.manifest) && !WebParseSettingsStore.isNoticeAccepted()) {
+                  router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
+                }
+              }).catch((e: Object) => {
+                HdsFeedback.showToast(e instanceof Error ? e.message : '切换状态失败');
+              });
+            }
+          })
+        }
       }
       .width('100%')
 
@@ -1240,26 +1570,49 @@ struct PluginManagerPage {
           .layoutWeight(1)
           .opacity(rec.enabled ? 1 : 0.6)
 
-        Stack() {
-          SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-            .fontSize(16)
-            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        if (rec.group) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.folder'))
+              .fontSize(10)
+              .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+            Text(rec.group)
+              .fontSize(10)
+              .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .maxLines(1)
+          }
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(8)
+          .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+          .flexShrink(0)
+          .onClick(() => {
+            if (!this.reorderMode) {
+              this.selectedGroup = rec.group;
+            }
+          })
         }
-        .width(28)
-        .height(28)
-        .flexShrink(0)
-        .borderRadius(14)
-        .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
-        .accessibilityText('更多操作')
-        .onClick(() => {
-          this.actionPluginId = this.actionPluginId === rec.manifest.id ? '' : rec.manifest.id;
-        })
-        .bindPopup(this.actionPluginId === rec.manifest.id,
-          ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-            this.pluginActionMenu(rec);
-          }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
-            if (this.actionPluginId === rec.manifest.id) this.actionPluginId = '';
-          }))
+
+        if (!this.reorderMode) {
+          Stack() {
+            SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+              .fontSize(16)
+              .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+          }
+          .width(28)
+          .height(28)
+          .flexShrink(0)
+          .borderRadius(14)
+          .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+          .accessibilityText('更多操作')
+          .onClick(() => {
+            this.actionPluginId = this.actionPluginId === rec.manifest.id ? '' : rec.manifest.id;
+          })
+          .bindPopup(this.actionPluginId === rec.manifest.id,
+            ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+              this.pluginActionMenu(rec);
+            }, Placement.BottomRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), (): void => {
+              if (this.actionPluginId === rec.manifest.id) this.actionPluginId = '';
+            }))
+        }
       }
       .width('100%')
     }
@@ -1268,6 +1621,7 @@ struct PluginManagerPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
     .onClick(() => {
+      if (this.reorderMode) return;
       // 点卡片优先进插件主页（工具面板 / 底栏面板 / 票夹）；没有主页或已停用时回落到配置页。
       if (this.mainActionLabel(rec)) {
         this.runMainAction(rec);
@@ -1593,10 +1947,263 @@ struct PluginManagerPage {
     .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
   }
 
+  private groupPickerTargetRecord(): InstalledPluginRecord | null {
+    if (!this.groupPickerPluginId) return null;
+    return this.plugins.find((rec: InstalledPluginRecord): boolean => rec.manifest.id === this.groupPickerPluginId) || null;
+  }
+
+  @Builder
+  groupManagerSheetContent() {
+    Column({ space: AppSpacing.MD }) {
+      Row() {
+        Text('插件分组管理')
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .layoutWeight(1)
+        Button('关闭')
+          .height(30)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .backgroundColor(Color.Transparent)
+          .onClick(() => {
+            this.showGroupManagerSheet = false;
+          })
+      }
+      .width('100%')
+
+      Row({ space: AppSpacing.SM }) {
+        TextInput({ placeholder: '输入新分组名称（最多 20 字）', text: this.newGroupNameInput })
+          .height(40)
+          .layoutWeight(1)
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .borderRadius(ThemeRuntime.mediumRadius())
+          .onChange((val: string) => {
+            this.newGroupNameInput = val;
+          })
+        Button('新建')
+          .height(40)
+          .fontSize(AppFontSize.BODY)
+          .fontColor('#FFFFFF')
+          .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .onClick(() => this.createGroupFromManager())
+      }
+      .width('100%')
+
+      if (this.customGroups.length === 0) {
+        Text('还没有自定义分组，可先在上方新建分组，或在插件卡片的「⋯」菜单里直接分组。')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .width('100%')
+          .padding(AppSpacing.LG)
+          .borderRadius(ThemeRuntime.cardRadius())
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      } else {
+        Scroll() {
+          Column({ space: AppSpacing.SM }) {
+            ForEach(this.customGroups, (groupName: string) => {
+              Column({ space: AppSpacing.SM }) {
+                if (this.renamingGroupOld === groupName) {
+                  Row({ space: AppSpacing.SM }) {
+                    TextInput({ placeholder: '新分组名', text: this.renamingGroupInput })
+                      .height(36)
+                      .layoutWeight(1)
+                      .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+                      .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                      .onChange((val: string) => {
+                        this.renamingGroupInput = val;
+                      })
+                    Button('保存')
+                      .height(34)
+                      .fontSize(AppFontSize.CAPTION)
+                      .fontColor('#FFFFFF')
+                      .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+                      .onClick(() => this.commitRenameGroup())
+                    Button('取消')
+                      .height(34)
+                      .fontSize(AppFontSize.CAPTION)
+                      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                      .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+                      .onClick(() => {
+                        this.renamingGroupOld = '';
+                        this.renamingGroupInput = '';
+                      })
+                  }
+                  .width('100%')
+                } else {
+                  Row({ space: AppSpacing.SM }) {
+                    SymbolGlyph($r('sys.symbol.folder'))
+                      .fontSize(18)
+                      .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+                    Column({ space: 2 }) {
+                      Text(groupName)
+                        .fontSize(AppFontSize.BODY)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                      Text(`${this.groupCount(groupName)} 个插件`)
+                        .fontSize(11)
+                        .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                        .fontSize(16)
+                        .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+                    }
+                    .width(32)
+                    .height(32)
+                    .borderRadius(16)
+                    .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+                    .accessibilityText(`重命名分组${groupName}`)
+                    .onClick(() => {
+                      this.renamingGroupOld = groupName;
+                      this.renamingGroupInput = groupName;
+                    })
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.trash'))
+                        .fontSize(16)
+                        .fontColor([ThemeRuntime.dangerColor(this.appDarkMode)])
+                    }
+                    .width(32)
+                    .height(32)
+                    .borderRadius(16)
+                    .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+                    .accessibilityText(`删除分组${groupName}`)
+                    .onClick(() => this.confirmDeleteGroup(groupName))
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+              }
+              .width('100%')
+              .padding(AppSpacing.MD)
+              .borderRadius(ThemeRuntime.cardRadius())
+              .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+            }, (groupName: string) => `${groupName}:${this.renamingGroupOld}:${this.plugins.length}`)
+          }
+          .width('100%')
+        }
+        .constraintSize({ maxHeight: 360 })
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({
+      left: AppSpacing.XL,
+      right: AppSpacing.XL,
+      top: AppSpacing.XL,
+      bottom: Math.max(this.navBarHeight, AppSpacing.LG) + AppSpacing.MD
+    })
+  }
+
+  @Builder
+  groupPickerSheetContent() {
+    Column({ space: AppSpacing.MD }) {
+      Row() {
+        Text(this.groupPickerTargetRecord()
+          ? `设置「${this.groupPickerTargetRecord()!.manifest.name}」分组`
+          : '设置插件分组')
+          .fontSize(AppFontSize.SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Button('关闭')
+          .height(30)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .backgroundColor(Color.Transparent)
+          .onClick(() => {
+            this.showGroupPickerSheet = false;
+          })
+      }
+      .width('100%')
+
+      Row({ space: AppSpacing.SM }) {
+        TextInput({ placeholder: '新建分组并直接移入', text: this.quickGroupInput })
+          .height(40)
+          .layoutWeight(1)
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .borderRadius(ThemeRuntime.mediumRadius())
+          .onChange((val: string) => {
+            this.quickGroupInput = val;
+          })
+        Button('移入')
+          .height(40)
+          .fontSize(AppFontSize.BODY)
+          .fontColor('#FFFFFF')
+          .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .onClick(() => {
+            const name = this.quickGroupInput.trim();
+            if (!name) {
+              HdsFeedback.showToast('请输入分组名称');
+              return;
+            }
+            if (this.groupPickerPluginId) {
+              this.assignPluginGroup(this.groupPickerPluginId, name);
+            }
+          })
+      }
+      .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        Text('不分组')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor((this.groupPickerTargetRecord()?.group || '') === ''
+            ? '#FFFFFF'
+            : ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .margin({ right: 8, bottom: 8 })
+          .borderRadius(16)
+          .backgroundColor((this.groupPickerTargetRecord()?.group || '') === ''
+            ? ThemeRuntime.accentColor(this.appDarkMode)
+            : ThemeRuntime.cardColor(this.appDarkMode))
+          .onClick(() => {
+            if (this.groupPickerPluginId) {
+              this.assignPluginGroup(this.groupPickerPluginId, '');
+            }
+          })
+
+        ForEach(this.customGroups, (groupName: string) => {
+          Text(groupName)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor((this.groupPickerTargetRecord()?.group || '') === groupName
+              ? '#FFFFFF'
+              : ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .margin({ right: 8, bottom: 8 })
+            .borderRadius(16)
+            .backgroundColor((this.groupPickerTargetRecord()?.group || '') === groupName
+              ? ThemeRuntime.accentColor(this.appDarkMode)
+              : ThemeRuntime.cardColor(this.appDarkMode))
+            .onClick(() => {
+              if (this.groupPickerPluginId) {
+                this.assignPluginGroup(this.groupPickerPluginId, groupName);
+              }
+            })
+        }, (groupName: string) => `${groupName}:${this.groupPickerPluginId}`)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({
+      left: AppSpacing.XL,
+      right: AppSpacing.XL,
+      top: AppSpacing.XL,
+      bottom: Math.max(this.navBarHeight, AppSpacing.LG) + AppSpacing.MD
+    })
+  }
+
   @Builder
   pageContent() {
     Column({ space: AppSpacing.MD }) {
-      TextInput({ placeholder: '搜索已安装插件（名称 / ID / 描述）', text: this.searchKeyword })
+      TextInput({ placeholder: '搜索已安装插件（名称 / ID / 描述 / 分组）', text: this.searchKeyword })
         .height(40)
         .width('100%')
         .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
@@ -1624,6 +2231,71 @@ struct PluginManagerPage {
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
       .width('100%')
+
+      if (this.customGroups.length > 0) {
+        Scroll() {
+          Row({ space: AppSpacing.SM }) {
+            this.groupChip('__all__', '全部分组')
+            ForEach(this.customGroups, (groupName: string) => {
+              this.groupChip(groupName, groupName)
+            }, (groupName: string) => `${groupName}:${this.selectedGroup}:${this.plugins.length}`)
+            if (this.groupCount('__ungrouped__') > 0 || this.selectedGroup === '__ungrouped__') {
+              this.groupChip('__ungrouped__', '未分组')
+            }
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+
+      if (this.reorderMode) {
+        Row({ space: AppSpacing.SM }) {
+          SymbolGlyph($r('sys.symbol.text_arrow_up_and_down'))
+            .fontSize(16)
+            .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+          Text('正在手动排序（点右侧按钮调整顺序，自动保存）')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .layoutWeight(1)
+          Button('完成')
+            .height(28)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor('#FFFFFF')
+            .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.reorderMode = false;
+            })
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.SM, bottom: AppSpacing.SM })
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      } else if (this.plugins.length > 0) {
+        Row({ space: AppSpacing.MD }) {
+          Text(`排序：${this.sortModeLabel()}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            .layoutWeight(1)
+          Text('手动排序')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.reorderMode = true;
+            })
+          Text('分组管理')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.newGroupNameInput = '';
+              this.renamingGroupOld = '';
+              this.renamingGroupInput = '';
+              this.showGroupManagerSheet = true;
+            })
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+      }
 
       if (this.showUrlImportDialog) {
         Column({ space: AppSpacing.SM }) {
@@ -1720,16 +2392,16 @@ struct PluginManagerPage {
         ForEach(this.filteredByEnabled(true),
           (rec: InstalledPluginRecord) => {
             this.pluginCard(rec)
-          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}:${rec.sortOrder}:${rec.group}`)
         this.groupTitle(false)
         ForEach(this.filteredByEnabled(false),
           (rec: InstalledPluginRecord) => {
             this.pluginCard(rec)
-          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+          }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}:${rec.sortOrder}:${rec.group}`)
       } else {
-        ForEach(this.filteredPlugins(), (rec: InstalledPluginRecord) => {
-          this.pluginCard(rec)
-        }, (rec: InstalledPluginRecord) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}`)
+        ForEach(this.filteredPlugins(), (rec: InstalledPluginRecord, idx: number) => {
+          this.pluginCard(rec, idx, this.filteredPlugins().length)
+        }, (rec: InstalledPluginRecord, idx: number) => `${rec.manifest.id}:${rec.updatedAt}:${rec.enabled}:${rec.sortOrder}:${rec.group}:${this.reorderMode}:${idx}`)
       }
     }
     .width('calc(100% - 24vp)')
@@ -1794,6 +2466,37 @@ struct PluginManagerPage {
           height: '82%',
           showClose: false,
           backgroundColor: ThemeRuntime.pageColor(this.appDarkMode)
+        })
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showGroupManagerSheet, this.groupManagerSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          showClose: false,
+          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode),
+          onDisappear: () => {
+            this.showGroupManagerSheet = false;
+            this.renamingGroupOld = '';
+            this.renamingGroupInput = '';
+          }
+        })
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showGroupPickerSheet, this.groupPickerSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          showClose: false,
+          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode),
+          onDisappear: () => {
+            this.showGroupPickerSheet = false;
+            this.groupPickerPluginId = '';
+          }
         })
     }
     .width('100%')

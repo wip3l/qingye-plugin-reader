@@ -7,6 +7,7 @@ import {
   normalizeSafePluginRelPath,
   PluginManifest,
   PluginPermission,
+  PluginSettingValue,
   requiresWebParseGate
 } from '../spec/PluginManifest';
 import {
@@ -1318,7 +1319,7 @@ function utf8Bytes(str: string): Uint8Array {
 
 export class PluginHostDispatcher {
   private readonly port: PluginEngineHostPort;
-  private readonly getConfigMap: (pluginId: string) => Record<string, string | number | boolean>;
+  private readonly getConfigMap: (pluginId: string) => Record<string, PluginSettingValue>;
   private readonly setConfigValue: (pluginId: string, key: string, value: unknown) => Promise<void>;
   private readonly kvCache: Map<string, Record<string, unknown>> = new Map();
   private readonly logs: Map<string, PluginLogEntry[]> = new Map();
@@ -1341,7 +1342,7 @@ export class PluginHostDispatcher {
 
   constructor(
     port: PluginEngineHostPort,
-    getConfigMap: (pluginId: string) => Record<string, string | number | boolean>,
+    getConfigMap: (pluginId: string) => Record<string, PluginSettingValue>,
     setConfigValue: (pluginId: string, key: string, value: unknown) => Promise<void>
   ) {
     this.port = port;
@@ -2590,7 +2591,8 @@ export class PluginHostDispatcher {
         if (
           targetRaw !== 'AccountCenter' &&
           targetRaw !== 'AccountPasswordLogin' &&
-          targetRaw !== 'AccountSecurity'
+          targetRaw !== 'AccountSecurity' &&
+          targetRaw !== 'CloudFiles'
         ) {
           throw new Error(`不支持的账号管理目标页面: ${targetRaw}`);
         }

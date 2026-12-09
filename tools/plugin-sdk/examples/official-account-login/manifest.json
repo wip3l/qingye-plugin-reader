@@ -3,9 +3,9 @@
   "formatVersion": 1,
   "id": "io.qingye.account",
   "name": "账号登录",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "QingYe Modular",
-  "description": "按需挂载官方账号登录、注册、会话续签与账号中心入口；停用后应用保持纯离线本地模式并保留已有登录凭证。",
+  "description": "按需挂载官方账号登录、注册、会话续签、账号中心与我的云空间入口；停用后应用保持纯离线本地模式并保留已有登录凭证。",
   "runtime": "js",
   "main": "src/index.js",
   "permissions": [
@@ -28,6 +28,11 @@
       "id": "open_account_security",
       "label": "登录与账号安全",
       "handler": "openAccountSecurityAction"
+    },
+    {
+      "id": "open_cloud_files",
+      "label": "打开我的云空间",
+      "handler": "openCloudFilesAction"
     }
   ],
   "contributes": {

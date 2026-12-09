@@ -336,9 +336,6 @@ struct AudioBookPage {
         onAddToShelf: () => {
           this.addBookToShelf().catch((error: Error) => console.warn('听书页加入书架失败:', error));
         },
-        onOpenDownload: () => {
-          this.openOfflineMenu(this.getUIContext()).catch((error: Error) => console.warn('打开离线下载菜单失败:', error));
-        },
         onTogglePlayback: () => {
           this.togglePlayback();
         }

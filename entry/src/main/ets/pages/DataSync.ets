@@ -252,6 +252,25 @@ struct DataSyncPage {
       .backgroundColor(this.cardColor())
     }
 
+    if (this.accountManagerEnabled && this.accountLoggedIn && this.isSuperMember()) {
+      this.sectionTitle('云空间')
+      Column() {
+        SettingNavRow({
+          title: '我的云空间',
+          description: '上传、下载与删除云端书籍、字体和自定义主题',
+          showDivider: false,
+          onTap: () => {
+            router.pushUrl({ url: 'pages/CloudFiles' });
+          }
+        })
+      }
+      .width('calc(100% - 24vp)')
+      .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+      .borderRadius(ThemeRuntime.cardRadius())
+      .clip(true)
+      .backgroundColor(this.cardColor())
+    }
+
     this.sectionTitle('备份与迁移')
     Column() {
       SettingNavRow({

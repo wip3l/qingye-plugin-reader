@@ -265,7 +265,8 @@ export interface PluginSyncRunResult {
 export type PluginAccountRouteTarget =
   | 'AccountCenter'
   | 'AccountPasswordLogin'
-  | 'AccountSecurity';
+  | 'AccountSecurity'
+  | 'CloudFiles';
 
 export interface PluginAccountSummary {
   loggedIn: boolean;

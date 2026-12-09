@@ -24,7 +24,17 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const VERSION_RE = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/;
 const DOMAIN_RE = /^(?:\*|\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?)$/i;
 const VALID_RUNTIMES = new Set(['js', 'python', 'html', 'declarative']);
-const VALID_SETTING_TYPES = new Set(['text', 'secret', 'boolean', 'number', 'select', 'textarea']);
+const VALID_SETTING_TYPES = new Set([
+  'text',
+  'secret',
+  'boolean',
+  'number',
+  'slider',
+  'select',
+  'multiselect',
+  'sortable',
+  'textarea'
+]);
 const VALID_PERMISSIONS = new Set([
   'storage',
   'secrets',
@@ -296,8 +306,20 @@ export function validatePluginDirectory(pluginDir) {
       if (!VALID_SETTING_TYPES.has(type)) {
         errors.push(`设置项 ${key} 的类型无效: ${type}`);
       }
-      if (type === 'select' && (!Array.isArray(field.options) || field.options.length === 0)) {
-        errors.push(`select 类型设置项 ${key} 必须提供非空 options`);
+      if ((type === 'select' || type === 'multiselect' || type === 'sortable') &&
+        (!Array.isArray(field.options) || field.options.length === 0)) {
+        errors.push(`${type} 类型设置项 ${key} 必须提供非空 options`);
+      }
+      if (type === 'slider') {
+        const min = typeof field.min === 'number' && Number.isFinite(field.min) ? field.min : 0;
+        const max = typeof field.max === 'number' && Number.isFinite(field.max) ? field.max : 100;
+        const step = typeof field.step === 'number' && Number.isFinite(field.step) ? field.step : 1;
+        if (max <= min) {
+          errors.push(`slider 设置项 ${key} 的 max 必须大于 min`);
+        }
+        if (step <= 0) {
+          errors.push(`slider 设置项 ${key} 的 step 必须大于 0`);
+        }
       }
     });
   }

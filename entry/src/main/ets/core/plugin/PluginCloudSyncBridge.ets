@@ -20,8 +20,9 @@ export interface CloudSyncPluginEffectiveState {
  * 官方云同步扩展状态桥接（插件驱动）。
  *
  * 未安装或未启用声明 `contributes.syncManager` 的插件（如 `io.qingye.cloudsync`）时：
- * - “我的”页隐藏「数据同步」入口，账号/会员页隐藏「我的云空间」，设置搜索隐藏同步条目；
+ * - “我的 › 数据与存储”隐藏云同步设置与同步管理项，设置搜索隐藏云同步条目；
  * - 后台自动同步（CloudSyncCoordinator）与文件自动同步（CloudAutoSync）全部静默停用，不发起网络请求；
+ * - 手动管理「我的云空间」（上传/下载/删除云端书籍、字体、主题）归属账号登录插件，不再依赖云同步插件；
  * - 本地已保存的同步配置与账号数据保持不变，重新启用插件后即刻恢复。
  */
 export class PluginCloudSyncBridge {
@@ -129,8 +130,8 @@ export class PluginCloudSyncBridge {
       throw new Error('请先在“我的 › 插件管理”中启用官方云同步插件');
     }
     if (target === 'CloudFiles') {
-      if (!PluginCloudSyncBridge.isFileSyncEnabled()) {
-        throw new Error('当前云同步插件未启用云文件同步能力');
+      if (!AccountSessionStore.isAccountPluginEnabled()) {
+        throw new Error('请先在“我的 › 插件管理”中安装并启用账号登录插件');
       }
       PluginCloudSyncBridge.requestClosePanels();
       await router.pushUrl({ url: 'pages/CloudFiles' });

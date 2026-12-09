@@ -9,41 +9,101 @@
 <body>
   <!-- navigationStyle: custom 时由插件自绘顶栏；宿主画标题栏（default）时 data-qy-nav-hide 自动隐藏 -->
   <header class="topbar" data-qy-nav-hide>
-    <div class="title">书源榜单</div>
-    <button id="btnRefresh" class="icon-btn" aria-label="刷新">↻</button>
+    <div class="title-group">
+      <div class="title">书源榜单</div>
+      <div id="activeSourceSub" class="title-sub" hidden></div>
+    </div>
+    <div class="top-actions">
+      <button id="btnSourceMgr" class="pill-btn" type="button" aria-label="筛选与排序书源">源站</button>
+      <button id="btnLayoutToggle" class="icon-btn" type="button" aria-label="切换榜单布局" title="切换网格/横滑">⊞</button>
+      <button id="btnRefresh" class="icon-btn" type="button" aria-label="刷新" title="刷新当前源">↻</button>
+    </div>
   </header>
 
-  <!-- 首页：轮播 + 书源切换 + 分区 -->
+  <!-- 首页：轮播 + 书源快捷栏 + 分类标签 + 分区卡片 -->
   <main id="homeView">
     <section id="hero" class="hero" hidden>
       <div id="heroTrack" class="hero-track"></div>
       <div id="heroDots" class="hero-dots"></div>
     </section>
 
-    <nav id="sourceChips" class="chips"></nav>
-    <!-- 平台切换（书源自带的平台 / 来源选择）或菜单分组（男频 / 女频 …） -->
-    <nav id="tabChips" class="chips tabs" hidden></nav>
+    <div class="bar-row">
+      <nav id="sourceChips" class="chips" aria-label="已启用书源"></nav>
+    </div>
+
+    <div id="tabRow" class="bar-row sub-bar" hidden>
+      <nav id="tabChips" class="chips tabs" aria-label="榜单分组与平台"></nav>
+      <button id="btnMenuMgr" class="mini-pill" type="button" hidden>排序</button>
+    </div>
 
     <div id="status" class="status">正在读取书源…</div>
-    <div id="sections"></div>
+    <div id="sections" class="sections"></div>
   </main>
 
   <!-- 完整榜单 -->
   <main id="listView" hidden>
     <div class="list-head" data-qy-nav-hide>
-      <button id="btnBack" class="icon-btn" aria-label="返回">‹</button>
-      <div id="listTitle" class="list-title"></div>
+      <button id="btnBack" class="icon-btn" type="button" aria-label="返回">‹</button>
+      <div class="list-head-text">
+        <div id="listTitle" class="list-title"></div>
+        <div id="listSub" class="list-sub"></div>
+      </div>
     </div>
     <div id="listGrid" class="grid"></div>
     <div id="listStatus" class="status"></div>
-    <button id="btnMore" class="more" hidden>加载更多</button>
+    <button id="btnMore" class="more" type="button" hidden>加载更多</button>
   </main>
 
-  <!-- 书籍卡片 -->
+  <!-- 书源筛选与排序抽屉 -->
+  <div id="sourceModal" class="modal-mask" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="源站筛选与排序">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">源站筛选与排序</div>
+          <div id="sourceModalSub" class="modal-sub">勾选常用书源并调整展示顺序</div>
+        </div>
+        <button id="sourceModalClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-toolbar">
+        <input id="sourceSearchInput" class="search-input" type="search" placeholder="搜索书源名称或分组">
+        <div class="modal-quick-actions">
+          <button id="btnShowAllSources" class="mini-pill" type="button">全部显示</button>
+          <button id="btnResetSources" class="mini-pill" type="button">重置顺序</button>
+        </div>
+      </div>
+      <nav id="sourceGroupChips" class="chips compact" hidden></nav>
+      <div id="sourceMgrList" class="mgr-list"></div>
+    </div>
+  </div>
+
+  <!-- 当前源榜单分区筛选与排序抽屉 -->
+  <div id="menuModal" class="modal-mask" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="榜单分区排序与隐藏">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">榜单排序与隐藏</div>
+          <div id="menuModalSub" class="modal-sub">调整当前书源首页展示的榜单顺序</div>
+        </div>
+        <button id="menuModalClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-toolbar single">
+        <div class="modal-quick-actions">
+          <button id="btnShowAllMenus" class="mini-pill" type="button">全部显示</button>
+          <button id="btnResetMenus" class="mini-pill" type="button">恢复默认</button>
+        </div>
+      </div>
+      <div id="menuMgrList" class="mgr-list"></div>
+    </div>
+  </div>
+
+  <!-- 书籍详情弹窗 -->
   <div id="sheetMask" class="sheet-mask" hidden>
     <div class="sheet" role="dialog" aria-modal="true">
-      <div class="sheet-cover"><img id="sheetCover" alt=""></div>
-      <button id="sheetClose" class="sheet-close" aria-label="关闭">×</button>
+      <div class="sheet-cover">
+        <div id="sheetCoverBlur" class="sheet-cover-blur"></div>
+        <img id="sheetCover" alt="">
+      </div>
+      <button id="sheetClose" class="sheet-close" type="button" aria-label="关闭">×</button>
       <div class="sheet-body">
         <div id="sheetName" class="sheet-name"></div>
         <div class="sheet-meta">
@@ -52,10 +112,10 @@
         </div>
         <div id="sheetTags" class="sheet-tags"></div>
         <div id="sheetIntro" class="sheet-intro clamp"></div>
-        <button id="sheetExpand" class="link">点击展开</button>
+        <button id="sheetExpand" class="link" type="button">点击展开</button>
         <div class="sheet-actions">
-          <button id="sheetSearch" class="ghost">全网搜索</button>
-          <button id="sheetOpen" class="primary">打开详情</button>
+          <button id="sheetSearch" class="ghost" type="button">全网搜索</button>
+          <button id="sheetOpen" class="primary" type="button">打开详情</button>
         </div>
       </div>
     </div>

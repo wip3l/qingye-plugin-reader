@@ -6,6 +6,7 @@ import {
   PluginSettingAction,
   PluginSettingField,
   PluginSettingOption,
+  PluginSettingValue,
   requiresWebParseGate
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -25,7 +26,8 @@ struct PluginSettingsPage {
 
   @State pluginId: string = '';
   @State record: InstalledPluginRecord | null = null;
-  @State formValues: Record<string, string | number | boolean> = {};
+  @State formValues: Record<string, PluginSettingValue> = {};
+  @State formRevision: number = 0;
   @State secretDrafts: Record<string, string> = {};
   @State secretExistsMap: Record<string, boolean> = {};
   @State runningActionId: string = '';
@@ -51,6 +53,7 @@ struct PluginSettingsPage {
     this.record = rec;
     if (!rec) return;
     this.formValues = PluginRegistry.getInstance().getSettings(this.pluginId);
+    this.formRevision++;
     const existsNext: Record<string, boolean> = {};
     for (const f of rec.manifest.settings) {
       if (f.type === 'secret') {
@@ -79,13 +82,163 @@ struct PluginSettingsPage {
     }
   }
 
-  private updateFormValue(key: string, value: string | number | boolean): void {
-    const next: Record<string, string | number | boolean> = {};
+  private updateFormValue(key: string, value: PluginSettingValue): void {
+    const next: Record<string, PluginSettingValue> = {};
     for (const k of Object.keys(this.formValues)) {
-      next[k] = this.formValues[k];
+      const existing = this.formValues[k];
+      next[k] = Array.isArray(existing) ? existing.slice() : existing;
     }
-    next[key] = value;
+    next[key] = Array.isArray(value) ? value.slice() : value;
     this.formValues = next;
+    this.formRevision++;
+  }
+
+  private sliderMin(field: PluginSettingField): number {
+    return field.min !== undefined && Number.isFinite(field.min) ? field.min : 0;
+  }
+
+  private sliderMax(field: PluginSettingField): number {
+    const min = this.sliderMin(field);
+    return field.max !== undefined && Number.isFinite(field.max) && field.max > min ? field.max : min + 100;
+  }
+
+  private sliderStep(field: PluginSettingField): number {
+    return field.step !== undefined && Number.isFinite(field.step) && field.step > 0 ? field.step : 1;
+  }
+
+  private decimalPlaces(num: number): number {
+    const text = String(num);
+    const dot = text.indexOf('.');
+    if (dot < 0 || text.includes('e') || text.includes('E')) return 0;
+    return Math.min(6, text.length - dot - 1);
+  }
+
+  private formatSliderNumber(val: number, field: PluginSettingField): string {
+    const digits = Math.max(this.decimalPlaces(this.sliderMin(field)), this.decimalPlaces(this.sliderStep(field)));
+    const text = digits > 0 ? Number(val.toFixed(digits)).toString() : String(Math.round(val));
+    return field.unit ? `${text}${field.unit}` : text;
+  }
+
+  private sliderValue(field: PluginSettingField): number {
+    const raw = this.formValues[field.key];
+    const min = this.sliderMin(field);
+    const max = this.sliderMax(field);
+    const fallback = typeof field.default === 'number' && Number.isFinite(field.default) ? field.default : min;
+    const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+    return Math.max(min, Math.min(max, val));
+  }
+
+  private snapSliderValue(val: number, field: PluginSettingField): number {
+    const min = this.sliderMin(field);
+    const max = this.sliderMax(field);
+    const step = this.sliderStep(field);
+    const clamped = Math.max(min, Math.min(max, Number.isFinite(val) ? val : min));
+    const steps = Math.round((clamped - min) / step);
+    const digits = Math.max(this.decimalPlaces(min), this.decimalPlaces(step));
+    const snapped = min + steps * step;
+    const rounded = digits > 0 ? Number(snapped.toFixed(digits)) : Math.round(snapped);
+    return Math.max(min, Math.min(max, rounded));
+  }
+
+  private stringArrayValue(key: string): string[] {
+    const raw = this.formValues[key];
+    if (!Array.isArray(raw)) return [];
+    return raw.slice();
+  }
+
+  private isOptionSelected(key: string, value: string): boolean {
+    const arr = this.formValues[key];
+    return Array.isArray(arr) && arr.includes(value);
+  }
+
+  private toggleMultiSelectOption(field: PluginSettingField, value: string): void {
+    const current = this.stringArrayValue(field.key);
+    const idx = current.indexOf(value);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+    } else {
+      current.push(value);
+    }
+    this.updateFormValue(field.key, current);
+  }
+
+  private selectAllMultiSelect(field: PluginSettingField): void {
+    const opts = field.options || [];
+    this.updateFormValue(field.key, opts.map((o: PluginSettingOption): string => o.value));
+  }
+
+  private clearMultiSelect(field: PluginSettingField): void {
+    this.updateFormValue(field.key, []);
+  }
+
+  private sortableEnabledOptions(field: PluginSettingField): PluginSettingOption[] {
+    const opts = field.options || [];
+    const map: Map<string, PluginSettingOption> = new Map();
+    for (const o of opts) map.set(o.value, o);
+    const order = this.stringArrayValue(field.key);
+    const out: PluginSettingOption[] = [];
+    for (const val of order) {
+      const found = map.get(val);
+      if (found) out.push(found);
+    }
+    return out;
+  }
+
+  private sortableHiddenOptions(field: PluginSettingField): PluginSettingOption[] {
+    if (field.toggleable === false) return [];
+    const opts = field.options || [];
+    const enabledSet: Set<string> = new Set(this.stringArrayValue(field.key));
+    return opts.filter((o: PluginSettingOption): boolean => !enabledSet.has(o.value));
+  }
+
+  private moveSortableOption(field: PluginSettingField, value: string, delta: number): void {
+    const list = this.stringArrayValue(field.key);
+    const idx = list.indexOf(value);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= list.length) return;
+    const item = list[idx];
+    list.splice(idx, 1);
+    list.splice(target, 0, item);
+    this.updateFormValue(field.key, list);
+  }
+
+  private moveSortableOptionToTop(field: PluginSettingField, value: string): void {
+    const list = this.stringArrayValue(field.key);
+    const idx = list.indexOf(value);
+    if (idx <= 0) return;
+    const item = list[idx];
+    list.splice(idx, 1);
+    list.unshift(item);
+    this.updateFormValue(field.key, list);
+  }
+
+  private toggleSortableOption(field: PluginSettingField, value: string, enable: boolean): void {
+    if (field.toggleable === false) return;
+    const list = this.stringArrayValue(field.key);
+    const idx = list.indexOf(value);
+    if (enable) {
+      if (idx < 0) list.push(value);
+    } else if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+    this.updateFormValue(field.key, list);
+  }
+
+  private resetSortableDefault(field: PluginSettingField): void {
+    const opts = field.options || [];
+    const allowed: Set<string> = new Set(opts.map((o: PluginSettingOption): string => o.value));
+    if (Array.isArray(field.default)) {
+      const defaults = field.default.filter((v: string): boolean => allowed.has(v));
+      if (field.toggleable === false) {
+        const present: Set<string> = new Set(defaults);
+        for (const o of opts) {
+          if (!present.has(o.value)) defaults.push(o.value);
+        }
+      }
+      this.updateFormValue(field.key, defaults);
+      return;
+    }
+    this.updateFormValue(field.key, opts.map((o: PluginSettingOption): string => o.value));
   }
 
   private updateSecretDraft(key: string, value: string): void {
@@ -158,6 +311,28 @@ struct PluginSettingsPage {
               this.updateFormValue(field.key, v);
             }
           })
+        } else if (field.type === 'slider') {
+          Text(this.formatSliderNumber(this.sliderValue(field), field))
+            .fontSize(AppFontSize.BODY)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .fontFeature('"tnum" on')
+        } else if (field.type === 'multiselect' && field.options && field.options.length > 0) {
+          Row({ space: 10 }) {
+            Text('全选')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .onClick(() => this.selectAllMultiSelect(field))
+            Text('清空')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .onClick(() => this.clearMultiSelect(field))
+          }
+        } else if (field.type === 'sortable' && field.options && field.options.length > 0) {
+          Text('恢复默认')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => this.resetSortableDefault(field))
         }
       }
       .width('100%')
@@ -173,6 +348,36 @@ struct PluginSettingsPage {
           .onChange((val: string) => {
             this.updateFormValue(field.key, field.type === 'number' ? (Number(val) || 0) : val);
           })
+      } else if (field.type === 'slider') {
+        Column({ space: 2 }) {
+          Slider({
+            value: this.sliderValue(field),
+            min: this.sliderMin(field),
+            max: this.sliderMax(field),
+            step: this.sliderStep(field),
+            style: SliderStyle.OutSet
+          })
+            .width('100%')
+            .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .trackColor(ThemeRuntime.inputColor(this.appDarkMode))
+            .blockColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onChange((val: number) => {
+              this.updateFormValue(field.key, this.snapSliderValue(val, field));
+            })
+          Row() {
+            Text(this.formatSliderNumber(this.sliderMin(field), field))
+              .fontSize(11)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .fontFeature('"tnum" on')
+            Blank()
+            Text(this.formatSliderNumber(this.sliderMax(field), field))
+              .fontSize(11)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .fontFeature('"tnum" on')
+          }
+          .width('100%')
+        }
+        .width('100%')
       } else if (field.type === 'textarea') {
         TextArea({
           placeholder: field.placeholder || '',
@@ -213,8 +418,154 @@ struct PluginSettingsPage {
               .onClick(() => {
                 this.updateFormValue(field.key, opt.value);
               })
-          }, (opt: PluginSettingOption) => opt.value)
+          }, (opt: PluginSettingOption) => `${opt.value}:${this.formRevision}`)
         }
+      } else if (field.type === 'multiselect' && field.options && field.options.length > 0) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(field.options, (opt: PluginSettingOption) => {
+            Row({ space: 4 }) {
+              if (this.isOptionSelected(field.key, opt.value)) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(11)
+                  .fontColor(['#FFFFFF'])
+              }
+              Text(opt.label)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.isOptionSelected(field.key, opt.value)
+                  ? '#FFFFFF'
+                  : ThemeRuntime.primaryTextColor(this.appDarkMode))
+            }
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .margin({ right: 8, bottom: 8 })
+            .borderRadius(14)
+            .backgroundColor(this.isOptionSelected(field.key, opt.value)
+              ? ThemeRuntime.accentColor(this.appDarkMode)
+              : ThemeRuntime.inputColor(this.appDarkMode))
+            .onClick(() => {
+              this.toggleMultiSelectOption(field, opt.value);
+            })
+          }, (opt: PluginSettingOption) => `${opt.value}:${this.formRevision}`)
+        }
+      } else if (field.type === 'sortable' && field.options && field.options.length > 0) {
+        Column({ space: 6 }) {
+          if (this.sortableEnabledOptions(field).length === 0) {
+            Text('当前未启用任何项，可在下方重新显示')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .width('100%')
+              .padding({ top: 6, bottom: 6 })
+          } else {
+            ForEach(this.sortableEnabledOptions(field), (opt: PluginSettingOption, idx: number) => {
+              Row({ space: 8 }) {
+                Text(`${idx + 1}`)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+                  .width(20)
+                  .textAlign(TextAlign.Center)
+                  .fontFeature('"tnum" on')
+
+                Text(opt.label)
+                  .fontSize(AppFontSize.BODY)
+                  .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.arrow_up_to_line'))
+                    .fontSize(14)
+                    .fontColor([idx > 0 ? ThemeRuntime.primaryTextColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode)])
+                }
+                .width(28)
+                .height(28)
+                .borderRadius(14)
+                .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+                .opacity(idx > 0 ? 1 : 0.35)
+                .enabled(idx > 0)
+                .accessibilityText(`置顶${opt.label}`)
+                .onClick(() => this.moveSortableOptionToTop(field, opt.value))
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.chevron_up'))
+                    .fontSize(14)
+                    .fontColor([idx > 0 ? ThemeRuntime.primaryTextColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode)])
+                }
+                .width(28)
+                .height(28)
+                .borderRadius(14)
+                .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+                .opacity(idx > 0 ? 1 : 0.35)
+                .enabled(idx > 0)
+                .accessibilityText(`上移${opt.label}`)
+                .onClick(() => this.moveSortableOption(field, opt.value, -1))
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.chevron_down'))
+                    .fontSize(14)
+                    .fontColor([idx < this.sortableEnabledOptions(field).length - 1
+                      ? ThemeRuntime.primaryTextColor(this.appDarkMode)
+                      : ThemeRuntime.subTextColor(this.appDarkMode)])
+                }
+                .width(28)
+                .height(28)
+                .borderRadius(14)
+                .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+                .opacity(idx < this.sortableEnabledOptions(field).length - 1 ? 1 : 0.35)
+                .enabled(idx < this.sortableEnabledOptions(field).length - 1)
+                .accessibilityText(`下移${opt.label}`)
+                .onClick(() => this.moveSortableOption(field, opt.value, 1))
+
+                if (field.toggleable !== false) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.minus_circle'))
+                      .fontSize(16)
+                      .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+                  }
+                  .width(28)
+                  .height(28)
+                  .accessibilityText(`隐藏${opt.label}`)
+                  .onClick(() => this.toggleSortableOption(field, opt.value, false))
+                }
+              }
+              .width('100%')
+              .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+              .borderRadius(10)
+              .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+              .alignItems(VerticalAlign.Center)
+            }, (opt: PluginSettingOption, idx: number) => `${opt.value}:${idx}:${this.formRevision}`)
+          }
+
+          if (this.sortableHiddenOptions(field).length > 0) {
+            Column({ space: 6 }) {
+              Text(`已隐藏（${this.sortableHiddenOptions(field).length}）`)
+                .fontSize(11)
+                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                .width('100%')
+                .margin({ top: 4 })
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.sortableHiddenOptions(field), (opt: PluginSettingOption) => {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.plus'))
+                      .fontSize(11)
+                      .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+                    Text(opt.label)
+                      .fontSize(AppFontSize.CAPTION)
+                      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                  }
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(12)
+                  .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+                  .onClick(() => this.toggleSortableOption(field, opt.value, true))
+                }, (opt: PluginSettingOption) => `hidden:${opt.value}:${this.formRevision}`)
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }
+        }
+        .width('100%')
       }
     }
     .width('100%')
