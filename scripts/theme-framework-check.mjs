@@ -260,12 +260,10 @@ assert(indexPage.includes('BottomTabBarStyle.of(this.navigationIcon(tabId, index
   'Tab bar builders do not resolve themed navigation icons');
 assert(!indexPage.includes("$r('app.media.ic_tab_listen')"),
   'The extra tab icon must come from the active icon pack, not a fixed resource');
-// 搜索是发现页上的一层；发现页签只在网页解析开启时出现，可选页签插在“我的”前面。
+// 搜索是发现页上的一层；底栏由 HomeTabBarSettingsStore.resolveHomeTabIds 统一解析（首尾锁定书架/我的，中间最多 3 个自定义项）。
 const homeTabIds = indexPage.match(/^  homeTabIds\(\): string\[\] \{([\s\S]*?)^  \}/m)?.[1];
-assert(homeTabIds?.includes('const extra = this.extraTabId()') &&
-  homeTabIds.includes("const ids: string[] = ['bookshelf']") &&
-  homeTabIds.includes("if (this.webParseEnabled) ids.push('explore')") &&
-  homeTabIds.includes('if (extra) ids.push(extra)') && homeTabIds.includes("ids.push('mine')") &&
+assert(homeTabIds?.includes('HomeTabBarSettingsStore.resolveHomeTabIds(') &&
+  homeTabIds.includes('this.webParseEnabled') &&
   indexPage.includes('exploreTabContent()') && indexPage.includes('homeSearchLayerActive()'),
   'Search must live inside the discovery tab');
 assert(indexPage.includes('this.shelfMoreButton(') &&

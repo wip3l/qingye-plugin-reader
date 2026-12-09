@@ -12,7 +12,7 @@ import { SettingNavRow, SettingRow, SettingSwitchRow } from '../components/commo
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
-import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../core/plugin/PluginHomeTabBridge';
+import { PluginHomeTabBridge } from '../core/plugin/PluginHomeTabBridge';
 import { FootprintLayout } from '../utils/FootprintLayout';
 import { HexColor } from '../utils/HexColor';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
@@ -35,6 +35,7 @@ struct AppearanceSettingsPage {
   @StorageProp('immersiveThemeTint') immersiveThemeTint: boolean = false;
   @StorageProp('animatedImagesEnabled') animatedImagesEnabled: boolean = true;
   @StorageProp('homeTabBarStyle') homeTabBarStyle: string = 'floating';
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   @StorageProp('footprintLayout') footprintLayoutRaw: string = '';
@@ -179,13 +180,15 @@ struct AppearanceSettingsPage {
           onChange: (value: boolean) => this.setFlatAutoHide(value)
         })
       }
-      SettingRow({
-        title: '更多底栏项目',
-        description: this.extraTabDescription(),
-        showDivider: this.footprintTabEnabled() || SmartGripSettingsStore.supported()
-      }) {
-        this.extraTabSelect()
-      }
+      SettingNavRow({
+        title: '底栏设置',
+        description: this.bottomBarSummaryDescription(),
+        value: this.bottomBarSummaryValue(),
+        showDivider: this.footprintTabEnabled() || SmartGripSettingsStore.supported(),
+        onTap: () => {
+          router.pushUrl({ url: 'pages/HomeTabBarSettings' });
+        }
+      })
       if (this.footprintTabEnabled()) {
         SettingNavRow({
           title: '足迹页内容',
@@ -452,17 +455,27 @@ struct AppearanceSettingsPage {
   }
 
   previewTabIds(): string[] {
-    const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    const ids: string[] = ['bookshelf'];
-    if (this.webParseEnabled) ids.push('explore');
-    if (extra !== HomeTabBarSettingsStore.EXTRA_NONE) {
-      if (!HomeTabBarSettingsStore.isPluginExtraTab(extra) ||
-        (this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isAvailableTab(extra))) {
-        ids.push(extra);
-      }
-    }
-    ids.push('mine');
-    return ids;
+    return HomeTabBarSettingsStore.resolveHomeTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      (fullId: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(fullId)
+    );
+  }
+
+  bottomBarSummaryValue(): string {
+    const middle = HomeTabBarSettingsStore.resolveVisibleMiddleTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      (fullId: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(fullId)
+    );
+    if (middle.length === 0) return '仅书架与我的';
+    return middle.map((id: string): string => PluginHomeTabBridge.tabDisplayTitle(id)).join(' · ');
+  }
+
+  bottomBarSummaryDescription(): string {
+    return '固定书架与我的在两端，中间可自由挑选并拖动排序最多 3 个页签（发现 / 听 / 足迹 / 轻应用 / 插件）';
   }
 
   previewTabIcon(tabId: string): ResourceStr {
@@ -570,65 +583,13 @@ struct AppearanceSettingsPage {
     .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
   }
 
-  extraTabPluginItems(): ResolvedPluginHomeTab[] {
-    return this.pluginRegistryRevision >= 0 ? PluginHomeTabBridge.listTabs() : [];
-  }
-
-  activePluginExtraTab(): ResolvedPluginHomeTab | null {
-    const normalized = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    if (!HomeTabBarSettingsStore.isPluginExtraTab(normalized)) return null;
-    return this.pluginRegistryRevision >= 0 ? PluginHomeTabBridge.getTab(normalized) : null;
-  }
-
-  extraTabDescription(): string {
-    const normalized = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    if (normalized === HomeTabBarSettingsStore.EXTRA_HUB) {
-      const count = this.extraTabPluginItems().length;
-      return count > 0
-        ? `统一收纳所有支持底栏的插件面板（当前 ${count} 个），支持最近使用、常用置顶与沉浸呼出`
-        : '统一收纳所有支持底栏的插件面板，安装并启用对应插件后即可直接呼出';
-    }
-    const activePluginTab = this.activePluginExtraTab();
-    if (activePluginTab) {
-      const detail = activePluginTab.description
-        ? `：${activePluginTab.description}`
-        : '，点击底栏即可直接呼出';
-      return `当前显示插件「${activePluginTab.pluginName}」的「${activePluginTab.panelTitle}」${detail}`;
-    }
-    const base = this.webParseEnabled ?
-      '在“我的”前面加一个页签：“听”汇集正在播放、有声书和朗读设置，“足迹”展示本周阅读统计和书签，“轻应用”统一收纳插件面板' :
-      '在“我的”前面加一个页签：“听”汇集正在播放和朗读设置，“足迹”展示本周阅读统计和书签，“轻应用”统一收纳插件面板';
-    return this.extraTabPluginItems().length > 0 ?
-      `${base}；也可直接固定单个插件` : base;
-  }
-
-  extraTabValues(): string[] {
-    const values: string[] = [HomeTabBarSettingsStore.EXTRA_NONE, HomeTabBarSettingsStore.EXTRA_LISTEN,
-      HomeTabBarSettingsStore.EXTRA_FOOTPRINT, HomeTabBarSettingsStore.EXTRA_HUB];
-    for (const tab of this.extraTabPluginItems()) {
-      values.push(tab.fullId);
-    }
-    return values;
-  }
-
-  extraTabLabels(): string[] {
-    const labels: string[] = ['关', '听', '足迹', '轻应用'];
-    const pluginTabs = this.extraTabPluginItems();
-    for (const tab of pluginTabs) {
-      labels.push(PluginHomeTabBridge.optionLabel(tab, pluginTabs));
-    }
-    return labels;
-  }
-
-  extraTabSelectOptions(): SelectOption[] {
-    return this.extraTabLabels().map((label: string): SelectOption => {
-      const opt: SelectOption = { value: label };
-      return opt;
-    });
-  }
-
   footprintTabEnabled(): boolean {
-    return HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab) === HomeTabBarSettingsStore.EXTRA_FOOTPRINT;
+    return HomeTabBarSettingsStore.isTabPinned(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      HomeTabBarSettingsStore.EXTRA_FOOTPRINT
+    );
   }
 
   footprintLayoutSummary(): string {
@@ -636,24 +597,11 @@ struct AppearanceSettingsPage {
     return visible === FootprintLayout.SECTIONS.length ? '全部显示' : `显示 ${visible} 项`;
   }
 
-  extraTabIndex(): number {
-    return Math.max(0, this.extraTabValues().indexOf(HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab)));
-  }
-
   saveTabBarStyle(index: number): void {
     const style = index === 0 ? HomeTabBarSettingsStore.STYLE_FLOATING : HomeTabBarSettingsStore.STYLE_FLAT;
     if (style === HomeTabBarSettingsStore.normalizeStyle(this.homeTabBarStyle)) return;
     HomeTabBarSettingsStore.saveStyle(getContext(this), style).catch((error: Error) => {
       console.warn('保存底栏样式失败:', error);
-      HdsFeedback.showToast('保存失败，请重试');
-    });
-  }
-
-  saveExtraTab(index: number): void {
-    const extra = this.extraTabValues()[index] || HomeTabBarSettingsStore.EXTRA_NONE;
-    if (extra === HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab)) return;
-    HomeTabBarSettingsStore.saveExtraTab(getContext(this), extra).catch((error: Error) => {
-      console.warn('保存底栏项目失败:', error);
       HdsFeedback.showToast('保存失败，请重试');
     });
   }
@@ -682,31 +630,6 @@ struct AppearanceSettingsPage {
       .menuBackgroundBlurStyle(BlurStyle.NONE)
       .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
       .onSelect((index: number) => this.saveTabBarStyle(index))
-  }
-
-  @Builder
-  extraTabSelect() {
-    Select(this.extraTabSelectOptions())
-      .selected(this.extraTabIndex())
-      .value(this.extraTabLabels()[this.extraTabIndex()] || '关')
-      .font({ size: AppFontSize.BODY, family: this.applicationFontFamily })
-      .optionFont({ family: this.applicationFontFamily })
-      .selectedOptionFont({ family: this.applicationFontFamily })
-      .fontColor(this.subTextColor())
-      .backgroundColor(Color.Transparent)
-      .arrowPosition(ArrowPosition.END)
-      .padding({ left: 0, right: 0 })
-      .borderRadius(16)
-      .border({ width: 0 })
-      .divider(null)
-      .optionBgColor(Color.Transparent)
-      .optionFontColor(this.primaryTextColor())
-      .selectedOptionFontColor(this.accentColor())
-      .selectedOptionBgColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
-      .menuBackgroundColor(ThemeRuntime.dropdownPanelColor(this.appDarkMode))
-      .menuBackgroundBlurStyle(BlurStyle.NONE)
-      .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
-      .onSelect((index: number) => this.saveExtraTab(index))
   }
 
   @Builder

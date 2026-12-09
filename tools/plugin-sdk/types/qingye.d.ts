@@ -18,6 +18,12 @@ export interface QingyeHttpRequestOptions {
   body?: string | Record<string, unknown>;
   timeoutMs?: number;
   responseType?: 'text' | 'bytes';
+  /** 有界流式切片字节上限（1 B - 16 MiB）；启用后改走流式读取并在达到上限时立即中止连接 */
+  maxBytes?: number;
+  /** 达到 maxBytes 时按截断成功返回而非抛错（默认 true；仅在传了 maxBytes 时生效） */
+  truncateOnLimit?: boolean;
+  /** 超时且已收到响应头/部分字节时按部分响应返回（默认 false；仅在传了 maxBytes 时生效） */
+  returnPartialOnTimeout?: boolean;
 }
 
 export interface QingyeHttpResponse {
@@ -26,6 +32,12 @@ export interface QingyeHttpResponse {
   text: string;
   finalUrl: string;
   bytes?: Uint8Array;
+  /** 是否因达到 maxBytes 或流式超时而截断返回 */
+  truncated?: boolean;
+  /** 本次实际读取到的响应体字节数 */
+  bytesRead?: number;
+  /** 流式读取时是否因超时提前结束 */
+  timedOut?: boolean;
 }
 
 export interface QingyeHttpBatchOptions {
@@ -171,6 +183,60 @@ export interface QingyeShareSpec {
   utd?: string;
 }
 
+export interface QingyeOpenUrlOptions {
+  /** 在确认弹窗中展示的可选标题/来源说明（上限 60 字） */
+  title?: string;
+}
+
+export interface QingyeReadClipboardOptions {
+  /** 向用户展示的读取用途说明（上限 120 字，在含系统粘贴控件的确认弹窗中展示） */
+  reason?: string;
+}
+
+export interface QingyeBottomBarLockedItem {
+  id: 'bookshelf' | 'mine';
+  title: string;
+}
+
+export interface QingyeBottomBarItem {
+  id: string;
+  title: string;
+  pluginId?: string;
+  pluginName?: string;
+  visible: boolean;
+  mounted: boolean;
+}
+
+export interface QingyeBottomBarAvailableItem {
+  id: string;
+  title: string;
+  pluginId?: string;
+  pluginName?: string;
+}
+
+export interface QingyeBottomBarState {
+  locked: QingyeBottomBarLockedItem[];
+  maxItems: number;
+  items: QingyeBottomBarItem[];
+  available: QingyeBottomBarAvailableItem[];
+}
+
+export interface QingyeAudioLevelFrame {
+  /** 归一化当前响度（0..1，源自系统 AVPlayer 包络振幅，非原始 PCM/FFT） */
+  level: number;
+  /** 当前采样窗口内峰值（0..1） */
+  peak: number;
+  /** 当前窗口内最多 8 个归一化振幅样本 */
+  samples: number[];
+  timestamp: number;
+}
+
+export interface QingyeAudioLevelSamplingOptions {
+  enabled: boolean;
+  /** 采样上报周期（毫秒，钳位到 60-1000，默认 100） */
+  intervalMs?: number;
+}
+
 export interface QingyeAudioSource {
   /** 插件包内静态音频路径（如 "assets/rain.mp3"，仅需对应 audio.* 权限） */
   assetPath?: string;
@@ -274,7 +340,100 @@ export interface QingyeAudioPlayerState {
   autoNext: boolean;
   timerMinutes: number;
   timerRemainingSeconds: number;
+  /** 当前瞬时归一化电平（0..1）；暂停或空闲时为 0 */
+  level?: number;
   error: string;
+}
+
+export interface QingyeVideoDrmSpec {
+  algorithm: 'cenc';
+  keyHex: string;
+}
+
+export interface QingyeVideoSubtitleSpec {
+  lang: string;
+  label?: string;
+  assetPath?: string;
+  dataPath?: string;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface QingyeVideoTrackSpec {
+  id?: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  description?: string;
+  durationMs?: number;
+  source?: QingyeAudioSource;
+  assetPath?: string;
+  dataPath?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  coverAssetPath?: string;
+  coverDataPath?: string;
+  coverUrl?: string;
+  coverHeaders?: Record<string, string>;
+  drm?: QingyeVideoDrmSpec;
+  /** 播放地址过期时间戳（毫秒或秒）；到期前 60s 宿主自动触发刷新 */
+  expiresAt?: number;
+  subtitles?: QingyeVideoSubtitleSpec[];
+}
+
+export interface QingyeVideoPlaySpec {
+  tracks?: QingyeVideoTrackSpec[];
+  track?: QingyeVideoTrackSpec;
+  index?: number;
+  positionMs?: number;
+  autoNext?: boolean;
+  loop?: boolean;
+  speed?: number;
+  startMuted?: boolean;
+  /** 退出全屏视频页时是否移交给宿主后台音频会话继续播放伴音 */
+  keepAlive?: boolean;
+  presentation?: 'fullscreen';
+  showTitle?: string;
+  panel?: string;
+  tabId?: string;
+}
+
+export interface QingyeVideoTrackSourceUpdate {
+  source?: QingyeAudioSource;
+  assetPath?: string;
+  dataPath?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  expiresAt?: number;
+}
+
+export interface QingyeVideoTrackSummary {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+}
+
+export interface QingyeVideoPlayerState {
+  active: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  state: 'idle' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error';
+  index: number;
+  trackCount: number;
+  currentTrack: QingyeVideoTrackSummary | null;
+  positionMs: number;
+  durationMs: number;
+  bufferedMs: number;
+  speed: number;
+  muted: boolean;
+  presentation: 'fullscreen' | 'pip' | 'background_audio';
+  subtitleLang: string;
+  expiring: boolean;
+  error: string;
+  errorCode: string;
 }
 
 export interface QingyePanelOpenSpec {
@@ -448,6 +607,72 @@ export interface ContentSourceContentResponse {
   /** 媒体播放地址过期时间戳（毫秒或秒）；到期前恢复播放时宿主自动重新调用 content 刷新 */
   expiresAt?: number;
   error?: ContentSourceError | string;
+}
+
+export type QingyePluginManagerRouteTarget =
+  | 'PluginManager'
+  | 'PluginInstall'
+  | 'PluginSettings'
+  | 'PluginDebug';
+
+export interface QingyePluginManagerRouteOptions {
+  pluginId?: string;
+  category?: string;
+  /** 配合 target="PluginInstall"：由宿主拉起安装预览的 .qyplugin 下载地址（须通过 domains / LAN 校验） */
+  installUrl?: string;
+  /** 展示在安装预览来源行的可选说明（上限 60 字） */
+  sourceLabel?: string;
+}
+
+export interface QingyePluginSummaryItem {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  enabled: boolean;
+  signed: boolean;
+  signerFingerprint: string;
+  runtime: QingyePluginRuntime;
+  installedAt: number;
+  updatedAt: number;
+}
+
+export interface QingyePluginSummary {
+  totalPlugins: number;
+  enabledPlugins: number;
+  disabledPlugins: number;
+  plugins: QingyePluginSummaryItem[];
+}
+
+export type QingyePluginInstallErrorCode =
+  | 'invalid_package'
+  | 'signature_mismatch'
+  | 'downgrade_forbidden'
+  | 'self_upgrade_forbidden'
+  | 'quota_exceeded'
+  | 'network_blocked'
+  | 'unsupported_runtime'
+  | 'busy';
+
+export interface QingyePluginInstallRequest {
+  /** 从受控域名下载 .qyplugin（需 network + domains） */
+  url?: string;
+  /** 插件私有 data/ 下的 .qyplugin 文件（需 storage） */
+  dataPath?: string;
+  /** 也可通过第二参数或此字段直接传入二进制包（≤ 32 MiB） */
+  bytes?: Uint8Array | ArrayBuffer;
+  /** 安装预览里展示的可选来源说明（上限 60 字） */
+  sourceLabel?: string;
+}
+
+export interface QingyePluginInstallResult {
+  status: 'preview_shown' | 'installed' | 'cancelled' | 'rejected';
+  pluginId?: string;
+  name?: string;
+  version?: string;
+  isUpgrade?: boolean;
+  code?: QingyePluginInstallErrorCode;
+  message?: string;
 }
 
 export type QingyeSourceRouteTarget =
@@ -734,6 +959,14 @@ export interface QingyeHostNamespace {
     getBookmarks(): QingyeBookmarkItem[];
     addBookmark(spec: QingyeAddBookmarkSpec): boolean;
   };
+  readonly plugin: {
+    /** 需 plugin.manage：读取已安装插件的非敏感摘要（不含配置、密钥与私有数据） */
+    getSummary(): QingyePluginSummary;
+    /** 需 plugin.manage，仅限用户前台交互：跳转宿主插件管理/安装/设置/调试页 */
+    openRoute(target: QingyePluginManagerRouteTarget, options?: QingyePluginManagerRouteOptions): boolean;
+    /** 需 plugin.manage，仅限用户前台交互：校验安装包后弹出原生安装预览，用户确认后安装（绝不静默安装，禁止自升级） */
+    install(spec: QingyePluginInstallRequest, bytes?: Uint8Array | ArrayBuffer): QingyePluginInstallResult;
+  };
   readonly source: {
     getSummary(): QingyeSourceSummary;
     openRoute(target: QingyeSourceRouteTarget): boolean;
@@ -818,6 +1051,27 @@ export interface QingyeHostNamespace {
       setSpeed(speed: number): QingyeAudioPlayerState;
       setTimer(minutes: number): QingyeAudioPlayerState;
       getState(): QingyeAudioPlayerState;
+      setLevelSampling(options: QingyeAudioLevelSamplingOptions | boolean): boolean;
+    };
+  };
+  readonly video: {
+    readonly player: {
+      play(spec: QingyeVideoPlaySpec): QingyeVideoPlayerState;
+      pause(): QingyeVideoPlayerState;
+      resume(): QingyeVideoPlayerState;
+      toggle(): QingyeVideoPlayerState;
+      stop(): QingyeVideoPlayerState;
+      seek(positionMs: number): QingyeVideoPlayerState;
+      seekBy(deltaMs: number): QingyeVideoPlayerState;
+      next(): QingyeVideoPlayerState;
+      previous(): QingyeVideoPlayerState;
+      jumpTo(index: number, positionMs?: number): QingyeVideoPlayerState;
+      setQueue(tracks: QingyeVideoTrackSpec[], index?: number): QingyeVideoPlayerState;
+      setSpeed(speed: number): QingyeVideoPlayerState;
+      setMuted(muted: boolean): QingyeVideoPlayerState;
+      setSubtitles(lang: string): QingyeVideoPlayerState;
+      updateTrackSource(index: number, spec: QingyeVideoTrackSourceUpdate): QingyeVideoPlayerState;
+      getState(): QingyeVideoPlayerState;
     };
   };
   readonly ui: {
@@ -831,6 +1085,18 @@ export interface QingyeHostNamespace {
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     copyText(text: string): boolean;
+    /** 仅限前台交互调用（需 clipboard.read）。弹窗展示系统粘贴控件由用户主动点击授权，取消返回 null */
+    readText(options?: QingyeReadClipboardOptions): string | null;
+    /** 仅限前台交互调用（需 ui.openUrl）。仅允许 http(s)，经宿主确认弹窗后交由系统浏览器打开 */
+    openUrl(url: string, options?: QingyeOpenUrlOptions): boolean;
+    readonly tabs: {
+      /** 需 ui.tabs：只读查询首页底栏固定项、中间自定义项与候选列表 */
+      getBottomBar(): QingyeBottomBarState;
+      /** 需 ui.tabs：查询本插件指定 homeTab（省略则任一）当前是否已挂在首页底栏并可见 */
+      isMounted(tabId?: string): boolean;
+      /** 需 ui.tabs，仅限用户前台交互：跳转到宿主「外观 › 底栏设置」页 */
+      openSettings(): boolean;
+    };
   };
   readonly log: {
     info(...args: unknown[]): void;
@@ -883,6 +1149,12 @@ export interface QingyeWebPanelBridge {
     deleteAnnotation(id: string): Promise<boolean>;
     getBookmarks(): Promise<QingyeBookmarkItem[]>;
     addBookmark(spec: QingyeAddBookmarkSpec): Promise<boolean>;
+  };
+  readonly plugin: {
+    getSummary(): Promise<QingyePluginSummary>;
+    openRoute(target: QingyePluginManagerRouteTarget, options?: QingyePluginManagerRouteOptions): Promise<boolean>;
+    install(spec: QingyePluginInstallRequest, bytes?: Uint8Array | ArrayBuffer): Promise<QingyePluginInstallResult>;
+    onChange(listener: (summary: QingyePluginSummary) => void): () => void;
   };
   readonly source: {
     getSummary(): Promise<QingyeSourceSummary>;
@@ -969,16 +1241,60 @@ export interface QingyeWebPanelBridge {
       setSpeed(speed: number): Promise<QingyeAudioPlayerState>;
       setTimer(minutes: number): Promise<QingyeAudioPlayerState>;
       getState(): Promise<QingyeAudioPlayerState>;
+      setLevelSampling(options: QingyeAudioLevelSamplingOptions | boolean): Promise<boolean>;
       onStateChange(listener: (state: QingyeAudioPlayerState) => void): () => void;
+      /** 订阅系统 AVPlayer 包络电平帧（自动引用计数开关采样，窗口 60-1000ms） */
+      onLevel(listener: (frame: QingyeAudioLevelFrame) => void, options?: { intervalMs?: number }): () => void;
+    };
+  };
+  readonly video: {
+    readonly player: {
+      play(spec: QingyeVideoPlaySpec): Promise<QingyeVideoPlayerState>;
+      pause(): Promise<QingyeVideoPlayerState>;
+      resume(): Promise<QingyeVideoPlayerState>;
+      toggle(): Promise<QingyeVideoPlayerState>;
+      stop(): Promise<QingyeVideoPlayerState>;
+      seek(positionMs: number): Promise<QingyeVideoPlayerState>;
+      seekBy(deltaMs: number): Promise<QingyeVideoPlayerState>;
+      next(): Promise<QingyeVideoPlayerState>;
+      previous(): Promise<QingyeVideoPlayerState>;
+      jumpTo(index: number, positionMs?: number): Promise<QingyeVideoPlayerState>;
+      setQueue(tracks: QingyeVideoTrackSpec[], index?: number): Promise<QingyeVideoPlayerState>;
+      setSpeed(speed: number): Promise<QingyeVideoPlayerState>;
+      setMuted(muted: boolean): Promise<QingyeVideoPlayerState>;
+      setSubtitles(lang: string): Promise<QingyeVideoPlayerState>;
+      updateTrackSource(index: number, spec: QingyeVideoTrackSourceUpdate): Promise<QingyeVideoPlayerState>;
+      getState(): Promise<QingyeVideoPlayerState>;
+      onStateChange(listener: (state: QingyeVideoPlayerState) => void): () => void;
     };
   };
   readonly ui: {
+    readonly navigationStyle: 'default' | 'custom';
+    setNavigation(opts: {
+      title?: string;
+      canGoBack?: boolean;
+      actions?: Array<{ id: string; label: string; icon?: string }>;
+    }): Promise<boolean>;
+    setTitle(title: string): Promise<boolean>;
+    onBack(listener: () => void): () => void;
+    onRefresh(listener: () => void): () => void;
+    onAction(listener: (actionId: string) => void): () => void;
     toast(message: string): Promise<boolean>;
     /** 需 file.import，必须由用户点击触发。弹出系统文件选择器让用户选一个文件，取消返回 null */
     pickFile(spec?: QingyePickFileSpec): Promise<QingyePickedFile | null>;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     copyText(text: string): Promise<boolean>;
+    /** 需 clipboard.read，必须由用户点击触发。弹出含系统粘贴控件的确认弹窗，用户取消返回 null */
+    readText(options?: QingyeReadClipboardOptions): Promise<string | null>;
+    /** 需 ui.openUrl，必须由用户点击触发。仅允许 http(s)，经确认弹窗后交由系统浏览器打开 */
+    openUrl(url: string, options?: QingyeOpenUrlOptions): Promise<boolean>;
+    readonly tabs: {
+      getBottomBar(): Promise<QingyeBottomBarState>;
+      isMounted(tabId?: string): Promise<boolean>;
+      openSettings(): Promise<boolean>;
+      onBottomBarChange(listener: (state: QingyeBottomBarState) => void): () => void;
+    };
     /** 构造受控同源图片代理地址（走 network / domains / SSRF 校验，可直接赋给 <img src>） */
     proxyImageUrl(url: string, headers?: Record<string, string>): string;
   };
@@ -1190,6 +1506,19 @@ export type SubtitleFetchHandlerResponse =
   | SubtitleCueItem[]
   | { cues: SubtitleCueItem[] };
 
+export interface VideoRefreshHandlerRequest {
+  trackId: string;
+  index: number;
+  reason: 'expiring' | 'error';
+  currentUrl: string;
+}
+
+export interface VideoRefreshHandlerResponse {
+  url?: string;
+  headers?: Record<string, string>;
+  expiresAt?: number;
+}
+
 export interface SourceManagerPreprocessImportRequest {
   text: string;
 }
@@ -1215,13 +1544,18 @@ export type QingyePluginPermission =
   | 'tts'
   | 'audio.ambient'
   | 'audio.playback'
+  | 'video.playback'
   | 'book.import'
   | 'file.import'
   | 'file.export'
   | 'clipboard.write'
+  | 'clipboard.read'
+  | 'ui.openUrl'
+  | 'ui.tabs'
   | 'webview.verify'
   | 'source.read'
   | 'source.manage'
+  | 'plugin.manage'
   | 'sync.manage'
   | 'account.manage'
   | 'mimo.manage'
@@ -1265,6 +1599,13 @@ export interface QingyePluginManifest {
 }
 
 declare global {
+  /**
+   * 宿主能力命名空间（`runtime: "js"` 后台 QuickJS 线程中同步可用）。
+   *
+   * 后台 QuickJS 线程同时内置标准全局 `WebAssembly`（基于嵌入式 toywasm，支持 Wasm 2.0 / SIMD / bulk-memory，
+   * 可直接配合 `qingye.fs.readBytes('assets/xxx.wasm')` 编译与实例化；受插件单会话内存与超时配额约束）。
+   * HTML 沙箱面板同样支持标准 `WebAssembly` 与同源 `WebAssembly.instantiateStreaming(fetch('./xxx.wasm'))`。
+   */
   const qingye: QingyeHostNamespace;
   interface Window {
     qingye: QingyeWebPanelBridge;

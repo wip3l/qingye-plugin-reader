@@ -3,6 +3,7 @@ import { router } from '@kit.ArkUI';
 import {
   PluginAmbientAudioState,
   PluginAmbientPlaySpec,
+  PluginAudioLevelFrame,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
   PluginAudioTrackResolved,
@@ -24,6 +25,11 @@ interface PluginAmbientStateEvent {
 interface PluginPlayerStateEvent {
   type: string;
   state: PluginAudioPlayerState;
+}
+
+interface PluginPlayerLevelEvent {
+  type: string;
+  frame: PluginAudioLevelFrame;
 }
 
 /**
@@ -59,6 +65,10 @@ export class PluginAudioBridge {
       },
       (pluginId: string, panel: string, tabId: string, title: string): void => {
         PluginAudioBridge.openSourcePluginPanel(pluginId, panel, tabId, title);
+      },
+      (pluginId: string, frame: PluginAudioLevelFrame): void => {
+        const evt: PluginPlayerLevelEvent = { type: 'audio.player.level', frame: frame };
+        postPanelMessage(pluginId, evt);
       }
     );
 
@@ -230,5 +240,13 @@ export class PluginAudioBridge {
 
   static async audioPlayerGetState(pluginId: string): Promise<PluginAudioPlayerState> {
     return PluginAudioSession.get().getState(pluginId);
+  }
+
+  static async audioPlayerSetLevelSampling(pluginId: string, enabled: boolean, intervalMs: number): Promise<boolean> {
+    return PluginAudioSession.get().setLevelSampling(pluginId, enabled, intervalMs);
+  }
+
+  static clearLevelSamplingForPlugin(pluginId: string): void {
+    PluginAudioSession.get().clearLevelSamplingForPlugin(pluginId);
   }
 }

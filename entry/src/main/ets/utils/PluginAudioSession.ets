@@ -3,6 +3,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import {
   PluginAudioCoverSpec,
+  PluginAudioLevelFrame,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
   PluginAudioTrackResolved,
@@ -27,6 +28,7 @@ const SEEK_STEP_MS: number = 15000;
 const MAX_URL_FAILURE_SKIPS: number = 3;
 
 export type PluginAudioStateChangeListener = (pluginId: string, state: PluginAudioPlayerState) => void;
+export type PluginAudioLevelListener = (pluginId: string, frame: PluginAudioLevelFrame) => void;
 export type PluginAudioContextProvider = () => common.UIAbilityContext | null;
 export type PluginAudioCoverFetcher = (
   pluginId: string,
@@ -50,8 +52,14 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private readonly playback: RemoteAudioPlayback = RemoteAudioPlayback.get();
   private contextProvider: PluginAudioContextProvider | null = null;
   private stateListener: PluginAudioStateChangeListener | null = null;
+  private levelListener: PluginAudioLevelListener | null = null;
   private coverFetcher: PluginAudioCoverFetcher | null = null;
   private panelOpener: PluginAudioPanelOpener | null = null;
+  private currentLevel: number = 0;
+  private levelSamplingPluginId: string = '';
+  private levelSamplingIntervalMs: number = 100;
+  private lastLevelPushAt: number = 0;
+  private levelWindowSamples: number[] = [];
 
   private active: boolean = false;
   private ownerPluginId: string = '';
@@ -99,12 +107,41 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     contextProvider: PluginAudioContextProvider,
     stateListener: PluginAudioStateChangeListener | null = null,
     coverFetcher: PluginAudioCoverFetcher | null = null,
-    panelOpener: PluginAudioPanelOpener | null = null
+    panelOpener: PluginAudioPanelOpener | null = null,
+    levelListener: PluginAudioLevelListener | null = null
   ): void {
     this.contextProvider = contextProvider;
     this.stateListener = stateListener;
     this.coverFetcher = coverFetcher;
     this.panelOpener = panelOpener;
+    this.levelListener = levelListener;
+  }
+
+  setLevelSampling(pluginId: string, enabled: boolean, intervalMs: number): boolean {
+    if (!pluginId) return false;
+    if (enabled) {
+      this.levelSamplingPluginId = pluginId;
+      this.levelSamplingIntervalMs = Math.max(60, Math.min(1000, Math.round(intervalMs || 100)));
+      this.lastLevelPushAt = 0;
+      this.levelWindowSamples = [];
+      if (this.active && this.ownerPluginId === pluginId) {
+        this.playback.setAmplitudeListenerEnabled(true);
+      }
+      return true;
+    }
+    if (this.levelSamplingPluginId === pluginId) {
+      this.levelSamplingPluginId = '';
+      this.levelWindowSamples = [];
+    }
+    return true;
+  }
+
+  clearLevelSamplingForPlugin(pluginId: string): void {
+    if (!pluginId) return;
+    if (this.levelSamplingPluginId === pluginId) {
+      this.levelSamplingPluginId = '';
+      this.levelWindowSamples = [];
+    }
   }
 
   getOwnerPluginId(): string {
@@ -139,6 +176,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       autoNext: this.autoNext,
       timerMinutes: this.active ? this.timerMinutes : 0,
       timerRemainingSeconds: this.active ? this.playback.sleepRemainingSeconds() : 0,
+      level: this.active && this.publicPlaybackState() === 'playing' ? this.currentLevel : 0,
       error: this.errorText
     };
   }
@@ -168,8 +206,11 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.statusText = '正在缓冲…';
     this.urlFailureSkips = 0;
     this.active = true;
+    this.currentLevel = 0;
+    this.levelWindowSamples = [];
 
     this.playback.claim(this, false);
+    this.playback.setAmplitudeListenerEnabled(true);
     this.publishSession();
     this.startKeepAlive();
     this.enqueueBackground((): Promise<void> => this.ensureBackground());
@@ -289,6 +330,9 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       this.enqueueBackground((): Promise<void> => this.ensureBackground());
     } else if (state === 'loading' || state === 'initialized' || state === 'prepared') {
       this.statusText = '正在缓冲…';
+      this.resetLevelAndEmitZero();
+    } else {
+      this.resetLevelAndEmitZero();
     }
     this.publishDetails();
     this.updateAvState();
@@ -328,11 +372,86 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   onPlaybackError(message: string): void {
     if (!this.active) return;
+    this.resetLevelAndEmitZero();
     this.errorText = message || '音频播放失败';
     this.statusText = this.errorText;
     this.publishDetails();
     this.updateAvState();
     this.notifyPluginState(true);
+  }
+
+  onAmplitudeChanged(values: number[]): void {
+    if (!this.active || this.publicPlaybackState() !== 'playing' || !values || values.length === 0) return;
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i < values.length; i++) {
+      const raw = Number(values[i]);
+      if (!Number.isFinite(raw)) continue;
+      const abs = Math.abs(raw);
+      const norm = abs > 1 ? Math.min(1, abs / 32768) : Math.max(0, Math.min(1, abs));
+      sumSq += norm * norm;
+      count++;
+      this.levelWindowSamples.push(norm);
+      if (this.levelWindowSamples.length > 8) {
+        this.levelWindowSamples.shift();
+      }
+    }
+    if (count === 0) return;
+    const rms = Math.min(1, Math.sqrt(sumSq / count));
+    this.currentLevel = Math.round(rms * 1000) / 1000;
+
+    if (
+      !this.levelListener ||
+      !this.ownerPluginId ||
+      this.levelSamplingPluginId !== this.ownerPluginId
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.lastLevelPushAt < this.levelSamplingIntervalMs) return;
+    this.lastLevelPushAt = now;
+
+    const samples = this.levelWindowSamples.slice();
+    this.levelWindowSamples = [];
+    let winSumSq = 0;
+    let winPeak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i];
+      winSumSq += v * v;
+      if (v > winPeak) winPeak = v;
+    }
+    const frameLevel = samples.length > 0 ? Math.min(1, Math.sqrt(winSumSq / samples.length)) : this.currentLevel;
+    const frame: PluginAudioLevelFrame = {
+      level: Math.round(frameLevel * 1000) / 1000,
+      peak: Math.round(winPeak * 1000) / 1000,
+      samples: samples.map((v: number): number => Math.round(v * 1000) / 1000),
+      timestamp: now
+    };
+    try {
+      this.levelListener(this.ownerPluginId, frame);
+    } catch (_) {}
+  }
+
+  private resetLevelAndEmitZero(): void {
+    const hadLevel = this.currentLevel > 0 || this.levelWindowSamples.length > 0;
+    this.currentLevel = 0;
+    this.levelWindowSamples = [];
+    if (
+      hadLevel &&
+      this.levelListener &&
+      this.ownerPluginId &&
+      this.levelSamplingPluginId === this.ownerPluginId
+    ) {
+      const zeroFrame: PluginAudioLevelFrame = {
+        level: 0,
+        peak: 0,
+        samples: [0],
+        timestamp: Date.now()
+      };
+      try {
+        this.levelListener(this.ownerPluginId, zeroFrame);
+      } catch (_) {}
+    }
   }
 
   // ---- 内部控制逻辑 ----
@@ -530,6 +649,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private async stopInternal(): Promise<void> {
     if (!this.active) return;
     const prevOwner = this.ownerPluginId;
+    this.resetLevelAndEmitZero();
     this.active = false;
     this.playSerial++;
     this.coverSerial++;

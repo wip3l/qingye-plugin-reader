@@ -136,8 +136,10 @@ export struct ShelfReadingNoteCard {
 
   /** 底栏开了足迹页签就切过去；没开则打开独立足迹页。 */
   openFootprint(): void {
-    if (HomeTabBarSettingsStore.normalizeExtraTab(AppStorage.get<string>(HomeTabBarSettingsStore.KEY_EXTRA_TAB)) ===
-      HomeTabBarSettingsStore.EXTRA_FOOTPRINT) {
+    const webParse = AppStorage.get<boolean>('webParseEnabled') === true;
+    const layoutRaw = AppStorage.get<string>(HomeTabBarSettingsStore.KEY_LAYOUT) || '';
+    const extraRaw = AppStorage.get<string>(HomeTabBarSettingsStore.KEY_EXTRA_TAB) || '';
+    if (HomeTabBarSettingsStore.isTabPinned(layoutRaw, extraRaw, webParse, HomeTabBarSettingsStore.EXTRA_FOOTPRINT)) {
       AppStorage.setOrCreate('homeTabRequestIndex', 3);
       AppStorage.setOrCreate('homeTabRequestNonce', (AppStorage.get<number>('homeTabRequestNonce') || 0) + 1);
       return;

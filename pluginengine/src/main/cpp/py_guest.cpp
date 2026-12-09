@@ -36,6 +36,16 @@ struct PyHardAbort {
     bool outOfMemory = false;
 };
 
+} // namespace
+
+} // namespace qyplugin
+
+#include "py_wasm.inl"
+
+namespace qyplugin {
+
+namespace {
+
 const char* kPyPrelude = R"PY(
 import json
 import sys
@@ -127,15 +137,28 @@ class _FsNamespace:
         return _raw_call('fs.remove', {'path': str(path)})
 
 class _HttpNamespace:
+    def _normalize_opts(self, options):
+        opts = dict(options) if isinstance(options, dict) else {}
+        if 'max_bytes' in opts and 'maxBytes' not in opts:
+            opts['maxBytes'] = opts.pop('max_bytes')
+        if 'truncate_on_limit' in opts and 'truncateOnLimit' not in opts:
+            opts['truncateOnLimit'] = opts.pop('truncate_on_limit')
+        if 'return_partial_on_timeout' in opts and 'returnPartialOnTimeout' not in opts:
+            opts['returnPartialOnTimeout'] = opts.pop('return_partial_on_timeout')
+        if 'response_type' in opts and 'responseType' not in opts:
+            opts['responseType'] = opts.pop('response_type')
+        if 'timeout_ms' in opts and 'timeoutMs' not in opts:
+            opts['timeoutMs'] = opts.pop('timeout_ms')
+        return opts
     def request(self, options=None, body_bytes=None):
-        return _raw_call('http.request', options or {}, body_bytes)
+        return _raw_call('http.request', self._normalize_opts(options), body_bytes)
     def get(self, url, options=None):
-        opts = dict(options) if options else {}
+        opts = self._normalize_opts(options)
         opts['url'] = str(url)
         opts['method'] = 'GET'
         return _raw_call('http.request', opts)
     def post(self, url, body=None, options=None):
-        opts = dict(options) if options else {}
+        opts = self._normalize_opts(options)
         opts['url'] = str(url)
         opts['method'] = 'POST'
         if isinstance(body, bytes):
@@ -279,6 +302,32 @@ class _SourceNamespace:
     def open_book(self, item_id):
         return _raw_call('source.openBook', {'itemId': str(item_id or '')})
     openBook = open_book
+
+class _PluginNamespace:
+    def get_summary(self):
+        return _raw_call('plugin.getSummary', {})
+    getSummary = get_summary
+    def open_route(self, target, options=None):
+        meta = dict(options) if isinstance(options, dict) else {}
+        if 'plugin_id' in meta and 'pluginId' not in meta:
+            meta['pluginId'] = meta.pop('plugin_id')
+        if 'install_url' in meta and 'installUrl' not in meta:
+            meta['installUrl'] = meta.pop('install_url')
+        if 'source_label' in meta and 'sourceLabel' not in meta:
+            meta['sourceLabel'] = meta.pop('source_label')
+        meta['target'] = '' if target is None else str(target)
+        return _raw_call('plugin.openRoute', meta)
+    openRoute = open_route
+    def install(self, spec=None, data_bytes=None):
+        meta = dict(spec) if isinstance(spec, dict) else {}
+        if 'data_path' in meta and 'dataPath' not in meta:
+            meta['dataPath'] = meta.pop('data_path')
+        if 'source_label' in meta and 'sourceLabel' not in meta:
+            meta['sourceLabel'] = meta.pop('source_label')
+        bin_data = data_bytes
+        if bin_data is None and isinstance(meta.get('bytes'), bytes):
+            bin_data = meta.pop('bytes')
+        return _raw_call('plugin.install', meta, bin_data)
 
 class _SyncNamespace:
     def get_summary(self):
@@ -432,10 +481,81 @@ class _AudioPlayerNamespace:
     def get_state(self):
         return _raw_call('audio.player.getState', {})
     getState = get_state
+    def set_level_sampling(self, enabled=True, interval_ms=None):
+        if isinstance(enabled, dict):
+            meta = {'enabled': bool(enabled.get('enabled', False))}
+            iv = enabled.get('intervalMs', enabled.get('interval_ms'))
+            if iv is not None:
+                meta['intervalMs'] = int(iv)
+            return _raw_call('audio.player.setLevelSampling', meta)
+        meta = {'enabled': bool(enabled)}
+        if interval_ms is not None:
+            meta['intervalMs'] = int(interval_ms)
+        return _raw_call('audio.player.setLevelSampling', meta)
+    setLevelSampling = set_level_sampling
 
 class _AudioNamespace:
     ambient = _AudioAmbientNamespace()
     player = _AudioPlayerNamespace()
+
+class _VideoPlayerNamespace:
+    def play(self, spec):
+        return _raw_call('video.player.play', spec or {})
+    def pause(self):
+        return _raw_call('video.player.pause', {})
+    def resume(self):
+        return _raw_call('video.player.resume', {})
+    def toggle(self):
+        return _raw_call('video.player.toggle', {})
+    def stop(self):
+        return _raw_call('video.player.stop', {})
+    def seek(self, position_ms):
+        return _raw_call('video.player.seek', {'positionMs': int(position_ms or 0)})
+    def seek_by(self, delta_ms):
+        return _raw_call('video.player.seekBy', {'deltaMs': int(delta_ms or 0)})
+    seekBy = seek_by
+    def next(self):
+        return _raw_call('video.player.next', {})
+    def previous(self):
+        return _raw_call('video.player.previous', {})
+    def jump_to(self, index, position_ms=None):
+        meta = {'index': int(index or 0)}
+        if position_ms is not None:
+            meta['positionMs'] = int(position_ms)
+        return _raw_call('video.player.jumpTo', meta)
+    jumpTo = jump_to
+    def set_queue(self, tracks, index=None):
+        meta = {'tracks': list(tracks) if tracks else []}
+        if index is not None:
+            meta['index'] = int(index)
+        return _raw_call('video.player.setQueue', meta)
+    setQueue = set_queue
+    def set_speed(self, speed):
+        return _raw_call('video.player.setSpeed', {'speed': float(speed or 1.0)})
+    setSpeed = set_speed
+    def set_muted(self, muted):
+        return _raw_call('video.player.setMuted', {'muted': bool(muted)})
+    setMuted = set_muted
+    def set_subtitles(self, lang=''):
+        return _raw_call('video.player.setSubtitles', {'lang': '' if lang is None else str(lang)})
+    setSubtitles = set_subtitles
+    def update_track_source(self, index, spec=None):
+        meta = dict(spec) if isinstance(spec, dict) else {}
+        if 'expires_at' in meta and 'expiresAt' not in meta:
+            meta['expiresAt'] = meta.pop('expires_at')
+        if 'data_path' in meta and 'dataPath' not in meta:
+            meta['dataPath'] = meta.pop('data_path')
+        if 'asset_path' in meta and 'assetPath' not in meta:
+            meta['assetPath'] = meta.pop('asset_path')
+        meta['index'] = int(index or 0)
+        return _raw_call('video.player.updateTrackSource', meta)
+    updateTrackSource = update_track_source
+    def get_state(self):
+        return _raw_call('video.player.getState', {})
+    getState = get_state
+
+class _VideoNamespace:
+    player = _VideoPlayerNamespace()
 
 class _UiNamespace:
     def toast(self, message):
@@ -463,6 +583,27 @@ class _UiNamespace:
     def copy_text(self, text):
         return _raw_call('ui.copyText', {'text': str(text or '')})
     copyText = copy_text
+    def read_text(self, options=None):
+        return _raw_call('ui.readText', options if isinstance(options, dict) else {})
+    readText = read_text
+    def open_url(self, url, options=None):
+        meta = dict(options) if isinstance(options, dict) else {}
+        meta['url'] = '' if url is None else str(url)
+        return _raw_call('ui.openUrl', meta)
+    openUrl = open_url
+
+class _UiTabsNamespace:
+    def get_bottom_bar(self):
+        return _raw_call('ui.tabs.getBottomBar', {})
+    getBottomBar = get_bottom_bar
+    def is_mounted(self, tab_id):
+        return _raw_call('ui.tabs.isMounted', {'tabId': '' if tab_id is None else str(tab_id)})
+    isMounted = is_mounted
+    def open_settings(self):
+        return _raw_call('ui.tabs.openSettings', {})
+    openSettings = open_settings
+
+_UiNamespace.tabs = _UiTabsNamespace()
 
 class _LogNamespace:
     def info(self, *args):
@@ -484,6 +625,7 @@ class _QingyeModule:
     crypto = _CryptoNamespace()
     reader = _ReaderNamespace()
     source = _SourceNamespace()
+    plugin = _PluginNamespace()
     sync = _SyncNamespace()
     account = _AccountNamespace()
     mimo = _MimoNamespace()
@@ -499,6 +641,7 @@ class _QingyeModule:
     eyeTurn = _EyeTurnNamespace()
     eye_turn = eyeTurn
     audio = _AudioNamespace()
+    video = _VideoNamespace()
     ui = _UiNamespace()
     log = _LogNamespace()
 
@@ -525,8 +668,13 @@ public:
     ~PocketPyGuestEngine() override
     {
         std::lock_guard<std::mutex> lock(g_pyVmMutex);
+        if (wasmState_) {
+            wasmState_->shutdown();
+        }
         delete vm_;
         vm_ = nullptr;
+        wasmState_.reset();
+        wasmEngine_.reset();
     }
 
     bool initialize(
@@ -554,6 +702,20 @@ public:
 
             deadline_ = Clock::now() + std::chrono::milliseconds(5000);
             stepCount_ = 0;
+
+            wasmEngine_ = std::make_shared<WasmEngine>(
+                memoryLimitBytes,
+                [this]() -> WasmInterruptStatus {
+                    if (interrupted_.load()) {
+                        return WasmInterruptStatus::Cancelled;
+                    }
+                    if (Clock::now() >= deadline_) {
+                        return WasmInterruptStatus::TimedOut;
+                    }
+                    return WasmInterruptStatus::None;
+                });
+            wasmState_ = InstallPocketPyWebAssembly(vm_, wasmEngine_);
+
             pkpy::CodeObject_ preCo = vm_->compile(kPyPrelude, "<qingye-py-prelude>", pkpy::EXEC_MODE);
             vm_->_exec(preCo, vm_->_main);
 
@@ -571,6 +733,10 @@ public:
                      "eyeTurn", "eye_turn",
                      "audio", "ui", "log" }) {
                 qyMod->attr().set(attrName, vm_->getattr(inst, attrName));
+            }
+            pkpy::PyVar wasmNsCls = vm_->_main->attr().try_get("_WasmNamespace");
+            if (wasmNsCls != nullptr) {
+                qyMod->attr().set("wasm", vm_->call(wasmNsCls));
             }
         } catch (const pkpy::Exception& e) {
             errorOut = e.summary().str();
@@ -725,9 +891,15 @@ public:
 private:
     size_t EstimateHeapBytesUnlocked() const
     {
-        if (!vm_) return 0;
-        // Approximate managed object overhead (~96 bytes per live/nursery PyObject + interned frames)
-        return (vm_->heap.gen.size() + vm_->heap._no_gc.size()) * 96;
+        size_t total = 0;
+        if (vm_) {
+            // Approximate managed object overhead (~96 bytes per live/nursery PyObject + interned frames)
+            total += (vm_->heap.gen.size() + vm_->heap._no_gc.size()) * 96;
+        }
+        if (wasmEngine_) {
+            total += wasmEngine_->memoryUsageBytes();
+        }
+        return total;
     }
 
     void ResetVmStacks()
@@ -875,6 +1047,8 @@ private:
     size_t memoryLimitBytes_ = 64 * 1024 * 1024;
     HostInvoker invoker_;
     pkpy::VM* vm_ = nullptr;
+    std::shared_ptr<WasmEngine> wasmEngine_;
+    std::unique_ptr<PyWasmState> wasmState_;
     uint64_t stepCount_ = 0;
     std::atomic<bool> interrupted_ { false };
     Clock::time_point deadline_ {};

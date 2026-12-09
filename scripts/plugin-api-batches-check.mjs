@@ -1,0 +1,647 @@
+#!/usr/bin/env node
+/**
+ * 综合自动化检查：覆盖四大批次新增插件能力与安全边界
+ * - Batch 1: audio.player 实时包络电平、http.request 有界流式切片、ui.openUrl、ui.readText (PasteButton)
+ * - Batch 2: plugin.manage (getSummary / openRoute / install / onChange / self_upgrade_forbidden)
+ * - Batch 3: video.playback (video.player.* / contributes.videoRefresh / CENC / 字幕 / 归属隔离)
+ * - Batch 4: 可定制底栏与 ui.tabs (只读查询 / openSettings / homeTabs.slot / 无写入 API)
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { projectRoot, readEtsModule } from './lib/ets-module-staging.mjs';
+import { validatePluginDirectory } from '../tools/plugin-sdk/cli/qyplugin.mjs';
+
+const readFile = (rel) => fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+const compile = (src) =>
+  stripTypeScriptTypes(
+    src.replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\r?\n/gm, '').replace(/^export\s+/gm, ''),
+    { mode: 'strip' }
+  );
+
+// Stage pluginengine modules into a shared VM
+const ctx = vm.createContext({ console, TextEncoder, TextDecoder, URL });
+vm.runInContext(
+  compile(readEtsModule('spec/PluginManifest.ts')) +
+    '\n' +
+    compile(readEtsModule('host/PluginHostPort.ts')) +
+    '\n' +
+    compile(readEtsModule('host/PluginCapabilityGuard.ts')) +
+    '\nglobalThis.api = {' +
+    ' validatePluginManifest, assertPluginCallPermitted, PluginHostDispatcher,' +
+    ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS' +
+    '};',
+  ctx
+);
+
+const {
+  validatePluginManifest,
+  assertPluginCallPermitted,
+  PluginHostDispatcher,
+  classifyPluginInstallError,
+  validateAndParseVideoSource,
+  KNOWN_PLUGIN_PERMISSIONS
+} = ctx.api;
+
+// ==================== 0. Permissions & Manifest Validation ====================
+for (const perm of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playback', 'ui.tabs']) {
+  assert.ok(KNOWN_PLUGIN_PERMISSIONS.has(perm), `KNOWN_PLUGIN_PERMISSIONS missing ${perm}`);
+}
+
+// videoRefresh requires video.playback and is forbidden on html/declarative
+assert.throws(() =>
+  validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.vrefresh.noperm',
+    name: 'NoPerm',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'index.js',
+    permissions: [],
+    contributes: { videoRefresh: { handler: 'refreshUrl' } }
+  })
+);
+assert.throws(() =>
+  validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.vrefresh.html',
+    name: 'HtmlRefresh',
+    version: '1.0.0',
+    runtime: 'html',
+    permissions: ['video.playback'],
+    contributes: {
+      homeTabs: [{ id: 't', title: 'T', panel: 'assets/index.html' }],
+      videoRefresh: { handler: 'refreshUrl' }
+    }
+  })
+);
+const validVideoManifest = validatePluginManifest({
+  format: 'qyplugin',
+  formatVersion: 1,
+  id: 'io.qingye.test.video',
+  name: 'Video Plugin',
+  version: '1.0.0',
+  runtime: 'js',
+  main: 'src/index.js',
+  permissions: ['video.playback', 'network', 'storage'],
+  domains: ['cdn.video.example.com', 'subs.video.example.com'],
+  contributes: {
+    videoRefresh: { handler: 'refreshVideo' },
+    homeTabs: [{ id: 'vtab', title: '视频', panel: 'assets/index.html', slot: 'toolsOnly' }]
+  }
+});
+assert.equal(validVideoManifest.contributes.videoRefresh.handler, 'refreshVideo');
+assert.equal(validVideoManifest.contributes.homeTabs[0].slot, 'toolsOnly');
+
+// ==================== 1. Batch 1: ui.openUrl, ui.readText, http slice, audio level ====================
+const batch1Manifest = validatePluginManifest({
+  format: 'qyplugin',
+  formatVersion: 1,
+  id: 'io.qingye.test.batch1',
+  name: 'Batch1 Plugin',
+  version: '1.0.0',
+  runtime: 'js',
+  main: 'src/index.js',
+  permissions: ['ui.openUrl', 'clipboard.read', 'network', 'audio.playback'],
+  domains: ['stream.example.com'],
+  contributes: {
+    tools: [{ id: 'tool1', title: 'Tool', panel: 'assets/index.html' }]
+  }
+});
+
+const batch1Minimal = validatePluginManifest({
+  format: 'qyplugin',
+  formatVersion: 1,
+  id: 'io.qingye.test.batch1.min',
+  name: 'Batch1 Minimal',
+  version: '1.0.0',
+  runtime: 'html',
+  permissions: [],
+  contributes: {
+    tools: [{ id: 'tool1', title: 'Tool', panel: 'assets/index.html' }]
+  }
+});
+
+let openedUrlSpec = null;
+let readClipSpec = null;
+let capturedHttpReq = null;
+let capturedLevelSampling = null;
+
+const batch1Port = {
+  isWebParseEnabled: () => true,
+  pluginsRootDir: () => '/sandbox/plugins',
+  resolveHostAddresses: async () => ['93.184.216.34'],
+  openExternalUrl: async (_pid, spec) => {
+    openedUrlSpec = spec;
+    return true;
+  },
+  readFromClipboard: async (_pid, spec) => {
+    readClipSpec = spec;
+    return 'pasted-content-123';
+  },
+  httpRequest: async (_pid, req) => {
+    capturedHttpReq = req;
+    return {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg', 'icy-name': 'Test FM' },
+      text: '',
+      finalUrl: req.url,
+      bytes: new Uint8Array([1, 2, 3, 4]),
+      truncated: true,
+      bytesRead: 4,
+      timedOut: false
+    };
+  },
+  audioPlayerSetLevelSampling: async (_pid, enabled, intervalMs) => {
+    capturedLevelSampling = { enabled, intervalMs };
+    return true;
+  }
+};
+
+const batch1Dispatcher = new PluginHostDispatcher(
+  batch1Port,
+  () => ({}),
+  async () => {}
+);
+
+// ui.openUrl: allowed without domains; blocked without permission / non-interactive / bad schemes
+assert.throws(() => assertPluginCallPermitted(batch1Minimal, 'ui.openUrl', { url: 'https://example.org' }, true, { interactive: true }));
+assert.throws(() => assertPluginCallPermitted(batch1Manifest, 'ui.openUrl', { url: 'https://example.org' }, true, { interactive: false }));
+for (const badUrl of ['javascript:alert(1)', 'weixin://dl/business', 'file:///etc/passwd', 'https://user:pass@example.org', 'https://example.org/' + 'a'.repeat(2100)]) {
+  await assert.rejects(() =>
+    batch1Dispatcher.dispatch(batch1Manifest, '/sandbox/plugins/io.qingye.test.batch1', 'ui.openUrl', JSON.stringify({ url: badUrl }), undefined, { interactive: true })
+  );
+}
+const openUrlRes = await batch1Dispatcher.dispatch(
+  batch1Manifest,
+  '/sandbox/plugins/io.qingye.test.batch1',
+  'ui.openUrl',
+  JSON.stringify({ url: 'https://outside-domains.example.org/docs', title: '查看文档' }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(JSON.parse(openUrlRes.metaJson), true);
+assert.equal(openedUrlSpec.url, 'https://outside-domains.example.org/docs');
+assert.equal(openedUrlSpec.title, '查看文档');
+assert.equal(openedUrlSpec.pluginName, 'Batch1 Plugin');
+
+// ui.readText: requires clipboard.read + interactive
+assert.throws(() => assertPluginCallPermitted(batch1Minimal, 'ui.readText', {}, true, { interactive: true }));
+assert.throws(() => assertPluginCallPermitted(batch1Manifest, 'ui.readText', {}, true, { interactive: false }));
+const clipRes = await batch1Dispatcher.dispatch(
+  batch1Manifest,
+  '/sandbox/plugins/io.qingye.test.batch1',
+  'ui.readText',
+  JSON.stringify({ reason: '导入订阅链接' }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(JSON.parse(clipRes.metaJson), 'pasted-content-123');
+assert.equal(readClipSpec.reason, '导入订阅链接');
+
+// Ensure READ_PASTEBOARD is NOT declared in module.json5 and PasteButton is used in ThemedDialog.ets
+const moduleJson = readFile('entry/src/main/module.json5');
+assert.ok(!moduleJson.includes('READ_PASTEBOARD'), 'App must NOT declare restricted ohos.permission.READ_PASTEBOARD');
+const themedDialog = readFile('entry/src/main/ets/utils/ThemedDialog.ets');
+assert.ok(themedDialog.includes('PasteButton') && themedDialog.includes('showPasteConfirm'), 'ThemedDialog must use PasteButton security component');
+
+// http.request bounded stream slice
+const sliceRes = await batch1Dispatcher.dispatch(
+  batch1Manifest,
+  '/sandbox/plugins/io.qingye.test.batch1',
+  'http.request',
+  JSON.stringify({
+    url: 'https://stream.example.com/live.mp3',
+    responseType: 'bytes',
+    maxBytes: 32768,
+    truncateOnLimit: true,
+    returnPartialOnTimeout: true,
+    timeoutMs: 8000
+  }),
+  undefined,
+  { interactive: true }
+);
+const sliceMeta = JSON.parse(sliceRes.metaJson);
+assert.equal(capturedHttpReq.maxBytes, 32768);
+assert.equal(capturedHttpReq.truncateOnLimit, true);
+assert.equal(capturedHttpReq.returnPartialOnTimeout, true);
+assert.equal(sliceMeta.truncated, true);
+assert.equal(sliceMeta.bytesRead, 4);
+assert.equal(sliceMeta.timedOut, false);
+assert.equal(sliceRes.bytes.byteLength, 4);
+
+// Reject out-of-range maxBytes (0 and >16MiB)
+await assert.rejects(() =>
+  batch1Dispatcher.dispatch(
+    batch1Manifest,
+    '/sandbox/plugins/io.qingye.test.batch1',
+    'http.request',
+    JSON.stringify({ url: 'https://stream.example.com/live.mp3', maxBytes: 0 }),
+    undefined,
+    { interactive: true }
+  )
+);
+await assert.rejects(() =>
+  batch1Dispatcher.dispatch(
+    batch1Manifest,
+    '/sandbox/plugins/io.qingye.test.batch1',
+    'http.request',
+    JSON.stringify({ url: 'https://stream.example.com/live.mp3', maxBytes: 32 * 1024 * 1024 }),
+    undefined,
+    { interactive: true }
+  )
+);
+
+// audio.player.setLevelSampling clamps intervalMs [60..1000]
+assert.throws(() => assertPluginCallPermitted(batch1Minimal, 'audio.player.setLevelSampling', { enabled: true }, true, { interactive: true }));
+await batch1Dispatcher.dispatch(
+  batch1Manifest,
+  '/sandbox/plugins/io.qingye.test.batch1',
+  'audio.player.setLevelSampling',
+  JSON.stringify({ enabled: true, intervalMs: 15 }),
+  undefined,
+  { interactive: true }
+);
+assert.deepEqual(capturedLevelSampling, { enabled: true, intervalMs: 60 });
+await batch1Dispatcher.dispatch(
+  batch1Manifest,
+  '/sandbox/plugins/io.qingye.test.batch1',
+  'audio.player.setLevelSampling',
+  JSON.stringify({ enabled: false }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(capturedLevelSampling.enabled, false);
+
+// ==================== 2. Batch 2: plugin.manage ====================
+const batch2Manifest = validatePluginManifest({
+  format: 'qyplugin',
+  formatVersion: 1,
+  id: 'io.qingye.test.store',
+  name: 'Plugin Store',
+  version: '1.0.0',
+  runtime: 'js',
+  main: 'src/index.js',
+  permissions: ['plugin.manage', 'network', 'storage'],
+  domains: ['plugins.example.com'],
+  contributes: {
+    homeTabs: [{ id: 'store', title: '商店', panel: 'assets/index.html' }]
+  }
+});
+
+let capturedRouteCall = null;
+let capturedInstallReq = null;
+const batch2Port = {
+  isWebParseEnabled: () => true,
+  pluginsRootDir: () => '/sandbox/plugins',
+  resolveHostAddresses: async () => ['93.184.216.34'],
+  getPluginSummary: async () => ({
+    totalPlugins: 2,
+    enabledPlugins: 1,
+    disabledPlugins: 1,
+    plugins: [
+      {
+        id: 'io.qingye.sample.pomodoro',
+        name: '番茄钟',
+        version: '1.0.0',
+        author: 'Qingye',
+        enabled: true,
+        signed: false,
+        signerFingerprint: '',
+        runtime: 'html',
+        installedAt: 1000,
+        updatedAt: 1000
+      }
+    ]
+  }),
+  openPluginManagerRoute: async (callerId, callerName, target, opts) => {
+    capturedRouteCall = { callerId, callerName, target, opts };
+    return true;
+  },
+  requestPluginInstall: async (req) => {
+    capturedInstallReq = req;
+    return { status: 'installed', pluginId: 'io.qingye.other', name: 'Other', version: '1.2.0', isUpgrade: false };
+  }
+};
+const batch2Dispatcher = new PluginHostDispatcher(batch2Port, () => ({}), async () => {});
+
+// Summary is readable with plugin.manage even non-interactively
+const sumRes = await batch2Dispatcher.dispatch(
+  batch2Manifest,
+  '/sandbox/plugins/io.qingye.test.store',
+  'plugin.getSummary',
+  '{}',
+  undefined,
+  { interactive: false }
+);
+assert.equal(JSON.parse(sumRes.metaJson).totalPlugins, 2);
+
+// openRoute requires interactive + valid target + pluginId for PluginSettings + domain check on installUrl
+assert.throws(() => assertPluginCallPermitted(batch2Manifest, 'plugin.openRoute', { target: 'PluginManager' }, true, { interactive: false }));
+await assert.rejects(() =>
+  batch2Dispatcher.dispatch(batch2Manifest, '/sandbox/plugins/io.qingye.test.store', 'plugin.openRoute', JSON.stringify({ target: 'PluginSettings' }), undefined, { interactive: true })
+);
+await assert.rejects(() =>
+  batch2Dispatcher.dispatch(
+    batch2Manifest,
+    '/sandbox/plugins/io.qingye.test.store',
+    'plugin.openRoute',
+    JSON.stringify({ target: 'PluginInstall', installUrl: 'https://evil.example.net/a.qyplugin' }),
+    undefined,
+    { interactive: true }
+  )
+);
+await batch2Dispatcher.dispatch(
+  batch2Manifest,
+  '/sandbox/plugins/io.qingye.test.store',
+  'plugin.openRoute',
+  JSON.stringify({ target: 'PluginInstall', installUrl: 'https://plugins.example.com/a.qyplugin', sourceLabel: '官方合集' }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(capturedRouteCall.target, 'PluginInstall');
+assert.equal(capturedRouteCall.opts.installUrl, 'https://plugins.example.com/a.qyplugin');
+assert.equal(capturedRouteCall.opts.sourceLabel, '官方合集');
+
+// plugin.install enforces single source, domains/SSRF on url, data/ sandbox on dataPath, interactive guard
+assert.throws(() => assertPluginCallPermitted(batch2Manifest, 'plugin.install', { url: 'https://plugins.example.com/a.qyplugin' }, true, { interactive: false }));
+await assert.rejects(() =>
+  batch2Dispatcher.dispatch(
+    batch2Manifest,
+    '/sandbox/plugins/io.qingye.test.store',
+    'plugin.install',
+    JSON.stringify({ dataPath: '../escape.qyplugin' }),
+    undefined,
+    { interactive: true }
+  )
+);
+await assert.rejects(() =>
+  batch2Dispatcher.dispatch(
+    batch2Manifest,
+    '/sandbox/plugins/io.qingye.test.store',
+    'plugin.install',
+    JSON.stringify({ url: 'https://evil.example.net/a.qyplugin' }),
+    undefined,
+    { interactive: true }
+  )
+);
+const instRes = await batch2Dispatcher.dispatch(
+  batch2Manifest,
+  '/sandbox/plugins/io.qingye.test.store',
+  'plugin.install',
+  JSON.stringify({ url: 'https://plugins.example.com/other.qyplugin', sourceLabel: '推荐市场' }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(JSON.parse(instRes.metaJson).status, 'installed');
+assert.equal(capturedInstallReq.kind, 'url');
+assert.equal(capturedInstallReq.callerPluginId, 'io.qingye.test.store');
+
+// classifyPluginInstallError mapping
+assert.equal(classifyPluginInstallError('插件不允许通过安装接口自行升级'), 'self_upgrade_forbidden');
+assert.equal(classifyPluginInstallError('签名验证失败：指纹不一致'), 'signature_mismatch');
+assert.equal(classifyPluginInstallError('不允许降级安装旧版本'), 'downgrade_forbidden');
+assert.equal(classifyPluginInstallError('压缩包体积超过 64 MiB 上限'), 'quota_exceeded');
+assert.equal(classifyPluginInstallError('域名不在白名单中'), 'network_blocked');
+
+// ==================== 3. Batch 3: video.playback ====================
+let capturedVideoPlay = null;
+let capturedVideoUpdate = null;
+const fakeVideoState = {
+  active: true,
+  isOwner: true,
+  ownerPluginId: validVideoManifest.id,
+  ownerPluginName: validVideoManifest.name,
+  state: 'playing',
+  index: 0,
+  trackCount: 1,
+  currentTrack: { id: 'v1', title: 'Demo Video', artist: '', album: '', durationMs: 60000 },
+  positionMs: 1000,
+  durationMs: 60000,
+  bufferedMs: 12000,
+  speed: 1,
+  muted: false,
+  presentation: 'fullscreen',
+  subtitleLang: 'zh',
+  expiring: false,
+  error: '',
+  errorCode: ''
+};
+const batch3Port = {
+  isWebParseEnabled: () => true,
+  pluginsRootDir: () => '/sandbox/plugins',
+  resolveHostAddresses: async () => ['93.184.216.34'],
+  videoPlayerPlay: async (_pid, spec) => {
+    capturedVideoPlay = spec;
+    return fakeVideoState;
+  },
+  videoPlayerUpdateTrackSource: async (_pid, index, upd) => {
+    capturedVideoUpdate = { index, upd };
+    return fakeVideoState;
+  },
+  videoPlayerGetState: async () => fakeVideoState,
+  videoPlayerSetMuted: async (_pid, muted) => ({ ...fakeVideoState, muted }),
+  videoPlayerSetSubtitles: async (_pid, lang) => ({ ...fakeVideoState, subtitleLang: lang })
+};
+const batch3Dispatcher = new PluginHostDispatcher(batch3Port, () => ({}), async () => {});
+
+// video.player.play requires interactive + video.playback + domains + valid DRM/subtitles
+assert.throws(() => assertPluginCallPermitted(validVideoManifest, 'video.player.play', {}, true, { interactive: false }));
+await assert.rejects(() =>
+  batch3Dispatcher.dispatch(
+    validVideoManifest,
+    '/sandbox/plugins/io.qingye.test.video',
+    'video.player.play',
+    JSON.stringify({
+      track: { title: 'Bad DRM', url: 'https://cdn.video.example.com/a.mp4', drm: { algorithm: 'cenc', keyHex: 'short' } }
+    }),
+    undefined,
+    { interactive: true }
+  )
+);
+await assert.rejects(() =>
+  batch3Dispatcher.dispatch(
+    validVideoManifest,
+    '/sandbox/plugins/io.qingye.test.video',
+    'video.player.play',
+    JSON.stringify({
+      track: {
+        title: 'Bad Sub Domain',
+        url: 'https://cdn.video.example.com/a.mp4',
+        subtitles: [{ lang: 'zh', url: 'https://evil.example.net/sub.srt' }]
+      }
+    }),
+    undefined,
+    { interactive: true }
+  )
+);
+const videoRes = await batch3Dispatcher.dispatch(
+  validVideoManifest,
+  '/sandbox/plugins/io.qingye.test.video',
+  'video.player.play',
+  JSON.stringify({
+    keepAlive: true,
+    startMuted: true,
+    speed: 1.5,
+    track: {
+      id: 'ep1',
+      title: '测试剧集',
+      url: 'https://cdn.video.example.com/ep1.m3u8',
+      headers: { Referer: 'https://cdn.video.example.com/', Host: 'evil.com', 'X-Token': 'abc' },
+      drm: { algorithm: 'cenc', keyHex: '0123456789abcdef0123456789abcdef' },
+      expiresAt: 1900000000,
+      subtitles: [{ lang: 'zh', label: '中文', url: 'https://subs.video.example.com/ep1.vtt' }]
+    }
+  }),
+  undefined,
+  { interactive: true }
+);
+assert.equal(JSON.parse(videoRes.metaJson).state, 'playing');
+assert.equal(capturedVideoPlay.keepAlive, true);
+assert.equal(capturedVideoPlay.startMuted, true);
+assert.equal(capturedVideoPlay.tracks[0].source.headers['Host'], undefined, 'Host header must be stripped');
+assert.equal(capturedVideoPlay.tracks[0].source.headers['Referer'], 'https://cdn.video.example.com/');
+assert.equal(capturedVideoPlay.tracks[0].expiresAt, 1900000000 * 1000, 'seconds timestamp normalized to ms');
+assert.equal(capturedVideoPlay.tracks[0].subtitles.length, 1);
+
+await batch3Dispatcher.dispatch(
+  validVideoManifest,
+  '/sandbox/plugins/io.qingye.test.video',
+  'video.player.updateTrackSource',
+  JSON.stringify({ index: 0, url: 'https://cdn.video.example.com/ep1-refreshed.m3u8', expiresAt: 1900003600 }),
+  undefined,
+  { interactive: false }
+);
+assert.equal(capturedVideoUpdate.index, 0);
+assert.equal(capturedVideoUpdate.upd.source.location, 'https://cdn.video.example.com/ep1-refreshed.m3u8');
+
+// ==================== 4. Batch 4: ui.tabs read-only & openSettings ====================
+const batch4Manifest = validatePluginManifest({
+  format: 'qyplugin',
+  formatVersion: 1,
+  id: 'io.qingye.test.tabs',
+  name: 'Tabs Reader',
+  version: '1.0.0',
+  runtime: 'html',
+  permissions: ['ui.tabs'],
+  contributes: {
+    homeTabs: [{ id: 'main', title: '主页', panel: 'assets/index.html', slot: 'bottomBar' }]
+  }
+});
+
+let settingsOpened = false;
+const batch4Port = {
+  isWebParseEnabled: () => true,
+  getBottomBarState: async () => ({
+    locked: [
+      { id: 'bookshelf', title: '书架' },
+      { id: 'mine', title: '我的' }
+    ],
+    maxItems: 3,
+    items: [{ id: 'explore', title: '发现', visible: true, mounted: true }],
+    available: [{ id: 'plugin:io.qingye.test.tabs:main', title: '主页', pluginId: 'io.qingye.test.tabs', pluginName: 'Tabs Reader' }]
+  }),
+  isBottomBarTabMounted: async (pid, tabId) => pid === 'io.qingye.test.tabs' && tabId === 'main',
+  openBottomBarSettings: async () => {
+    settingsOpened = true;
+    return true;
+  }
+};
+const batch4Dispatcher = new PluginHostDispatcher(batch4Port, () => ({}), async () => {});
+
+const barRes = await batch4Dispatcher.dispatch(batch4Manifest, '/sandbox/plugins/io.qingye.test.tabs', 'ui.tabs.getBottomBar', '{}', undefined, { interactive: false });
+assert.equal(JSON.parse(barRes.metaJson).maxItems, 3);
+const mountedRes = await batch4Dispatcher.dispatch(
+  batch4Manifest,
+  '/sandbox/plugins/io.qingye.test.tabs',
+  'ui.tabs.isMounted',
+  JSON.stringify({ tabId: 'main' }),
+  undefined,
+  { interactive: false }
+);
+assert.equal(JSON.parse(mountedRes.metaJson), true);
+
+// openSettings requires interactive; write APIs must not exist
+assert.throws(() => assertPluginCallPermitted(batch4Manifest, 'ui.tabs.openSettings', {}, true, { interactive: false }));
+await batch4Dispatcher.dispatch(batch4Manifest, '/sandbox/plugins/io.qingye.test.tabs', 'ui.tabs.openSettings', '{}', undefined, { interactive: true });
+assert.equal(settingsOpened, true);
+await assert.rejects(() =>
+  batch4Dispatcher.dispatch(batch4Manifest, '/sandbox/plugins/io.qingye.test.tabs', 'ui.tabs.setBottomBar', '{}', undefined, { interactive: true })
+);
+
+// ==================== 5. CLI Validator parity for videoRefresh & new permissions ====================
+const tmpCli = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-batches-'));
+try {
+  fs.mkdirSync(path.join(tmpCli, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tmpCli, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(tmpCli, 'src/index.js'), 'export function refresh() { return {}; }');
+  fs.writeFileSync(path.join(tmpCli, 'assets/index.html'), '<html></html>');
+  fs.writeFileSync(
+    path.join(tmpCli, 'manifest.json'),
+    JSON.stringify({
+      format: 'qyplugin',
+      formatVersion: 1,
+      id: 'io.qingye.test.allperms',
+      name: 'All Perms',
+      version: '1.0.0',
+      runtime: 'js',
+      main: 'src/index.js',
+      permissions: ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playback', 'ui.tabs'],
+      contributes: {
+        homeTabs: [{ id: 'main', title: '主页', panel: 'assets/index.html', slot: 'bottomBar' }],
+        videoRefresh: { handler: 'refresh' }
+      }
+    })
+  );
+  const resOk = validatePluginDirectory(tmpCli);
+  assert.equal(resOk.valid, true, resOk.errors.join('; '));
+
+  // Missing video.playback fails CLI validate
+  const badM = JSON.parse(fs.readFileSync(path.join(tmpCli, 'manifest.json'), 'utf8'));
+  badM.permissions = ['ui.openUrl'];
+  fs.writeFileSync(path.join(tmpCli, 'manifest.json'), JSON.stringify(badM));
+  const resFail = validatePluginDirectory(tmpCli);
+  assert.equal(resFail.valid, false);
+  assert.ok(resFail.errors.some((e) => e.includes('video.playback')));
+} finally {
+  fs.rmSync(tmpCli, { recursive: true, force: true });
+}
+
+// ==================== 6. Cross-runtime wiring parity checks ====================
+const qjs = readFile('pluginengine/src/main/cpp/qjs_guest.cpp');
+const py = readFile('pluginengine/src/main/cpp/py_guest.cpp');
+const webview = readFile('entry/src/main/ets/components/plugin/PluginSandboxWebView.ets');
+const dts = readFile('tools/plugin-sdk/types/qingye.d.ts');
+const pyi = readFile('tools/plugin-sdk/stubs/qingye.pyi');
+const doc = readFile('docs/plugin-development.md');
+const httpClient = readFile('harmony-book-source-engine/sourceengine/src/main/ets/core/http/HttpClient.ts');
+const remoteAudio = readFile('entry/src/main/ets/utils/RemoteAudioPlayback.ets');
+const pluginManagerBridge = readFile('entry/src/main/ets/core/plugin/PluginManagerBridge.ets');
+const pluginVideoSession = readFile('entry/src/main/ets/utils/PluginVideoSession.ets');
+const videoPlayerPage = readFile('entry/src/main/ets/pages/VideoPlayer.ets');
+
+for (const token of ['ui.openUrl', 'ui.readText', 'audio.player.setLevelSampling', 'plugin.install', 'video.player.play', 'ui.tabs.getBottomBar', 'ui.tabs.openSettings']) {
+  assert.ok(qjs.includes(token), `qjs_guest.cpp missing ${token}`);
+  assert.ok(py.includes(token), `py_guest.cpp missing ${token}`);
+  assert.ok(webview.includes(token), `PluginSandboxWebView.ets missing ${token}`);
+}
+assert.ok(httpClient.includes('requestInStream') && httpClient.includes('executeStreamSlice'), 'HttpClient must implement stream slice');
+assert.ok(remoteAudio.includes("amplitudeUpdate") && remoteAudio.includes('setAmplitudeListenerEnabled'), 'RemoteAudioPlayback must wire amplitudeUpdate');
+assert.ok(pluginManagerBridge.includes('self_upgrade_forbidden'), 'PluginManagerBridge must block self-upgrade');
+assert.ok(pluginVideoSession.includes('keepAlive') && videoPlayerPage.includes('pluginMode'), 'VideoPlayer must support pluginMode & keepAlive');
+for (const sym of ['QingyeAudioLevelFrame', 'QingyePluginInstallResult', 'QingyeVideoPlayerState', 'QingyeBottomBarState']) {
+  assert.ok(dts.includes(sym), `qingye.d.ts missing ${sym}`);
+}
+for (const sym of ['_PluginNamespace', '_VideoPlayerNamespace', '_UiTabsNamespace', 'set_level_sampling', 'read_text', 'open_url']) {
+  assert.ok(pyi.includes(sym), `qingye.pyi missing ${sym}`);
+}
+for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playback', 'ui.tabs', 'videoRefresh', 'maxBytes']) {
+  assert.ok(doc.includes(sym), `docs/plugin-development.md missing ${sym}`);
+}
+
+console.log('plugin-api-batches-check passed');

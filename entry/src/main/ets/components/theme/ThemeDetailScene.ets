@@ -71,7 +71,8 @@ export struct ThemeDetailScene {
   /** 全屏预览时让出状态栏和底部小白条。 */
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
-  // 底栏按“外观 › 底栏”里选的第四个页签画，和首页一致。
+  // 底栏按“外观 › 底栏设置”同步画，和首页一致。
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   // 画面自己的宽度：平铺网格和书架一样按宽度定列数，宽屏多排几列而不是把封面放大。
@@ -774,15 +775,12 @@ export struct ThemeDetailScene {
   }
 
   navigationTabs(): string[] {
-    const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    if (extra === HomeTabBarSettingsStore.EXTRA_NONE) {
-      return ['bookshelf', 'explore', 'mine'];
-    }
-    if (HomeTabBarSettingsStore.isPluginExtraTab(extra) &&
-      !(this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isAvailableTab(extra))) {
-      return ['bookshelf', 'explore', 'mine'];
-    }
-    return ['bookshelf', 'explore', extra, 'mine'];
+    return HomeTabBarSettingsStore.resolveHomeTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      true,
+      (id: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(id)
+    );
   }
 
   /** 悬浮底栏：整套导航图标，书架选中。 */

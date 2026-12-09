@@ -27,6 +27,15 @@
 
 用于万象轻页插件引擎（`@legado/pluginengine`）的沙箱化 Python 插件运行时（关闭原生操作系统模块，仅暴露受控 `qingye` 宿主接口）。原始 MIT 许可见 [pluginengine/src/main/cpp/third_party/pocketpy/LICENSE](pluginengine/src/main/cpp/third_party/pocketpy/LICENSE)，发行包内许可合集见 [THIRD_PARTY_LICENSES.txt](entry/src/main/resources/rawfile/licenses/THIRD_PARTY_LICENSES.txt)。
 
+## toywasm
+
+- 组件：toywasm WebAssembly 2.0 Interpreter（v76.0.0 核心解释器集成于 `pluginengine/src/main/cpp/third_party/toywasm/`）
+- 上游项目：https://github.com/yamt/toywasm
+- 许可证：BSD-2-Clause
+- 版权所有：Copyright (c) 2022-2026 YAMAMOTO Takashi
+
+用于万象轻页插件引擎（`@legado/pluginengine`）的后台脚本沙箱 WebAssembly 解释执行（为 QuickJS 暴露标准 `WebAssembly` API，为 PocketPy 暴露 `qingye.wasm` 接口；关闭 WASI 与原生操作系统访问，接入插件会话内存与 CPU 预算限制）。原始 BSD-2-Clause 许可见 [pluginengine/src/main/cpp/third_party/toywasm/LICENSE](pluginengine/src/main/cpp/third_party/toywasm/LICENSE)，发行包内许可合集见 [THIRD_PARTY_LICENSES.txt](entry/src/main/resources/rawfile/licenses/THIRD_PARTY_LICENSES.txt)。
+
 ## OpenHarmony / Huawei N-API 封装代码
 
 - 组件：带有 Huawei Device Co., Ltd. 版权头的 N-API 封装源文件

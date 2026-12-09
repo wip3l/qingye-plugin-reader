@@ -4,6 +4,7 @@ import fs from '@ohos.file.fs';
 import { PluginRegistry } from '@legado/pluginengine';
 import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
+import { PluginAudioBridge } from '../../core/plugin/PluginAudioBridge';
 import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
 import {
   NAV_STYLE_CUSTOM,
@@ -77,6 +78,7 @@ export struct PluginSandboxWebView {
   private historyBaselinePending: boolean = false;
 
   private subscribedPluginId: string = '';
+  private audioLevelSamplingRequested: boolean = false;
 
   private bindHostMessageChannel(): void {
     if (this.subscribedPluginId === this.pluginId && this.unsubscribeHostPush) return;
@@ -137,6 +139,10 @@ export struct PluginSandboxWebView {
   }
 
   private closePorts(): void {
+    if (this.audioLevelSamplingRequested && this.pluginId) {
+      this.audioLevelSamplingRequested = false;
+      PluginAudioBridge.clearLevelSamplingForPlugin(this.pluginId);
+    }
     this.pendingRequest = null;
     this.channelGen++;
     // 排队中的请求属于旧通道，丢掉；正在执行的请求完成后按代次丢弃回复，各自释放的槽位在 run 里按代次计数。
@@ -277,6 +283,12 @@ export struct PluginSandboxWebView {
 
     const pluginId = this.pluginId;
     const gen = this.channelGen;
+    if (method === 'audio.player.setLevelSampling') {
+      const enabled = payload && typeof payload === 'object'
+        ? Boolean((payload as Record<string, Object>)['enabled'])
+        : false;
+      this.audioLevelSamplingRequested = enabled;
+    }
     this.withRpcSlot(gen, (): Promise<void> => PluginRegistry.getInstance()
       .dispatchPanelHostCall(pluginId, method, metaJson, reqBytes)
       .then((res) => {
@@ -371,7 +383,7 @@ export struct PluginSandboxWebView {
       ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
       : '';
 
-    return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none';">
+    return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';">
 <style id="qingye-theme-tokens">
 :root {
   color-scheme: ${this.darkMode ? 'dark' : 'light'};
@@ -598,7 +610,28 @@ body {
   }
 
   // 需要用户点击才能调用的方法：封装函数里各自检查了，底层 invoke 也得查，否则直接 qingye.invoke 就绕过去了。
-  const GESTURE_METHODS = { 'source.openSearch': 1, 'source.setExploreFilter': 1, 'source.openBook': 1, 'ui.pickFile': 1 };
+  const GESTURE_METHODS = {
+    'source.openSearch': 1,
+    'source.setExploreFilter': 1,
+    'source.openBook': 1,
+    'ui.pickFile': 1,
+    'ui.openUrl': 1,
+    'ui.readText': 1,
+    'plugin.openRoute': 1,
+    'plugin.install': 1,
+    'video.player.play': 1,
+    'ui.tabs.openSettings': 1
+  };
+  var audioLevelSubs = new Map();
+  function syncAudioLevelSampling() {
+    if (audioLevelSubs.size === 0) {
+      invoke('audio.player.setLevelSampling', { enabled: false }).catch(function() {});
+      return;
+    }
+    var minInterval = 1000;
+    audioLevelSubs.forEach(function(iv) { if (iv < minInterval) minInterval = iv; });
+    invoke('audio.player.setLevelSampling', { enabled: true, intervalMs: minInterval }).catch(function() {});
+  }
   function publicInvoke(method, payload, bytes) {
     const name = String(method || '');
     if (GESTURE_METHODS[name] === 1 && !hasUserActivation()) {
@@ -719,6 +752,38 @@ body {
         return invoke('source.openBook', { itemId: String(itemId || '') });
       }
     }),
+    plugin: Object.freeze({
+      getSummary: function() { return invoke('plugin.getSummary', {}); },
+      openRoute: function(target, options) {
+        if (!hasUserActivation()) {
+          return Promise.reject(new Error('plugin.openRoute 必须在用户点击等交互中调用'));
+        }
+        var o = options && typeof options === 'object' ? options : {};
+        return invoke('plugin.openRoute', Object.assign({}, o, { target: String(target || '') }));
+      },
+      install: function(spec, bytes) {
+        if (!hasUserActivation()) {
+          return Promise.reject(new Error('plugin.install 必须在用户点击等交互中调用'));
+        }
+        var s = spec && typeof spec === 'object' ? Object.assign({}, spec) : {};
+        var bin = bytes;
+        if (bin === undefined && (s.bytes instanceof Uint8Array || s.bytes instanceof ArrayBuffer || ArrayBuffer.isView(s.bytes))) {
+          bin = s.bytes;
+          delete s.bytes;
+        }
+        return invoke('plugin.install', s, bin);
+      },
+      onChange: function(fn) {
+        if (typeof fn !== 'function') return function() {};
+        var wrapped = function(msg) {
+          if (msg && typeof msg === 'object' && msg.type === 'plugin.registry.changed' && msg.summary) {
+            fn(msg.summary);
+          }
+        };
+        listeners.add(wrapped);
+        return function() { listeners.delete(wrapped); };
+      }
+    }),
     sync: Object.freeze({
       getSummary: function() { return invoke('sync.getSummary', {}); },
       openRoute: function(target) { return invoke('sync.openRoute', { target: String(target || '') }); },
@@ -805,10 +870,81 @@ body {
         setSpeed: function(speed) { return invoke('audio.player.setSpeed', { speed: Number(speed || 1) }); },
         setTimer: function(minutes) { return invoke('audio.player.setTimer', { minutes: Number(minutes || 0) }); },
         getState: function() { return invoke('audio.player.getState', {}); },
+        setLevelSampling: function(opts) {
+          var o = opts && typeof opts === 'object' ? opts : { enabled: Boolean(opts) };
+          var meta = { enabled: Boolean(o.enabled) };
+          if (o.intervalMs !== undefined && o.intervalMs !== null) meta.intervalMs = Number(o.intervalMs);
+          return invoke('audio.player.setLevelSampling', meta);
+        },
         onStateChange: function(fn) {
           if (typeof fn !== 'function') return function() {};
           var wrapped = function(msg) {
             if (msg && typeof msg === 'object' && msg.type === 'audio.player.state') {
+              fn(msg.state);
+            }
+          };
+          listeners.add(wrapped);
+          return function() { listeners.delete(wrapped); };
+        },
+        onLevel: function(fn, opts) {
+          if (typeof fn !== 'function') return function() {};
+          var rawIv = opts && typeof opts === 'object' ? Number(opts.intervalMs) : 100;
+          var iv = isFinite(rawIv) ? Math.max(60, Math.min(1000, Math.round(rawIv))) : 100;
+          var wrapped = function(msg) {
+            if (msg && typeof msg === 'object' && msg.type === 'audio.player.level' && msg.frame) {
+              fn(msg.frame);
+            }
+          };
+          listeners.add(wrapped);
+          audioLevelSubs.set(wrapped, iv);
+          syncAudioLevelSampling();
+          return function() {
+            listeners.delete(wrapped);
+            if (audioLevelSubs.delete(wrapped)) {
+              syncAudioLevelSampling();
+            }
+          };
+        }
+      })
+    }),
+    video: Object.freeze({
+      player: Object.freeze({
+        play: function(spec) {
+          if (!hasUserActivation()) {
+            return Promise.reject(new Error('video.player.play 必须在用户点击等交互中调用'));
+          }
+          return invoke('video.player.play', spec || {});
+        },
+        pause: function() { return invoke('video.player.pause', {}); },
+        resume: function() { return invoke('video.player.resume', {}); },
+        toggle: function() { return invoke('video.player.toggle', {}); },
+        stop: function() { return invoke('video.player.stop', {}); },
+        seek: function(positionMs) { return invoke('video.player.seek', { positionMs: Number(positionMs || 0) }); },
+        seekBy: function(deltaMs) { return invoke('video.player.seekBy', { deltaMs: Number(deltaMs || 0) }); },
+        next: function() { return invoke('video.player.next', {}); },
+        previous: function() { return invoke('video.player.previous', {}); },
+        jumpTo: function(index, positionMs) {
+          var meta = { index: Number(index || 0) };
+          if (positionMs !== undefined && positionMs !== null) meta.positionMs = Number(positionMs);
+          return invoke('video.player.jumpTo', meta);
+        },
+        setQueue: function(tracks, index) {
+          var meta = { tracks: Array.isArray(tracks) ? tracks : [] };
+          if (index !== undefined && index !== null) meta.index = Number(index);
+          return invoke('video.player.setQueue', meta);
+        },
+        setSpeed: function(speed) { return invoke('video.player.setSpeed', { speed: Number(speed || 1) }); },
+        setMuted: function(muted) { return invoke('video.player.setMuted', { muted: Boolean(muted) }); },
+        setSubtitles: function(lang) { return invoke('video.player.setSubtitles', { lang: lang ? String(lang) : '' }); },
+        updateTrackSource: function(index, spec) {
+          var meta = Object.assign({}, spec && typeof spec === 'object' ? spec : {}, { index: Number(index || 0) });
+          return invoke('video.player.updateTrackSource', meta);
+        },
+        getState: function() { return invoke('video.player.getState', {}); },
+        onStateChange: function(fn) {
+          if (typeof fn !== 'function') return function() {};
+          var wrapped = function(msg) {
+            if (msg && typeof msg === 'object' && msg.type === 'video.player.state') {
               fn(msg.state);
             }
           };
@@ -840,6 +976,39 @@ body {
       saveFile: function(spec, bytes) { return invoke('ui.saveFile', spec || {}, bytes); },
       share: function(spec, bytes) { return invoke('ui.share', spec || {}, bytes); },
       copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); },
+      readText: function(opts) {
+        if (!hasUserActivation()) {
+          return Promise.reject(new Error('ui.readText 必须在用户点击等交互中调用'));
+        }
+        return invoke('ui.readText', opts && typeof opts === 'object' ? opts : {});
+      },
+      openUrl: function(url, opts) {
+        if (!hasUserActivation()) {
+          return Promise.reject(new Error('ui.openUrl 必须在用户点击等交互中调用'));
+        }
+        var o = opts && typeof opts === 'object' ? opts : {};
+        return invoke('ui.openUrl', Object.assign({}, o, { url: String(url == null ? '' : url) }));
+      },
+      tabs: Object.freeze({
+        getBottomBar: function() { return invoke('ui.tabs.getBottomBar', {}); },
+        isMounted: function(tabId) { return invoke('ui.tabs.isMounted', { tabId: tabId == null ? '' : String(tabId) }); },
+        openSettings: function() {
+          if (!hasUserActivation()) {
+            return Promise.reject(new Error('ui.tabs.openSettings 必须在用户点击等交互中调用'));
+          }
+          return invoke('ui.tabs.openSettings', {});
+        },
+        onBottomBarChange: function(fn) {
+          if (typeof fn !== 'function') return function() {};
+          var wrapped = function(msg) {
+            if (msg && typeof msg === 'object' && msg.type === 'ui.tabs.bottomBarChanged' && msg.state) {
+              fn(msg.state);
+            }
+          };
+          listeners.add(wrapped);
+          return function() { listeners.delete(wrapped); };
+        }
+      }),
       proxyImageUrl: function(url, headers) {
         var u = String(url || '').trim();
         if (!/^https?:\\/\\//i.test(u)) return '';
@@ -869,10 +1038,46 @@ body {
     return '';
   }
 
+  private static extractRequestHeader(headers: Array<Header>, lowerKey: string): string {
+    for (let i = 0; i < headers.length; i++) {
+      const item = headers[i];
+      if (item && item.headerKey && item.headerKey.trim().toLowerCase() === lowerKey) {
+        return item.headerValue || '';
+      }
+    }
+    return '';
+  }
+
+  private static allowsImageRequest(req?: WebResourceRequest): boolean {
+    if (!req) return false;
+    let method = '';
+    let headers: Array<Header> = [];
+    try {
+      method = req.getRequestMethod() || '';
+    } catch (_) {}
+    try {
+      headers = req.getRequestHeader() || [];
+    } catch (_) {}
+    const secFetchDest = PluginSandboxWebView.extractRequestHeader(headers, 'sec-fetch-dest');
+    const accept = PluginSandboxWebView.extractRequestHeader(headers, 'accept');
+    return PluginWebAssetPolicy.allowsImageProxyRequest(method, secFetchDest, accept);
+  }
+
+  private static denyResponse(reason: string): WebResourceResponse {
+    const resp = new WebResourceResponse();
+    resp.setResponseData('');
+    resp.setResponseCode(403);
+    resp.setReasonMessage(reason);
+    return resp;
+  }
+
   /** source.read 结果里的封面：宿主按书源规则下载（必要时解密），不经插件 domains 白名单，也不把原地址交给面板。 */
-  private serveSourceCover(url: string): WebResourceResponse | null {
+  private serveSourceCover(url: string, req?: WebResourceRequest): WebResourceResponse | null {
     const itemId = PluginSourceAccessBridge.parseCoverProxyUrl(url, this.pluginId);
     if (!itemId) return null;
+    if (!PluginSandboxWebView.allowsImageRequest(req)) {
+      return PluginSandboxWebView.denyResponse('Cover proxy requires image request');
+    }
     const resp = new WebResourceResponse();
     resp.setResponseIsReady(false);
     const fail = (): void => {
@@ -899,9 +1104,12 @@ body {
     return resp;
   }
 
-  private serveProxiedImage(url: string): WebResourceResponse | null {
+  private serveProxiedImage(url: string, req?: WebResourceRequest): WebResourceResponse | null {
     const resolved = PluginWebAssetPolicy.resolveProxyImage(url, this.pluginId);
     if (!resolved) return null;
+    if (!PluginSandboxWebView.allowsImageRequest(req)) {
+      return PluginSandboxWebView.denyResponse('Image proxy requires image request');
+    }
 
     const resp = new WebResourceResponse();
     resp.setResponseIsReady(false);
@@ -990,6 +1198,9 @@ body {
         const semiIdx = resolved.mimeType.indexOf(';');
         const pureMime = semiIdx >= 0 ? resolved.mimeType.slice(0, semiIdx).trim() : resolved.mimeType;
         resp.setResponseMimeType(pureMime);
+        if (pureMime === 'application/wasm') {
+          resp.setResponseHeader([{ headerKey: 'Content-Type', headerValue: pureMime }]);
+        }
         if (pureMime.startsWith('text/') || pureMime === 'application/javascript' || pureMime === 'application/json' ||
           pureMime === 'image/svg+xml') {
           resp.setResponseEncoding('utf-8');
@@ -1097,9 +1308,9 @@ body {
             }
             const isMainFrame = event?.request?.isMainFrame() === true;
             if (!isMainFrame) {
-              const sourceCover = this.serveSourceCover(url);
+              const sourceCover = this.serveSourceCover(url, event?.request);
               if (sourceCover) return sourceCover;
-              const proxied = this.serveProxiedImage(url);
+              const proxied = this.serveProxiedImage(url, event?.request);
               if (proxied) return proxied;
             }
             return this.serveLocalAsset(url, isMainFrame);

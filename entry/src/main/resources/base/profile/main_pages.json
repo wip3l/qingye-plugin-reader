@@ -43,6 +43,7 @@
     "pages/SearchExploreSettings",
     "pages/ExploreSourceSort",
     "pages/AppearanceSettings",
+    "pages/HomeTabBarSettings",
     "pages/LabSettings",
     "pages/WebParseSettings",
     "pages/WebParseNotice",

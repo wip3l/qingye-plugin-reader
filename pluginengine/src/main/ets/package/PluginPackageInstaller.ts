@@ -77,6 +77,9 @@ function summarizeContributions(manifest: PluginManifest): string[] {
   if (c.subtitle) {
     labels.push(`外挂字幕源（${c.subtitle.name}）`);
   }
+  if (c.videoRefresh) {
+    labels.push('视频直链刷新');
+  }
   return labels;
 }
 
@@ -92,6 +95,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'webview.verify',
   'source.read',
   'source.manage',
+  'plugin.manage',
   'sync.manage',
   'account.manage',
   'mimo.manage',
@@ -105,9 +109,12 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'file.import',
   'file.export',
   'clipboard.write',
+  'clipboard.read',
+  'ui.openUrl',
   'tts',
   'audio.ambient',
-  'audio.playback'
+  'audio.playback',
+  'video.playback'
 ];
 
 export function computeRiskNotes(manifest: PluginManifest): string[] {

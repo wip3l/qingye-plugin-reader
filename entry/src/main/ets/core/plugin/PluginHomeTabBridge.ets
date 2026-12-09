@@ -1,3 +1,5 @@
+import { Context } from '@kit.AbilityKit';
+import { router } from '@kit.ArkUI';
 import fs from '@ohos.file.fs';
 import {
   buildPluginHomeTabId,
@@ -5,9 +7,20 @@ import {
   normalizeSafePluginRelPath,
   ParsedPluginHomeTabId,
   parsePluginHomeTabId,
+  PluginBottomBarAvailableItem,
+  PluginBottomBarItem,
+  PluginBottomBarState,
   PluginRegistry
 } from '@legado/pluginengine';
 import { fileUri } from '../../platform/FileUri';
+import { HomeTabBarSettingsStore, HomeTabBarSlotEntry } from '../../utils/HomeTabBarSettingsStore';
+
+export type PluginBottomBarPanelPoster = (pluginId: string, data: Object | null) => void;
+
+interface BottomBarChangedEvent {
+  type: string;
+  state: PluginBottomBarState;
+}
 
 export class ResolvedPluginHomeTab {
   fullId: string = '';
@@ -24,6 +37,8 @@ export class ResolvedPluginHomeTab {
   presentation: string = 'sheet';
   /** default：宿主画标题栏；custom：插件自绘顶栏，宿主只留悬浮胶囊。未声明时按 default。 */
   navigationStyle: string = 'default';
+  /** bottomBar（默认）可进入底栏候选；toolsOnly 仅进轻应用与工具入口。 */
+  slot: string = 'bottomBar';
 }
 
 const BUILTIN_TAB_TITLES: ReadonlySet<string> = new Set<string>(['关', '听', '足迹', '轻应用']);
@@ -34,19 +49,70 @@ const BUILTIN_TAB_TITLES: ReadonlySet<string> = new Set<string>(['关', '听', '
  */
 export class PluginHomeTabBridge {
   private static unsubscribeRegistry: (() => void) | null = null;
+  private static unsubscribeLayout: (() => void) | null = null;
+  private static panelCloseCallbacks: Set<() => void> = new Set();
+  private static postPanelMessage: PluginBottomBarPanelPoster | null = null;
+  private static appContext: Context | null = null;
   private static cacheRevision: number = -1;
   private static cachedList: ResolvedPluginHomeTab[] = [];
   private static cachedMap: Map<string, ResolvedPluginHomeTab> = new Map();
 
-  static install(): void {
-    if (PluginHomeTabBridge.unsubscribeRegistry) return;
-    PluginHomeTabBridge.unsubscribeRegistry = PluginRegistry.getInstance().subscribe((rev: number) => {
-      if (rev !== PluginHomeTabBridge.cacheRevision) {
-        PluginHomeTabBridge.cacheRevision = -1;
-        PluginHomeTabBridge.cachedList = [];
-        PluginHomeTabBridge.cachedMap.clear();
+  static install(context?: Context, postPanelMessage?: PluginBottomBarPanelPoster): void {
+    if (context) PluginHomeTabBridge.appContext = context;
+    if (postPanelMessage) PluginHomeTabBridge.postPanelMessage = postPanelMessage;
+    if (!PluginHomeTabBridge.unsubscribeRegistry) {
+      PluginHomeTabBridge.unsubscribeRegistry = PluginRegistry.getInstance().subscribe((rev: number) => {
+        if (rev !== PluginHomeTabBridge.cacheRevision) {
+          PluginHomeTabBridge.cacheRevision = -1;
+          PluginHomeTabBridge.cachedList = [];
+          PluginHomeTabBridge.cachedMap.clear();
+        }
+        const ctx = PluginHomeTabBridge.appContext;
+        if (ctx) {
+          const allRecords = PluginRegistry.getInstance().listAll();
+          const installedIds: Set<string> = new Set();
+          for (const rec of allRecords) installedIds.add(rec.manifest.id);
+          const webParseEnabled = AppStorage.get<boolean>('webParseEnabled') === true;
+          HomeTabBarSettingsStore.pruneUninstalledPlugins(ctx, installedIds, webParseEnabled).catch((): void => {});
+        }
+        PluginHomeTabBridge.broadcastBottomBarChange();
+      });
+    }
+    if (!PluginHomeTabBridge.unsubscribeLayout) {
+      PluginHomeTabBridge.unsubscribeLayout = HomeTabBarSettingsStore.subscribeLayoutChange((): void => {
+        PluginHomeTabBridge.broadcastBottomBarChange();
+      });
+    }
+  }
+
+  static subscribePanelClose(fn: () => void): () => void {
+    PluginHomeTabBridge.panelCloseCallbacks.add(fn);
+    return (): void => {
+      PluginHomeTabBridge.panelCloseCallbacks.delete(fn);
+    };
+  }
+
+  private static requestClosePanels(): void {
+    for (const fn of PluginHomeTabBridge.panelCloseCallbacks) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  }
+
+  private static broadcastBottomBarChange(): void {
+    const poster = PluginHomeTabBridge.postPanelMessage;
+    if (!poster) return;
+    const state = PluginHomeTabBridge.getBottomBarState();
+    const evt: BottomBarChangedEvent = { type: 'ui.tabs.bottomBarChanged', state: state };
+    const records = PluginRegistry.getInstance().listAll();
+    for (const rec of records) {
+      if (rec.enabled && rec.manifest.permissions.includes('ui.tabs')) {
+        try {
+          poster(rec.manifest.id, evt);
+        } catch (_) {}
       }
-    });
+    }
   }
 
   private static ensureCache(): void {
@@ -74,6 +140,7 @@ export class PluginHomeTabBridge {
       resolved.iconUri = PluginHomeTabBridge.resolveIconUri(item.plugin.installDir, item.contribution.icon);
       resolved.presentation = item.contribution.presentation === 'page' ? 'page' : 'sheet';
       resolved.navigationStyle = item.contribution.navigationStyle === 'custom' ? 'custom' : 'default';
+      resolved.slot = item.contribution.slot === 'toolsOnly' ? 'toolsOnly' : 'bottomBar';
       list.push(resolved);
       map.set(fullId, resolved);
     }
@@ -86,6 +153,120 @@ export class PluginHomeTabBridge {
   static listTabs(): ResolvedPluginHomeTab[] {
     PluginHomeTabBridge.ensureCache();
     return PluginHomeTabBridge.cachedList.slice();
+  }
+
+  /** 仅返回允许进入底栏候选的插件页签（排除 slot="toolsOnly"）。 */
+  static listBottomBarCandidateTabs(): ResolvedPluginHomeTab[] {
+    return PluginHomeTabBridge.listTabs().filter((t: ResolvedPluginHomeTab): boolean => t.slot !== 'toolsOnly');
+  }
+
+  static isBottomBarAvailableTab(fullId: string | undefined | null): boolean {
+    const tab = PluginHomeTabBridge.getTab(fullId);
+    return tab !== null && tab.slot !== 'toolsOnly';
+  }
+
+  static tabDisplayTitle(tabId: string): string {
+    if (tabId === HomeTabBarSettingsStore.TAB_BOOKSHELF) return '书架';
+    if (tabId === HomeTabBarSettingsStore.TAB_EXPLORE) return '发现';
+    if (tabId === HomeTabBarSettingsStore.TAB_MINE) return '我的';
+    if (tabId === HomeTabBarSettingsStore.EXTRA_LISTEN) return '听';
+    if (tabId === HomeTabBarSettingsStore.EXTRA_FOOTPRINT) return '足迹';
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) return '轻应用';
+    const tab = PluginHomeTabBridge.getTab(tabId);
+    if (tab) return tab.title;
+    const parsed = parsePluginHomeTabId(tabId);
+    if (parsed) {
+      const rec = PluginRegistry.getInstance().getPlugin(parsed.pluginId);
+      if (rec) {
+        const contrib = (rec.manifest.contributes.homeTabs || []).find((h): boolean => h.id === parsed.tabId);
+        if (contrib) return contrib.title;
+        return rec.manifest.name;
+      }
+    }
+    return '插件';
+  }
+
+  static getBottomBarState(): PluginBottomBarState {
+    const webParseEnabled = AppStorage.get<boolean>('webParseEnabled') === true;
+    const layoutRaw = AppStorage.get<string>(HomeTabBarSettingsStore.KEY_LAYOUT) || '';
+    const extraRaw = AppStorage.get<string>(HomeTabBarSettingsStore.KEY_EXTRA_TAB) || HomeTabBarSettingsStore.EXTRA_NONE;
+    const layout = HomeTabBarSettingsStore.parseLayout(layoutRaw, extraRaw, webParseEnabled);
+    const inItems: Set<string> = new Set();
+    const items: PluginBottomBarItem[] = [];
+    for (const entry of layout.items) {
+      inItems.add(entry.id);
+      const isPlugin = HomeTabBarSettingsStore.isPluginExtraTab(entry.id);
+      const parsed = isPlugin ? parsePluginHomeTabId(entry.id) : null;
+      const resolved = isPlugin ? PluginHomeTabBridge.getTab(entry.id) : null;
+      const installedRec = parsed ? PluginRegistry.getInstance().getPlugin(parsed.pluginId) : undefined;
+      let mounted = false;
+      if (entry.visible) {
+        if (entry.id === HomeTabBarSettingsStore.TAB_EXPLORE) mounted = webParseEnabled;
+        else if (isPlugin) mounted = resolved !== null && resolved.slot !== 'toolsOnly';
+        else mounted = true;
+      }
+      const item: PluginBottomBarItem = {
+        id: entry.id,
+        title: PluginHomeTabBridge.tabDisplayTitle(entry.id),
+        visible: entry.visible,
+        mounted: mounted
+      };
+      if (parsed) {
+        item.pluginId = parsed.pluginId;
+        item.pluginName = resolved ? resolved.pluginName : (installedRec ? installedRec.manifest.name : parsed.pluginId);
+      }
+      items.push(item);
+    }
+
+    const available: PluginBottomBarAvailableItem[] = [];
+    const builtins: string[] = webParseEnabled
+      ? [HomeTabBarSettingsStore.TAB_EXPLORE, HomeTabBarSettingsStore.EXTRA_LISTEN,
+          HomeTabBarSettingsStore.EXTRA_FOOTPRINT, HomeTabBarSettingsStore.EXTRA_HUB]
+      : [HomeTabBarSettingsStore.EXTRA_LISTEN, HomeTabBarSettingsStore.EXTRA_FOOTPRINT,
+          HomeTabBarSettingsStore.EXTRA_HUB];
+    for (const id of builtins) {
+      if (inItems.has(id)) continue;
+      available.push({ id: id, title: PluginHomeTabBridge.tabDisplayTitle(id) });
+    }
+    for (const tab of PluginHomeTabBridge.listBottomBarCandidateTabs()) {
+      if (inItems.has(tab.fullId)) continue;
+      available.push({
+        id: tab.fullId,
+        title: tab.title,
+        pluginId: tab.pluginId,
+        pluginName: tab.pluginName
+      });
+    }
+
+    return {
+      locked: [
+        { id: 'bookshelf', title: '书架' },
+        { id: 'mine', title: '我的' }
+      ],
+      maxItems: HomeTabBarSettingsStore.MAX_MIDDLE_ITEMS,
+      items: items,
+      available: available
+    };
+  }
+
+  static isBottomBarTabMounted(callerPluginId: string, tabId: string): boolean {
+    const clean = (tabId || '').trim();
+    const state = PluginHomeTabBridge.getBottomBarState();
+    if (!clean) {
+      return state.items.some((item: PluginBottomBarItem): boolean =>
+        item.mounted && item.pluginId === callerPluginId
+      );
+    }
+    const candidateFullId = isPluginHomeTabId(clean) ? clean : buildPluginHomeTabId(callerPluginId, clean);
+    return state.items.some((item: PluginBottomBarItem): boolean =>
+      item.mounted && (item.id === clean || item.id === candidateFullId)
+    );
+  }
+
+  static async openBottomBarSettings(): Promise<boolean> {
+    PluginHomeTabBridge.requestClosePanels();
+    await router.pushUrl({ url: 'pages/HomeTabBarSettings' });
+    return true;
   }
 
   static getTab(fullId: string | undefined | null): ResolvedPluginHomeTab | null {

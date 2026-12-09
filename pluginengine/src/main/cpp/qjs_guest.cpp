@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "guest_engine.h"
+#include "qjs_wasm.h"
 
 extern "C" {
 #include "cutils.h"
@@ -339,6 +340,22 @@ const char* kJsPrelude = R"JS(
       },
       openBook: (itemId) => call('source.openBook', { itemId: String(itemId ?? '') })
     }),
+    plugin: Object.freeze({
+      getSummary: () => call('plugin.getSummary', {}),
+      openRoute: (target, options) => {
+        const meta = Object.assign({}, options && typeof options === 'object' ? options : {}, { target: String(target ?? '') });
+        return call('plugin.openRoute', meta);
+      },
+      install: (spec, bytes) => {
+        const s = spec && typeof spec === 'object' ? Object.assign({}, spec) : {};
+        let bin = bytes;
+        if (bin === undefined && (s.bytes instanceof Uint8Array || s.bytes instanceof ArrayBuffer || ArrayBuffer.isView(s.bytes))) {
+          bin = s.bytes;
+          delete s.bytes;
+        }
+        return call('plugin.install', s, bin);
+      }
+    }),
     sync: Object.freeze({
       getSummary: () => call('sync.getSummary', {}),
       openRoute: (target) => call('sync.openRoute', { target: String(target ?? '') }),
@@ -414,7 +431,44 @@ const char* kJsPrelude = R"JS(
         },
         setSpeed: (speed) => call('audio.player.setSpeed', { speed: Number(speed || 1) }),
         setTimer: (minutes) => call('audio.player.setTimer', { minutes: Number(minutes || 0) }),
-        getState: () => call('audio.player.getState', {})
+        getState: () => call('audio.player.getState', {}),
+        setLevelSampling: (opts) => {
+          const o = opts && typeof opts === 'object' ? opts : { enabled: Boolean(opts) };
+          const meta = { enabled: Boolean(o.enabled) };
+          if (o.intervalMs !== undefined && o.intervalMs !== null) meta.intervalMs = Number(o.intervalMs);
+          return call('audio.player.setLevelSampling', meta);
+        }
+      })
+    }),
+    video: Object.freeze({
+      player: Object.freeze({
+        play: (spec) => call('video.player.play', spec || {}),
+        pause: () => call('video.player.pause', {}),
+        resume: () => call('video.player.resume', {}),
+        toggle: () => call('video.player.toggle', {}),
+        stop: () => call('video.player.stop', {}),
+        seek: (positionMs) => call('video.player.seek', { positionMs: Number(positionMs || 0) }),
+        seekBy: (deltaMs) => call('video.player.seekBy', { deltaMs: Number(deltaMs || 0) }),
+        next: () => call('video.player.next', {}),
+        previous: () => call('video.player.previous', {}),
+        jumpTo: (index, positionMs) => {
+          const meta = { index: Number(index || 0) };
+          if (positionMs !== undefined && positionMs !== null) meta.positionMs = Number(positionMs);
+          return call('video.player.jumpTo', meta);
+        },
+        setQueue: (tracks, index) => {
+          const meta = { tracks: Array.isArray(tracks) ? tracks : [] };
+          if (index !== undefined && index !== null) meta.index = Number(index);
+          return call('video.player.setQueue', meta);
+        },
+        setSpeed: (speed) => call('video.player.setSpeed', { speed: Number(speed || 1) }),
+        setMuted: (muted) => call('video.player.setMuted', { muted: Boolean(muted) }),
+        setSubtitles: (lang) => call('video.player.setSubtitles', { lang: lang ? String(lang) : '' }),
+        updateTrackSource: (index, spec) => {
+          const meta = Object.assign({}, spec && typeof spec === 'object' ? spec : {}, { index: Number(index || 0) });
+          return call('video.player.updateTrackSource', meta);
+        },
+        getState: () => call('video.player.getState', {})
       })
     }),
     ui: Object.freeze({
@@ -426,7 +480,14 @@ const char* kJsPrelude = R"JS(
       pickFile: (spec) => call('ui.pickFile', spec || {}),
       saveFile: (spec, bytes) => call('ui.saveFile', spec || {}, bytes),
       share: (spec, bytes) => call('ui.share', spec || {}, bytes),
-      copyText: (text) => call('ui.copyText', { text: String(text ?? '') })
+      copyText: (text) => call('ui.copyText', { text: String(text ?? '') }),
+      readText: (opts) => call('ui.readText', opts && typeof opts === 'object' ? opts : {}),
+      openUrl: (url, opts) => call('ui.openUrl', Object.assign({}, opts && typeof opts === 'object' ? opts : {}, { url: String(url ?? '') })),
+      tabs: Object.freeze({
+        getBottomBar: () => call('ui.tabs.getBottomBar', {}),
+        isMounted: (tabId) => call('ui.tabs.isMounted', { tabId: String(tabId ?? '') }),
+        openSettings: () => call('ui.tabs.openSettings', {})
+      })
     }),
     log: Object.freeze({
       info: (...args) => call('log.write', { level: 'info', message: args.map(String).join(' ') }),
@@ -536,6 +597,7 @@ class QuickJsGuestEngine final : public GuestEngine {
 public:
     ~QuickJsGuestEngine() override
     {
+        ShutdownQuickJsWebAssembly(wasmCtx_.get());
         if (ctx_) {
             JS_FreeContext(ctx_);
             ctx_ = nullptr;
@@ -544,6 +606,8 @@ public:
             JS_FreeRuntime(rt_);
             rt_ = nullptr;
         }
+        wasmCtx_.reset();
+        wasmEngine_.reset();
     }
 
     bool initialize(
@@ -579,6 +643,21 @@ public:
         JS_FreeValue(ctx_, global);
 
         deadline_ = Clock::now() + std::chrono::milliseconds(5000);
+        wasmEngine_ = std::make_shared<WasmEngine>(
+            memoryLimitBytes,
+            [this]() -> WasmInterruptStatus {
+                if (interrupted_.load()) {
+                    cancelled_ = true;
+                    return WasmInterruptStatus::Cancelled;
+                }
+                if (Clock::now() >= deadline_) {
+                    timedOut_ = true;
+                    return WasmInterruptStatus::TimedOut;
+                }
+                return WasmInterruptStatus::None;
+            });
+        wasmCtx_ = InstallQuickJsWebAssembly(ctx_, wasmEngine_);
+
         JSValue initVal = JS_Eval(ctx_, kJsPrelude, std::strlen(kJsPrelude), "<qingye-prelude>", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(initVal)) {
             errorOut = TakeJsException(ctx_);
@@ -614,11 +693,12 @@ public:
         }
         std::string boot = "import * as __m from './" + escaped + "'; globalThis.__qy_entry = __m;";
         JSValue val = JS_Eval(ctx_, boot.c_str(), boot.size(), "<plugin-entry-loader>", JS_EVAL_TYPE_MODULE);
-        if (JS_IsException(val)) {
+        if (JS_IsException(val) || timedOut_ || cancelled_) {
+            if (!JS_IsException(val)) JS_FreeValue(ctx_, val);
             errorOut = FinishFailure(timedOut, cancelled);
             return false;
         }
-        if (!DrainAndUnwrap(val, errorOut)) {
+        if (!DrainAndUnwrap(val, errorOut) || timedOut_ || cancelled_) {
             JS_FreeValue(ctx_, val);
             if (timedOut_ || cancelled_) errorOut = FinishFailure(timedOut, cancelled);
             return false;
@@ -704,12 +784,13 @@ public:
         if (argc > 1) JS_FreeValue(ctx_, argv[1]);
         JS_FreeValue(ctx_, fn);
 
-        if (JS_IsException(ret)) {
+        if (JS_IsException(ret) || timedOut_ || cancelled_) {
+            if (!JS_IsException(ret)) JS_FreeValue(ctx_, ret);
             errorOut = FinishFailure(timedOut, cancelled);
             return false;
         }
 
-        if (!DrainAndUnwrap(ret, errorOut)) {
+        if (!DrainAndUnwrap(ret, errorOut) || timedOut_ || cancelled_) {
             JS_FreeValue(ctx_, ret);
             if (timedOut_ || cancelled_) errorOut = FinishFailure(timedOut, cancelled);
             return false;
@@ -737,10 +818,18 @@ public:
 
     size_t memoryUsageBytes() const override
     {
-        if (!rt_) return 0;
-        JSMemoryUsage usage {};
-        JS_ComputeMemoryUsage(rt_, &usage);
-        return usage.memory_used_size > 0 ? static_cast<size_t>(usage.memory_used_size) : 0;
+        size_t total = 0;
+        if (rt_) {
+            JSMemoryUsage usage {};
+            JS_ComputeMemoryUsage(rt_, &usage);
+            if (usage.memory_used_size > 0) {
+                total += static_cast<size_t>(usage.memory_used_size);
+            }
+        }
+        if (wasmEngine_) {
+            total += wasmEngine_->memoryUsageBytes();
+        }
+        return total;
     }
 
 private:
@@ -814,6 +903,14 @@ private:
         auto* self = static_cast<QuickJsGuestEngine*>(JS_GetContextOpaque(ctx));
         if (!self || argc < 2) {
             return JS_ThrowTypeError(ctx, "__qy_host requires (method, metaJson[, bytes])");
+        }
+        if (self->interrupted_.load()) {
+            self->cancelled_ = true;
+            return JS_ThrowInternalError(ctx, "plugin execution cancelled");
+        }
+        if (self->cancelled_ || self->timedOut_ || Clock::now() >= self->deadline_) {
+            if (!self->cancelled_) self->timedOut_ = true;
+            return JS_ThrowInternalError(ctx, "plugin CPU budget exceeded");
         }
         std::string method = JsToStdString(ctx, argv[0]);
         HostPayload req;
@@ -938,6 +1035,8 @@ private:
     HostInvoker invoker_;
     JSRuntime* rt_ = nullptr;
     JSContext* ctx_ = nullptr;
+    std::shared_ptr<WasmEngine> wasmEngine_;
+    QjsWasmContextPtr wasmCtx_;
     std::atomic<bool> interrupted_ { false };
     bool timedOut_ = false;
     bool cancelled_ = false;

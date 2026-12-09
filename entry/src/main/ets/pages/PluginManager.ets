@@ -4,6 +4,7 @@ import fs from '@ohos.file.fs';
 import { HttpClient } from '@legado/sourceengine';
 import {
   buildPluginHomeTabId,
+  classifyPluginInstallError,
   formatSignerFingerprint,
   getManifestContentSources,
   InstalledPluginRecord,
@@ -32,7 +33,10 @@ import {
   PluginInstallQueue
 } from '../core/plugin/PluginInstallQueue';
 import { PluginMimoReadingBridge } from '../core/plugin/PluginMimoReadingBridge';
+import { PluginHomeTabBridge } from '../core/plugin/PluginHomeTabBridge';
+import { PendingPluginApiInstall, PluginManagerBridge } from '../core/plugin/PluginManagerBridge';
 import { PluginOnlineReadingBridge } from '../core/plugin/PluginOnlineReadingBridge';
+import { PluginVideoBridge } from '../core/plugin/PluginVideoBridge';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
 import { copyFile, selectDocuments } from '../platform/Files';
 import { fileUri } from '../platform/FileUri';
@@ -56,9 +60,11 @@ struct PluginManagerPage {
   @StorageProp('webParseNoticeAccepted') webParseNoticeAccepted: boolean = false;
   @StorageProp('webParseNoticePending') webParseNoticePending: boolean = false;
   @StorageProp('pluginRegistryRevision') @Watch('reloadList') pluginRegistryRevision: number = 1;
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageLink('pendingPluginImportUri') pendingPluginImportUri: string = '';
   @StorageProp('pendingPluginImportNonce') @Watch('checkPendingExternalImport') pendingPluginImportNonce: number = 0;
+  @StorageProp('pendingPluginApiInstallNonce') @Watch('checkPendingApiInstall') pendingPluginApiInstallNonce: number = 0;
 
   @State plugins: InstalledPluginRecord[] = [];
   @State selectedCategory: string = 'all';
@@ -74,6 +80,7 @@ struct PluginManagerPage {
 
   @State showPreviewSheet: boolean = false;
   @State activePreview: PluginInstallPreview | null = null;
+  @State activeInstallSourceText: string = '';
   @State previewNoticeChecked: boolean = false;
   @State previewBusyMessage: string = '';
   @State batchMode: boolean = false;
@@ -95,20 +102,27 @@ struct PluginManagerPage {
   private batchAbortedDuringWork: boolean = false;
   private programmaticSheetClose: boolean = false;
   private pageDisappeared: boolean = false;
+  private activeApiInstallToken: number = 0;
 
   private unsubscribePanel: (() => void) | null = null;
   private unsubscribePanelClose: (() => void) | null = null;
+  private unsubscribePluginManagerPanelClose: (() => void) | null = null;
   private unsubscribeSyncPanelClose: (() => void) | null = null;
   private unsubscribeAccountPanelClose: (() => void) | null = null;
   private unsubscribeMimoPanelClose: (() => void) | null = null;
   private unsubscribeCastPanelClose: (() => void) | null = null;
   private unsubscribeAiPanelClose: (() => void) | null = null;
+  private unsubscribeVideoPanelClose: (() => void) | null = null;
+  private unsubscribeHomeTabPanelClose: (() => void) | null = null;
 
   aboutToAppear(): void {
     this.pageDisappeared = false;
     const params = router.getParams() as Record<string, Object> | undefined;
     if (params && typeof params['category'] === 'string' && params['category']) {
       this.selectedCategory = params['category'] as string;
+    }
+    if (params && params['openUrlImport'] === 'true') {
+      this.showUrlImportDialog = true;
     }
     this.syncBars();
     this.unsubscribePanel = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec) => {
@@ -119,6 +133,9 @@ struct PluginManagerPage {
       this.showToolPanelSheet = true;
     });
     this.unsubscribePanelClose = PluginOnlineReadingBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribePluginManagerPanelClose = PluginManagerBridge.subscribePanelClose(() => {
       this.showToolPanelSheet = false;
     });
     this.unsubscribeSyncPanelClose = PluginCloudSyncBridge.subscribePanelClose(() => {
@@ -136,15 +153,33 @@ struct PluginManagerPage {
     this.unsubscribeAiPanelClose = PluginAiFeaturesBridge.subscribePanelClose(() => {
       this.showToolPanelSheet = false;
     });
+    this.unsubscribeVideoPanelClose = PluginVideoBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
+    this.unsubscribeHomeTabPanelClose = PluginHomeTabBridge.subscribePanelClose(() => {
+      this.showToolPanelSheet = false;
+    });
     this.reloadList();
     this.checkPendingExternalImport();
+    this.checkPendingApiInstall();
   }
 
   aboutToDisappear(): void {
     this.pageDisappeared = true;
     const pendingPreview = this.activePreview;
     this.activePreview = null;
+    this.activeInstallSourceText = '';
     this.previewBusyMessage = '';
+    if (this.activeApiInstallToken > 0) {
+      const token = this.activeApiInstallToken;
+      this.activeApiInstallToken = 0;
+      PluginManagerBridge.resolvePendingInstall(token, {
+        status: 'cancelled',
+        pluginId: pendingPreview ? pendingPreview.manifest.id : undefined,
+        name: pendingPreview ? pendingPreview.manifest.name : undefined,
+        version: pendingPreview ? pendingPreview.manifest.version : undefined
+      });
+    }
     if (pendingPreview) {
       PluginRegistry.getInstance().discardInstall(pendingPreview).catch(() => {});
     }
@@ -159,6 +194,10 @@ struct PluginManagerPage {
     if (this.unsubscribePanelClose) {
       this.unsubscribePanelClose();
       this.unsubscribePanelClose = null;
+    }
+    if (this.unsubscribePluginManagerPanelClose) {
+      this.unsubscribePluginManagerPanelClose();
+      this.unsubscribePluginManagerPanelClose = null;
     }
     if (this.unsubscribeSyncPanelClose) {
       this.unsubscribeSyncPanelClose();
@@ -180,12 +219,21 @@ struct PluginManagerPage {
       this.unsubscribeAiPanelClose();
       this.unsubscribeAiPanelClose = null;
     }
+    if (this.unsubscribeVideoPanelClose) {
+      this.unsubscribeVideoPanelClose();
+      this.unsubscribeVideoPanelClose = null;
+    }
+    if (this.unsubscribeHomeTabPanelClose) {
+      this.unsubscribeHomeTabPanelClose();
+      this.unsubscribeHomeTabPanelClose = null;
+    }
   }
 
   onPageShow(): void {
     this.syncBars();
     this.reloadList();
     this.checkPendingExternalImport();
+    this.checkPendingApiInstall();
   }
 
   onBackPress(): boolean {
@@ -229,6 +277,86 @@ struct PluginManagerPage {
       return;
     }
     this.startLocalPluginImport([uri]);
+  }
+
+  private checkPendingApiInstall(): void {
+    const req = PluginManagerBridge.takePendingInstall();
+    if (!req) return;
+    if (this.busyMessage || this.activePreview || this.installQueue.isActive()) {
+      if (req.preview) {
+        PluginRegistry.getInstance().discardInstall(req.preview).catch(() => {});
+      }
+      PluginManagerBridge.resolvePendingInstall(req.token, {
+        status: 'rejected',
+        code: 'busy',
+        message: '插件管理页正忙，请稍后重试'
+      });
+      return;
+    }
+    if (req.kind === 'preview' && req.preview) {
+      this.activeApiInstallToken = req.token;
+      this.activeInstallSourceText = PluginManagerBridge.formatSourceAttribution(req.callerPluginName, req.sourceLabel);
+      this.previewNoticeChecked = WebParseSettingsStore.isNoticeAccepted();
+      this.activePreview = req.preview;
+      this.openPreviewSheet();
+      try {
+        this.previewScroller.scrollEdge(Edge.Top);
+      } catch (_) {}
+      return;
+    }
+    if (req.kind === 'url' && req.installUrl) {
+      this.downloadAndPrepareFromPluginRoute(req).catch(() => {});
+    }
+  }
+
+  private async downloadAndPrepareFromPluginRoute(req: PendingPluginApiInstall): Promise<void> {
+    const ctx = getContext(this);
+    const tempZip = `${ctx.cacheDir}/plugin_route_dl_${Date.now()}.zip`;
+    this.busyMessage = '正在下载并校验插件包…';
+    try {
+      if (!fs.accessSync(ctx.cacheDir)) {
+        fs.mkdirSync(ctx.cacheDir, true);
+      }
+      const bytes = await PluginRegistry.getInstance().fetchPluginPackageBytes(
+        req.callerPluginId,
+        req.installUrl || '',
+        25000
+      );
+      const fd = await fs.open(tempZip, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        const ab: ArrayBuffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+          ? bytes.buffer as ArrayBuffer
+          : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        await fs.write(fd.fd, ab);
+      } finally {
+        await fs.close(fd);
+      }
+      const preview = await PluginRegistry.getInstance().prepareInstall(tempZip);
+      if (preview.manifest.id === req.callerPluginId) {
+        PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
+        HdsFeedback.showToast('插件禁止通过 API 升级自身，请在插件管理中手动更新');
+        return;
+      }
+      if (this.pageDisappeared) {
+        PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
+        return;
+      }
+      this.activeApiInstallToken = 0;
+      this.activeInstallSourceText = PluginManagerBridge.formatSourceAttribution(req.callerPluginName, req.sourceLabel);
+      this.previewNoticeChecked = WebParseSettingsStore.isNoticeAccepted();
+      this.activePreview = preview;
+      this.openPreviewSheet();
+      try {
+        this.previewScroller.scrollEdge(Edge.Top);
+      } catch (_) {}
+    } catch (e) {
+      HdsFeedback.showToast(e instanceof Error ? e.message : '从链接安装插件失败');
+    } finally {
+      this.busyMessage = '';
+      try {
+        if (fs.accessSync(tempZip)) fs.unlinkSync(tempZip);
+      } catch (_) {}
+    }
   }
 
   private inCategory(rec: InstalledPluginRecord, category: string): boolean {
@@ -554,6 +682,9 @@ struct PluginManagerPage {
     this.batchTransitioning = true;
     this.batchAbortedDuringWork = false;
     this.activePreview = null;
+    this.activeInstallSourceText = '';
+    const apiInstallToken = this.activeApiInstallToken;
+    this.activeApiInstallToken = 0;
 
     if (hasMore) {
       this.previewBusyMessage = `正在安装第 ${currentIdx}/${totalCnt} 个插件…`;
@@ -579,9 +710,28 @@ struct PluginManagerPage {
             ? `已升级插件：${rec.manifest.name} (${rec.manifest.version})`
             : `已安装插件：${rec.manifest.name}`);
         }
+        if (apiInstallToken > 0) {
+          PluginManagerBridge.resolvePendingInstall(apiInstallToken, {
+            status: 'installed',
+            pluginId: rec.manifest.id,
+            name: rec.manifest.name,
+            version: rec.manifest.version,
+            isUpgrade: preview.isUpgrade
+          });
+        }
       } catch (e) {
         const errMsg = e instanceof Error ? e.message : '安装插件失败';
         PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
+        if (apiInstallToken > 0) {
+          PluginManagerBridge.resolvePendingInstall(apiInstallToken, {
+            status: 'rejected',
+            pluginId: preview.manifest.id,
+            name: preview.manifest.name,
+            version: preview.manifest.version,
+            code: classifyPluginInstallError(e),
+            message: errMsg
+          });
+        }
         if (queueActive) {
           this.installQueue.recordFailed(currentName, errMsg);
           this.syncBatchState();
@@ -632,6 +782,17 @@ struct PluginManagerPage {
     if (this.batchTransitioning) return;
     const preview = this.activePreview;
     this.activePreview = null;
+    this.activeInstallSourceText = '';
+    if (this.activeApiInstallToken > 0) {
+      const token = this.activeApiInstallToken;
+      this.activeApiInstallToken = 0;
+      PluginManagerBridge.resolvePendingInstall(token, {
+        status: 'cancelled',
+        pluginId: preview ? preview.manifest.id : undefined,
+        name: preview ? preview.manifest.name : undefined,
+        version: preview ? preview.manifest.version : undefined
+      });
+    }
     if (preview) {
       PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
     }
@@ -674,7 +835,18 @@ struct PluginManagerPage {
     const preview = this.activePreview;
     const hadPreview = preview !== null;
     this.activePreview = null;
+    this.activeInstallSourceText = '';
     this.previewBusyMessage = '';
+    if (this.activeApiInstallToken > 0) {
+      const token = this.activeApiInstallToken;
+      this.activeApiInstallToken = 0;
+      PluginManagerBridge.resolvePendingInstall(token, {
+        status: 'cancelled',
+        pluginId: preview ? preview.manifest.id : undefined,
+        name: preview ? preview.manifest.name : undefined,
+        version: preview ? preview.manifest.version : undefined
+      });
+    }
     this.closePreviewSheetProgrammatically();
     if (preview) {
       PluginRegistry.getInstance().discardInstall(preview).catch(() => {});
@@ -870,23 +1042,55 @@ struct PluginManagerPage {
   }
 
   private isHomeTabPinned(pluginId: string, tabId: string): boolean {
-    return HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab) === buildPluginHomeTabId(pluginId, tabId);
+    return HomeTabBarSettingsStore.isTabPinned(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      buildPluginHomeTabId(pluginId, tabId)
+    );
+  }
+
+  private pinnableHomeTabs(rec: InstalledPluginRecord): PluginHomeTabContribution[] {
+    const list = rec.manifest.contributes.homeTabs || [];
+    const out: PluginHomeTabContribution[] = [];
+    for (const tab of list) {
+      if (tab.slot !== 'toolsOnly') {
+        out.push(tab);
+      }
+    }
+    return out;
   }
 
   private pinHomeTabLabel(rec: InstalledPluginRecord, tab: PluginHomeTabContribution): string {
-    const multi = (rec.manifest.contributes.homeTabs || []).length > 1;
+    const multi = this.pinnableHomeTabs(rec).length > 1;
     if (this.isHomeTabPinned(rec.manifest.id, tab.id)) {
-      return multi ? `取消底栏「${tab.title}」` : '取消底栏固定';
+      return multi ? `从底栏移除「${tab.title}」` : '从底栏移除';
     }
-    return multi ? `固定「${tab.title}」到底栏` : '固定到底栏';
+    return multi ? `添加「${tab.title}」到底栏` : '添加到底栏';
   }
 
   private togglePinHomeTab(rec: InstalledPluginRecord, tab: PluginHomeTabContribution): void {
+    if (tab.slot === 'toolsOnly') {
+      HdsFeedback.showToast('该轻应用仅限在轻应用入口中使用');
+      return;
+    }
     const fullId = buildPluginHomeTabId(rec.manifest.id, tab.id);
     const pinned = this.isHomeTabPinned(rec.manifest.id, tab.id);
-    const next = pinned ? HomeTabBarSettingsStore.EXTRA_NONE : fullId;
-    HomeTabBarSettingsStore.saveExtraTab(getContext(this), next).then(() => {
-      HdsFeedback.showToast(pinned ? `已取消底栏「${tab.title}」` : `已将「${tab.title}」固定到底栏`);
+    if (pinned) {
+      HomeTabBarSettingsStore.unpinTab(getContext(this), fullId, this.webParseEnabled).then(() => {
+        HdsFeedback.showToast(`已从底栏移除「${tab.title}」`);
+      }).catch((error: Error) => {
+        console.warn('更新插件底栏项失败:', error);
+        HdsFeedback.showToast('保存底栏设置失败');
+      });
+      return;
+    }
+    HomeTabBarSettingsStore.pinTab(getContext(this), fullId, this.webParseEnabled).then((res) => {
+      if (res === 'full') {
+        HdsFeedback.showToast('底栏已满 3 个自定义项，请在「外观 › 底栏设置」中调整');
+      } else {
+        HdsFeedback.showToast(`已将「${tab.title}」添加到底栏`);
+      }
     }).catch((error: Error) => {
       console.warn('更新插件底栏项失败:', error);
       HdsFeedback.showToast('保存底栏设置失败');
@@ -932,8 +1136,8 @@ struct PluginManagerPage {
   @Builder
   pluginActionMenu(rec: InstalledPluginRecord) {
     Column() {
-      if (rec.enabled && rec.manifest.contributes.homeTabs && rec.manifest.contributes.homeTabs.length > 0) {
-        ForEach(rec.manifest.contributes.homeTabs, (tab: PluginHomeTabContribution) => {
+      if (rec.enabled && this.pinnableHomeTabs(rec).length > 0) {
+        ForEach(this.pinnableHomeTabs(rec), (tab: PluginHomeTabContribution) => {
           PopupMenuAction(
             $r('sys.symbol.pin'),
             this.pinHomeTabLabel(rec, tab),
@@ -1145,6 +1349,12 @@ struct PluginManagerPage {
               Text('来源与签名')
                 .fontSize(AppFontSize.CAPTION)
                 .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              if (this.activeInstallSourceText) {
+                Text(this.activeInstallSourceText)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+              }
               Text(this.activePreview.signed
                 ? `已签名 · 签名者 ${formatSignerFingerprint(this.activePreview.signerFingerprint)}`
                 : '未签名')

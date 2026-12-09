@@ -1,4 +1,4 @@
-import { PluginManifest } from '../spec/PluginManifest';
+import { PluginManifest, PluginRuntimeKind } from '../spec/PluginManifest';
 
 export interface PluginHttpRequest {
   url: string;
@@ -13,6 +13,12 @@ export interface PluginHttpRequest {
    * 平台做不到时可以照常跟随，但要在 finalUrl 里如实报告最终地址；无法观测时留空。
    */
   followRedirects?: boolean;
+  /** 最多读取的响应体字节数（1 B – 16 MiB）；配合 truncateOnLimit 使用可在读满后主动断开。 */
+  maxBytes?: number;
+  /** true 时读满 maxBytes 主动断开连接并正常返回已收片段（不抛响应过大错）；默认 false。 */
+  truncateOnLimit?: boolean;
+  /** true 时若到达 timeoutMs 前已收到响应头或部分字节，正常返回已收片段并标记 timedOut: true。 */
+  returnPartialOnTimeout?: boolean;
 }
 
 export interface PluginHttpResponse {
@@ -21,6 +27,12 @@ export interface PluginHttpResponse {
   text: string;
   bytes?: Uint8Array;
   finalUrl: string;
+  /** 响应是否因 maxBytes 或超时提前截断返回。 */
+  truncated?: boolean;
+  /** 截断/流式读取到的原始字节数。 */
+  bytesRead?: number;
+  /** 是否因超时截断返回了部分数据。 */
+  timedOut?: boolean;
 }
 
 export interface PluginAesOptions {
@@ -93,6 +105,69 @@ export interface PluginSourceSummary {
   pluginSources: number;
   groupCount: number;
   onlineBooks: number;
+}
+
+export type PluginManagerRouteTarget =
+  | 'PluginManager'
+  | 'PluginInstall'
+  | 'PluginSettings'
+  | 'PluginDebug';
+
+export interface PluginManagerRouteOptions {
+  pluginId?: string;
+  category?: string;
+  installUrl?: string;
+  sourceLabel?: string;
+}
+
+export interface PluginSummaryItem {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  enabled: boolean;
+  signed: boolean;
+  signerFingerprint: string;
+  runtime: PluginRuntimeKind;
+  installedAt: number;
+  updatedAt: number;
+}
+
+export interface PluginSummary {
+  totalPlugins: number;
+  enabledPlugins: number;
+  disabledPlugins: number;
+  plugins: PluginSummaryItem[];
+}
+
+export type PluginInstallErrorCode =
+  | 'invalid_package'
+  | 'signature_mismatch'
+  | 'downgrade_forbidden'
+  | 'self_upgrade_forbidden'
+  | 'quota_exceeded'
+  | 'network_blocked'
+  | 'unsupported_runtime'
+  | 'busy';
+
+export interface PluginInstallRequest {
+  callerPluginId: string;
+  callerPluginName: string;
+  kind: 'url' | 'file' | 'bytes';
+  url?: string;
+  sourceAbsPath?: string;
+  bytes?: Uint8Array;
+  sourceLabel?: string;
+}
+
+export interface PluginInstallResult {
+  status: 'preview_shown' | 'installed' | 'cancelled' | 'rejected';
+  pluginId?: string;
+  name?: string;
+  version?: string;
+  isUpgrade?: boolean;
+  code?: PluginInstallErrorCode;
+  message?: string;
 }
 
 /** source.read 交给插件的书源条目：只有展示字段，书源地址换成按插件生成的不透明 id。 */
@@ -337,6 +412,55 @@ export interface PluginShareSpec {
   utd?: string;
 }
 
+export interface PluginOpenUrlSpec {
+  url: string;
+  title?: string;
+  pluginName: string;
+}
+
+export interface PluginReadClipboardSpec {
+  reason?: string;
+  pluginName: string;
+}
+
+export interface PluginBottomBarLockedItem {
+  id: 'bookshelf' | 'mine';
+  title: string;
+}
+
+export interface PluginBottomBarItem {
+  id: string;
+  title: string;
+  pluginId?: string;
+  pluginName?: string;
+  visible: boolean;
+  mounted: boolean;
+}
+
+export interface PluginBottomBarAvailableItem {
+  id: string;
+  title: string;
+  pluginId?: string;
+  pluginName?: string;
+}
+
+export interface PluginBottomBarState {
+  locked: PluginBottomBarLockedItem[];
+  maxItems: number;
+  items: PluginBottomBarItem[];
+  available: PluginBottomBarAvailableItem[];
+}
+
+export interface PluginAudioLevelFrame {
+  /** 归一化当前响度（0..1）。 */
+  level: number;
+  /** 当前采样窗口内峰值（0..1）。 */
+  peak: number;
+  /** 本次窗口内最多 8 个归一化振幅样本，供波形或平滑插值使用。 */
+  samples: number[];
+  timestamp: number;
+}
+
 export interface PluginResolvedAudioSource {
   kind: 'file' | 'url';
   /** 本地绝对路径（assets/... 或 data/... 解析结果）或远程 HTTP(S) URL。 */
@@ -427,7 +551,86 @@ export interface PluginAudioPlayerState {
   autoNext: boolean;
   timerMinutes: number;
   timerRemainingSeconds: number;
+  /** 当前瞬时归一化电平（0..1）；暂停或空闲时为 0。 */
+  level?: number;
   error: string;
+}
+
+export interface PluginVideoDrmSpec {
+  algorithm: 'cenc';
+  keyHex: string;
+}
+
+export interface PluginVideoSubtitleResolved {
+  lang: string;
+  label: string;
+  kind: 'file' | 'url';
+  location: string;
+  headers?: Record<string, string>;
+}
+
+export interface PluginVideoTrackResolved {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  description: string;
+  durationMs: number;
+  source: PluginResolvedAudioSource;
+  cover?: PluginAudioCoverSpec;
+  drm?: PluginVideoDrmSpec;
+  expiresAt: number;
+  subtitles: PluginVideoSubtitleResolved[];
+}
+
+export interface PluginVideoPlaySpec {
+  pluginName: string;
+  tracks: PluginVideoTrackResolved[];
+  index: number;
+  positionMs: number;
+  autoNext: boolean;
+  loop: boolean;
+  speed: number;
+  startMuted: boolean;
+  keepAlive: boolean;
+  presentation: 'fullscreen';
+  showTitle: string;
+  panel: string;
+  tabId: string;
+}
+
+export interface PluginVideoTrackSourceUpdate {
+  source: PluginResolvedAudioSource;
+  expiresAt?: number;
+}
+
+export interface PluginVideoTrackSummary {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+}
+
+export interface PluginVideoPlayerState {
+  active: boolean;
+  isOwner: boolean;
+  ownerPluginId: string;
+  ownerPluginName: string;
+  state: 'idle' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error';
+  index: number;
+  trackCount: number;
+  currentTrack: PluginVideoTrackSummary | null;
+  positionMs: number;
+  durationMs: number;
+  bufferedMs: number;
+  speed: number;
+  muted: boolean;
+  presentation: 'fullscreen' | 'pip' | 'background_audio';
+  subtitleLang: string;
+  expiring: boolean;
+  error: string;
+  errorCode: string;
 }
 
 export interface PluginEngineHostPort {
@@ -499,6 +702,16 @@ export interface PluginEngineHostPort {
   // Online reading & book source manager bridge hooks (optional for test mocks)
   getSourceSummary?(): Promise<PluginSourceSummary>;
   openSourceRoute?(target: PluginSourceRouteTarget): Promise<boolean>;
+
+  // Plugin manager route, summary & controlled install hooks (optional for test mocks)
+  getPluginSummary?(): Promise<PluginSummary>;
+  openPluginManagerRoute?(
+    callerPluginId: string,
+    callerPluginName: string,
+    target: PluginManagerRouteTarget,
+    options?: PluginManagerRouteOptions
+  ): Promise<boolean>;
+  requestPluginInstall?(req: PluginInstallRequest): Promise<PluginInstallResult>;
   /** 用关键词打开宿主全网搜索（关键词已由 normalizePluginSearchKeyword 清洗）。 */
   openGlobalSearch?(keyword: string): Promise<boolean>;
   // source.read：插件借用户已启用的书源搜索、浏览发现；参数已由能力守卫校验
@@ -550,6 +763,15 @@ export interface PluginEngineHostPort {
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;
   shareContent?(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean>;
   copyToClipboard?(text: string): Promise<boolean>;
+  /** 经宿主原生确认弹窗打开外部 http(s) 链接；用户取消返回 false。 */
+  openExternalUrl?(pluginId: string, spec: PluginOpenUrlSpec): Promise<boolean>;
+  /** 经宿主原生安全控件（PasteButton）确认后读取一次剪贴板纯文本；取消或无文本返回 null。 */
+  readFromClipboard?(pluginId: string, spec: PluginReadClipboardSpec): Promise<string | null>;
+
+  // Bottom bar read-only state & settings navigation (ui.tabs; no write APIs)
+  getBottomBarState?(): Promise<PluginBottomBarState>;
+  isBottomBarTabMounted?(pluginId: string, tabId: string): Promise<boolean>;
+  openBottomBarSettings?(): Promise<boolean>;
 
   // Hosted background audio: ambient multi-track & primary podcast/audio queue (optional for test mocks)
   ambientPlayTrack?(pluginId: string, pluginName: string, spec: PluginAmbientPlaySpec): Promise<PluginAmbientAudioState>;
@@ -576,6 +798,30 @@ export interface PluginEngineHostPort {
   audioPlayerSetSpeed?(pluginId: string, speed: number): Promise<PluginAudioPlayerState>;
   audioPlayerSetTimer?(pluginId: string, minutes: number): Promise<PluginAudioPlayerState>;
   audioPlayerGetState?(pluginId: string): Promise<PluginAudioPlayerState>;
+  /** 面板按需启停高频音频电平推送（intervalMs 已由能力守卫钳位至 60–1000ms）。 */
+  audioPlayerSetLevelSampling?(pluginId: string, enabled: boolean, intervalMs: number): Promise<boolean>;
+
+  // Hosted video playback (reuses native VideoPlayer + VideoAvSession)
+  videoPlayerPlay?(pluginId: string, spec: PluginVideoPlaySpec): Promise<PluginVideoPlayerState>;
+  videoPlayerPause?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerResume?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerToggle?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerStop?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerSeek?(pluginId: string, positionMs: number): Promise<PluginVideoPlayerState>;
+  videoPlayerSeekBy?(pluginId: string, deltaMs: number): Promise<PluginVideoPlayerState>;
+  videoPlayerNext?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerPrevious?(pluginId: string): Promise<PluginVideoPlayerState>;
+  videoPlayerJumpTo?(pluginId: string, index: number, positionMs?: number): Promise<PluginVideoPlayerState>;
+  videoPlayerSetQueue?(pluginId: string, tracks: PluginVideoTrackResolved[], index?: number): Promise<PluginVideoPlayerState>;
+  videoPlayerSetSpeed?(pluginId: string, speed: number): Promise<PluginVideoPlayerState>;
+  videoPlayerSetMuted?(pluginId: string, muted: boolean): Promise<PluginVideoPlayerState>;
+  videoPlayerSetSubtitles?(pluginId: string, lang: string): Promise<PluginVideoPlayerState>;
+  videoPlayerUpdateTrackSource?(
+    pluginId: string,
+    index: number,
+    update: PluginVideoTrackSourceUpdate
+  ): Promise<PluginVideoPlayerState>;
+  videoPlayerGetState?(pluginId: string): Promise<PluginVideoPlayerState>;
 }
 
 export class PluginEngineHost {

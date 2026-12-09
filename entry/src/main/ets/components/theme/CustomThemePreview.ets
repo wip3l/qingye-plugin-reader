@@ -15,6 +15,7 @@ import { ThemeStartupCover } from '../ThemeStartupCover';
 import { TtsPanelThemeBackground } from '../TtsPanelThemeBackground';
 import { BookCover } from '../book/BookCover';
 import { HomeTabBarSettingsStore } from '../../utils/HomeTabBarSettingsStore';
+import { PluginHomeTabBridge } from '../../core/plugin/PluginHomeTabBridge';
 import { ThemeDetailScene } from './ThemeDetailScene';
 import { ThemeChapterHeadSampleMetrics, ThemeChapterHeadTitle, ThemeDropCapParagraph } from './ThemeChapterHeadSample';
 import { normalizeChapterHead, ThemePackageChapterHead } from '../../theme/share/ThemePackageFormat';
@@ -54,8 +55,10 @@ export struct CustomThemePreview {
   @Prop logoThemeId: string = '';
   // 编辑器的素材版本：调角饰大小、换图时背景 ID 不变，靠它让阅读预览重新取角饰。
   @Prop assetRevision: number = 0;
-  // 底栏按“外观 › 底栏”里选的第四个页签画，和首页一致。
+  // 底栏按“外观 › 底栏设置”同步画，和首页一致。
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
   // 预览框自己的尺寸：书架实景按真实大小排好再整体缩小，需要知道要填满多大。
   @State boxWidth: number = 0;
   @State boxHeight: number = 0;
@@ -380,13 +383,31 @@ export struct CustomThemePreview {
     if (tabId === 'mine') return '我的';
     if (tabId === 'listen') return '听';
     if (tabId === 'footprint') return '足迹';
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) return '轻应用';
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      return PluginHomeTabBridge.tabDisplayTitle(tabId);
+    }
     return '书架';
   }
 
+  tabIcon(tabId: string): ResourceStr {
+    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
+      return $r('app.media.ic_tab_plugin');
+    }
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      return PluginHomeTabBridge.resolveIcon(tabId);
+    }
+    return ThemeAssetRegistry.navigationIcon(this.themePack.navigation.iconPackId, tabId,
+      tabId === this.selectedTab(), this.previewDark);
+  }
+
   navigationTabs(): string[] {
-    const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    return extra === HomeTabBarSettingsStore.EXTRA_NONE ? ['bookshelf', 'explore', 'mine'] :
-      ['bookshelf', 'explore', extra, 'mine'];
+    return HomeTabBarSettingsStore.resolveHomeTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      true,
+      (id: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(id)
+    );
   }
 
   @Builder
@@ -394,8 +415,7 @@ export struct CustomThemePreview {
     Row() {
       ForEach(this.navigationTabs(), (tabId: string) => {
         Column({ space: 2 }) {
-          Image(ThemeAssetRegistry.navigationIcon(this.themePack.navigation.iconPackId, tabId,
-            tabId === this.selectedTab(), this.previewDark))
+          Image(this.tabIcon(tabId))
             .width(this.hidesLabels() ? 26 : 20)
             .height(this.hidesLabels() ? 26 : 20)
             .fillColor(tabId === this.selectedTab() ? this.variant().colors.accentColor :

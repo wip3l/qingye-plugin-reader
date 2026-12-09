@@ -1,5 +1,7 @@
 import { router } from '@kit.ArkUI';
 import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../../core/plugin/PluginHomeTabBridge';
+import { PluginManagerBridge } from '../../core/plugin/PluginManagerBridge';
+import { PluginVideoBridge } from '../../core/plugin/PluginVideoBridge';
 import {
   NAV_STYLE_CUSTOM,
   navActionIcon,
@@ -36,6 +38,8 @@ export struct PluginMiniAppSheet {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') @Watch('onTargetChanged') pluginRegistryRevision: number = 0;
   @StorageProp('pluginHubStateRevision') pluginHubStateRevision: number = 0;
@@ -50,6 +54,9 @@ export struct PluginMiniAppSheet {
   private alive: boolean = false;
   private loadVersion: number = 0;
   private navController: PluginPanelNavController = new PluginPanelNavController();
+  private unsubscribeManagerClose: (() => void) | null = null;
+  private unsubscribeVideoClose: (() => void) | null = null;
+  private unsubscribeHomeTabClose: (() => void) | null = null;
 
   /** 当前打开的 Sheet 的导航控制器；sheetOptions 由外层建，拿不到实例，经这里转交返回。 */
   private static activeNavController: PluginPanelNavController | null = null;
@@ -82,11 +89,32 @@ export struct PluginMiniAppSheet {
   aboutToAppear(): void {
     this.alive = true;
     PluginMiniAppSheet.activeNavController = this.navController;
+    this.unsubscribeManagerClose = PluginManagerBridge.subscribePanelClose((): void => {
+      this.onClose();
+    });
+    this.unsubscribeVideoClose = PluginVideoBridge.subscribePanelClose((): void => {
+      this.onClose();
+    });
+    this.unsubscribeHomeTabClose = PluginHomeTabBridge.subscribePanelClose((): void => {
+      this.onClose();
+    });
     this.syncTab(false);
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (this.unsubscribeManagerClose) {
+      this.unsubscribeManagerClose();
+      this.unsubscribeManagerClose = null;
+    }
+    if (this.unsubscribeVideoClose) {
+      this.unsubscribeVideoClose();
+      this.unsubscribeVideoClose = null;
+    }
+    if (this.unsubscribeHomeTabClose) {
+      this.unsubscribeHomeTabClose();
+      this.unsubscribeHomeTabClose = null;
+    }
     if (PluginMiniAppSheet.activeNavController === this.navController) {
       PluginMiniAppSheet.activeNavController = null;
     }
@@ -146,7 +174,16 @@ export struct PluginMiniAppSheet {
 
   private isPinnedToBottomBar(): boolean {
     if (!this.resolvedTab) return false;
-    return HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab) === this.resolvedTab.fullId;
+    return HomeTabBarSettingsStore.isTabPinned(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      this.resolvedTab.fullId
+    );
+  }
+
+  private canPinToBottomBar(): boolean {
+    return this.resolvedTab !== null && this.resolvedTab.slot !== 'toolsOnly';
   }
 
   private toggleFavorite(): void {
@@ -161,11 +198,26 @@ export struct PluginMiniAppSheet {
 
   private toggleBottomBarPin(): void {
     if (!this.resolvedTab) return;
+    if (this.resolvedTab.slot === 'toolsOnly') {
+      HdsFeedback.showToast('该轻应用仅限在轻应用入口中使用');
+      return;
+    }
     const target = this.resolvedTab;
     const pinned = this.isPinnedToBottomBar();
-    const next = pinned ? HomeTabBarSettingsStore.EXTRA_HUB : target.fullId;
-    HomeTabBarSettingsStore.saveExtraTab(getContext(this), next).then(() => {
-      HdsFeedback.showToast(pinned ? `已恢复底栏为「轻应用」` : `已将「${target.title}」单独固定到底栏`);
+    if (pinned) {
+      HomeTabBarSettingsStore.unpinTab(getContext(this), target.fullId, this.webParseEnabled).then(() => {
+        HdsFeedback.showToast(`已将「${target.title}」从底栏移除`);
+      }).catch(() => {
+        HdsFeedback.showToast('保存底栏设置失败');
+      });
+      return;
+    }
+    HomeTabBarSettingsStore.pinTab(getContext(this), target.fullId, this.webParseEnabled).then((result) => {
+      if (result === 'full') {
+        HdsFeedback.showToast('底栏已满 3 个自定义项，请在「外观 › 底栏设置」中调整');
+        return;
+      }
+      HdsFeedback.showToast(`已将「${target.title}」固定到底栏`);
     }).catch(() => {
       HdsFeedback.showToast('保存底栏设置失败');
     });
@@ -223,15 +275,17 @@ export struct PluginMiniAppSheet {
           this.toggleFavorite();
         }
       )
-      PopupMenuAction(
-        $r('sys.symbol.pin'),
-        this.isPinnedToBottomBar() ? '恢复底栏为轻应用' : '单独固定到底栏',
-        this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
-        () => {
-          this.showCapsuleMenu = false;
-          this.toggleBottomBarPin();
-        }
-      )
+      if (this.canPinToBottomBar()) {
+        PopupMenuAction(
+          $r('sys.symbol.pin'),
+          this.isPinnedToBottomBar() ? '从底栏移除' : '固定到底栏',
+          this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
+          () => {
+            this.showCapsuleMenu = false;
+            this.toggleBottomBarPin();
+          }
+        )
+      }
       Divider()
         .strokeWidth(0.5)
         .color(ThemeRuntime.hairlineColor(this.appDarkMode))

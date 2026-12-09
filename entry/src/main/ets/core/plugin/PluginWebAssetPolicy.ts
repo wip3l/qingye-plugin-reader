@@ -40,7 +40,8 @@ const MIME_BY_EXT: ReadonlyMap<string, string> = new Map<string, string>([
   ['woff2', 'font/woff2'],
   ['woff', 'font/woff'],
   ['ttf', 'font/ttf'],
-  ['txt', 'text/plain; charset=utf-8']
+  ['txt', 'text/plain; charset=utf-8'],
+  ['wasm', 'application/wasm']
 ]);
 
 export class PluginWebAssetPolicy {
@@ -148,6 +149,22 @@ export class PluginWebAssetPolicy {
     if (url === 'about:blank' || url === 'about:srcdoc') return true;
     const resolved = PluginWebAssetPolicy.resolveVirtualAsset(url, expectedPluginId);
     return resolved !== null;
+  }
+
+  static allowsImageProxyRequest(method: string, secFetchDest: string, accept: string): boolean {
+    const normalizedMethod = (method || '').trim().toUpperCase();
+    if (normalizedMethod && normalizedMethod !== 'GET') {
+      return false;
+    }
+    const dest = (secFetchDest || '').trim().toLowerCase();
+    if (dest) {
+      return dest === 'image';
+    }
+    const acc = (accept || '').trim().toLowerCase();
+    if (acc) {
+      return /(?:^|,)\s*image\//.test(acc);
+    }
+    return false;
   }
 
   static allowsInlineDataUrl(url: string): boolean {

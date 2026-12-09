@@ -428,6 +428,21 @@ export class PluginRegistry {
     return res.bytes || new Uint8Array(0);
   }
 
+  /** 代表声明了 network 的插件通过完整域名白名单 / 逐跳重定向 / DNS 防护下载 .qyplugin 包（≤ 64 MiB）。 */
+  async fetchPluginPackageBytes(
+    pluginId: string,
+    url: string,
+    timeoutMs: number = 25000
+  ): Promise<Uint8Array> {
+    await this.ensureInitialized();
+    const rec = this.records.get(pluginId);
+    if (!rec || !rec.enabled) {
+      throw new Error('插件不存在或未启用');
+    }
+    const { dispatcher } = this.ensureRuntime();
+    return await dispatcher.fetchProtectedBinaryForPlugin(rec.manifest, url, 64 * 1024 * 1024, timeoutMs);
+  }
+
   getLogs(pluginId: string): PluginLogEntry[] {
     return this.ensureRuntime().dispatcher.getLogs(pluginId);
   }

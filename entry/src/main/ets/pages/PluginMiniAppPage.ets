@@ -45,6 +45,8 @@ struct PluginMiniAppPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
+  @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') @Watch('onRegistryChanged') pluginRegistryRevision: number = 0;
   @StorageProp('pluginHubStateRevision') pluginHubStateRevision: number = 0;
@@ -184,7 +186,12 @@ struct PluginMiniAppPage {
 
   private isPinnedToBottomBar(): boolean {
     if (!this.resolvedTab) return false;
-    return HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab) === this.resolvedTab.fullId;
+    return HomeTabBarSettingsStore.isTabPinned(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      this.resolvedTab.fullId
+    );
   }
 
   private toggleFavorite(): void {
@@ -199,11 +206,26 @@ struct PluginMiniAppPage {
 
   private toggleBottomBarPin(): void {
     if (!this.resolvedTab) return;
+    if (this.resolvedTab.slot === 'toolsOnly') {
+      HdsFeedback.showToast('该轻应用仅限在轻应用入口中使用');
+      return;
+    }
     const target = this.resolvedTab;
     const pinned = this.isPinnedToBottomBar();
-    const next = pinned ? HomeTabBarSettingsStore.EXTRA_HUB : target.fullId;
-    HomeTabBarSettingsStore.saveExtraTab(getContext(this), next).then(() => {
-      HdsFeedback.showToast(pinned ? '已恢复底栏为「轻应用」' : `已将「${target.title}」单独固定到底栏`);
+    if (pinned) {
+      HomeTabBarSettingsStore.unpinTab(getContext(this), target.fullId, this.webParseEnabled).then(() => {
+        HdsFeedback.showToast(`已从底栏移除「${target.title}」`);
+      }).catch(() => {
+        HdsFeedback.showToast('保存底栏设置失败');
+      });
+      return;
+    }
+    HomeTabBarSettingsStore.pinTab(getContext(this), target.fullId, this.webParseEnabled).then((res) => {
+      if (res === 'full') {
+        HdsFeedback.showToast('底栏已满 3 个自定义项，请在「外观 › 底栏设置」中调整');
+      } else {
+        HdsFeedback.showToast(`已将「${target.title}」添加到底栏`);
+      }
     }).catch(() => {
       HdsFeedback.showToast('保存底栏设置失败');
     });
@@ -256,15 +278,17 @@ struct PluginMiniAppPage {
             this.toggleFavorite();
           }
         )
-        PopupMenuAction(
-          $r('sys.symbol.pin'),
-          this.isPinnedToBottomBar() ? '恢复底栏为轻应用' : '单独固定到底栏',
-          this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
-          () => {
-            this.showCapsuleMenu = false;
-            this.toggleBottomBarPin();
-          }
-        )
+        if (this.resolvedTab.slot !== 'toolsOnly') {
+          PopupMenuAction(
+            $r('sys.symbol.pin'),
+            this.isPinnedToBottomBar() ? '从底栏移除' : '固定到底栏',
+            this.isPinnedToBottomBar() ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode),
+            () => {
+              this.showCapsuleMenu = false;
+              this.toggleBottomBarPin();
+            }
+          )
+        }
       }
       Divider()
         .strokeWidth(0.5)

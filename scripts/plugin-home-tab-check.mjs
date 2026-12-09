@@ -52,6 +52,50 @@ assert.equal(HomeTabBarSettingsStore.isPluginExtraTab('listen'), false);
 assert.equal(HomeTabBarSettingsStore.normalizeExtraTab('plugin:bad:../escape'), 'none');
 assert.equal(HomeTabBarSettingsStore.normalizeExtraTab('unknown_tab'), 'none');
 
+// 1b. V2 multi-slot layout migration, 3-slot cap, visibility, pin/unpin, and prune
+{
+  // Legacy migration (webParseEnabled=true, extra='listen') -> [bookshelf, explore, listen, mine]
+  const migrated = HomeTabBarSettingsStore.parseLayout('', 'listen', true);
+  assert.deepEqual([...migrated.items.map((x) => `${x.id}:${x.visible}`)], ['explore:true', 'listen:true']);
+  assert.deepEqual(
+    [...HomeTabBarSettingsStore.resolveHomeTabIds('', 'listen', true, () => true)],
+    ['bookshelf', 'explore', 'listen', 'mine']
+  );
+  // Offline legacy migration (webParseEnabled=false, extra='plugin_hub') -> [bookshelf, plugin_hub, mine]
+  assert.deepEqual(
+    [...HomeTabBarSettingsStore.resolveHomeTabIds('', 'plugin_hub', false, () => true)],
+    ['bookshelf', 'plugin_hub', 'mine']
+  );
+  // Custom layout with hidden explore + 2 plugin tabs (3 middle slots, explore hidden -> 4 visible tabs)
+  const rawV2 = JSON.stringify({
+    version: 2,
+    userCustomized: true,
+    items: [
+      { id: 'explore', visible: false },
+      { id: pomoId, visible: true },
+      { id: dictId, visible: true },
+      { id: 'listen', visible: true } // 4th item must be truncated by MAX_MIDDLE_ITEMS=3
+    ]
+  });
+  const parsedV2 = HomeTabBarSettingsStore.parseLayout(rawV2, 'none', true);
+  assert.equal(parsedV2.items.length, 3);
+  assert.deepEqual(
+    [...HomeTabBarSettingsStore.resolveHomeTabIds(rawV2, 'none', true, (id) => id === pomoId || id === dictId)],
+    ['bookshelf', pomoId, dictId, 'mine']
+  );
+  // Unavailable plugin tab is filtered out of resolved bottom bar without touching books/mine locks
+  assert.deepEqual(
+    [...HomeTabBarSettingsStore.resolveHomeTabIds(rawV2, 'none', true, (id) => id === pomoId)],
+    ['bookshelf', pomoId, 'mine']
+  );
+  // All middle items hidden -> 2 locked tabs [bookshelf, mine]
+  const allHidden = JSON.stringify({ version: 2, userCustomized: true, items: [{ id: 'explore', visible: false }] });
+  assert.deepEqual([...HomeTabBarSettingsStore.resolveHomeTabIds(allHidden, 'none', true, () => true)], ['bookshelf', 'mine']);
+  // isTabPinned reflects V2 layout
+  assert.equal(HomeTabBarSettingsStore.isTabPinned(rawV2, 'none', true, pomoId), true);
+  assert.equal(HomeTabBarSettingsStore.isTabPinned(rawV2, 'none', true, 'listen'), false);
+}
+
 assert.deepEqual(
   [...PluginHubStateStore.parseIdList(JSON.stringify([pomoId, 'invalid', pomoId, dictId]), 8)],
   [pomoId, dictId]
@@ -90,6 +134,19 @@ try {
   fs.writeFileSync(path.join(tmpDir, 'assets/missing.svg'), '<svg></svg>');
   const okRes = validatePluginDirectory(tmpDir);
   assert.equal(okRes.valid, true, okRes.errors.join('; '));
+
+  // Verify slot='toolsOnly' passes and invalid slot fails
+  const manifestObj = JSON.parse(fs.readFileSync(path.join(tmpDir, 'manifest.json'), 'utf8'));
+  manifestObj.contributes.homeTabs[0].slot = 'toolsOnly';
+  fs.writeFileSync(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifestObj));
+  const toolsOnlyRes = validatePluginDirectory(tmpDir);
+  assert.equal(toolsOnlyRes.valid, true, toolsOnlyRes.errors.join('; '));
+
+  manifestObj.contributes.homeTabs[0].slot = 'invalidSlot';
+  fs.writeFileSync(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifestObj));
+  const badSlotRes = validatePluginDirectory(tmpDir);
+  assert.equal(badSlotRes.valid, false);
+  assert.ok(badSlotRes.errors.some((e) => e.includes('slot')));
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
@@ -107,23 +164,32 @@ for (const sample of ['sample-html-pomodoro', 'sample-js-dict', 'sample-html-whi
 assert.ok(readProjectFile('entry/src/main/resources/base/media/ic_tab_plugin.svg').includes('<svg'));
 
 const appHost = readProjectFile('entry/src/main/ets/core/plugin/AppPluginHost.ets');
-assert.ok(appHost.includes('PluginHomeTabBridge.install()'));
+assert.ok(appHost.includes('PluginHomeTabBridge.install('));
 
 const bridge = readProjectFile('entry/src/main/ets/core/plugin/PluginHomeTabBridge.ets');
 assert.ok(bridge.includes('reg.getHomeTabs()'));
 assert.ok(bridge.includes('prepareInitialDataJson'));
 assert.ok(bridge.includes("ic_tab_plugin"));
+assert.ok(bridge.includes('listBottomBarCandidateTabs'));
+assert.ok(bridge.includes('getBottomBarState'));
 
 const indexPage = readProjectFile('entry/src/main/ets/pages/Index.ets');
 assert.ok(indexPage.includes('PluginHomeTabPage'));
 assert.ok(indexPage.includes('PluginHomeTabBridge'));
 assert.ok(indexPage.includes('onPluginRegistryChanged'));
 assert.ok(indexPage.includes('extraTabKeySegment'));
+assert.ok(indexPage.includes('HomeTabBarSettingsStore.resolveHomeTabIds'));
 
 const appearance = readProjectFile('entry/src/main/ets/pages/AppearanceSettings.ets');
 assert.ok(appearance.includes('PluginHomeTabBridge'));
-assert.ok(appearance.includes('extraTabSelectOptions'));
-assert.ok(appearance.includes('extraTabDescription'));
+assert.ok(appearance.includes('pages/HomeTabBarSettings'));
+assert.ok(appearance.includes('底栏设置'));
+
+const tabBarSettingsPage = readProjectFile('entry/src/main/ets/pages/HomeTabBarSettings.ets');
+assert.ok(tabBarSettingsPage.includes('onMove'));
+assert.ok(tabBarSettingsPage.includes('MAX_MIDDLE_ITEMS'));
+assert.ok(tabBarSettingsPage.includes('saveLayout'));
+assert.ok(tabBarSettingsPage.includes('confirmReset'));
 
 const themeScene = readProjectFile('entry/src/main/ets/components/theme/ThemeDetailScene.ets');
 assert.ok(themeScene.includes('PluginHomeTabBridge'));
@@ -167,6 +233,7 @@ assert.ok(miniAppPage.includes('PluginHubStateStore'));
 
 const mainPages = readProjectFile('entry/src/main/resources/base/profile/main_pages.json');
 assert.ok(mainPages.includes('pages/PluginMiniAppPage'));
+assert.ok(mainPages.includes('pages/HomeTabBarSettings'));
 
 const bookshelf = readProjectFile('entry/src/main/ets/components/home/BookshelfPage.ets');
 assert.ok(bookshelf.includes('shelfPluginHubButton'));
@@ -183,7 +250,7 @@ assert.ok(entryAbility.includes('PluginHubStateStore.load'));
 
 assert.ok(indexPage.includes('PluginHubTabPage'));
 assert.ok(indexPage.includes('EXTRA_HUB'));
-assert.ok(appearance.includes('EXTRA_HUB'));
+assert.ok(tabBarSettingsPage.includes('EXTRA_HUB'));
 assert.ok(themeScene.includes('EXTRA_HUB'));
 
 console.log('plugin-home-tab-check passed');

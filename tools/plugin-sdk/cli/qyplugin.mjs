@@ -38,13 +38,18 @@ const VALID_PERMISSIONS = new Set([
   'tts',
   'audio.ambient',
   'audio.playback',
+  'video.playback',
   'book.import',
   'file.import',
   'file.export',
   'clipboard.write',
+  'clipboard.read',
+  'ui.openUrl',
+  'ui.tabs',
   'webview.verify',
   'source.read',
   'source.manage',
+  'plugin.manage',
   'sync.manage',
   'account.manage',
   'mimo.manage',
@@ -332,7 +337,8 @@ export function validatePluginDirectory(pluginDir) {
       'ticketStyles',
       'exporters',
       'readerEvents',
-      'subtitle'
+      'subtitle',
+      'videoRefresh'
     ]) {
       if (Array.isArray(contributes[key])) count += contributes[key].length;
       else if (contributes[key] && typeof contributes[key] === 'object') count += 1;
@@ -360,7 +366,8 @@ export function validatePluginDirectory(pluginDir) {
       ['aiColorManager', 'ai.color.manage', !!contributes.aiColorManager],
       ['aiTranslateManager', 'ai.translate.manage', !!contributes.aiTranslateManager],
       ['aiSubtitleManager', 'ai.subtitle.manage', !!contributes.aiSubtitleManager],
-      ['eyeTurnManager', 'ai.eyeturn.manage', !!contributes.eyeTurnManager]
+      ['eyeTurnManager', 'ai.eyeturn.manage', !!contributes.eyeTurnManager],
+      ['videoRefresh', 'video.playback', !!contributes.videoRefresh]
     ];
     for (const [label, perm, applies] of contributionRules) {
       if (applies && !perms.has(perm)) {
@@ -379,7 +386,8 @@ export function validatePluginDirectory(pluginDir) {
         'contentSources',
         'exporters',
         'readerEvents',
-        'subtitle'
+        'subtitle',
+        'videoRefresh'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / homeTabs / ticketStyles），禁止声明 ${disallowed}`);
@@ -410,7 +418,8 @@ export function validatePluginDirectory(pluginDir) {
         'homeTabs',
         'exporters',
         'readerEvents',
-        'subtitle'
+        'subtitle',
+        'videoRefresh'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 ${disallowed}`);
@@ -504,6 +513,11 @@ export function validatePluginDirectory(pluginDir) {
           if (tab.navigationStyle !== undefined && tab.navigationStyle !== '') {
             if (tab.navigationStyle !== 'default' && tab.navigationStyle !== 'custom') {
               errors.push(`contributes.homeTabs[${idx}].navigationStyle 无效（仅支持 default | custom）: ${tab.navigationStyle}`);
+            }
+          }
+          if (tab.slot !== undefined && tab.slot !== '') {
+            if (tab.slot !== 'bottomBar' && tab.slot !== 'toolsOnly') {
+              errors.push(`contributes.homeTabs[${idx}].slot 无效（仅支持 bottomBar | toolsOnly）: ${tab.slot}`);
             }
           }
         });
@@ -600,6 +614,13 @@ export function validatePluginDirectory(pluginDir) {
     if (contributes.subtitle && typeof contributes.subtitle === 'object') {
       if (typeof contributes.subtitle.fetchHandler !== 'string' || !contributes.subtitle.fetchHandler.trim()) {
         errors.push('contributes.subtitle 必须提供 fetchHandler');
+      }
+    }
+    if (contributes.videoRefresh !== undefined) {
+      if (!contributes.videoRefresh || typeof contributes.videoRefresh !== 'object' || Array.isArray(contributes.videoRefresh)) {
+        errors.push('contributes.videoRefresh 必须是对象');
+      } else if (typeof contributes.videoRefresh.handler !== 'string' || !contributes.videoRefresh.handler.trim()) {
+        errors.push('contributes.videoRefresh 必须提供 handler');
       }
     }
     if (Array.isArray(contributes.readerActions)) {

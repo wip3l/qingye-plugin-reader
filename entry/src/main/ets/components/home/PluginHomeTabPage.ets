@@ -49,28 +49,37 @@ export struct PluginHomeTabPage {
   private loadVersion: number = 0;
   private navController: PluginPanelNavController = new PluginPanelNavController();
 
-  /** 首页底栏里的插件页签只有一个；Index 的返回键经这里先问它能不能退。 */
-  private static activeNavController: PluginPanelNavController | null = null;
+  /** 首页底栏可同时挂载多个插件页签；按 tabFullId 登记各自的导航控制器。 */
+  private static activeNavControllers: Map<string, PluginPanelNavController> = new Map();
+  private static lastActiveTabFullId: string = '';
 
-  static dispatchActiveBack(): boolean {
-    const nav = PluginHomeTabPage.activeNavController;
-    return nav !== null && nav.dispatchBack();
+  static dispatchActiveBack(tabFullId?: string): boolean {
+    const key = (tabFullId || PluginHomeTabPage.lastActiveTabFullId || '').trim();
+    const nav = key ? PluginHomeTabPage.activeNavControllers.get(key) : undefined;
+    return nav !== undefined && nav.dispatchBack();
   }
 
   aboutToAppear(): void {
     this.alive = true;
-    PluginHomeTabPage.activeNavController = this.navController;
+    if (this.tabFullId) {
+      PluginHomeTabPage.activeNavControllers.set(this.tabFullId, this.navController);
+      PluginHomeTabPage.lastActiveTabFullId = this.tabFullId;
+    }
     this.syncTab(false);
   }
 
   aboutToDisappear(): void {
     this.alive = false;
-    if (PluginHomeTabPage.activeNavController === this.navController) {
-      PluginHomeTabPage.activeNavController = null;
+    if (this.tabFullId && PluginHomeTabPage.activeNavControllers.get(this.tabFullId) === this.navController) {
+      PluginHomeTabPage.activeNavControllers.delete(this.tabFullId);
     }
   }
 
   private onTargetChanged(): void {
+    if (this.tabFullId) {
+      PluginHomeTabPage.activeNavControllers.set(this.tabFullId, this.navController);
+      PluginHomeTabPage.lastActiveTabFullId = this.tabFullId;
+    }
     this.syncTab(false);
   }
 

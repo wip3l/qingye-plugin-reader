@@ -17,6 +17,7 @@ import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
 import { VideoPlaybackSource, VideoPlaybackSupport, VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
 import { VideoAvSession, VideoAvSessionListener } from '../utils/VideoAvSession';
+import { PluginVideoHostDelegate, PluginVideoSession } from '../utils/PluginVideoSession';
 import { MixedVideoChapter } from '../core/book/MixedVideoChapter';
 import { MixedVideoProgress } from '../utils/MixedVideoProgress';
 import { VideoListenSession, VideoListenSnapshot } from '../utils/VideoListenSession';
@@ -45,6 +46,7 @@ interface VideoPlayerParams {
   bookUrl?: string;
   chapterIndex?: string;
   shelfBookOpening?: string;
+  pluginMode?: string;
 }
 
 /** 选集列表的数据源：集数可能上千，用懒加载避免一次创建全部条目。 */
@@ -168,6 +170,9 @@ struct VideoPlayerPage {
   private avEpisode: number = -1;
   @State @Watch('syncKeepScreenOn') playbackFailed: boolean = false;
   @State @Watch('syncKeepScreenOn') playbackReady: boolean = false;
+  @State pluginMode: boolean = false;
+  @State subtitleText: string = '';
+  @State activeSubtitleLang: string = '';
   @State resumeNotice: string = '';
   @State resumeSeekPending: boolean = false;
   @State resumeFailedSec: number = -1;
@@ -247,10 +252,24 @@ struct VideoPlayerPage {
   private lastListenSec: number = 0;
   // 正在从听视频切回画面，这期间会话停止的通知不当成被别处停掉。
   private resumingWatch: boolean = false;
+  private pluginMuted: boolean = false;
+  private pluginLoop: boolean = false;
+  private pluginExpireTimerId: number = -1;
+  private pluginRefreshInFlight: boolean = false;
+  private pluginHostDelegate: PluginVideoHostDelegate | null = null;
+  private closingFromPluginStop: boolean = false;
 
   aboutToAppear(): void {
     if (DISPLAY_MODES.indexOf(this.displayMode) < 0) this.displayMode = 'contain';
     const params = router.getParams() as VideoPlayerParams;
+    if (params && params.pluginMode === 'true') {
+      this.pluginMode = true;
+      ReaderTtsFloatingSession.suspendForOtherAudio().catch((error: Error) => {
+        console.warn('[VideoPlayer] pause tts failed:', error.message);
+      });
+      this.initPluginMode();
+      return;
+    }
     const bookUrl = params && params.bookUrl ? params.bookUrl : '';
     const requestedIndex = params && params.chapterIndex !== undefined && params.chapterIndex !== '' ?
       Number(params.chapterIndex) : -1;
@@ -267,6 +286,36 @@ struct VideoPlayerPage {
   }
 
   aboutToDisappear(): void {
+    this.clearPluginExpireTimer();
+    if (this.pluginMode) {
+      const wasPlaying = this.isPlaying;
+      const shouldKeepAlive = !this.closingFromPluginStop && wasPlaying && PluginVideoSession.get().shouldKeepAlive();
+      const delegate = this.pluginHostDelegate;
+      this.pluginHostDelegate = null;
+      this.playerPageVisible = false;
+      this.orientationSerial++;
+      this.loadSerial++;
+      this.cancelResolve();
+      this.clearHideTimer();
+      this.endBoost();
+      this.stopPlayback();
+      this.syncKeepScreenOn();
+      this.leaveImmersive();
+      if (shouldKeepAlive) {
+        PluginVideoSession.get().handOffToBackgroundAudio().then((ok: boolean): void => {
+          if (delegate) PluginVideoSession.get().detachHost(delegate, ok);
+          if (ok) HdsFeedback.showToast('声音继续在后台播放');
+          else ReaderTtsFloatingSession.resumeAfterOtherAudio();
+        }).catch((): void => {
+          if (delegate) PluginVideoSession.get().detachHost(delegate, false);
+          ReaderTtsFloatingSession.resumeAfterOtherAudio();
+        });
+      } else {
+        if (delegate) PluginVideoSession.get().detachHost(delegate, false);
+        ReaderTtsFloatingSession.resumeAfterOtherAudio();
+      }
+      return;
+    }
     if (this.listening) {
       VideoListenSession.get().setHost(null);
       if (this.book && VideoListenSession.get().isListening(this.book.bookUrl)) {
@@ -494,9 +543,209 @@ struct VideoPlayerPage {
     await this.playEpisode(position, resume);
   }
 
+  private initPluginMode(): void {
+    const pv = PluginVideoSession.get();
+    if (!pv.isActive()) {
+      this.statusText = '插件视频会话已结束';
+      this.playbackFailed = true;
+      return;
+    }
+    this.bookName = pv.getShowTitle();
+    this.autoNext = pv.getAutoNext();
+    this.pluginLoop = pv.getLoop();
+    this.speed = nearestSpeed(pv.getSpeed());
+    this.pluginMuted = pv.isMuted();
+    this.activeSubtitleLang = pv.getSubtitleLang();
+    const tracks = pv.getTracks();
+    this.episodeCount = tracks.length;
+    this.episodeData.replace(tracks.map((t): string => t.title || ''));
+    const delegate: PluginVideoHostDelegate = {
+      playTrackAt: (index: number, positionMs: number, reloadOnly: boolean): void => {
+        this.playPluginTrack(index, Math.max(0, positionMs / 1000), false, reloadOnly);
+      },
+      pause: (): void => {
+        this.playIntent = false;
+        this.nativePause();
+      },
+      resume: (): void => {
+        this.nativeStart();
+      },
+      toggle: (): void => {
+        this.togglePlay();
+      },
+      seek: (positionMs: number): void => {
+        this.seekTo(Math.max(0, positionMs / 1000));
+      },
+      setSpeed: (speed: number): void => {
+        const clamped = Math.max(0.75, Math.min(3.0, speed || 1));
+        this.speed = nearestSpeed(clamped);
+        const session = this.currentSession();
+        if (session) session.setSpeed(clamped);
+      },
+      setMuted: (muted: boolean): void => {
+        this.pluginMuted = muted;
+        const session = this.currentSession();
+        if (session) session.setMuted(muted);
+      },
+      setSubtitleLang: (lang: string): void => {
+        this.applyPluginSubtitle(lang).catch((): void => {});
+      },
+      syncTrackTitles: (titles: string[]): void => {
+        this.episodeCount = titles.length;
+        this.episodeData.replace(titles);
+      },
+      closePage: (): void => {
+        this.closingFromPluginStop = true;
+        this.stopPlayback();
+        try {
+          this.getUIContext().getRouter().back();
+        } catch (_) {}
+      }
+    };
+    this.pluginHostDelegate = delegate;
+    pv.attachHost(delegate);
+    this.playPluginTrack(pv.getCurrentIndex(), Math.max(0, pv.getInitialPositionMs() / 1000), false, false);
+  }
+
+  private clearPluginExpireTimer(): void {
+    if (this.pluginExpireTimerId >= 0) {
+      clearTimeout(this.pluginExpireTimerId);
+      this.pluginExpireTimerId = -1;
+    }
+  }
+
+  private armPluginExpireTimer(expiresAt: number, index: number, serial: number): void {
+    this.clearPluginExpireTimer();
+    if (!this.pluginMode || expiresAt <= 0) return;
+    const delay = Math.max(1000, expiresAt - 60000 - Date.now());
+    this.pluginExpireTimerId = setTimeout((): void => {
+      this.pluginExpireTimerId = -1;
+      if (!this.pluginMode || serial !== this.loadSerial || index !== this.episodeIndex) return;
+      this.handlePluginTrackExpiring(index, serial).catch((): void => {});
+    }, delay);
+  }
+
+  private async handlePluginTrackExpiring(index: number, serial: number): Promise<void> {
+    if (this.pluginRefreshInFlight) return;
+    this.pluginRefreshInFlight = true;
+    const pv = PluginVideoSession.get();
+    try {
+      const posMs = Math.floor(this.durablePositionSec() * 1000);
+      const updated = await pv.requestSourceRefresh(index, posMs);
+      if (serial !== this.loadSerial || index !== this.episodeIndex) return;
+      if (updated) {
+        this.playPluginTrack(index, this.durablePositionSec(), false, true);
+      } else {
+        pv.reportExpiring(true);
+      }
+    } finally {
+      this.pluginRefreshInFlight = false;
+    }
+  }
+
+  private async applyPluginSubtitle(lang: string): Promise<void> {
+    this.activeSubtitleLang = (lang || '').trim();
+    this.subtitleText = '';
+    const pv = PluginVideoSession.get();
+    pv.reportSubtitleLang(this.activeSubtitleLang);
+    const session = this.currentSession();
+    if (!session) return;
+    if (!this.activeSubtitleLang) {
+      await session.setSubtitleFile(null);
+      return;
+    }
+    const track = pv.getTrackAt(this.episodeIndex);
+    if (!track) return;
+    const sub = track.subtitles.find((s): boolean => s.lang === this.activeSubtitleLang);
+    if (!sub) {
+      await session.setSubtitleFile(null);
+      return;
+    }
+    const localPath = await pv.resolveSubtitlePath(sub);
+    if (this.currentSession() === session) {
+      await session.setSubtitleFile(localPath);
+    }
+  }
+
+  private playPluginTrack(index: number, resumeSec: number = 0, isRetry: boolean = false,
+    isReload: boolean = false): void {
+    const pv = PluginVideoSession.get();
+    const tracks = pv.getTracks();
+    if (!pv.isActive() || tracks.length === 0) return;
+    const target = Math.max(0, Math.min(index, tracks.length - 1));
+    const track = tracks[target];
+    const sameEpisode = target === this.episodeIndex;
+    this.clearPluginExpireTimer();
+    this.cancelResolve();
+    this.stopPlayback();
+    const serial = ++this.loadSerial;
+    if (!isReload || !sameEpisode) {
+      if (!isRetry || !sameEpisode) this.errorRetries = 0;
+      this.stallReloads = 0;
+    }
+    this.resumeFailedSec = -1;
+    this.deferredResumeSec = -1;
+    this.resumeTargetSec = -1;
+    this.pausedAt = 0;
+    this.episodeIndex = target;
+    this.episodeTitle = track.title;
+    this.bookName = pv.getShowTitle();
+    this.positionSec = VideoPlaybackSupport.position(resumeSec);
+    this.durationSec = track.durationMs > 0 ? track.durationMs / 1000 : 0;
+    this.isPlaying = false;
+    this.subtitleText = '';
+    this.videoPlaylist = null;
+    this.videoPageUrl = '';
+    this.playbackFailed = false;
+    this.playbackReady = false;
+    this.resumeSeekPending = false;
+    this.resumeSec = this.positionSec;
+    this.showControls = true;
+    this.seeking = false;
+    this.recoveryFromSec = isRetry || isReload ? this.positionSec : -1;
+    this.statusText = '正在缓冲...';
+    this.videoExpiresAt = track.expiresAt || 0;
+    this.videoDrm = track.drm ? new MediaDrmSpec('cenc', track.drm.keyHex) : null;
+    this.videoUrl = track.source.location;
+    const headers: Record<string, string> = track.source.kind === 'url' && track.source.headers
+      ? track.source.headers
+      : {};
+    this.videoHeaders = headers;
+
+    pv.reportTrackChanged(target, track.durationMs);
+    pv.reportState('buffering');
+
+    const attempt = new VideoNativeAttempt(++this.activeAttemptId, track.source.location);
+    attempt.surface = new XComponentController();
+    attempt.session = new VideoAvSession(
+      track.source.location,
+      headers,
+      this.speed,
+      this.avListener(attempt),
+      null,
+      this.videoDrm,
+      this.pluginMuted
+    );
+    this.controller = attempt.controller;
+    this.avVideoWidth = 0;
+    this.avVideoHeight = 0;
+    this.nativeAttempts = [attempt];
+    attempt.session.open();
+    if (this.activeSubtitleLang) {
+      this.applyPluginSubtitle(this.activeSubtitleLang).catch((): void => {});
+    }
+    this.armPluginExpireTimer(this.videoExpiresAt, target, serial);
+    this.startStallWatch();
+    this.scheduleHideControls();
+  }
+
   /** isReload：卡住或暂停太久后重新取地址，沿用本集的重试额度与网页地址。 */
   private async playEpisode(index: number, resumeSec: number = 0, isRetry: boolean = false,
     isReload: boolean = false): Promise<void> {
+    if (this.pluginMode) {
+      this.playPluginTrack(index, resumeSec, isRetry, isReload);
+      return;
+    }
     const book = this.book;
     const source = this.source;
     if (!book || !source || this.chapters.length === 0) return;
@@ -618,6 +867,16 @@ struct VideoPlayerPage {
         if (!this.isCurrentNative(attempt)) return;
         this.avVideoWidth = width;
         this.avVideoHeight = height;
+      },
+      onBuffering: (bufferedMs: number): void => {
+        if (this.pluginMode && this.isCurrentNative(attempt)) {
+          PluginVideoSession.get().reportBuffered(bufferedMs);
+        }
+      },
+      onSubtitle: (text: string): void => {
+        if (this.pluginMode && this.isCurrentNative(attempt)) {
+          this.subtitleText = text;
+        }
       }
     };
   }
@@ -662,6 +921,9 @@ struct VideoPlayerPage {
     this.pausedAt = 0;
     this.lastProgressAt = Date.now();
     if (!this.stallHintShown) this.statusText = '';
+    if (this.pluginMode) {
+      PluginVideoSession.get().reportState('playing');
+    }
     this.scheduleHideControls();
   }
 
@@ -673,6 +935,9 @@ struct VideoPlayerPage {
     this.playIntent = false;
     this.pausedAt = Date.now();
     this.showControls = true;
+    if (this.pluginMode) {
+      PluginVideoSession.get().reportState('paused');
+    }
     this.saveProgress(true);
   }
 
@@ -1154,6 +1419,9 @@ struct VideoPlayerPage {
     }
     if (this.seeking) return;
     this.positionSec = VideoPlaybackSupport.position(seconds);
+    if (this.pluginMode) {
+      PluginVideoSession.get().reportPosition(this.positionSec * 1000, this.durationSec * 1000);
+    }
     if (this.resumeFailedSec >= 0 && this.positionSec >= this.resumeFailedSec - 3) this.resumeFailedSec = -1;
     if (this.recoveryFromSec >= 0 && this.positionSec >= this.recoveryFromSec + 30) {
       // 一集很长时偶尔卡一次不该耗尽额度：恢复后已正常播了一段，再遇到问题仍可自动重来。
@@ -1194,6 +1462,20 @@ struct VideoPlayerPage {
     this.deferredResumeSec = -1;
     this.positionSec = this.durationSec;
     this.saveProgress(true);
+    if (this.pluginMode) {
+      if (this.pluginLoop) {
+        this.playPluginTrack(this.episodeIndex, 0, false, true);
+        return;
+      }
+      if (this.autoNext && this.episodeIndex < this.episodeCount - 1) {
+        this.playPluginTrack(this.episodeIndex + 1, 0, false, false);
+        return;
+      }
+      PluginVideoSession.get().reportState('ended');
+      this.showControls = true;
+      this.statusText = this.episodeIndex >= this.episodeCount - 1 ? '已播完最后一集' : '';
+      return;
+    }
     if (this.autoNext && this.episodeIndex < this.chapters.length - 1) {
       this.playEpisode(this.episodeIndex + 1);
       return;
@@ -1221,6 +1503,16 @@ struct VideoPlayerPage {
     this.videoUrl = '';
     this.playbackFailed = true;
     this.statusText = playlistError || VideoPlaybackSupport.failureText(code);
+    if (this.pluginMode) {
+      const errCode = VideoPlaybackSupport.unsupported(code)
+        ? 'format_unsupported'
+        : (this.videoExpiresAt > 0 && Date.now() >= this.videoExpiresAt - 15000 ? 'expired' :
+          (VideoPlaybackSupport.retryOnce(code) ? 'auth_required' : 'playback_error'));
+      if (errCode === 'expired' || errCode === 'auth_required') {
+        this.handlePluginTrackExpiring(this.episodeIndex, this.loadSerial).catch((): void => {});
+      }
+      PluginVideoSession.get().reportError(errCode, this.statusText);
+    }
     console.warn(`[VideoPlayer] playback error code=${code}, episode=${this.episodeIndex}, ` +
       `retries=${this.errorRetries}, av=${!!session}, position=${position}, playlist=${playlistError}`);
     if (VideoPlaybackSupport.unsupported(code) && this.videoPageUrl && this.playerPageVisible) {
@@ -2261,6 +2553,23 @@ struct VideoPlayerPage {
               }
             }
           }.padding(AppSpacing.LG)
+        }
+
+        if (this.subtitleText && this.pluginMode) {
+          Column() {
+            Text(this.subtitleText)
+              .fontSize(AppFontSize.BODY_LARGE)
+              .fontColor('#FFFFFF')
+              .textAlign(TextAlign.Center)
+              .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: 6, bottom: 6 })
+              .borderRadius(8)
+              .backgroundColor('#99000000')
+          }
+          .width('100%')
+          .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
+          .alignItems(HorizontalAlign.Center)
+          .position({ left: 0, bottom: (this.showControls ? this.bottomBarHeight : this.navBarHeight) + 20 })
+          .hitTestBehavior(HitTestMode.None)
         }
 
         // 两条操作栏各自贴边放在点按层之上：栏内按钮能收到点击，栏外的画面区域仍由点按层处理。

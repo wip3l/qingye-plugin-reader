@@ -27,12 +27,22 @@ import {
   PluginEyeTurnRouteTarget,
   PluginHttpRequest,
   PluginHttpResponse,
+  PluginInstallErrorCode,
+  PluginInstallRequest,
+  PluginManagerRouteOptions,
+  PluginManagerRouteTarget,
   PluginMimoRouteTarget,
   PluginPickFileSource,
   PluginResolvedAudioSource,
   PluginSourceRouteTarget,
   PluginSourceSearchRequest,
-  PluginSyncRouteTarget
+  PluginSyncRouteTarget,
+  PluginVideoDrmSpec,
+  PluginVideoPlaySpec,
+  PluginVideoPlayerState,
+  PluginVideoSubtitleResolved,
+  PluginVideoTrackResolved,
+  PluginVideoTrackSourceUpdate
 } from './PluginHostPort';
 
 export interface PluginLogEntry {
@@ -87,6 +97,11 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['ui.saveFile', 'file.export'],
   ['ui.share', 'file.export'],
   ['ui.copyText', 'clipboard.write'],
+  ['ui.readText', 'clipboard.read'],
+  ['ui.openUrl', 'ui.openUrl'],
+  ['ui.tabs.getBottomBar', 'ui.tabs'],
+  ['ui.tabs.isMounted', 'ui.tabs'],
+  ['ui.tabs.openSettings', 'ui.tabs'],
   ['source.getSummary', 'source.manage'],
   ['source.openRoute', 'source.manage'],
   ['source.list', 'source.read'],
@@ -96,6 +111,9 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['source.explore', 'source.read'],
   ['source.search', 'source.read'],
   ['source.openBook', 'source.read'],
+  ['plugin.getSummary', 'plugin.manage'],
+  ['plugin.openRoute', 'plugin.manage'],
+  ['plugin.install', 'plugin.manage'],
   ['sync.getSummary', 'sync.manage'],
   ['sync.openRoute', 'sync.manage'],
   ['sync.syncNow', 'sync.manage'],
@@ -141,10 +159,106 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['audio.player.setQueue', 'audio.playback'],
   ['audio.player.setSpeed', 'audio.playback'],
   ['audio.player.setTimer', 'audio.playback'],
-  ['audio.player.getState', 'audio.playback']
+  ['audio.player.getState', 'audio.playback'],
+  ['audio.player.setLevelSampling', 'audio.playback'],
+  ['video.player.play', 'video.playback'],
+  ['video.player.pause', 'video.playback'],
+  ['video.player.resume', 'video.playback'],
+  ['video.player.toggle', 'video.playback'],
+  ['video.player.stop', 'video.playback'],
+  ['video.player.seek', 'video.playback'],
+  ['video.player.seekBy', 'video.playback'],
+  ['video.player.next', 'video.playback'],
+  ['video.player.previous', 'video.playback'],
+  ['video.player.jumpTo', 'video.playback'],
+  ['video.player.setQueue', 'video.playback'],
+  ['video.player.setSpeed', 'video.playback'],
+  ['video.player.setMuted', 'video.playback'],
+  ['video.player.setSubtitles', 'video.playback'],
+  ['video.player.updateTrackSource', 'video.playback'],
+  ['video.player.getState', 'video.playback']
 ]);
 
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
+export const MAX_HTTP_SLICE_BYTES: number = 16 * 1024 * 1024;
+export const DEFAULT_HTTP_SLICE_BYTES: number = 256 * 1024;
+export const MAX_PLUGIN_INSTALL_PACKAGE_BYTES: number = 64 * 1024 * 1024;
+const PLUGIN_ID_RE: RegExp = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const PLUGIN_MANAGER_ROUTE_TARGETS: ReadonlySet<string> = new Set<string>([
+  'PluginManager',
+  'PluginInstall',
+  'PluginSettings',
+  'PluginDebug'
+]);
+
+export function classifyPluginInstallError(err: unknown): PluginInstallErrorCode {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/自我升级|升级自身|自行升级|self_upgrade/i.test(msg)) return 'self_upgrade_forbidden';
+  if (/签名|signature|Ed25519|公钥/i.test(msg)) return 'signature_mismatch';
+  if (/降级|版本低于|downgrade/i.test(msg)) return 'downgrade_forbidden';
+  if (/上限|体积|过大|配额|文件数|quota|too large|64\s*MiB|128\s*MiB/i.test(msg)) return 'quota_exceeded';
+  if (/白名单|局域网|回环|network\.lan|network|SSRF|重定向|解析到|HTTP\s*[45]\d\d|网络请求失败|超时/i.test(msg)) return 'network_blocked';
+  if (/不支持的插件\s*runtime|formatVersion|请升级应用|unsupported_runtime/i.test(msg)) return 'unsupported_runtime';
+  if (/正在进行|busy/i.test(msg)) return 'busy';
+  return 'invalid_package';
+}
+
+function normalizePluginManagerRouteTarget(raw: unknown): PluginManagerRouteTarget {
+  const target = String(raw ?? '').trim();
+  if (!PLUGIN_MANAGER_ROUTE_TARGETS.has(target)) {
+    throw new Error(`不支持的插件管理目标页面: ${target}`);
+  }
+  return target as PluginManagerRouteTarget;
+}
+
+function normalizeOptionalPluginId(raw: unknown, required: boolean, label: string): string {
+  const id = String(raw ?? '').trim();
+  if (!id) {
+    if (required) throw new Error(`${label} 必须提供目标 pluginId`);
+    return '';
+  }
+  if (!PLUGIN_ID_RE.test(id)) {
+    throw new Error(`${label} 的 pluginId 格式无效: ${id}`);
+  }
+  return id;
+}
+const MIN_AUDIO_LEVEL_INTERVAL_MS: number = 60;
+const MAX_AUDIO_LEVEL_INTERVAL_MS: number = 1000;
+const DEFAULT_AUDIO_LEVEL_INTERVAL_MS: number = 100;
+
+interface NormalizedHttpSliceOptions {
+  maxBytes?: number;
+  truncateOnLimit: boolean;
+  returnPartialOnTimeout: boolean;
+}
+
+function normalizeHttpSliceOptions(meta: Record<string, unknown>): NormalizedHttpSliceOptions {
+  const truncateOnLimit = meta['truncateOnLimit'] === true;
+  const returnPartialOnTimeout = meta['returnPartialOnTimeout'] === true;
+  const rawMax = meta['maxBytes'];
+  let maxBytes: number | undefined = undefined;
+  if (rawMax !== undefined && rawMax !== null) {
+    const n = Number(rawMax);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_HTTP_SLICE_BYTES) {
+      throw new Error(`http.request 的 maxBytes 必须是 1-${MAX_HTTP_SLICE_BYTES} 之间的整数`);
+    }
+    maxBytes = n;
+  } else if (truncateOnLimit || returnPartialOnTimeout) {
+    maxBytes = DEFAULT_HTTP_SLICE_BYTES;
+  }
+  return { maxBytes, truncateOnLimit, returnPartialOnTimeout };
+}
+
+function normalizeAudioLevelInterval(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_AUDIO_LEVEL_INTERVAL_MS;
+  return Math.max(MIN_AUDIO_LEVEL_INTERVAL_MS, Math.min(MAX_AUDIO_LEVEL_INTERVAL_MS, Math.round(n)));
+}
+
+function sanitizeUiPromptNote(raw: unknown, maxLen: number = 40): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
 /** ui.pickFile 读入内存的上限：字节经面板 RPC 以 ArrayBuffer 回传（单次 32 MiB），读入内存仍按 10 MiB 收口，更大的文件请用 saveTo。 */
 export const MAX_PICK_FILE_INLINE_BYTES: number = 10 * 1024 * 1024;
 /** ui.pickFile 通过 saveTo 直接复制到 data/ 的上限。 */
@@ -317,9 +431,17 @@ const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
 ]);
 
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
+const MAX_VIDEO_QUEUE_TRACKS: number = 200;
+const MAX_VIDEO_SUBTITLES_PER_TRACK: number = 8;
 const MAX_AUDIO_TIMER_MINUTES: number = 480;
 const ALLOWED_AUDIO_EXTENSIONS: ReadonlySet<string> = new Set<string>([
   'mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus', 'amr', 'webm'
+]);
+const ALLOWED_VIDEO_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  'mp4', 'm4v', 'mov', 'webm', 'mkv', 'ts', 'm3u8'
+]);
+const ALLOWED_SUBTITLE_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  'srt', 'vtt'
 ]);
 const ALLOWED_COVER_EXTENSIONS: ReadonlySet<string> = new Set<string>([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'
@@ -330,13 +452,13 @@ function fileExtensionOf(relPath: string): string {
   return dot >= 0 ? relPath.slice(dot + 1).toLowerCase() : '';
 }
 
-function sanitizeAudioHeaders(raw: unknown): Record<string, string> | undefined {
+function sanitizeAudioHeaders(raw: unknown, maxHeaders: number = 8): Record<string, string> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   const clean: Record<string, string> = {};
   let count = 0;
   for (const rawKey of Object.keys(obj)) {
-    if (count >= 8) break;
+    if (count >= maxHeaders) break;
     const key = String(rawKey || '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
     const val = String(obj[rawKey] ?? '').replace(/[\r\n\u0000-\u001f\u007f]/g, '').trim();
     if (!key || !val) continue;
@@ -542,8 +664,218 @@ function defaultPlayerState(pluginId: string): PluginAudioPlayerState {
     autoNext: true,
     timerMinutes: 0,
     timerRemainingSeconds: 0,
+    level: 0,
     error: ''
   };
+}
+
+export function defaultVideoPlayerState(_pluginId: string): PluginVideoPlayerState {
+  return {
+    active: false,
+    isOwner: false,
+    ownerPluginId: '',
+    ownerPluginName: '',
+    state: 'idle',
+    index: -1,
+    trackCount: 0,
+    currentTrack: null,
+    positionMs: 0,
+    durationMs: 0,
+    bufferedMs: 0,
+    speed: 1,
+    muted: false,
+    presentation: 'fullscreen',
+    subtitleLang: '',
+    expiring: false,
+    error: '',
+    errorCode: ''
+  };
+}
+
+export function validateAndParseVideoSource(
+  manifest: PluginManifest,
+  rawContainer: Record<string, unknown>,
+  pluginDir: string,
+  label: string
+): PluginResolvedAudioSource {
+  const src = extractRawSourceContainer(rawContainer);
+  const assetPathRaw = typeof src['assetPath'] === 'string' ? src['assetPath'].trim() : '';
+  const dataPathRaw = typeof src['dataPath'] === 'string' ? src['dataPath'].trim() : '';
+  const urlRaw = typeof src['url'] === 'string' ? src['url'].trim() : '';
+  const providedCount = (assetPathRaw ? 1 : 0) + (dataPathRaw ? 1 : 0) + (urlRaw ? 1 : 0);
+  if (providedCount !== 1) {
+    throw new Error(`${label} 必须在 assetPath / dataPath / url 中精确指定一项视频源`);
+  }
+
+  if (assetPathRaw) {
+    const rel = normalizeSafePluginRelPath(assetPathRaw);
+    if (!rel.startsWith('assets/') || rel === 'assets') {
+      throw new Error(`${label} 的 assetPath 必须位于插件 assets/ 目录内`);
+    }
+    const ext = fileExtensionOf(rel);
+    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext)) {
+      throw new Error(`${label} 不支持的本地视频格式: .${ext || '(无扩展名)'}`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (dataPathRaw) {
+    const rel = normalizeSafePluginRelPath(dataPathRaw);
+    if (!rel.startsWith('data/') || rel === 'data') {
+      throw new Error(`${label} 的 dataPath 必须位于插件私有 data/ 目录内`);
+    }
+    if (!manifest.permissions.includes('storage')) {
+      throw new Error(`${label} 播放 data/ 目录视频需要声明 "storage" 权限`);
+    }
+    const ext = fileExtensionOf(rel);
+    if (!ALLOWED_VIDEO_EXTENSIONS.has(ext)) {
+      throw new Error(`${label} 不支持的本地视频格式: .${ext || '(无扩展名)'}`);
+    }
+    return { kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel };
+  }
+
+  if (!manifest.permissions.includes('network')) {
+    throw new Error(`${label} 播放网络视频流需要声明 "network" 权限与 domains 白名单`);
+  }
+  assertPluginUrlPermitted(manifest, urlRaw);
+  const headers = sanitizeAudioHeaders(src['headers'] ?? rawContainer['headers'], 12);
+  return { kind: 'url', location: urlRaw, headers };
+}
+
+function validateAndParseVideoDrm(rawDrm: unknown, label: string): PluginVideoDrmSpec | undefined {
+  if (rawDrm === undefined || rawDrm === null) return undefined;
+  if (typeof rawDrm !== 'object' || Array.isArray(rawDrm)) {
+    throw new Error(`${label} 的 drm 必须是对象`);
+  }
+  const obj = rawDrm as Record<string, unknown>;
+  const alg = String(obj['algorithm'] || '').trim().toLowerCase();
+  if (alg !== 'cenc') {
+    throw new Error(`${label} 不支持的 DRM 算法 "${alg}"（仅支持 cenc）`);
+  }
+  const keyHex = String(obj['keyHex'] || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(keyHex)) {
+    throw new Error(`${label} 的 drm.keyHex 必须是 32 位十六进制字符串`);
+  }
+  return { algorithm: 'cenc', keyHex };
+}
+
+function validateAndParseVideoSubtitles(
+  manifest: PluginManifest,
+  rawList: unknown,
+  pluginDir: string,
+  label: string
+): PluginVideoSubtitleResolved[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const out: PluginVideoSubtitleResolved[] = [];
+  const seenLangs: Set<string> = new Set();
+  for (let i = 0; i < Math.min(rawList.length, MAX_VIDEO_SUBTITLES_PER_TRACK); i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const lang = String(obj['lang'] || '').trim().slice(0, 24);
+    if (!lang || seenLangs.has(lang)) continue;
+    const subLabel = String(obj['label'] || lang).trim().slice(0, 40) || lang;
+    const assetRaw = typeof obj['assetPath'] === 'string' ? obj['assetPath'].trim() : '';
+    const dataRaw = typeof obj['dataPath'] === 'string' ? obj['dataPath'].trim() : '';
+    const urlRaw = typeof obj['url'] === 'string' ? obj['url'].trim() : '';
+    const provided = (assetRaw ? 1 : 0) + (dataRaw ? 1 : 0) + (urlRaw ? 1 : 0);
+    if (provided !== 1) {
+      throw new Error(`${label}.subtitles[${i}] 必须在 assetPath / dataPath / url 中精确指定一项`);
+    }
+    if (assetRaw) {
+      const rel = normalizeSafePluginRelPath(assetRaw);
+      if (!rel.startsWith('assets/') || rel === 'assets') {
+        throw new Error(`${label}.subtitles[${i}] 的 assetPath 必须位于 assets/ 目录内`);
+      }
+      if (!ALLOWED_SUBTITLE_EXTENSIONS.has(fileExtensionOf(rel))) {
+        throw new Error(`${label}.subtitles[${i}] 仅支持 .srt 或 .vtt 字幕文件`);
+      }
+      seenLangs.add(lang);
+      out.push({ lang, label: subLabel, kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel });
+    } else if (dataRaw) {
+      const rel = normalizeSafePluginRelPath(dataRaw);
+      if (!rel.startsWith('data/') || rel === 'data') {
+        throw new Error(`${label}.subtitles[${i}] 的 dataPath 必须位于 data/ 目录内`);
+      }
+      if (!manifest.permissions.includes('storage')) {
+        throw new Error(`${label}.subtitles[${i}] 读取 data/ 字幕需要声明 "storage" 权限`);
+      }
+      if (!ALLOWED_SUBTITLE_EXTENSIONS.has(fileExtensionOf(rel))) {
+        throw new Error(`${label}.subtitles[${i}] 仅支持 .srt 或 .vtt 字幕文件`);
+      }
+      seenLangs.add(lang);
+      out.push({ lang, label: subLabel, kind: 'file', location: pluginDir ? `${pluginDir}/${rel}` : rel });
+    } else {
+      if (!manifest.permissions.includes('network')) {
+        throw new Error(`${label}.subtitles[${i}] 加载网络字幕需要声明 "network" 权限与 domains 白名单`);
+      }
+      assertPluginUrlPermitted(manifest, urlRaw);
+      seenLangs.add(lang);
+      out.push({
+        lang,
+        label: subLabel,
+        kind: 'url',
+        location: urlRaw,
+        headers: sanitizeAudioHeaders(obj['headers'], 8)
+      });
+    }
+  }
+  return out;
+}
+
+function normalizeVideoTrackList(
+  manifest: PluginManifest,
+  meta: Record<string, unknown>,
+  pluginDir: string
+): PluginVideoTrackResolved[] {
+  let rawList: unknown[] = [];
+  if (Array.isArray(meta['tracks'])) {
+    rawList = meta['tracks'] as unknown[];
+  } else if (meta['track'] && typeof meta['track'] === 'object' && !Array.isArray(meta['track'])) {
+    rawList = [meta['track']];
+  } else if (meta['source'] || meta['assetPath'] || meta['dataPath'] || meta['url']) {
+    rawList = [meta];
+  }
+  if (rawList.length === 0) {
+    throw new Error('video.player 必须提供至少 1 条视频剧集（track / tracks）');
+  }
+  if (rawList.length > MAX_VIDEO_QUEUE_TRACKS) {
+    throw new Error(`video.player 单次队列最多允许 ${MAX_VIDEO_QUEUE_TRACKS} 条剧集`);
+  }
+
+  const tracks: PluginVideoTrackResolved[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`tracks[${i}] 必须是对象`);
+    }
+    const obj = item as Record<string, unknown>;
+    const label = `tracks[${i}]`;
+    const source = validateAndParseVideoSource(manifest, obj, pluginDir, label);
+    const cover = validateAndParseAudioCover(manifest, obj, pluginDir, label);
+    const drm = validateAndParseVideoDrm(obj['drm'], label);
+    const subtitles = validateAndParseVideoSubtitles(manifest, obj['subtitles'], pluginDir, label);
+    const rawId = typeof obj['id'] === 'string' ? obj['id'].trim() : '';
+    const title = String(obj['title'] || '').trim().slice(0, 120) || `第 ${i + 1} 集`;
+    const durationRaw = Number(obj['durationMs']);
+    const expiresRaw = Number(obj['expiresAt']);
+    tracks.push({
+      id: (rawId || `video_${i + 1}`).slice(0, 64),
+      title,
+      artist: String(obj['artist'] || '').trim().slice(0, 80),
+      album: String(obj['album'] || '').trim().slice(0, 80),
+      description: String(obj['description'] || '').trim().slice(0, 2000),
+      durationMs: Number.isFinite(durationRaw) && durationRaw > 0 ? Math.floor(durationRaw) : 0,
+      source,
+      cover,
+      drm,
+      expiresAt: Number.isFinite(expiresRaw) && expiresRaw > 0
+        ? (expiresRaw < 10_000_000_000 ? Math.floor(expiresRaw * 1000) : Math.floor(expiresRaw))
+        : 0,
+      subtitles
+    });
+  }
+  return tracks;
 }
 
 export function sanitizeExportFileName(raw: string, fallback: string = 'export.txt'): string {
@@ -701,6 +1033,9 @@ export function assertPluginCallPermitted(
 
   if (method === 'http.request' || method === 'ui.verifyWeb') {
     assertPluginUrlPermitted(manifest, String(meta['url'] || ''));
+    if (method === 'http.request') {
+      normalizeHttpSliceOptions(meta);
+    }
   }
 
   if (method === 'http.batch') {
@@ -810,6 +1145,83 @@ export function assertPluginCallPermitted(
     }
   }
 
+  if (method === 'ui.openUrl') {
+    if (options && options.interactive === false) {
+      throw new Error('ui.openUrl 仅允许在用户前台交互中调用');
+    }
+    const rawUrl = String(meta['url'] || '').trim();
+    if (rawUrl.length > 2048) {
+      throw new Error('ui.openUrl 链接长度不能超过 2048 个字符');
+    }
+    parsePluginUrl(rawUrl);
+  }
+
+  if (method === 'ui.readText') {
+    if (options && options.interactive === false) {
+      throw new Error('ui.readText 仅允许在用户前台交互中调用');
+    }
+  }
+
+  if (method === 'ui.tabs.openSettings') {
+    if (options && options.interactive === false) {
+      throw new Error('ui.tabs.openSettings 仅允许在用户前台交互中调用');
+    }
+  }
+
+  if (method === 'ui.tabs.isMounted') {
+    const tabId = String(meta['tabId'] ?? '').trim();
+    if (tabId.length > 128) {
+      throw new Error('ui.tabs.isMounted 的 tabId 不能超过 128 个字符');
+    }
+  }
+
+  if (method === 'plugin.openRoute') {
+    if (options && options.interactive === false) {
+      throw new Error('plugin.openRoute 仅允许在用户前台交互中调用');
+    }
+    const target = normalizePluginManagerRouteTarget(meta['target']);
+    if (target === 'PluginSettings') {
+      normalizeOptionalPluginId(meta['pluginId'], true, 'plugin.openRoute(PluginSettings)');
+    } else if (target === 'PluginDebug' && meta['pluginId'] !== undefined && meta['pluginId'] !== null && String(meta['pluginId']).trim()) {
+      normalizeOptionalPluginId(meta['pluginId'], false, 'plugin.openRoute(PluginDebug)');
+    }
+    if (target === 'PluginInstall') {
+      const installUrl = typeof meta['installUrl'] === 'string' ? meta['installUrl'].trim() : '';
+      if (installUrl) {
+        if (!manifest.permissions.includes('network')) {
+          throw new Error('plugin.openRoute(PluginInstall) 传入 installUrl 需要声明 "network" 权限与 domains 白名单');
+        }
+        assertPluginUrlPermitted(manifest, installUrl);
+      }
+    }
+  }
+
+  if (method === 'plugin.install') {
+    if (options && options.interactive === false) {
+      throw new Error('plugin.install 仅允许在用户前台交互中调用');
+    }
+    const urlRaw = typeof meta['url'] === 'string' ? meta['url'].trim() : '';
+    const dataPathRaw = typeof meta['dataPath'] === 'string' ? meta['dataPath'].trim() : '';
+    if (urlRaw && dataPathRaw) {
+      throw new Error('plugin.install 只能在 url / dataPath / bytes 中精确指定一项');
+    }
+    if (urlRaw) {
+      if (!manifest.permissions.includes('network')) {
+        throw new Error('plugin.install 通过 url 安装需要声明 "network" 权限与 domains 白名单');
+      }
+      assertPluginUrlPermitted(manifest, urlRaw);
+    }
+    if (dataPathRaw) {
+      const rel = normalizeSafePluginRelPath(dataPathRaw);
+      if (!rel.startsWith('data/') || rel === 'data') {
+        throw new Error('plugin.install 的 dataPath 必须位于插件私有 data/ 目录内');
+      }
+      if (!manifest.permissions.includes('storage')) {
+        throw new Error('plugin.install 读取 data/ 目录安装包需要声明 "storage" 权限');
+      }
+    }
+  }
+
   if (method === 'audio.ambient.play') {
     const id = String(meta['id'] || '').trim();
     if (!id || id.length > 64) {
@@ -830,6 +1242,35 @@ export function assertPluginCallPermitted(
         }
       }
     }
+  }
+
+  if (method === 'video.player.play' || method === 'video.player.setQueue') {
+    if (method === 'video.player.play' && options && options.interactive === false) {
+      throw new Error('video.player.play 仅允许在用户前台交互中调用');
+    }
+    normalizeVideoTrackList(manifest, meta, '');
+    if (method === 'video.player.play') {
+      const pres = typeof meta['presentation'] === 'string' ? meta['presentation'].trim() : '';
+      if (pres && pres !== 'fullscreen') {
+        throw new Error(`video.player.play 当前仅支持 presentation="fullscreen"（收到 "${pres}"）`);
+      }
+      const panelRaw = typeof meta['panel'] === 'string' ? meta['panel'].trim() : '';
+      if (panelRaw) {
+        const cleanPanel = normalizeSafePluginRelPath(panelRaw);
+        const ext = fileExtensionOf(cleanPanel);
+        if (cleanPanel.startsWith('data/') || cleanPanel === 'manifest.json' || (ext !== 'html' && ext !== 'htm')) {
+          throw new Error('video.player.play 的 panel 必须是插件包内 HTML 文件');
+        }
+      }
+    }
+  }
+
+  if (method === 'video.player.updateTrackSource') {
+    const idxRaw = Number(meta['index']);
+    if (!Number.isInteger(idxRaw) || idxRaw < 0 || idxRaw >= MAX_VIDEO_QUEUE_TRACKS) {
+      throw new Error('video.player.updateTrackSource 需要合法的非负整数 index');
+    }
+    validateAndParseVideoSource(manifest, meta, '', 'video.player.updateTrackSource');
   }
 }
 
@@ -1129,6 +1570,40 @@ export class PluginHostDispatcher {
     }
   }
 
+  /**
+   * 仅供宿主内部受控流程代表插件下载二进制（例如 .qyplugin 包），完整复用域名白名单、逐跳重定向与 DNS 防护。
+   */
+  async fetchProtectedBinaryForPlugin(
+    manifest: PluginManifest,
+    url: string,
+    maxBytes: number = MAX_PLUGIN_INSTALL_PACKAGE_BYTES,
+    timeoutMs: number = 25000
+  ): Promise<Uint8Array> {
+    if (!manifest.permissions.includes('network')) {
+      throw new Error(`插件 "${manifest.name}" 未声明 "network" 权限`);
+    }
+    assertPluginUrlPermitted(manifest, url);
+    const resp = await this.performHttpRequest(manifest, {
+      url,
+      method: 'GET',
+      responseType: 'bytes',
+      timeoutMs,
+      followRedirects: false,
+      maxBytes
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`下载失败 (HTTP ${resp.status})`);
+    }
+    const out = resp.bytes || new Uint8Array(0);
+    if (out.byteLength === 0) {
+      throw new Error('下载内容为空');
+    }
+    if (out.byteLength > maxBytes) {
+      throw new Error(`文件大小超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 上限`);
+    }
+    return out;
+  }
+
   private resolvePluginPath(pluginDir: string, relRaw: string): string {
     const cleanRel = normalizeSafePluginRelPath(relRaw);
     return `${pluginDir}/${cleanRel}`;
@@ -1358,6 +1833,7 @@ export class PluginHostDispatcher {
       }
 
       case 'http.request': {
+        const sliceOpts = normalizeHttpSliceOptions(meta);
         const req: PluginHttpRequest = {
           url: String(meta['url'] || ''),
           method: (String(meta['method'] || 'GET').toUpperCase()) as PluginHttpRequest['method'],
@@ -1368,16 +1844,23 @@ export class PluginHostDispatcher {
           bodyBytes: bytes,
           responseType: meta['responseType'] === 'bytes' ? 'bytes' : 'text',
           timeoutMs: typeof meta['timeoutMs'] === 'number' ? meta['timeoutMs'] : 20000,
-          followRedirects: false
+          followRedirects: false,
+          maxBytes: sliceOpts.maxBytes,
+          truncateOnLimit: sliceOpts.truncateOnLimit || undefined,
+          returnPartialOnTimeout: sliceOpts.returnPartialOnTimeout || undefined
         };
         const resp = await this.performHttpRequest(manifest, req);
+        const outMeta: Record<string, unknown> = {
+          status: resp.status,
+          headers: resp.headers,
+          text: resp.text,
+          finalUrl: resp.finalUrl
+        };
+        if (resp.truncated !== undefined) outMeta['truncated'] = resp.truncated;
+        if (resp.bytesRead !== undefined) outMeta['bytesRead'] = resp.bytesRead;
+        if (resp.timedOut !== undefined) outMeta['timedOut'] = resp.timedOut;
         return {
-          metaJson: JSON.stringify({
-            status: resp.status,
-            headers: resp.headers,
-            text: resp.text,
-            finalUrl: resp.finalUrl
-          }),
+          metaJson: JSON.stringify(outMeta),
           bytes: resp.bytes
         };
       }
@@ -1722,6 +2205,91 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 
+      case 'ui.openUrl': {
+        if (!this.port.openExternalUrl) {
+          throw new Error('当前环境不支持打开外部浏览器链接');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有正在进行的系统交互弹窗，请等待完成后重试');
+        }
+        const urlText = String(meta['url'] || '').trim();
+        if (urlText.length > 2048) {
+          throw new Error('ui.openUrl 链接长度不能超过 2048 个字符');
+        }
+        parsePluginUrl(urlText);
+        const title = sanitizeUiPromptNote(meta['title'], 60);
+        this.interactiveDialogActive = true;
+        try {
+          const ok = await this.port.openExternalUrl(manifest.id, {
+            url: urlText,
+            title: title || undefined,
+            pluginName: manifest.name
+          });
+          return { metaJson: JSON.stringify(Boolean(ok)) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+      }
+
+      case 'ui.readText': {
+        if (!this.port.readFromClipboard) {
+          throw new Error('当前环境不支持读取剪贴板');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有正在进行的系统交互弹窗，请等待完成后重试');
+        }
+        const reason = sanitizeUiPromptNote(meta['reason'], 40);
+        this.interactiveDialogActive = true;
+        try {
+          const text = await this.port.readFromClipboard(manifest.id, {
+            reason: reason || undefined,
+            pluginName: manifest.name
+          });
+          if (text === null || text === undefined) {
+            return { metaJson: 'null' };
+          }
+          const safe = text.length > MAX_CLIPBOARD_TEXT_CHARS ? text.slice(0, MAX_CLIPBOARD_TEXT_CHARS) : text;
+          return { metaJson: JSON.stringify(safe) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+      }
+
+      case 'ui.tabs.getBottomBar': {
+        if (!this.port.getBottomBarState) {
+          return {
+            metaJson: JSON.stringify({
+              locked: [
+                { id: 'bookshelf', title: '书架' },
+                { id: 'mine', title: '我的' }
+              ],
+              maxItems: 3,
+              items: [],
+              available: []
+            })
+          };
+        }
+        const state = await this.port.getBottomBarState();
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'ui.tabs.isMounted': {
+        if (!this.port.isBottomBarTabMounted) {
+          return { metaJson: 'false' };
+        }
+        const tabId = String(meta['tabId'] ?? '').trim();
+        const mounted = await this.port.isBottomBarTabMounted(manifest.id, tabId);
+        return { metaJson: JSON.stringify(Boolean(mounted)) };
+      }
+
+      case 'ui.tabs.openSettings': {
+        if (!this.port.openBottomBarSettings) {
+          return { metaJson: 'false' };
+        }
+        const ok = await this.port.openBottomBarSettings();
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
       case 'log.write': {
         const lvlRaw = String(meta['level'] || 'info');
         const level: 'info' | 'warn' | 'error' =
@@ -1838,6 +2406,117 @@ export class PluginHostDispatcher {
         }
         const ok = await this.port.openPluginSourceBook(manifest.id, itemId);
         return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'plugin.getSummary': {
+        if (!this.port.getPluginSummary) {
+          return {
+            metaJson: JSON.stringify({
+              totalPlugins: 0,
+              enabledPlugins: 0,
+              disabledPlugins: 0,
+              plugins: []
+            })
+          };
+        }
+        const summary = await this.port.getPluginSummary();
+        return { metaJson: JSON.stringify(summary) };
+      }
+
+      case 'plugin.openRoute': {
+        const target = normalizePluginManagerRouteTarget(meta['target']);
+        if (!this.port.openPluginManagerRoute) {
+          return { metaJson: 'false' };
+        }
+        const routeOpts: PluginManagerRouteOptions = {};
+        const pluginIdOpt = normalizeOptionalPluginId(
+          meta['pluginId'],
+          target === 'PluginSettings',
+          `plugin.openRoute(${target})`
+        );
+        if (pluginIdOpt) routeOpts.pluginId = pluginIdOpt;
+        const categoryOpt = sanitizeUiPromptNote(meta['category'], 24);
+        if (categoryOpt) routeOpts.category = categoryOpt;
+        const sourceLabelOpt = sanitizeUiPromptNote(meta['sourceLabel'], 40);
+        if (sourceLabelOpt) routeOpts.sourceLabel = sourceLabelOpt;
+        if (target === 'PluginInstall') {
+          const installUrl = typeof meta['installUrl'] === 'string' ? meta['installUrl'].trim() : '';
+          if (installUrl) {
+            await this.assertResolvedHostPermitted(manifest, installUrl);
+            routeOpts.installUrl = installUrl;
+          }
+        }
+        const ok = await this.port.openPluginManagerRoute(manifest.id, manifest.name, target, routeOpts);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'plugin.install': {
+        if (!this.port.requestPluginInstall) {
+          return {
+            metaJson: JSON.stringify({
+              status: 'rejected',
+              code: 'invalid_package',
+              message: '当前宿主不支持从插件拉起安装'
+            })
+          };
+        }
+        if (this.interactiveDialogActive) {
+          return {
+            metaJson: JSON.stringify({
+              status: 'rejected',
+              code: 'busy',
+              message: '已有正在进行的系统交互弹窗，请等待完成后重试'
+            })
+          };
+        }
+        const urlRaw = typeof meta['url'] === 'string' ? meta['url'].trim() : '';
+        const dataPathRaw = typeof meta['dataPath'] === 'string' ? meta['dataPath'].trim() : '';
+        const hasBytes = Boolean(bytes && bytes.byteLength > 0);
+        const providedCount = (urlRaw ? 1 : 0) + (dataPathRaw ? 1 : 0) + (hasBytes ? 1 : 0);
+        if (providedCount !== 1) {
+          throw new Error('plugin.install 必须在 url / dataPath / bytes 中精确指定一项');
+        }
+        const sourceLabel = sanitizeUiPromptNote(meta['sourceLabel'], 40);
+        const installReq: PluginInstallRequest = {
+          callerPluginId: manifest.id,
+          callerPluginName: manifest.name,
+          kind: urlRaw ? 'url' : (dataPathRaw ? 'file' : 'bytes'),
+          sourceLabel: sourceLabel || undefined
+        };
+        if (urlRaw) {
+          try {
+            await this.assertResolvedHostPermitted(manifest, urlRaw);
+          } catch (err) {
+            return {
+              metaJson: JSON.stringify({
+                status: 'rejected',
+                code: 'network_blocked',
+                message: err instanceof Error ? err.message : String(err)
+              })
+            };
+          }
+          installReq.url = urlRaw;
+        } else if (dataPathRaw) {
+          installReq.sourceAbsPath = this.resolvePluginPath(pluginDir, dataPathRaw);
+        } else if (bytes) {
+          if (bytes.byteLength > MAX_PLUGIN_INSTALL_PACKAGE_BYTES) {
+            return {
+              metaJson: JSON.stringify({
+                status: 'rejected',
+                code: 'quota_exceeded',
+                message: '插件包大小超过 64 MiB 上限'
+              })
+            };
+          }
+          installReq.bytes = bytes;
+        }
+        this.interactiveDialogActive = true;
+        try {
+          const result = await this.port.requestPluginInstall(installReq);
+          return { metaJson: JSON.stringify(result) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
       }
 
       case 'sync.getSummary': {
@@ -2423,6 +3102,228 @@ export class PluginHostDispatcher {
           return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
         }
         const state = await this.port.audioPlayerGetState(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.setLevelSampling': {
+        if (!this.port.audioPlayerSetLevelSampling) {
+          return { metaJson: 'false' };
+        }
+        const enabled = Boolean(meta['enabled']);
+        const intervalMs = normalizeAudioLevelInterval(meta['intervalMs']);
+        const ok = await this.port.audioPlayerSetLevelSampling(manifest.id, enabled, intervalMs);
+        return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'video.player.play': {
+        if (!this.port.videoPlayerPlay) {
+          throw new Error('当前环境不支持插件视频播放器');
+        }
+        const tracks = normalizeVideoTrackList(manifest, meta, pluginDir);
+        const rawIndex = Number(meta['index'] ?? 0);
+        const index = Number.isFinite(rawIndex) ? Math.max(0, Math.min(tracks.length - 1, Math.floor(rawIndex))) : 0;
+        for (let i = 0; i < tracks.length; i++) {
+          const t = tracks[i];
+          if (t.source.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.source.location);
+          } else if (i === index && !(await this.port.exists(t.source.location))) {
+            throw new Error(`视频文件不存在: ${t.title}`);
+          }
+          if (t.cover && t.cover.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.cover.location);
+          }
+          for (const sub of t.subtitles) {
+            if (sub.kind === 'url') {
+              await this.assertResolvedHostPermitted(manifest, sub.location);
+            } else if (i === index && !(await this.port.exists(sub.location))) {
+              throw new Error(`字幕文件不存在: ${sub.label}`);
+            }
+          }
+        }
+        const rawPos = Number(meta['positionMs'] ?? 0);
+        const rawSpeed = Number(meta['speed'] ?? 1);
+        const panelRaw = typeof meta['panel'] === 'string' ? meta['panel'].trim() : '';
+        const panel = panelRaw ? normalizeSafePluginRelPath(panelRaw) : '';
+        const tabId = typeof meta['tabId'] === 'string' ? meta['tabId'].trim().slice(0, 64) : '';
+        const spec: PluginVideoPlaySpec = {
+          pluginName: manifest.name,
+          tracks,
+          index,
+          positionMs: Number.isFinite(rawPos) && rawPos > 0 ? Math.floor(rawPos) : 0,
+          autoNext: meta['autoNext'] !== false,
+          loop: meta['loop'] === true,
+          speed: Number.isFinite(rawSpeed) && rawSpeed > 0 ? Math.max(0.75, Math.min(3.0, rawSpeed)) : 1,
+          startMuted: meta['startMuted'] === true,
+          keepAlive: meta['keepAlive'] === true,
+          presentation: 'fullscreen',
+          showTitle: String(meta['showTitle'] || tracks[index].album || manifest.name).trim().slice(0, 80),
+          panel,
+          tabId
+        };
+        const state = await this.port.videoPlayerPlay(manifest.id, spec);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.pause': {
+        if (!this.port.videoPlayerPause) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerPause(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.resume': {
+        if (!this.port.videoPlayerResume) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerResume(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.toggle': {
+        if (!this.port.videoPlayerToggle) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerToggle(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.stop': {
+        if (!this.port.videoPlayerStop) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerStop(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.seek': {
+        if (!this.port.videoPlayerSeek) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const pos = Number(meta['positionMs']);
+        const state = await this.port.videoPlayerSeek(manifest.id, Number.isFinite(pos) && pos > 0 ? Math.floor(pos) : 0);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.seekBy': {
+        if (!this.port.videoPlayerSeekBy) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const delta = Number(meta['deltaMs']);
+        const state = await this.port.videoPlayerSeekBy(manifest.id, Number.isFinite(delta) ? Math.floor(delta) : 0);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.next': {
+        if (!this.port.videoPlayerNext) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerNext(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.previous': {
+        if (!this.port.videoPlayerPrevious) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerPrevious(manifest.id);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.jumpTo': {
+        if (!this.port.videoPlayerJumpTo) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const idxRaw = Number(meta['index']);
+        if (!Number.isFinite(idxRaw) || idxRaw < 0) {
+          throw new Error('video.player.jumpTo 需要非负整数 index');
+        }
+        const posRaw = meta['positionMs'] !== undefined ? Number(meta['positionMs']) : undefined;
+        const pos = posRaw !== undefined && Number.isFinite(posRaw) && posRaw >= 0 ? Math.floor(posRaw) : undefined;
+        const state = await this.port.videoPlayerJumpTo(manifest.id, Math.floor(idxRaw), pos);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.setQueue': {
+        if (!this.port.videoPlayerSetQueue) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const tracks = normalizeVideoTrackList(manifest, meta, pluginDir);
+        for (const t of tracks) {
+          if (t.source.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.source.location);
+          }
+          if (t.cover && t.cover.kind === 'url') {
+            await this.assertResolvedHostPermitted(manifest, t.cover.location);
+          }
+          for (const sub of t.subtitles) {
+            if (sub.kind === 'url') {
+              await this.assertResolvedHostPermitted(manifest, sub.location);
+            }
+          }
+        }
+        const idxRaw = meta['index'] !== undefined ? Number(meta['index']) : undefined;
+        const idx = idxRaw !== undefined && Number.isFinite(idxRaw)
+          ? Math.max(0, Math.min(tracks.length - 1, Math.floor(idxRaw)))
+          : undefined;
+        const state = await this.port.videoPlayerSetQueue(manifest.id, tracks, idx);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.setSpeed': {
+        if (!this.port.videoPlayerSetSpeed) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const spd = Number(meta['speed']);
+        const normalized = Number.isFinite(spd) && spd > 0 ? Math.max(0.75, Math.min(3.0, spd)) : 1;
+        const state = await this.port.videoPlayerSetSpeed(manifest.id, normalized);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.setMuted': {
+        if (!this.port.videoPlayerSetMuted) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerSetMuted(manifest.id, Boolean(meta['muted']));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.setSubtitles': {
+        if (!this.port.videoPlayerSetSubtitles) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const lang = typeof meta['lang'] === 'string' ? meta['lang'].trim().slice(0, 24) : '';
+        const state = await this.port.videoPlayerSetSubtitles(manifest.id, lang);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.updateTrackSource': {
+        if (!this.port.videoPlayerUpdateTrackSource) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const idx = Math.floor(Number(meta['index']));
+        const source = validateAndParseVideoSource(manifest, meta, pluginDir, 'video.player.updateTrackSource');
+        if (source.kind === 'url') {
+          await this.assertResolvedHostPermitted(manifest, source.location);
+        } else if (!(await this.port.exists(source.location))) {
+          throw new Error('更新的视频文件不存在');
+        }
+        const expRaw = Number(meta['expiresAt']);
+        const update: PluginVideoTrackSourceUpdate = {
+          source,
+          expiresAt: Number.isFinite(expRaw) && expRaw > 0
+            ? (expRaw < 10_000_000_000 ? Math.floor(expRaw * 1000) : Math.floor(expRaw))
+            : undefined
+        };
+        const state = await this.port.videoPlayerUpdateTrackSource(manifest.id, idx, update);
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'video.player.getState': {
+        if (!this.port.videoPlayerGetState) {
+          return { metaJson: JSON.stringify(defaultVideoPlayerState(manifest.id)) };
+        }
+        const state = await this.port.videoPlayerGetState(manifest.id);
         return { metaJson: JSON.stringify(state) };
       }
 

@@ -17,6 +17,7 @@ export interface RemoteAudioPlaybackListener {
   onPositionChanged(positionMs: number, durationMs: number): void;
   onPlaybackCompleted(): void;
   onPlaybackError(message: string): void;
+  onAmplitudeChanged?(values: number[]): void;
 }
 
 /**
@@ -30,6 +31,9 @@ export class RemoteAudioPlayback {
   private claimedListener: RemoteAudioPlaybackListener | null = null;
   /** 听视频：音轨按影视声音输出，不挂画面，只出声。 */
   private movieUsage: boolean = false;
+  /** 是否开启 AVPlayer 实时电平回调（插件音频电平可视化使用）。 */
+  private amplitudeEnabled: boolean = false;
+  private amplitudeAttached: boolean = false;
   private generation: number = 0;
   /** play() 已开始但还没出声的代次；切章时据此丢弃半途的播放器，避免旧章节随后响起。 */
   private loadingGeneration: number = -1;
@@ -105,6 +109,40 @@ export class RemoteAudioPlayback {
     if (this.claimedListener !== listener) return;
     this.claimedListener = null;
     this.movieUsage = false;
+    this.setAmplitudeListenerEnabled(false);
+  }
+
+  setAmplitudeListenerEnabled(enabled: boolean): void {
+    this.amplitudeEnabled = enabled;
+    const player = this.player;
+    if (!player) {
+      this.amplitudeAttached = false;
+      return;
+    }
+    if (enabled) {
+      this.attachAmplitudeListener(player, this.generation);
+    } else if (this.amplitudeAttached) {
+      this.amplitudeAttached = false;
+      try {
+        player.off('amplitudeUpdate');
+      } catch (_) {}
+    }
+  }
+
+  private attachAmplitudeListener(player: media.AVPlayer, generation: number): void {
+    if (this.amplitudeAttached) return;
+    try {
+      player.on('amplitudeUpdate', (values: Array<number>): void => {
+        if (generation !== this.generation || !this.amplitudeEnabled) return;
+        const target = this.eventTarget();
+        if (target && target.onAmplitudeChanged) {
+          target.onAmplitudeChanged(values);
+        }
+      });
+      this.amplitudeAttached = true;
+    } catch (_) {
+      this.amplitudeAttached = false;
+    }
   }
 
   /** 当前音频地址用的请求头副本。字幕取本章音频时沿用，免得书源再解析一遍地址。 */
@@ -200,6 +238,9 @@ export class RemoteAudioPlayback {
       if (generation !== this.generation || player !== this.player) return;
       this.finishSeek();
     });
+    if (this.amplitudeEnabled) {
+      this.attachAmplitudeListener(player, generation);
+    }
 
     try {
       let playUrl = url;
@@ -593,7 +634,11 @@ export class RemoteAudioPlayback {
   private async releasePlayer(): Promise<void> {
     const player = this.player;
     this.player = null;
+    this.amplitudeAttached = false;
     if (!player) return;
+    try {
+      player.off('amplitudeUpdate');
+    } catch (_) {}
     PlaybackLoudnessGain.untrackAvPlayer(player);
     try {
       if (player.state === 'playing' || player.state === 'paused' || player.state === 'prepared' ||

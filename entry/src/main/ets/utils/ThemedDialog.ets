@@ -1,4 +1,5 @@
 import { ComponentContent, UIContext, promptAction } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { SystemDialogSession } from './SystemDialogSession';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { DialogButtonRole, DialogStyle } from '../theme/DialogStyle';
@@ -19,6 +20,15 @@ class ThemedDialogContent {
   stacked: boolean = false;
   darkMode: boolean = false;
   onPick: (index: number) => void = (_index: number): void => {};
+  onCancel: () => void = (): void => {};
+}
+
+/** 带鸿蒙安全控件 PasteButton 的粘贴确认弹窗数据。 */
+class ThemedPasteDialogContent {
+  title: string = '';
+  message: string = '';
+  darkMode: boolean = false;
+  onPasteAuthorized: () => void = (): void => {};
   onCancel: () => void = (): void => {};
 }
 
@@ -170,6 +180,63 @@ function themedMenuContent(content: ThemedDialogContent) {
   .padding({ left: AppSpacing.XXXL, right: AppSpacing.XXXL, top: AppSpacing.XXXL, bottom: AppSpacing.LG })
 }
 
+@Builder
+function themedPasteConfirmContent(content: ThemedPasteDialogContent) {
+  Column({ space: AppSpacing.MD }) {
+    if (content.title) {
+      Text(content.title)
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(ThemeRuntime.primaryTextColor(content.darkMode))
+        .width('100%')
+    }
+    if (content.message) {
+      Text(content.message)
+        .fontSize(AppFontSize.BODY)
+        .lineHeight(22)
+        .fontColor(ThemeRuntime.subTextColor(content.darkMode))
+        .width('100%')
+    }
+    Row({ space: AppSpacing.MD }) {
+      Button('取消')
+        .type(ButtonType.Capsule)
+        .layoutWeight(1)
+        .height(DialogStyle.BUTTON_HEIGHT)
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(DialogStyle.text('cancel', content.darkMode))
+        .backgroundColor(DialogStyle.fill('cancel', content.darkMode))
+        .onClick(() => {
+          content.onCancel();
+        })
+      Stack() {
+        PasteButton({
+          icon: PasteIconStyle.LINES,
+          text: PasteDescription.PASTE,
+          buttonType: ButtonType.Capsule
+        })
+          .width('100%')
+          .height(DialogStyle.BUTTON_HEIGHT)
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor('#FFFFFF')
+          .iconColor('#FFFFFF')
+          .backgroundColor(ThemeRuntime.accentColor(content.darkMode))
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result === PasteButtonOnClickResult.SUCCESS) {
+              content.onPasteAuthorized();
+            } else {
+              content.onCancel();
+            }
+          })
+      }
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .margin({ top: AppSpacing.XS })
+  }
+  .padding({ left: AppSpacing.XXXL, right: AppSpacing.XXXL, top: AppSpacing.XXXL, bottom: AppSpacing.XXL })
+}
+
 /** ThemedDialog.showAlertDialog 的按钮，字段与系统 showAlertDialog 的按钮一致。 */
 export interface ThemedAlertButton {
   value: ResourceStr;
@@ -190,6 +257,7 @@ export interface ThemedAlertOptions {
 interface ThemedDialogHostApi {
   confirm: (content: ThemedDialogContent) => void;
   menu: (content: ThemedDialogContent) => void;
+  pasteConfirm: (content: ThemedPasteDialogContent) => void;
 }
 
 /** 宿主组件 aboutToAppear 时登记在这里，由 ThemedDialog.hostFor 取走。 */
@@ -210,6 +278,9 @@ struct ThemedDialogHost {
       },
       menu: (content: ThemedDialogContent): void => {
         this.menuContent(content);
+      },
+      pasteConfirm: (content: ThemedPasteDialogContent): void => {
+        this.pasteConfirmContent(content);
       }
     };
   }
@@ -222,6 +293,11 @@ struct ThemedDialogHost {
   @Builder
   menuContent(content: ThemedDialogContent) {
     themedMenuContent(content)
+  }
+
+  @Builder
+  pasteConfirmContent(content: ThemedPasteDialogContent) {
+    themedPasteConfirmContent(content)
   }
 
   build() {
@@ -314,6 +390,75 @@ export class ThemedDialog {
       if (index >= 0 && index < buttons.length) buttons[index].action();
     }, (): void => {
       if (options.cancel) options.cancel();
+    });
+  }
+
+  /**
+   * 弹出带鸿蒙安全控件 PasteButton 的确认弹窗；用户点击「粘贴」后在临时授权窗口内读取纯文本，
+   * 无需声明受限权限 ohos.permission.READ_PASTEBOARD。用户取消或剪贴板无文本时返回 null。
+   */
+  static showPasteConfirm(
+    uiContext: UIContext,
+    title: string,
+    message: string,
+    darkMode?: boolean
+  ): Promise<string | null> {
+    const dark = ThemedDialog.darkOf(darkMode);
+    const content = new ThemedPasteDialogContent();
+    content.title = title;
+    content.message = message;
+    content.darkMode = dark;
+    return new Promise<string | null>((resolve: (text: string | null) => void) => {
+      const session = new SystemDialogSession();
+      let settled = false;
+      const finish = (text: string | null): void => {
+        if (settled) return;
+        settled = true;
+        session.close(uiContext);
+        resolve(text);
+      };
+      content.onCancel = (): void => finish(null);
+      content.onPasteAuthorized = (): void => {
+        pasteboard.getSystemPasteboard().getData()
+          .then((data: pasteboard.PasteData): void => {
+            let text: string | null = null;
+            try {
+              if (data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN)) {
+                text = data.getPrimaryText() || '';
+              }
+            } catch (_) {
+              text = null;
+            }
+            finish(text);
+          })
+          .catch((): void => {
+            finish(null);
+          });
+      };
+      const host = ThemedDialog.hostFor(uiContext);
+      if (!host) {
+        settled = true;
+        resolve(null);
+        return;
+      }
+      session.open(uiContext, (): void => {
+        host.pasteConfirm(content);
+      }, {
+        darkMode: dark,
+        autoCancel: true,
+        maskColor: ThemeRuntime.scrimColor(dark),
+        warnTag: '显示安全粘贴弹窗失败:',
+        onDismiss: (): void => {
+          if (settled) return;
+          settled = true;
+          resolve(null);
+        },
+        onOpenFailed: (): void => {
+          if (settled) return;
+          settled = true;
+          resolve(null);
+        }
+      });
     });
   }
 

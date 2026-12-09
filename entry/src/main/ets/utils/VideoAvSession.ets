@@ -18,6 +18,8 @@ export interface VideoAvSessionListener {
   onFinish: () => void;
   onError: (code: number) => void;
   onVideoSize: (width: number, height: number) => void;
+  onBuffering?: (bufferedMs: number) => void;
+  onSubtitle?: (text: string) => void;
 }
 
 const STATE_WAIT_MS: number = 30000;
@@ -38,19 +40,23 @@ export class VideoAvSession {
   private surfaceWaiters: Array<() => void> = [];
   private stateWaiters: Array<(state: string) => void> = [];
   private speed: number = 1;
+  private muted: boolean = false;
   private playlist: VideoPlaylistMode | null;
   private drm: MediaDrmSpec | null;
   private proxySession: VideoPlaylistSession | null = null;
   private localFile: fs.File | null = null;
+  private subtitleFile: fs.File | null = null;
+  private pendingSubtitlePath: string = '';
   private live: boolean = false;
   private mediaSource: media.MediaSource | null = null;
 
   /** playlist 不为空时播放列表经本机代理取回处理（书源写了 content.playlist），见 VideoPlaylistProxy。 */
   constructor(url: string, headers: Record<string, string>, speed: number, listener: VideoAvSessionListener,
-    playlist: VideoPlaylistMode | null = null, drm: MediaDrmSpec | null = null) {
+    playlist: VideoPlaylistMode | null = null, drm: MediaDrmSpec | null = null, startMuted: boolean = false) {
     this.url = url;
     this.headers = headers;
     this.speed = speed;
+    this.muted = startMuted;
     this.listener = listener;
     this.playlist = playlist;
     this.drm = drm;
@@ -90,6 +96,24 @@ export class VideoAvSession {
       player.on('error', (error: BusinessError): void => {
         if (this.isCurrent(player)) this.listener.onError(error && error.code ? error.code : 0);
       });
+      if (this.listener.onBuffering) {
+        try {
+          player.on('bufferingUpdate', (infoType: media.BufferingInfoType, value: number): void => {
+            if (!this.isCurrent(player) || !this.listener.onBuffering) return;
+            if (infoType === media.BufferingInfoType.CACHED_DURATION && Number.isFinite(value) && value >= 0) {
+              this.listener.onBuffering(Math.floor(value));
+            }
+          });
+        } catch (_) {}
+      }
+      if (this.listener.onSubtitle) {
+        try {
+          player.on('subtitleUpdate', (info: media.SubtitleInfo): void => {
+            if (!this.isCurrent(player) || !this.listener.onSubtitle) return;
+            this.listener.onSubtitle(info && typeof info.text === 'string' ? info.text : '');
+          });
+        } catch (_) {}
+      }
       let url = this.url;
       if (this.drm && !url.startsWith('/')) {
         url = await MediaCencCache.prepareFile(
@@ -135,6 +159,12 @@ export class VideoAvSession {
       // 直播（时长为 0）不能改倍速：系统会回一个 801 错误事件，播放页会当成播放失败。1 倍也不用设。
       this.live = !(player.duration > 0);
       if (this.speed !== 1) this.applySpeed(player);
+      if (this.muted) {
+        try { player.setVolume(0); } catch (_) {}
+      }
+      if (this.pendingSubtitlePath) {
+        await this.attachSubtitleFd(player, this.pendingSubtitlePath);
+      }
       this.listener.onPrepared(Math.max(0, player.duration || 0) / 1000);
     } catch (error) {
       if (this.released) return;
@@ -175,6 +205,47 @@ export class VideoAvSession {
     if (this.player && this.prepared && !this.released) this.applySpeed(this.player);
   }
 
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    const player = this.player;
+    if (!player || !this.prepared || this.released) return;
+    try {
+      player.setVolume(muted ? 0 : 1);
+    } catch (_) {}
+  }
+
+  async setSubtitleFile(localPath: string | null): Promise<void> {
+    this.pendingSubtitlePath = localPath || '';
+    if (!localPath) {
+      if (this.listener.onSubtitle) this.listener.onSubtitle('');
+      return;
+    }
+    const player = this.player;
+    if (!player || !this.prepared || this.released) return;
+    await this.attachSubtitleFd(player, localPath);
+  }
+
+  private async attachSubtitleFd(player: media.AVPlayer, localPath: string): Promise<void> {
+    this.closeSubtitleFile();
+    try {
+      const stat = fs.statSync(localPath);
+      const file = fs.openSync(localPath, fs.OpenMode.READ_ONLY);
+      this.subtitleFile = file;
+      await player.addSubtitleFromFd(file.fd, 0, stat.size);
+    } catch (error) {
+      this.closeSubtitleFile();
+      console.warn('[VideoAvSession] addSubtitleFromFd failed:', (error as Error).message);
+    }
+  }
+
+  private closeSubtitleFile(): void {
+    const file = this.subtitleFile;
+    this.subtitleFile = null;
+    if (file) {
+      try { fs.closeSync(file); } catch (_) {}
+    }
+  }
+
   release(): void {
     if (this.released) return;
     this.released = true;
@@ -192,6 +263,7 @@ export class VideoAvSession {
     if (localFile) {
       try { fs.closeSync(localFile); } catch (_) {}
     }
+    this.closeSubtitleFile();
     const proxySession = this.proxySession;
     this.proxySession = null;
     if (proxySession) VideoPlaylistProxy.shared().close(proxySession);

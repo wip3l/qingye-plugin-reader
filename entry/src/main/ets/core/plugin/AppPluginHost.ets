@@ -49,6 +49,7 @@ import {
   PluginAudioTrackResolved,
   PluginBookContext,
   PluginBookmarkItem,
+  PluginBottomBarState,
   PluginCastRouteTarget,
   PluginCastSummary,
   PluginEngineHost,
@@ -58,12 +59,18 @@ import {
   PluginFileStat,
   PluginHttpRequest,
   PluginHttpResponse,
+  PluginInstallRequest,
+  PluginInstallResult,
+  PluginManagerRouteOptions,
+  PluginManagerRouteTarget,
   PluginManifest,
   PluginMimoRouteTarget,
   PluginMimoSummary,
+  PluginOpenUrlSpec,
   PluginPanelOpenSpec,
   PluginPickedFile,
   PluginPickFileSpec,
+  PluginReadClipboardSpec,
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
@@ -74,10 +81,15 @@ import {
   PluginSourceRouteTarget,
   PluginSourceSearchRequest,
   PluginSourceSummary,
+  PluginSummary,
   PluginSyncRouteTarget,
   PluginSyncRunResult,
   PluginSyncSummary,
-  PluginVerifyWebSpec
+  PluginVerifyWebSpec,
+  PluginVideoPlaySpec,
+  PluginVideoPlayerState,
+  PluginVideoTrackResolved,
+  PluginVideoTrackSourceUpdate
 } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { BookAnnotation } from '../../model/reader/BookAnnotation';
@@ -93,10 +105,12 @@ import { PluginAudioBridge } from './PluginAudioBridge';
 import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
+import { PluginManagerBridge } from './PluginManagerBridge';
 import { PluginOnlineReadingBridge } from './PluginOnlineReadingBridge';
 import { PluginSourceAccessBridge } from './PluginSourceAccessBridge';
 import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
+import { PluginVideoBridge } from './PluginVideoBridge';
 
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => void;
 export type PanelMessageListener = (data: Object | null) => void;
@@ -157,10 +171,21 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginMimoReadingBridge.install();
     PluginCastReadingBridge.install();
     PluginAiFeaturesBridge.install();
-    PluginHomeTabBridge.install();
+    PluginHomeTabBridge.install(appCtx, (pluginId: string, data: Object | null): void => {
+      host.postMessageToOpenPanel(pluginId, data);
+    });
     PluginTicketStyleBridge.install();
+    PluginManagerBridge.install((pluginId: string, data: Object | null): void => {
+      host.postMessageToOpenPanel(pluginId, data);
+    });
     PluginAudioBridge.install(
       (): common.UIAbilityContext | null => AppPluginHost.getUiAbilityContext(),
+      (pluginId: string, data: Object | null): void => {
+        host.postMessageToOpenPanel(pluginId, data);
+      }
+    );
+    PluginVideoBridge.install(
+      appCtx,
       (pluginId: string, data: Object | null): void => {
         host.postMessageToOpenPanel(pluginId, data);
       }
@@ -476,11 +501,48 @@ export class AppPluginHost implements PluginEngineHostPort {
       deadlineAt: Date.now() + timeout + 2000,
       cookieSource: `plugin://${pluginId}`,
       noTimeoutRetry: true,
-      followRedirects: req.followRedirects !== false
+      followRedirects: req.followRedirects !== false,
+      maxResponseBytes: req.maxBytes
     };
 
+    if (req.truncateOnLimit === true || req.returnPartialOnTimeout === true) {
+      const sliceLimit = req.maxBytes && req.maxBytes > 0 ? req.maxBytes : 256 * 1024;
+      const sliceResp = await this.httpClient.executeStreamSlice(
+        httpReq,
+        sliceLimit,
+        req.returnPartialOnTimeout === true
+      );
+      if (!sliceResp.success && sliceResp.statusCode === 0) {
+        throw new Error(sliceResp.error || '网络请求失败');
+      }
+      if (req.responseType === 'bytes') {
+        return {
+          status: sliceResp.statusCode,
+          headers: sliceResp.headers || {},
+          text: '',
+          bytes: sliceResp.data,
+          finalUrl: sliceResp.finalUrl || sliceResp.url,
+          truncated: sliceResp.truncated,
+          bytesRead: sliceResp.bytesRead ?? sliceResp.data.byteLength,
+          timedOut: sliceResp.timedOut
+        };
+      }
+      const decodedText = sliceResp.data.byteLength > 0
+        ? util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(sliceResp.data)
+        : '';
+      return {
+        status: sliceResp.statusCode,
+        headers: sliceResp.headers || {},
+        text: decodedText,
+        finalUrl: sliceResp.finalUrl || sliceResp.url,
+        truncated: sliceResp.truncated,
+        bytesRead: sliceResp.bytesRead ?? sliceResp.data.byteLength,
+        timedOut: sliceResp.timedOut
+      };
+    }
+
     if (req.responseType === 'bytes') {
-      const binResp = await this.httpClient.executeBinary(httpReq);
+      const binResp = await this.httpClient.executeBinary(httpReq, req.maxBytes && req.maxBytes > 0 ? req.maxBytes : 20 * 1024 * 1024);
       if (!binResp.success && binResp.statusCode === 0) {
         throw new Error(binResp.error || '网络请求失败');
       }
@@ -908,6 +970,23 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async openGlobalSearch(keyword: string): Promise<boolean> {
     return PluginOnlineReadingBridge.openGlobalSearch(keyword);
+  }
+
+  async getPluginSummary(): Promise<PluginSummary> {
+    return PluginManagerBridge.getSummary();
+  }
+
+  async openPluginManagerRoute(
+    callerPluginId: string,
+    callerPluginName: string,
+    target: PluginManagerRouteTarget,
+    options?: PluginManagerRouteOptions
+  ): Promise<boolean> {
+    return PluginManagerBridge.openRoute(callerPluginId, callerPluginName, target, options);
+  }
+
+  async requestPluginInstall(req: PluginInstallRequest): Promise<PluginInstallResult> {
+    return PluginManagerBridge.requestInstall(this.context, req);
   }
 
   async listPluginSources(pluginId: string): Promise<PluginSourceInfo[]> {
@@ -1402,6 +1481,47 @@ export class AppPluginHost implements PluginEngineHostPort {
     return true;
   }
 
+  async openExternalUrl(_pluginId: string, spec: PluginOpenUrlSpec): Promise<boolean> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可打开外部链接');
+    }
+    const win = await window.getLastWindow(uiCtx);
+    const dark = AppStorage.get<boolean>('appDarkMode') === true;
+    const match = /^(https?:\/\/[^/?#]+)/i.exec(spec.url);
+    const origin = match ? match[1] : spec.url;
+    const displayUrl = spec.url.length > 160 ? `${spec.url.slice(0, 157)}…` : spec.url;
+    const noteLine = spec.title ? `\n说明：${spec.title}` : '';
+    const message = `插件「${spec.pluginName}」请求在系统浏览器中打开外部链接：${noteLine}\n\n站点：${origin}\n地址：${displayUrl}`;
+    try {
+      const picked = await ThemedDialog.showDialog(win.getUIContext(), {
+        title: '前往外部网页',
+        message: message,
+        buttons: [
+          { text: '取消', color: ThemeRuntime.subTextColor(dark) },
+          { text: '打开浏览器', color: ThemeRuntime.accentColor(dark), primary: true }
+        ]
+      }, dark);
+      if (picked.index !== 1) return false;
+    } catch (_) {
+      return false;
+    }
+    await uiCtx.openLink(spec.url);
+    return true;
+  }
+
+  async readFromClipboard(_pluginId: string, spec: PluginReadClipboardSpec): Promise<string | null> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可读取剪贴板');
+    }
+    const win = await window.getLastWindow(uiCtx);
+    const dark = AppStorage.get<boolean>('appDarkMode') === true;
+    const reasonLine = spec.reason ? `\n用途：${spec.reason}` : '';
+    const message = `插件「${spec.pluginName}」请求读取一次系统剪贴板中的纯文本内容。${reasonLine}\n点击下方“粘贴”按钮即表示本次授权。`;
+    return await ThemedDialog.showPasteConfirm(win.getUIContext(), '读取剪贴板', message, dark);
+  }
+
   async ambientPlayTrack(pluginId: string, pluginName: string, spec: PluginAmbientPlaySpec): Promise<PluginAmbientAudioState> {
     return PluginAudioBridge.ambientPlayTrack(pluginId, pluginName, spec);
   }
@@ -1496,5 +1616,93 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async audioPlayerGetState(pluginId: string): Promise<PluginAudioPlayerState> {
     return PluginAudioBridge.audioPlayerGetState(pluginId);
+  }
+
+  async audioPlayerSetLevelSampling(pluginId: string, enabled: boolean, intervalMs: number): Promise<boolean> {
+    return PluginAudioBridge.audioPlayerSetLevelSampling(pluginId, enabled, intervalMs);
+  }
+
+  async videoPlayerPlay(pluginId: string, spec: PluginVideoPlaySpec): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.play(pluginId, spec);
+  }
+
+  async videoPlayerPause(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.pause(pluginId);
+  }
+
+  async videoPlayerResume(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.resume(pluginId);
+  }
+
+  async videoPlayerToggle(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.toggle(pluginId);
+  }
+
+  async videoPlayerStop(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.stop(pluginId);
+  }
+
+  async videoPlayerSeek(pluginId: string, positionMs: number): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.seek(pluginId, positionMs);
+  }
+
+  async videoPlayerSeekBy(pluginId: string, deltaMs: number): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.seekBy(pluginId, deltaMs);
+  }
+
+  async videoPlayerNext(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.next(pluginId);
+  }
+
+  async videoPlayerPrevious(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.previous(pluginId);
+  }
+
+  async videoPlayerJumpTo(pluginId: string, index: number, positionMs?: number): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.jumpTo(pluginId, index, positionMs);
+  }
+
+  async videoPlayerSetQueue(
+    pluginId: string,
+    tracks: PluginVideoTrackResolved[],
+    index?: number
+  ): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.setQueue(pluginId, tracks, index);
+  }
+
+  async videoPlayerSetSpeed(pluginId: string, speed: number): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.setSpeed(pluginId, speed);
+  }
+
+  async videoPlayerSetMuted(pluginId: string, muted: boolean): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.setMuted(pluginId, muted);
+  }
+
+  async videoPlayerSetSubtitles(pluginId: string, lang: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.setSubtitles(pluginId, lang);
+  }
+
+  async videoPlayerUpdateTrackSource(
+    pluginId: string,
+    index: number,
+    update: PluginVideoTrackSourceUpdate
+  ): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.updateTrackSource(pluginId, index, update);
+  }
+
+  async videoPlayerGetState(pluginId: string): Promise<PluginVideoPlayerState> {
+    return PluginVideoBridge.getState(pluginId);
+  }
+
+  async getBottomBarState(): Promise<PluginBottomBarState> {
+    return PluginHomeTabBridge.getBottomBarState();
+  }
+
+  async isBottomBarTabMounted(pluginId: string, tabId: string): Promise<boolean> {
+    return PluginHomeTabBridge.isBottomBarTabMounted(pluginId, tabId);
+  }
+
+  async openBottomBarSettings(): Promise<boolean> {
+    return PluginHomeTabBridge.openBottomBarSettings();
   }
 }

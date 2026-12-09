@@ -26,7 +26,7 @@ const { PluginWebAssetPolicy } = ctx.api;
 const panelUrl = PluginWebAssetPolicy.buildPanelUrl('io.qingye.sample.jsdict', 'assets/card.html');
 assert.equal(panelUrl, 'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/card.html');
 
-// 2. Valid same-plugin asset resolution under assets/
+// 2. Valid same-plugin asset resolution under assets/ (including .wasm)
 const okAsset = PluginWebAssetPolicy.resolveVirtualAsset(
   'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/style.css?v=1',
   'io.qingye.sample.jsdict'
@@ -34,6 +34,22 @@ const okAsset = PluginWebAssetPolicy.resolveVirtualAsset(
 assert.ok(okAsset);
 assert.equal(okAsset.relPath, 'assets/style.css');
 assert.equal(okAsset.mimeType, 'text/css; charset=utf-8');
+
+const wasmAsset = PluginWebAssetPolicy.resolveVirtualAsset(
+  'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/calc.wasm',
+  'io.qingye.sample.jsdict'
+);
+assert.ok(wasmAsset);
+assert.equal(wasmAsset.relPath, 'assets/calc.wasm');
+assert.equal(wasmAsset.mimeType, 'application/wasm');
+assert.equal(
+  PluginWebAssetPolicy.resolveVirtualAsset(
+    'https://plugin.qingye.local/io.qingye.sample.jsdict/src/calc.wasm',
+    'io.qingye.sample.jsdict'
+  ),
+  null,
+  'wasm outside assets/ must be rejected'
+);
 
 // 3. Reject cross-plugin origin spoofing, non-HTTPS, external hosts, src/data/manifest leaks, and URL-encoded traversal
 for (const rejected of [
@@ -76,6 +92,16 @@ for (const rejected of [
     null
   );
   assert.equal(PluginWebAssetPolicy.allowsNavigation(proxyUrl, 'io.qingye.sample.jsdict'), false);
+
+  // Image proxy / source cover endpoints must only accept real image requests (not fetch/XHR)
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', 'image', 'image/webp,*/*'), true);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', '', 'image/avif,image/webp,image/*,*/*;q=0.8'), true);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', 'empty', '*/*'), false);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', 'empty', 'image/png'), false);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', 'script', 'image/png'), false);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('POST', 'image', 'image/png'), false);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', '', '*/*'), false);
+  assert.equal(PluginWebAssetPolicy.allowsImageProxyRequest('GET', '', ''), false);
 }
 
 // 5. Verify PluginSandboxWebView.ets enforces hard offline & file isolation
@@ -87,7 +113,23 @@ assert.ok(webViewSource.includes('.fileAccess(false)'), 'PluginSandboxWebView mu
 assert.ok(webViewSource.includes('.blockNetwork(true)'), 'PluginSandboxWebView must enable blockNetwork(true)');
 assert.ok(webViewSource.includes('RTCPeerConnection = undefined'), 'PluginSandboxWebView must disable WebRTC');
 assert.ok(webViewSource.includes('--qy-page-bg:'), 'PluginSandboxWebView must inject --qy-* theme variables');
-assert.ok(webViewSource.includes("connect-src 'none'"), 'PluginSandboxWebView must enforce CSP connect-src none');
+assert.ok(
+  webViewSource.includes("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"),
+  'PluginSandboxWebView must allow wasm-unsafe-eval without enabling JS eval'
+);
+assert.ok(
+  !webViewSource.includes("'unsafe-eval'"),
+  'PluginSandboxWebView must never allow JS unsafe-eval'
+);
+assert.ok(webViewSource.includes("connect-src 'self'"), 'PluginSandboxWebView must restrict connect-src to self');
+assert.ok(
+  webViewSource.includes('allowsImageProxyRequest'),
+  'PluginSandboxWebView must restrict image/cover proxies to image requests'
+);
+assert.ok(
+  webViewSource.includes("pureMime === 'application/wasm'"),
+  'PluginSandboxWebView must emit Content-Type header for application/wasm'
+);
 assert.ok(webViewSource.includes('MAX_PANEL_RPC_CHARS'), 'PluginSandboxWebView must enforce panel RPC payload limit');
 assert.ok(webViewSource.includes('serveProxiedImage'), 'PluginSandboxWebView must support controlled image proxy');
 assert.ok(webViewSource.includes('proxyImageUrl:'), 'window.qingye.ui must expose proxyImageUrl');
@@ -427,7 +469,10 @@ assert.match(
   assert.ok(/DismissReason\.PRESS_BACK && PluginMiniAppSheet\.dispatchActiveBack\(\)/.test(sheetSource),
     'sheet back gesture must try the panel before dismissing');
   const indexSource = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
-  assert.ok(indexSource.includes('PluginHomeTabPage.dispatchActiveBack()'), 'home plugin tab must try the panel before leaving');
+  assert.ok(indexSource.includes('PluginHomeTabPage.dispatchActiveBack('), 'home plugin tab must try the panel before leaving');
+  for (const gestureMethod of ['ui.openUrl', 'ui.readText', 'plugin.openRoute', 'plugin.install', 'video.player.play', 'ui.tabs.openSettings']) {
+    assert.ok(webViewSource.includes(`'${gestureMethod}': 1`), `GESTURE_METHODS must guard ${gestureMethod}`);
+  }
 }
 
 console.log('plugin-web-policy-check passed');

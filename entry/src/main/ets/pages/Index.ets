@@ -76,10 +76,11 @@ struct Index {
   @State shelfEnterTick: number = 0;
   /** 首页因为推了别的页面而隐藏（不是应用退到后台），回来时算一次“进入书架”。 */
   private homeHiddenByRoute: boolean = false;
-  /** 第四个页签：none / listen / footprint / plugin:<pluginId>:<tabId>，放在发现和我的之间。 */
+  /** 底栏自定义槽位布局（V2，中间最多 3 项）及旧版单槽镜像。 */
+  @StorageProp('homeTabBarLayout') @Watch('onHomeExtraTabChanged') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') @Watch('onHomeExtraTabChanged') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') @Watch('onPluginRegistryChanged') pluginRegistryRevision: number = 0;
-  private lastPluginExtraTabId: string = '';
+  private lastHomeTabKey: string = '';
   /** 我的 › 在线阅读：网页解析关闭时没有发现页签和搜索层，后面的页签各往前挪一位。 */
   @StorageProp('webParseEnabled') @Watch('onWebParseEnabledChanged') webParseEnabled: boolean = false;
   /** 方案 B：由原生页签容器统一执行连续横移，不再叠加页面入场动画。 */
@@ -156,8 +157,8 @@ struct Index {
   @State flatTabBarHidden: boolean = false;
   private flatTabBarShift: number = 0;
   private flatTabBarAnimator: AnimatorResult | null = null;
-  // 每页单独保存进度，常驻的发现页不能改变当前页的底栏；发现页里的搜索层另记一份。
-  private tabHeaderCollapseProgress: number[] = [0, 0, 0, 0];
+  // 每页单独保存进度（最多 5 个页签：书架 + 最多 3 个中间自定义槽 + 我的）。
+  private tabHeaderCollapseProgress: number[] = [0, 0, 0, 0, 0];
   private searchHeaderCollapseProgress: number = 0;
   @State bottomBarCollapseProgress: number = 0;
   @StorageLink('themeRevision') @Watch('onThemeRevisionChanged') themeRevision: number = 0;
@@ -235,8 +236,7 @@ struct Index {
 
   aboutToAppear() {
     this.shortcutRoutingActive = true;
-    const initialExtra = this.extraTabId();
-    this.lastPluginExtraTabId = HomeTabBarSettingsStore.isPluginExtraTab(initialExtra) ? initialExtra : '';
+    this.lastHomeTabKey = this.extraTabKeySegment();
     this.stageRuntimeDisappearing = false;
     this.scheduleStageRuntimeAttachFallback(0);
     BookSourceStageWebRuntime.get().setResetHandler((): void => this.resetStageRuntimeHost(),
@@ -249,9 +249,12 @@ struct Index {
     // 冷启动时小艺等入口先写好搜索词。Tabs 还没建，控制器切页签会被忽略，直接以发现页签为初始页并打开搜索层，
     // 搜索层首次挂载时自己取走搜索词。
     if ((AppStorage.get<string>('globalSearchPendingKeyword') || '').trim() && this.webParseEnabled) {
-      this.currentIndex = this.exploreTabIndex();
-      this.exploreTabMounted = true;
-      this.openHomeSearchLayer();
+      const exploreIdx = this.exploreTabIndex();
+      if (exploreIdx >= 0) {
+        this.currentIndex = exploreIdx;
+        this.exploreTabMounted = true;
+        this.openHomeSearchLayer();
+      }
     }
   }
 
@@ -478,10 +481,13 @@ struct Index {
     if (requested < 0 || requested > 3) {
       return;
     }
-    // 请求方按书架/发现/我的三个页签编号，“我的”在有第四个页签时顺延；3 = 足迹页签（请求方先确认底栏开了足迹）。
-    if (requested === 3 && this.extraTabId() !== HomeTabBarSettingsStore.EXTRA_FOOTPRINT) return;
-    const index = requested === 3 ? this.extraTabIndex() :
-      (requested === 2 ? this.mineTabIndex() : (requested === 1 ? this.exploreTabIndex() : requested));
+    // 请求方按书架(0)/发现(1)/我的(2)/足迹(3)编号，按当前动态底栏映射下标。
+    const ids = this.homeTabIds();
+    let index = -1;
+    if (requested === 0) index = 0;
+    else if (requested === 1) index = ids.indexOf(HomeTabBarSettingsStore.TAB_EXPLORE);
+    else if (requested === 2) index = ids.length - 1;
+    else if (requested === 3) index = ids.indexOf(HomeTabBarSettingsStore.EXTRA_FOOTPRINT);
     if (index < 0) return;
     this.bookshelfMultiSelectActive = false;
     this.selectHomeTab(index);
@@ -707,8 +713,8 @@ struct Index {
       return true;
     }
     // 插件页签：面板内部页或 WebView 历史能退时先退，退到面板首页再回书架。
-    if (this.currentIndex === this.extraTabIndex() &&
-      HomeTabBarSettingsStore.isPluginExtraTab(this.extraTabId()) && PluginHomeTabPage.dispatchActiveBack()) {
+    const activeTabId = this.currentHomeTabId();
+    if (HomeTabBarSettingsStore.isPluginExtraTab(activeTabId) && PluginHomeTabPage.dispatchActiveBack(activeTabId)) {
       return true;
     }
     if (this.currentIndex !== 0) {
@@ -1423,9 +1429,8 @@ struct Index {
   }
 
   homeTabIdAt(index: number): string {
-    if (index === this.exploreTabIndex()) return 'explore';
-    if (index === this.mineTabIndex()) return 'mine';
-    if (index === this.extraTabIndex()) return this.extraTabId();
+    const ids = this.homeTabIds();
+    if (index >= 0 && index < ids.length) return ids[index];
     return 'bookshelf';
   }
 
@@ -1462,12 +1467,13 @@ struct Index {
   }
 
   extraTabKeySegment(): string {
-    const extra = this.extraTabId();
-    if (!extra) return '';
-    if (HomeTabBarSettingsStore.isPluginExtraTab(extra)) {
-      return PluginHomeTabBridge.tabSignature(extra) || extra;
-    }
-    return extra;
+    const middle = this.middleTabIds();
+    return middle.map((id: string): string => {
+      if (HomeTabBarSettingsStore.isPluginExtraTab(id)) {
+        return PluginHomeTabBridge.tabSignature(id) || id;
+      }
+      return id;
+    }).join(',');
   }
 
   immersiveTabsKey(): string {
@@ -1952,28 +1958,36 @@ struct Index {
     return this.homeTabBarFlatAutoHide || (this.bookshelfImmersive && this.currentIndex === 0);
   }
 
+  middleTabIds(): string[] {
+    return HomeTabBarSettingsStore.resolveVisibleMiddleTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      (fullId: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(fullId)
+    );
+  }
+
+  /** 兼容旧调用：返回首个非发现的中间页签 ID。 */
   extraTabId(): string {
-    const extra = HomeTabBarSettingsStore.normalizeExtraTab(this.homeExtraTab);
-    if (extra === HomeTabBarSettingsStore.EXTRA_NONE) return '';
-    if (HomeTabBarSettingsStore.isPluginExtraTab(extra)) {
-      return this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isAvailableTab(extra) ? extra : '';
-    }
-    return extra;
+    const middle = this.middleTabIds();
+    const found = middle.find((id: string): boolean => id !== HomeTabBarSettingsStore.TAB_EXPLORE);
+    return found || '';
   }
 
-  /** 发现页签的位置；网页解析关闭时没有这个页签，返回 -1。 */
+  /** 发现页签的位置；网页解析关闭或用户隐藏发现时返回 -1。 */
   exploreTabIndex(): number {
-    return this.webParseEnabled ? 1 : -1;
+    return this.homeTabIds().indexOf(HomeTabBarSettingsStore.TAB_EXPLORE);
   }
 
-  /** 第四个页签（听/足迹）紧跟在发现后面；没有发现页签时紧跟书架。只在 extraTabId() 非空时有意义。 */
+  /** 首个非发现中间页签的位置（兼容旧代码）。 */
   extraTabIndex(): number {
-    return this.webParseEnabled ? 2 : 1;
+    const extra = this.extraTabId();
+    return extra ? this.homeTabIds().indexOf(extra) : -1;
   }
 
-  /** “我的”总在最后：前面是书架，以及可能有的发现和第四个页签。 */
+  /** “我的”总在最后。 */
   mineTabIndex(): number {
-    return 1 + (this.webParseEnabled ? 1 : 0) + (this.extraTabId() ? 1 : 0);
+    return Math.max(1, this.homeTabIds().length - 1);
   }
 
   /** 开关一般在“我的 › 在线阅读”里改，回到首页时仍停在“我的”；发现页和搜索层随页签一起撤掉。 */
@@ -1985,8 +1999,9 @@ struct Index {
       this.searchLayerMounted = false;
     }
     if (this.currentIndex > 0) this.currentIndex = this.mineTabIndex();
-    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0], 0, 0, 0];
+    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0] || 0, 0, 0, 0, 0];
     this.searchHeaderCollapseProgress = 0;
+    this.lastHomeTabKey = this.extraTabKeySegment();
   }
 
   onHomeTabBarStyleChanged(): void {
@@ -1999,30 +2014,29 @@ struct Index {
     this.syncHomeHoldingHandTracking();
   }
 
-  /** 一般是在“我的 › 外观”里改的，回到首页时仍停在“我的”。 */
+  /** 一般是在“我的 › 外观 › 底栏设置”里改的，回到首页时保持选中下标合法（在“我的”时仍停在“我的”）。 */
   onHomeExtraTabChanged(): void {
-    this.lastPluginExtraTabId = HomeTabBarSettingsStore.isPluginExtraTab(this.extraTabId()) ? this.extraTabId() : '';
+    this.lastHomeTabKey = this.extraTabKeySegment();
     this.clearHomeTabSwitch();
-    if (this.currentIndex >= this.extraTabIndex()) {
-      this.currentIndex = this.mineTabIndex();
+    const maxIdx = this.mineTabIndex();
+    if (this.currentIndex > 0) {
+      this.currentIndex = Math.min(this.currentIndex, maxIdx);
     }
-    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0],
-      this.webParseEnabled ? this.tabHeaderCollapseProgress[1] : 0, 0, 0];
+    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0] || 0, 0, 0, 0, 0];
   }
 
   /** 插件安装、启停或卸载可能导致已固定的插件底栏页签出现或撤掉，保持当前选中下标合法。 */
   onPluginRegistryChanged(): void {
-    const activeExtra = this.extraTabId();
-    const currentPluginExtra = HomeTabBarSettingsStore.isPluginExtraTab(activeExtra) ? activeExtra : '';
-    const changed = currentPluginExtra !== this.lastPluginExtraTabId;
-    this.lastPluginExtraTabId = currentPluginExtra;
-    if (!changed && this.currentIndex <= this.mineTabIndex()) return;
+    const nextKey = this.extraTabKeySegment();
+    const changed = nextKey !== this.lastHomeTabKey;
+    this.lastHomeTabKey = nextKey;
+    const maxIdx = this.mineTabIndex();
+    if (!changed && this.currentIndex <= maxIdx) return;
     this.clearHomeTabSwitch();
-    if (this.currentIndex >= this.extraTabIndex()) {
-      this.currentIndex = this.mineTabIndex();
+    if (this.currentIndex > maxIdx) {
+      this.currentIndex = maxIdx;
     }
-    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0],
-      this.webParseEnabled ? this.tabHeaderCollapseProgress[1] : 0, 0, 0];
+    this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0] || 0, 0, 0, 0, 0];
   }
 
   /** 发现页签：发现内容常驻，搜索层盖在上面，收起时只隐藏。 */
@@ -2066,31 +2080,34 @@ struct Index {
     return 12;
   }
 
-  /** 第四个页签（听/足迹/插件面板）：和“我的”一样只在显示时挂载。 */
+  /** 中间自定义页签（听/足迹/轻应用/任意插件面板）：按各自 tabId 独立渲染。 */
   @Builder
-  extraTabContent() {
-    if (this.homeTabIsMounted(this.extraTabIndex())) {
-      if (this.extraTabId() === HomeTabBarSettingsStore.EXTRA_LISTEN) {
+  middleExtraTabContent(tabId: string) {
+    if (this.homeTabIsMounted(this.homeTabIds().indexOf(tabId))) {
+      if (tabId === HomeTabBarSettingsStore.EXTRA_LISTEN) {
         ListenTabPage({
           statusBarHeight: this.statusBarHeight,
           navBarHeight: this.navBarHeight,
-          onHeaderCollapseChange: (progress: number) => this.onTabHeaderCollapseChange(this.extraTabIndex(), progress)
+          onHeaderCollapseChange: (progress: number) =>
+            this.onTabHeaderCollapseChange(this.homeTabIds().indexOf(tabId), progress)
         })
-      } else if (this.extraTabId() === HomeTabBarSettingsStore.EXTRA_FOOTPRINT) {
+      } else if (tabId === HomeTabBarSettingsStore.EXTRA_FOOTPRINT) {
         FootprintTabPage({
           statusBarHeight: this.statusBarHeight,
           navBarHeight: this.navBarHeight,
-          onHeaderCollapseChange: (progress: number) => this.onTabHeaderCollapseChange(this.extraTabIndex(), progress)
+          onHeaderCollapseChange: (progress: number) =>
+            this.onTabHeaderCollapseChange(this.homeTabIds().indexOf(tabId), progress)
         })
-      } else if (this.extraTabId() === HomeTabBarSettingsStore.EXTRA_HUB) {
+      } else if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
         PluginHubTabPage({
           statusBarHeight: this.statusBarHeight,
           navBarHeight: this.navBarHeight,
-          onHeaderCollapseChange: (progress: number) => this.onTabHeaderCollapseChange(this.extraTabIndex(), progress)
+          onHeaderCollapseChange: (progress: number) =>
+            this.onTabHeaderCollapseChange(this.homeTabIds().indexOf(tabId), progress)
         })
       } else {
         PluginHomeTabPage({
-          tabFullId: this.extraTabId(),
+          tabFullId: tabId,
           statusBarHeight: this.statusBarHeight,
           navBarHeight: this.navBarHeight,
           bottomBarOverlapHeight: this.pluginTabBottomOverlapHeight(),
@@ -2102,30 +2119,18 @@ struct Index {
     }
   }
 
-  extraTabTitle(): string {
-    const extra = this.extraTabId();
-    if (extra === HomeTabBarSettingsStore.EXTRA_LISTEN) return '听';
-    if (extra === HomeTabBarSettingsStore.EXTRA_FOOTPRINT) return '足迹';
-    if (extra === HomeTabBarSettingsStore.EXTRA_HUB) return '轻应用';
-    const pluginTab = PluginHomeTabBridge.getTab(extra);
-    return pluginTab ? pluginTab.title : '插件';
-  }
-
-  /** 底栏页签顺序：书架、[发现]、[听/足迹]、我的。 */
+  /** 底栏页签顺序：书架（首位锁定）、中间 0–3 个自定义项、我的（末位锁定）。 */
   homeTabIds(): string[] {
-    const ids: string[] = ['bookshelf'];
-    if (this.webParseEnabled) ids.push('explore');
-    const extra = this.extraTabId();
-    if (extra) ids.push(extra);
-    ids.push('mine');
-    return ids;
+    return HomeTabBarSettingsStore.resolveHomeTabIds(
+      this.homeTabBarLayout,
+      this.homeExtraTab,
+      this.webParseEnabled,
+      (fullId: string): boolean => this.pluginRegistryRevision >= 0 && PluginHomeTabBridge.isBottomBarAvailableTab(fullId)
+    );
   }
 
   homeTabTitle(tabId: string): string {
-    if (tabId === 'bookshelf') return '书架';
-    if (tabId === 'explore') return '发现';
-    if (tabId === 'mine') return '我的';
-    return this.extraTabTitle();
+    return PluginHomeTabBridge.tabDisplayTitle(tabId);
   }
 
   @Builder
@@ -2156,7 +2161,7 @@ struct Index {
         BlankTabPage()
       }
     } else {
-      this.extraTabContent()
+      this.middleExtraTabContent(tabId)
     }
   }
 

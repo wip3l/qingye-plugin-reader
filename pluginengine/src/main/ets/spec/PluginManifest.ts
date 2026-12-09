@@ -13,13 +13,18 @@ export type PluginPermission =
   | 'tts'
   | 'audio.ambient'
   | 'audio.playback'
+  | 'video.playback'
   | 'book.import'
   | 'file.import'
   | 'file.export'
   | 'clipboard.write'
+  | 'clipboard.read'
+  | 'ui.openUrl'
+  | 'ui.tabs'
   | 'webview.verify'
   | 'source.read'
   | 'source.manage'
+  | 'plugin.manage'
   | 'sync.manage'
   | 'account.manage'
   | 'mimo.manage'
@@ -43,13 +48,18 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'tts',
   'audio.ambient',
   'audio.playback',
+  'video.playback',
   'book.import',
   'file.import',
   'file.export',
   'clipboard.write',
+  'clipboard.read',
+  'ui.openUrl',
+  'ui.tabs',
   'webview.verify',
   'source.read',
   'source.manage',
+  'plugin.manage',
   'sync.manage',
   'account.manage',
   'mimo.manage',
@@ -201,6 +211,7 @@ export interface PluginToolContribution {
 }
 
 export type PluginHomeTabPresentation = 'sheet' | 'page';
+export type PluginHomeTabSlot = 'bottomBar' | 'toolsOnly';
 
 /**
  * 顶部导航栏归属：
@@ -219,6 +230,8 @@ export interface PluginHomeTabContribution {
   handler?: string;
   presentation?: PluginHomeTabPresentation;
   navigationStyle?: PluginPanelNavigationStyle;
+  /** bottomBar（默认）可进入底栏候选与轻应用；toolsOnly 仅进轻应用/工具入口，不参与底栏。 */
+  slot?: PluginHomeTabSlot;
 }
 
 export interface ParsedPluginHomeTabId {
@@ -327,6 +340,10 @@ export interface PluginSubtitleContribution {
   fetchHandler: string;
 }
 
+export interface PluginVideoRefreshContribution {
+  handler: string;
+}
+
 export interface PluginBackupPolicy {
   includeKv?: boolean;
   kvKeys?: string[];
@@ -363,6 +380,7 @@ export interface PluginContributes {
   exporters?: PluginExporterContribution[];
   readerEvents?: PluginReaderEventsContribution;
   subtitle?: PluginSubtitleContribution;
+  videoRefresh?: PluginVideoRefreshContribution;
 }
 
 export interface PluginAssetHash {
@@ -406,13 +424,18 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['tts', '提供朗读音色，接收待朗读的正文'],
   ['audio.ambient', '在后台播放白噪音或氛围音，可与听书/朗读叠加混音'],
   ['audio.playback', '在后台播放播客或音频队列，并接入系统锁屏播控与悬浮条'],
+  ['video.playback', '调用宿主视频播放器全屏播放视频流或本地视频文件'],
   ['book.import', '导入书籍到书架'],
   ['file.import', '读取你在系统文件选择器中亲自选择的文件'],
   ['file.export', '通过系统保存面板或系统分享导出文件'],
   ['clipboard.write', '将文本复制到系统剪贴板'],
+  ['clipboard.read', '经你点击确认后读取一次系统剪贴板中的纯文本'],
+  ['ui.openUrl', '经你确认后在系统浏览器中打开外部网页链接'],
+  ['ui.tabs', '查看首页底栏已挂载项目状态，并打开底栏自定义设置页（无权直接修改底栏）'],
   ['webview.verify', '打开网页验证窗口处理站点人机验证'],
   ['source.read', '查看已启用书源的名称与分组，并用这些书源搜索、浏览发现内容、切换发现平台与筛选（拿不到书源规则、账号与 Cookie）'],
   ['source.manage', '启用书源管理与在线阅读，读取书源与在线书籍统计'],
+  ['plugin.manage', '查看已安装插件列表，并拉起插件安装与设置页面（每次安装仍需你亲自确认）'],
   ['sync.manage', '启用官方云同步管理，读取同步状态、触发同步与打开同步管理页面'],
   ['account.manage', '启用账号登录与账号中心，读取登录状态与打开账号管理页面'],
   ['mimo.manage', '启用 MiMo 朗读扩展，读取配置摘要、切换开关与打开 MiMo 朗读设置页面'],
@@ -469,7 +492,8 @@ const CONTRIBUTION_PERMISSION_RULES: ContributionPermissionRule[] = [
   { label: 'aiColorManager', permission: 'ai.color.manage', applies: (c) => c.aiColorManager !== undefined },
   { label: 'aiTranslateManager', permission: 'ai.translate.manage', applies: (c) => c.aiTranslateManager !== undefined },
   { label: 'aiSubtitleManager', permission: 'ai.subtitle.manage', applies: (c) => c.aiSubtitleManager !== undefined },
-  { label: 'eyeTurnManager', permission: 'ai.eyeturn.manage', applies: (c) => c.eyeTurnManager !== undefined }
+  { label: 'eyeTurnManager', permission: 'ai.eyeturn.manage', applies: (c) => c.eyeTurnManager !== undefined },
+  { label: 'videoRefresh', permission: 'video.playback', applies: (c) => c.videoRefresh !== undefined }
 ];
 
 export function missingContributionPermissions(
@@ -741,7 +765,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
   if (runtime === 'html') {
     const forbidden = [
       'translation', 'contentProcessor', 'interaction',
-      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources', 'exporters', 'readerEvents', 'subtitle'
+      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -754,7 +778,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
       'sourceManager', 'syncManager', 'accountManager', 'mimoManager', 'castManager',
       'aiSuperResManager', 'aiColorManager', 'aiTranslateManager', 'aiSubtitleManager', 'eyeTurnManager',
-      'tools', 'homeTabs', 'exporters', 'readerEvents', 'subtitle'
+      'tools', 'homeTabs', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -1055,6 +1079,14 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         }
         navigationStyle = navRaw;
       }
+      const slotRaw = asTrimmedString(item['slot'], 16);
+      let slot: PluginHomeTabSlot | undefined;
+      if (slotRaw) {
+        if (slotRaw !== 'bottomBar' && slotRaw !== 'toolsOnly') {
+          throw new Error(`contributes.homeTabs[${i}] 的 slot "${slotRaw}" 无效（仅支持 bottomBar | toolsOnly）`);
+        }
+        slot = slotRaw;
+      }
       seenIds.add(id);
       homeTabs.push({
         id,
@@ -1065,7 +1097,8 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         panel: normalizeSafePluginRelPath(panelRaw),
         handler: runtime === 'html' ? undefined : (asTrimmedString(item['handler'], 64) || undefined),
         presentation,
-        navigationStyle
+        navigationStyle,
+        slot
       });
     }
     if (homeTabs.length > 0) result.homeTabs = homeTabs;
@@ -1314,6 +1347,15 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       langs,
       fetchHandler
     };
+  }
+
+  if (isRecord(raw['videoRefresh'])) {
+    const vr = raw['videoRefresh'];
+    const handler = asTrimmedString(vr['handler'], 64);
+    if (!handler) {
+      throw new Error('contributes.videoRefresh 必须提供 handler');
+    }
+    result.videoRefresh = { handler };
   }
 
   return result;
