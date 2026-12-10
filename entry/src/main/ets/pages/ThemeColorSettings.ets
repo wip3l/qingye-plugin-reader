@@ -90,6 +90,16 @@ import {
   ThemePackageChapterHead
 } from '../theme/share/ThemePackageFormat';
 import {
+  navigationBaseIncomplete,
+  navigationPluginKeys,
+  navigationPluginSlot,
+  navigationSlotNormal,
+  navigationSlotPluginKey,
+  navigationSlotSelected,
+  navigationSlotValue
+} from '../theme/share/ThemePackageFormat';
+import { PluginHomeTabBridge, ResolvedPluginHomeTab } from '../core/plugin/PluginHomeTabBridge';
+import {
   ReaderCommentBubbleImage,
   ReaderCommentBubblePainter,
   ReaderCommentBubbleStyle,
@@ -171,6 +181,15 @@ interface AssetSlotOptions {
   untinted?: boolean;
   // 动图取景记下的显示区域，按区域显示缩略图。
   crop?: ThemeImageCrop | null;
+}
+
+/** 导航图标里“轻应用与插件页签”一行：一个普通图标格子、一个选中态格子。 */
+class ThemeEditorNavRow {
+  id: string = '';
+  title: string = '';
+  note: string = '';
+  normal: string = '';
+  selected: string = '';
 }
 
 /** 顶栏浅色/深色开关的宽度：比排版页窄一些，给标题和“完成”留位置。 */
@@ -4774,18 +4793,18 @@ struct ThemeColorSettingsPage {
     return !!own && !!pack && !!pack.record.parts.navigation && this.currentSources().navigationThemeId === own;
   }
 
-  /** 浅色那套（也是深色没单独上传时沿用的那套）里的图标。 */
+  /** 浅色那套（也是深色没单独上传时沿用的那套）里的图标。key 也可以是插件页签的格子（navigationPluginSlot）。 */
   navSlotValue(key: string): string {
     const pack = this.ownPack();
     if (!this.ownNavigationActive() || !pack || !pack.record.parts.navigation) return '';
-    return (pack.record.parts.navigation as Object as Record<string, string>)[key] || '';
+    return navigationSlotValue(pack.record.parts.navigation, key);
   }
 
   /** 深色模式单独上传的图标；没有时深色沿用浅色那张。 */
   navSlotDarkValue(key: string): string {
     const pack = this.ownPack();
     if (!this.ownNavigationActive() || !pack || !pack.record.parts.navigationDark) return '';
-    return (pack.record.parts.navigationDark as Object as Record<string, string>)[key] || '';
+    return navigationSlotValue(pack.record.parts.navigationDark, key);
   }
 
   /** 格子跟着浅色/深色切换：深色下“已上传”指深色单独那张，沿用浅色的那张按沿用显示（半透明）。 */
@@ -4796,20 +4815,121 @@ struct ThemeColorSettingsPage {
     } else if (this.navSlotValue(key)) {
       return 'own';
     }
-    return key.endsWith('Selected') ? 'empty' : 'inherit';
+    return navigationSlotSelected(key) ? 'empty' : 'inherit';
   }
 
   navSlotImage(key: string): ResourceStr {
     const value = (this.selectedMode === 'dark' ? this.navSlotDarkValue(key) : '') || this.navSlotValue(key);
     if (value) return this.ownAssetUri(value);
-    if (key.endsWith('Selected')) return '';
-    return ThemeAssetRegistry.navigationIcon(this.customPreviewTheme().navigation.iconPackId, key, false);
+    if (navigationSlotSelected(key)) return '';
+    // 没上传的插件页签显示插件自带的图标，轻应用显示来源主题的（内置主题都是同一个轻应用图标）。
+    const pluginKey = navigationSlotPluginKey(key);
+    if (pluginKey) return PluginHomeTabBridge.resolveIcon(this.navPluginFullId(pluginKey));
+    return ThemeAssetRegistry.navigationIcon(this.customPreviewTheme().navigation.iconPackId,
+      key === 'hub' ? ThemeAssetRegistry.TAB_HUB : key, false);
+  }
+
+  /** 插件页签图标键对应的底栏页签 ID：整个插件的键取这个插件的第一个底栏页签；没装时照样拼出来（图标用默认的）。 */
+  navPluginFullId(pluginKey: string): string {
+    const sep = pluginKey.indexOf(':');
+    if (sep > 0) return PluginHomeTabBridge.buildId(pluginKey.substring(0, sep), pluginKey.substring(sep + 1));
+    const tab = PluginHomeTabBridge.listBottomBarCandidateTabs()
+      .find((item: ResolvedPluginHomeTab): boolean => item.pluginId === pluginKey);
+    return tab ? tab.fullId : '';
+  }
+
+  /** 素材包里给了图标的插件页签键（浅色、深色两套合起来）。 */
+  navPackPluginKeys(): string[] {
+    const pack = this.ownPack();
+    if (!this.ownNavigationActive() || !pack) return [];
+    const keys = new Set<string>(navigationPluginKeys(pack.record.parts.navigation));
+    for (const key of navigationPluginKeys(pack.record.parts.navigationDark)) keys.add(key);
+    return Array.from(keys).sort();
+  }
+
+  /**
+   * “轻应用与插件页签”的格子：轻应用，然后每个能放进底栏的已装插件页签，最后是素材包里有、但插件没装的键（可以移除）。
+   * 只有一个底栏页签的插件按插件 ID 存（插件换了页签 ID 也认）；多个页签的按“插件 ID:页签 ID”分开存，
+   * 包里另有整个插件的键时单列一行。
+   */
+  navExtraRows(): ThemeEditorNavRow[] {
+    const rows: ThemeEditorNavRow[] = [];
+    const hub = new ThemeEditorNavRow();
+    hub.id = 'hub';
+    hub.title = '轻应用';
+    hub.normal = 'hub';
+    hub.selected = 'hubSelected';
+    rows.push(hub);
+    const packKeys = this.navPackPluginKeys();
+    const used = new Set<string>();
+    const tabs = PluginHomeTabBridge.listBottomBarCandidateTabs();
+    const pluginIds: string[] = [];
+    for (const tab of tabs) {
+      if (!pluginIds.includes(tab.pluginId)) pluginIds.push(tab.pluginId);
+    }
+    const addRow = (key: string, title: string, note: string): void => {
+      if (used.has(key)) return;
+      used.add(key);
+      const row = new ThemeEditorNavRow();
+      row.id = `plugin:${key}`;
+      row.title = title;
+      row.note = note;
+      row.normal = navigationPluginSlot(key, false);
+      row.selected = navigationPluginSlot(key, true);
+      rows.push(row);
+    };
+    for (const pluginId of pluginIds) {
+      const own = tabs.filter((tab: ResolvedPluginHomeTab): boolean => tab.pluginId === pluginId);
+      if (own.length === 1) {
+        const tab = own[0];
+        const tabKey = `${pluginId}:${tab.tabId}`;
+        addRow(packKeys.includes(tabKey) ? tabKey : pluginId, PluginHomeTabBridge.optionLabel(tab, tabs),
+          tab.pluginName && tab.pluginName !== tab.title ? tab.pluginName : '');
+        continue;
+      }
+      if (packKeys.includes(pluginId)) {
+        addRow(pluginId, own[0].pluginName || pluginId, '这个插件的全部底栏页签');
+      }
+      for (const tab of own) {
+        addRow(`${pluginId}:${tab.tabId}`, PluginHomeTabBridge.optionLabel(tab, tabs), tab.pluginName || '');
+      }
+    }
+    for (const key of packKeys) {
+      addRow(key, key, '插件未安装，可以移除');
+    }
+    return rows;
   }
 
   @Builder
   navSlot(key: string, label: string) {
     this.assetSlot({ label: label, image: this.navSlotImage(key), state: this.navSlotState(key),
       slotWidth: 52, slotHeight: 52, icon: true, onTap: () => this.tapNavSlot(key) })
+  }
+
+  @Builder
+  navExtraRow(row: ThemeEditorNavRow) {
+    Row({ space: AppSpacing.MD }) {
+      Column({ space: AppSpacing.XXS }) {
+        Text(row.title)
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.primaryTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (row.note) {
+          Text(row.note)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      this.navSlot(row.normal, '普通')
+      this.navSlot(row.selected, '选中')
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -4841,6 +4961,13 @@ struct ThemeColorSettingsPage {
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
+      Text('轻应用与插件页签 · 可选')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .width('100%')
+      ForEach(this.navExtraRows(), (row: ThemeEditorNavRow) => {
+        this.navExtraRow(row)
+      }, (row: ThemeEditorNavRow): string => `${row.id}_${this.assetRevision}_${this.selectedMode}`)
       Text(this.navigationHint())
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
@@ -4859,7 +4986,7 @@ struct ThemeColorSettingsPage {
     }
     .width('100%')
     .opacity(this.ownNavigationActive() ? this.advancedOpacity() : 0.45)
-    SettingNavRow({ title: '一次选多个图标', description: '按文件名自动对号，如 bookshelf、mine',
+    SettingNavRow({ title: '一次选多个图标', description: '按文件名自动对号，如 bookshelf、mine、hub',
       showDivider: this.ownNavigationActive(), onTap: () => {
         if (this.advancedLocked()) this.ensureAdvanced();
         else this.uploadNavigation();
@@ -4876,15 +5003,16 @@ struct ThemeColorSettingsPage {
   navigationHint(): string {
     const missing = ['bookshelf', 'explore', 'mine']
       .filter((key: string): boolean => !this.navSlotValue(key)).length;
-    if (this.ownNavigationActive() && missing > 0) {
-      return `还差 ${missing} 个普通图标：缺的先用基底主题的图标，传齐三个之前分享导出时不带导航图标`;
+    if (this.ownNavigationActive() && missing > 0 && missing < 3) {
+      return `还差 ${missing} 个普通图标：缺的先用基底主题的图标，传齐书架、发现、我的三个之前分享导出时不带这三个`;
     }
     if (this.selectedMode === 'dark' && this.ownNavigationActive()) {
       return '现在上传的图标只用于深色模式，没单独上传的沿用浅色那张（半透明的格子）。位图保持原色，' +
         '深色线条的图标在深色底上看不清时，在这里换一套浅色线条的';
     }
     return 'SVG 跟随主题色着色；位图（PNG、WebP、JPG、GIF）保持原色，深色模式可以切到“深色”单独换一套。' +
-      '选中态没给的页签，选中时仍用普通图标。“听”“足迹”是可选的第四个页签，不传就用基底主题的图标';
+      '选中态没给的页签，选中时仍用普通图标。“听”“足迹”“轻应用”不传就用基底主题的图标，' +
+      '插件页签不传就用插件自带的图标';
   }
 
   navLabelsHidden(): boolean {
@@ -4924,7 +5052,7 @@ struct ThemeColorSettingsPage {
       return;
     }
     if (!(await this.ensureAdvanced())) return;
-    if (key.endsWith('Selected') && !this.navSlotValue(key.replace('Selected', '')) && !this.ownNavigationActive()) {
+    if (navigationSlotSelected(key) && !this.navSlotValue(navigationSlotNormal(key)) && !this.ownNavigationActive()) {
       HdsFeedback.showToast('先上传普通图标，再给它配选中态');
       return;
     }
@@ -6285,12 +6413,14 @@ struct ThemeColorSettingsPage {
       const sub = ThemeColorSettingsPage.contrast(colors.subTextColor, colors.pageColor);
       if (sub < 3) add(`辅助文字与页面对比 ${sub.toFixed(1)}`, '低于 3，说明文字可能看不清', 'global', 'palette', colors.subTextColor);
     }
-    if (this.ownNavigationActive()) {
+    const ownNavigation = this.ownPack();
+    if (this.ownNavigationActive() && ownNavigation &&
+      navigationBaseIncomplete(ownNavigation.record.parts.navigation)) {
       const missing = ['bookshelf', 'explore', 'mine'].filter((key: string): boolean => !this.navSlotValue(key));
       if (missing.length > 0) {
         const issue = new ThemeEditorIssue();
         issue.text = `导航图标还差 ${missing.length} 个`;
-        issue.detail = '缺的先用基底主题的图标，传齐之前分享导出时不带导航图标';
+        issue.detail = '缺的先用基底主题的图标，传齐之前分享导出时不带书架、发现、我的这三个';
         issue.section = 'shelf';
         issue.group = 'navigation';
         issues.push(issue);

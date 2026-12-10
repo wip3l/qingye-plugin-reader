@@ -2,6 +2,8 @@ import { ThemeIds } from './ThemeModels';
 import { InstalledThemePack, InstalledThemePackReader, ThemePackRegistry } from './ThemePackRegistry';
 import {
   backdropFillFor,
+  navigationPluginSlot,
+  navigationSlotSelected,
   ThemeImageCrop,
   ThemePackageBackdropFill,
   ThemePackageShelfBackdropDisplay
@@ -26,6 +28,8 @@ export class ThemeAssetRegistry {
   // 首页可选的第四个页签（外观 › 底栏）。
   static readonly TAB_LISTEN: string = 'listen';
   static readonly TAB_FOOTPRINT: string = 'footprint';
+  // “轻应用”页签（同 HomeTabBarSettingsStore.EXTRA_HUB）：内置图标包都用 ic_tab_plugin，主题包可以换。
+  static readonly TAB_HUB: string = 'plugin_hub';
 
   /** 主题包阅读背景（pack:<id>:light / :dark）对应的已安装包；不是主题包素材或缺包时返回 null。 */
   private static packReader(assetId: string): InstalledThemePack | null {
@@ -210,6 +214,10 @@ export class ThemeAssetRegistry {
           key = 'footprint';
           normal = pack.navFootprint;
           active = pack.navFootprintSelected;
+        } else if (normalizedTabId === ThemeAssetRegistry.TAB_HUB) {
+          key = 'hub';
+          normal = pack.navHub;
+          active = pack.navHubSelected;
         }
         if (darkMode && pack.navDark.size > 0) {
           const darkNormal = pack.navDark.get(key) || '';
@@ -236,6 +244,37 @@ export class ThemeAssetRegistry {
       return ThemeAssetRegistry.obsidianNavigationIcon(normalizedTabId);
     }
     return ThemeAssetRegistry.classicNavigationIcon(normalizedTabId);
+  }
+
+  /**
+   * 主题包给插件底栏页签换的图标：先找“插件 ID:页签 ID”，再找插件 ID。没有时返回空串，由调用方用插件自带的图标
+   * （见 PluginHomeTabBridge.resolveThemedIcon）。内置图标包不换插件图标。
+   */
+  static pluginTabIcon(iconPackId: string, pluginId: string, tabId: string, selected: boolean = false,
+    darkMode: boolean = false): string {
+    const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
+    if (!pluginId || !ThemePackRegistry.isPackId(normalizedPackId)) return '';
+    const pack = ThemePackRegistry.get(normalizedPackId);
+    if (!pack || (pack.navPlugins.size === 0 && pack.navPluginsDark.size === 0)) return '';
+    const keys: string[] = tabId ? [`${pluginId}:${tabId}`, pluginId] : [pluginId];
+    for (const key of keys) {
+      let normal = pack.navPlugins.get(navigationPluginSlot(key, false)) || '';
+      let active = pack.navPlugins.get(navigationPluginSlot(key, true)) || '';
+      // 深色那套同 navigationIcon：深色有普通图标时整套换成深色的，只有选中态时只换选中态。
+      if (darkMode && pack.navPluginsDark.size > 0) {
+        const darkNormal = pack.navPluginsDark.get(navigationPluginSlot(key, false)) || '';
+        const darkActive = pack.navPluginsDark.get(navigationPluginSlot(key, true)) || '';
+        if (darkNormal) {
+          normal = darkNormal;
+          active = darkActive;
+        } else if (darkActive) {
+          active = darkActive;
+        }
+      }
+      if (selected && active) return active;
+      if (normal) return normal;
+    }
+    return '';
   }
 
   static themeLogo(themeId: string): ResourceStr {
@@ -535,10 +574,21 @@ export class ThemeAssetRegistry {
     if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) return true;
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
-    return !!pack && pack.hasAnyNavigation() && (!!(pack.navBookshelfSelected || pack.navExploreSelected ||
-      pack.navMineSelected || pack.navListenSelected || pack.navFootprintSelected) ||
-      ['bookshelfSelected', 'exploreSelected', 'mineSelected', 'listenSelected', 'footprintSelected']
-        .some((key: string): boolean => pack.navDark.has(key)));
+    if (!pack || !pack.hasAnyNavigation()) return false;
+    if (pack.navBookshelfSelected || pack.navExploreSelected || pack.navMineSelected || pack.navListenSelected ||
+      pack.navFootprintSelected || pack.navHubSelected) {
+      return true;
+    }
+    if (['bookshelfSelected', 'exploreSelected', 'mineSelected', 'listenSelected', 'footprintSelected', 'hubSelected']
+      .some((key: string): boolean => pack.navDark.has(key))) {
+      return true;
+    }
+    const pluginSelected = (map: Map<string, string>): boolean =>
+      Array.from(map.keys()).some((key: string): boolean => navigationSlotSelected(key));
+    if (pluginSelected(pack.navPlugins) || pluginSelected(pack.navPluginsDark)) return true;
+    // 包里没给的页签用基底主题的内置图标（见 navigationIcon），基底带选中态时这些页签也要跟着换。
+    return !!pack.navFallbackIconPackId && !ThemePackRegistry.isPackId(pack.navFallbackIconPackId) &&
+      ThemeAssetRegistry.navigationHasSelectedIcons(pack.navFallbackIconPackId);
   }
 
   /** 主题包带了深色模式单独的图标。 */
@@ -546,7 +596,7 @@ export class ThemeAssetRegistry {
     const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
-    return !!pack && pack.hasAnyNavigation() && pack.navDark.size > 0;
+    return !!pack && pack.hasAnyNavigation() && (pack.navDark.size > 0 || pack.navPluginsDark.size > 0);
   }
 
   /** 主题包或内置图标包要求底栏只显示图标。 */
@@ -561,7 +611,8 @@ export class ThemeAssetRegistry {
   static normalizeTabId(tabId: string): string {
     const normalized = (tabId || '').trim().toLowerCase();
     if (normalized === ThemeAssetRegistry.TAB_EXPLORE || normalized === ThemeAssetRegistry.TAB_MINE ||
-      normalized === ThemeAssetRegistry.TAB_LISTEN || normalized === ThemeAssetRegistry.TAB_FOOTPRINT) {
+      normalized === ThemeAssetRegistry.TAB_LISTEN || normalized === ThemeAssetRegistry.TAB_FOOTPRINT ||
+      normalized === ThemeAssetRegistry.TAB_HUB) {
       return normalized;
     }
     return ThemeAssetRegistry.TAB_BOOKSHELF;
@@ -581,6 +632,8 @@ export class ThemeAssetRegistry {
       case ThemeAssetRegistry.TAB_MINE:
         return selected ? $r('app.media.ic_theme_celestial_vault_mine_selected') :
           $r('app.media.ic_theme_celestial_vault_mine');
+      case ThemeAssetRegistry.TAB_HUB:
+        return $r('app.media.ic_tab_plugin');
       default:
         return selected ? $r('app.media.ic_theme_celestial_vault_bookshelf_selected') :
           $r('app.media.ic_theme_celestial_vault_bookshelf');
@@ -597,6 +650,8 @@ export class ThemeAssetRegistry {
         return $r('app.media.ic_theme_obsidian_archive_footprint');
       case ThemeAssetRegistry.TAB_MINE:
         return $r('app.media.ic_theme_obsidian_archive_mine');
+      case ThemeAssetRegistry.TAB_HUB:
+        return $r('app.media.ic_tab_plugin');
       default:
         return $r('app.media.ic_theme_obsidian_archive_bookshelf');
     }
@@ -612,6 +667,8 @@ export class ThemeAssetRegistry {
         return $r('app.media.ic_tab_footprint');
       case ThemeAssetRegistry.TAB_MINE:
         return $r('app.media.ic_tab_mine');
+      case ThemeAssetRegistry.TAB_HUB:
+        return $r('app.media.ic_tab_plugin');
       default:
         return $r('app.media.ic_tab_bookshelf');
     }

@@ -38,6 +38,13 @@ import { SettingsPage } from '../components/home/SettingsTabPage';
 import { ListenTabPage } from '../components/home/ListenTabPage';
 import { FootprintTabPage } from '../components/home/FootprintTabPage';
 import { PluginHomeTabPage } from '../components/home/PluginHomeTabPage';
+import {
+  PluginTabStatusBarRegistry,
+  STATUS_BAR_AUTO,
+  STATUS_BAR_DARK,
+  STATUS_BAR_HIDDEN,
+  STATUS_BAR_LIGHT
+} from '../core/plugin/PluginPanelNav';
 import { PluginHubTabPage } from '../components/home/PluginHubTabPage';
 import { PluginHomeTabBridge } from '../core/plugin/PluginHomeTabBridge';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
@@ -133,6 +140,8 @@ struct Index {
   private crashReportPrompting: boolean = false;
   private cloudSyncDebounceTimer: number = -1;
   @State @Watch('onCurrentIndexChanged') currentIndex: number = 0;
+  /** 底栏插件页签登记的状态栏样式有变化（见 PluginTabStatusBarRegistry）。 */
+  @StorageProp('pluginTabStatusBarRevision') @Watch('onPluginTabStatusBarChanged') pluginTabStatusBarRevision: number = 0;
   /** 发现页第一次打开后常驻，切走只停用不销毁，回来时直接显示已加载的分类和列表。 */
   @State exploreTabMounted: boolean = false;
   /** 发现页里的搜索层：点发现页搜索框或外部要求搜索时打开，取消/返回收起。 */
@@ -275,6 +284,17 @@ struct Index {
 
   /** 上次给首页设系统栏时的深浅色（1 深 0 浅），-1 表示要重设；见 finishHomeTabSwitch。 */
   private homeBarsSyncedDark: number = -1;
+  /** 上次给首页设系统栏时用的插件页签状态栏样式；当前页签要的不一样时重设。 */
+  private homeStatusBarStyle: string = STATUS_BAR_AUTO;
+
+  /** 当前页签（插件页签才可能不是 auto）要的状态栏样式。 */
+  private currentTabStatusBarStyle(): string {
+    return PluginTabStatusBarRegistry.get(this.currentHomeTabId());
+  }
+
+  onPluginTabStatusBarChanged(): void {
+    if (this.currentTabStatusBarStyle() !== this.homeStatusBarStyle) this.syncHomeSystemBars();
+  }
 
   onPageShow(): void {
     // 书架重新可见：之后新建的封面恢复同步解码（关书落地时卡片重建不闪空图）。
@@ -526,6 +546,8 @@ struct Index {
       this.tabHeaderCollapseProgress[this.currentIndex] = 0;
     }
     this.syncBottomBarCollapse(true);
+    // 进出带状态栏样式的插件页签时重设系统栏。
+    if (this.currentTabStatusBarStyle() !== this.homeStatusBarStyle) this.syncHomeSystemBars();
   }
 
   onTabHeaderCollapseChange(index: number, progress: number): void {
@@ -2511,18 +2533,23 @@ struct Index {
 
   syncHomeSystemBars(): void {
     const dark = this.appDarkMode ? 1 : 0;
+    // 底栏插件页签可要求隐藏状态栏或指定图标深浅（清单 statusBar / qingye.ui.setNavigation）。
+    const statusStyle = this.currentTabStatusBarStyle();
+    this.homeStatusBarStyle = statusStyle;
+    const statusLight = statusStyle === STATUS_BAR_LIGHT ? true :
+      (statusStyle === STATUS_BAR_DARK ? false : this.appDarkMode);
     window.getLastWindow(getContext(this)).then((mainWindow: window.Window) => {
       this.homeBarsSyncedDark = dark;
       const bg = ThemeRuntime.pageColor(this.appDarkMode);
       mainWindow.setWindowBackgroundColor(bg);
       mainWindow.setWindowLayoutFullScreen(true);
-      mainWindow.setWindowSystemBarEnable(['navigation', 'status']);
+      mainWindow.setWindowSystemBarEnable(statusStyle === STATUS_BAR_HIDDEN ? ['navigation'] : ['navigation', 'status']);
       syncDesktopTitleBar(mainWindow, this.appDarkMode);
       syncSystemSafeAreas(mainWindow);
       mainWindow.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
-        isStatusBarLightIcon: this.appDarkMode,
-        statusBarContentColor: systemBarContentColor(this.appDarkMode, ThemeRuntime.primaryTextColor(this.appDarkMode)),
+        isStatusBarLightIcon: statusLight,
+        statusBarContentColor: systemBarContentColor(statusLight, ThemeRuntime.primaryTextColor(statusLight)),
         navigationBarColor: '#00000000',
         isNavigationBarLightIcon: this.appDarkMode,
         navigationBarContentColor: ThemeRuntime.primaryTextColor(this.appDarkMode)
@@ -2555,17 +2582,15 @@ struct Index {
   // 选中态跟内容切换同时换图（homeTabIsActive 在转场开始时就指向目标页签）。没有选中态图标的主题
   // 不读页签状态，切换页签时底栏样式不会被重设。
   navigationIcon(tabId: string, index: number): ResourceStr {
-    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
-      return $r('app.media.ic_tab_plugin');
-    }
-    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
-      return PluginHomeTabBridge.resolveIcon(tabId);
-    }
-    // 第四个页签（听 / 足迹）也由图标包提供：内置主题各有一套，主题包没给时用基底主题的。
+    // 第四个页签（听 / 足迹）和轻应用也由图标包提供：内置主题各有一套，主题包没给时用基底主题的。
     const iconPackId = ThemeRuntime.iconPackId();
     const selected = ThemeAssetRegistry.navigationHasSelectedIcons(iconPackId) && this.homeTabIsActive(index);
     // 同理，只有带深色图标的主题包才读深浅色，其余主题切换深浅色时不重设底栏。
     const dark = ThemeAssetRegistry.navigationHasDarkIcons(iconPackId) && this.appDarkMode;
+    // 插件页签：主题包换了图标就用主题包的，否则用插件自带的。
+    if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
+      return PluginHomeTabBridge.resolveThemedIcon(iconPackId, tabId, selected, dark);
+    }
     return ThemeAssetRegistry.navigationIcon(iconPackId, tabId, selected, dark);
   }
 

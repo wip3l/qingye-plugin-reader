@@ -234,6 +234,15 @@ export type PluginHomeTabSlot = 'bottomBar' | 'toolsOnly';
  */
 export type PluginPanelNavigationStyle = 'default' | 'custom';
 
+/**
+ * 面板的状态栏样式（仅 navigationStyle: custom 时生效）：
+ * - auto：跟随应用深浅色；
+ * - light：浅色状态栏图标，适合深色背景；
+ * - dark：深色状态栏图标，适合浅色背景；
+ * - hidden：隐藏状态栏，面板完全沉浸。
+ */
+export type PluginPanelStatusBarStyle = 'auto' | 'light' | 'dark' | 'hidden';
+
 export interface PluginHomeTabContribution {
   id: string;
   title: string;
@@ -244,6 +253,10 @@ export interface PluginHomeTabContribution {
   handler?: string;
   presentation?: PluginHomeTabPresentation;
   navigationStyle?: PluginPanelNavigationStyle;
+  /** 是否显示宿主右上角胶囊（更多 / 关闭），默认 true；仅 custom 时可关，半屏 sheet 始终保留关闭按钮。 */
+  capsule?: boolean;
+  /** 状态栏样式，默认 auto；仅 custom 时生效。 */
+  statusBar?: PluginPanelStatusBarStyle;
   /** bottomBar（默认）可进入底栏候选与轻应用；toolsOnly 仅进轻应用/工具入口，不参与底栏。 */
   slot?: PluginHomeTabSlot;
 }
@@ -1129,6 +1142,24 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         }
         navigationStyle = navRaw;
       }
+      let capsule: boolean | undefined;
+      if (item['capsule'] !== undefined) {
+        if (typeof item['capsule'] !== 'boolean') {
+          throw new Error(`contributes.homeTabs[${i}] 的 capsule 必须是布尔值`);
+        }
+        capsule = item['capsule'] as boolean;
+      }
+      const statusBarRaw = asTrimmedString(item['statusBar'], 16);
+      let statusBar: PluginPanelStatusBarStyle | undefined;
+      if (statusBarRaw) {
+        if (statusBarRaw !== 'auto' && statusBarRaw !== 'light' && statusBarRaw !== 'dark' && statusBarRaw !== 'hidden') {
+          throw new Error(`contributes.homeTabs[${i}] 的 statusBar "${statusBarRaw}" 无效（仅支持 auto | light | dark | hidden）`);
+        }
+        statusBar = statusBarRaw;
+      }
+      if ((capsule === false || (statusBar !== undefined && statusBar !== 'auto')) && navigationStyle !== 'custom') {
+        throw new Error(`contributes.homeTabs[${i}] 的 capsule / statusBar 只在 navigationStyle 为 custom 时可用`);
+      }
       const slotRaw = asTrimmedString(item['slot'], 16);
       let slot: PluginHomeTabSlot | undefined;
       if (slotRaw) {
@@ -1148,6 +1179,8 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         handler: runtime === 'html' ? undefined : (asTrimmedString(item['handler'], 64) || undefined),
         presentation,
         navigationStyle,
+        capsule,
+        statusBar,
         slot
       });
     }

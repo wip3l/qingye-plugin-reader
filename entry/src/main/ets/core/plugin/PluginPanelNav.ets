@@ -18,6 +18,59 @@ export function normalizeNavigationStyle(raw: string | undefined | null): string
   return raw === NAV_STYLE_CUSTOM ? NAV_STYLE_CUSTOM : NAV_STYLE_DEFAULT;
 }
 
+/** 面板状态栏样式：auto 跟随应用深浅色，light 浅色图标，dark 深色图标，hidden 隐藏状态栏。 */
+export const STATUS_BAR_AUTO: string = 'auto';
+export const STATUS_BAR_LIGHT: string = 'light';
+export const STATUS_BAR_DARK: string = 'dark';
+export const STATUS_BAR_HIDDEN: string = 'hidden';
+
+export function normalizeStatusBarStyle(raw: string | undefined | null): string {
+  return raw === STATUS_BAR_LIGHT || raw === STATUS_BAR_DARK || raw === STATUS_BAR_HIDDEN ? raw : STATUS_BAR_AUTO;
+}
+
+/**
+ * 面板最终的胶囊与状态栏：只有 custom 导航能关胶囊、改状态栏；面板运行时设置优先于清单。
+ * default 导航由宿主画标题栏，胶囊始终在、状态栏跟随应用。
+ */
+export function resolvePanelCapsuleVisible(customNav: boolean, manifestCapsule: boolean,
+  state: PluginPanelNavState): boolean {
+  if (!customNav) return true;
+  return state.capsuleSet ? state.capsule : manifestCapsule;
+}
+
+export function resolvePanelStatusBar(customNav: boolean, manifestStatusBar: string,
+  state: PluginPanelNavState): string {
+  if (!customNav) return STATUS_BAR_AUTO;
+  return state.statusBar ? state.statusBar : normalizeStatusBarStyle(manifestStatusBar);
+}
+
+/**
+ * 首页底栏插件页签要的状态栏样式。页签挂在 Index 里，系统栏由 Index 统一同步：
+ * 页签把自己的样式登记在这里并递增 pluginTabStatusBarRevision，Index 选中该页签时按它设置。
+ */
+export class PluginTabStatusBarRegistry {
+  private static styles: Map<string, string> = new Map<string, string>();
+
+  static set(tabFullId: string, style: string): void {
+    if (!tabFullId) return;
+    const next = normalizeStatusBarStyle(style);
+    const prev = PluginTabStatusBarRegistry.styles.get(tabFullId) || STATUS_BAR_AUTO;
+    if (next === STATUS_BAR_AUTO) {
+      PluginTabStatusBarRegistry.styles.delete(tabFullId);
+    } else {
+      PluginTabStatusBarRegistry.styles.set(tabFullId, next);
+    }
+    if (prev !== next) {
+      const rev = AppStorage.get<number>('pluginTabStatusBarRevision') || 0;
+      AppStorage.setOrCreate<number>('pluginTabStatusBarRevision', rev + 1);
+    }
+  }
+
+  static get(tabFullId: string): string {
+    return PluginTabStatusBarRegistry.styles.get(tabFullId) || STATUS_BAR_AUTO;
+  }
+}
+
 export class PluginPanelNavAction {
   id: string = '';
   label: string = '';
@@ -31,6 +84,11 @@ export class PluginPanelNavState {
   actions: PluginPanelNavAction[] = [];
   /** WebView 在面板首页之后还有历史（宿主量出来的，不来自面板载荷）。 */
   historyCanGoBack: boolean = false;
+  /** 面板用 setNavigation({ capsule }) 设置过胶囊显隐；没设置过时按清单。 */
+  capsuleSet: boolean = false;
+  capsule: boolean = true;
+  /** 面板用 setNavigation({ statusBar }) 设置的状态栏样式；空串表示按清单。 */
+  statusBar: string = '';
 
   /** 宿主的返回键要不要显示：面板声明了内部返回页，或 WebView 能后退。 */
   showsBack(): boolean {
@@ -44,6 +102,9 @@ export class PluginPanelNavState {
     next.handlesRefresh = this.handlesRefresh;
     next.actions = this.actions;
     next.historyCanGoBack = this.historyCanGoBack;
+    next.capsuleSet = this.capsuleSet;
+    next.capsule = this.capsule;
+    next.statusBar = this.statusBar;
     return next;
   }
 
@@ -57,6 +118,14 @@ export class PluginPanelNavState {
     }
     state.canGoBack = raw['canGoBack'] === true;
     state.handlesRefresh = raw['handlesRefresh'] === true;
+    if (typeof raw['capsule'] === 'boolean') {
+      state.capsuleSet = true;
+      state.capsule = raw['capsule'] === true;
+    }
+    const statusBar = raw['statusBar'];
+    if (typeof statusBar === 'string' && statusBar) {
+      state.statusBar = normalizeStatusBarStyle(statusBar);
+    }
     const actions = raw['actions'];
     if (Array.isArray(actions)) {
       const list = actions as Object[];

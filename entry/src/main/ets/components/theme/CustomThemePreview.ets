@@ -403,11 +403,9 @@ export struct CustomThemePreview {
   }
 
   tabIcon(tabId: string): ResourceStr {
-    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
-      return $r('app.media.ic_tab_plugin');
-    }
     if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
-      return PluginHomeTabBridge.resolveIcon(tabId);
+      return PluginHomeTabBridge.resolveThemedIcon(this.themePack.navigation.iconPackId, tabId,
+        tabId === this.selectedTab(), this.previewDark);
     }
     return ThemeAssetRegistry.navigationIcon(this.themePack.navigation.iconPackId, tabId,
       tabId === this.selectedTab(), this.previewDark);

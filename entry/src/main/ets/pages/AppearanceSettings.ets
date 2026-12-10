@@ -479,11 +479,8 @@ struct AppearanceSettingsPage {
   }
 
   previewTabIcon(tabId: string): ResourceStr {
-    if (tabId === HomeTabBarSettingsStore.EXTRA_HUB) {
-      return $r('app.media.ic_tab_plugin');
-    }
     if (HomeTabBarSettingsStore.isPluginExtraTab(tabId)) {
-      return PluginHomeTabBridge.resolveIcon(tabId);
+      return PluginHomeTabBridge.resolveThemedIcon(ThemeRuntime.iconPackId(), tabId, false, this.appDarkMode);
     }
     return ThemeAssetRegistry.navigationIcon(ThemeRuntime.iconPackId(), tabId, false, this.appDarkMode);
   }

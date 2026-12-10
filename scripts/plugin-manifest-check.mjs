@@ -444,6 +444,8 @@ assert.throws(
           panel: 'assets/index.html',
           presentation: 'page',
           navigationStyle: 'custom',
+          capsule: false,
+          statusBar: 'light',
           handler: 'shouldBeIgnoredForHtml'
         }
       ]
@@ -455,6 +457,24 @@ assert.throws(
   assert.equal(htmlTab.contributes.homeTabs[0].icon, 'assets/tab_icon.svg');
   assert.equal(htmlTab.contributes.homeTabs[0].presentation, 'page');
   assert.equal(htmlTab.contributes.homeTabs[0].navigationStyle, 'custom');
+  assert.equal(htmlTab.contributes.homeTabs[0].capsule, false);
+  assert.equal(htmlTab.contributes.homeTabs[0].statusBar, 'light');
+
+  const immersiveTab = (extra) => () =>
+    validatePluginManifest({
+      format: 'qyplugin',
+      formatVersion: 1,
+      id: 'io.qingye.test.immersive',
+      name: 'Immersive',
+      version: '1.0.0',
+      runtime: 'html',
+      contributes: { homeTabs: [{ id: 't1', title: '一', panel: 'a.html', ...extra }] }
+    });
+  assert.throws(immersiveTab({ navigationStyle: 'custom', statusBar: 'transparent' }), /statusBar/);
+  assert.throws(immersiveTab({ navigationStyle: 'custom', capsule: 'no' }), /capsule/);
+  assert.throws(immersiveTab({ capsule: false }), /custom/, 'hiding the capsule needs a custom navigation bar');
+  assert.throws(immersiveTab({ navigationStyle: 'default', statusBar: 'hidden' }), /custom/);
+  assert.equal(immersiveTab({ statusBar: 'auto', capsule: true })().contributes.homeTabs[0].statusBar, 'auto');
   assert.equal(htmlTab.contributes.homeTabs[0].handler, undefined);
 
   assert.throws(

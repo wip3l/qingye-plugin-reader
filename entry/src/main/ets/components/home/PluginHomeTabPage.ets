@@ -6,7 +6,10 @@ import {
   normalizeNavigationStyle,
   PluginPanelNavAction,
   PluginPanelNavController,
-  PluginPanelNavState
+  PluginPanelNavState,
+  PluginTabStatusBarRegistry,
+  resolvePanelCapsuleVisible,
+  resolvePanelStatusBar
 } from '../../core/plugin/PluginPanelNav';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
 import { PopupMenuAction } from '../common/PopupMenuAction';
@@ -38,15 +41,17 @@ export struct PluginHomeTabPage {
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('pluginRegistryRevision') @Watch('onTargetChanged') pluginRegistryRevision: number = 0;
 
-  @State resolvedTab: ResolvedPluginHomeTab | null = null;
+  @State @Watch('publishStatusBar') resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
   @State preparing: boolean = false;
   @State reloadNonce: number = 0;
-  @State navState: PluginPanelNavState = new PluginPanelNavState();
+  @State @Watch('publishStatusBar') navState: PluginPanelNavState = new PluginPanelNavState();
   @State showMoreMenu: boolean = false;
 
   private alive: boolean = false;
   private loadVersion: number = 0;
+  /** 在 PluginTabStatusBarRegistry 里登记状态栏样式用的页签标识，换页签或销毁时清掉。 */
+  private statusBarTabId: string = '';
   private navController: PluginPanelNavController = new PluginPanelNavController();
 
   /** 首页底栏可同时挂载多个插件页签；按 tabFullId 登记各自的导航控制器。 */
@@ -70,6 +75,10 @@ export struct PluginHomeTabPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    if (this.statusBarTabId) {
+      PluginTabStatusBarRegistry.set(this.statusBarTabId, 'auto');
+      this.statusBarTabId = '';
+    }
     if (this.tabFullId && PluginHomeTabPage.activeNavControllers.get(this.tabFullId) === this.navController) {
       PluginHomeTabPage.activeNavControllers.delete(this.tabFullId);
     }
@@ -142,6 +151,25 @@ export struct PluginHomeTabPage {
 
   private isCustomNav(): boolean {
     return this.resolvedTab !== null && normalizeNavigationStyle(this.resolvedTab.navigationStyle) === NAV_STYLE_CUSTOM;
+  }
+
+  private manifestCapsule(): boolean {
+    return this.resolvedTab ? this.resolvedTab.capsule : true;
+  }
+
+  /** custom 导航下面板可以不要右上角「更多」（清单 capsule: false 或运行时 setNavigation({ capsule: false })）。 */
+  private showsCapsule(): boolean {
+    return resolvePanelCapsuleVisible(this.isCustomNav(), this.manifestCapsule(), this.navState);
+  }
+
+  /** 页签挂在 Index 里，系统栏由 Index 同步：把面板要的状态栏样式登记给它。 */
+  private publishStatusBar(): void {
+    if (this.statusBarTabId && this.statusBarTabId !== this.tabFullId) {
+      PluginTabStatusBarRegistry.set(this.statusBarTabId, 'auto');
+    }
+    this.statusBarTabId = this.tabFullId;
+    const manifest = this.resolvedTab ? this.resolvedTab.statusBar : 'auto';
+    PluginTabStatusBarRegistry.set(this.tabFullId, resolvePanelStatusBar(this.isCustomNav(), manifest, this.navState));
   }
 
   private headerTitle(): string {
@@ -334,6 +362,7 @@ export struct PluginHomeTabPage {
         safeTop: this.statusBarHeight,
         headerHeight: PluginHomeTabPage.HEADER_HEIGHT,
         capsuleInset: PluginHomeTabPage.HEADER_CONTROL_SIZE + AppSpacing.LG + AppSpacing.MD,
+        capsuleVisible: this.manifestCapsule(),
         navController: this.navController,
         onCloseRequest: this.onCloseRequest,
         onNavigationChange: (state: PluginPanelNavState): void => {
@@ -361,7 +390,7 @@ export struct PluginHomeTabPage {
       .height('100%')
 
       // custom：宿主不画标题栏，只悬浮「更多」按钮（刷新 / 插件操作 / 插件配置都在菜单里）。
-      if (this.isCustomNav()) {
+      if (this.isCustomNav() && this.showsCapsule()) {
         Row() {
           this.moreButton()
         }

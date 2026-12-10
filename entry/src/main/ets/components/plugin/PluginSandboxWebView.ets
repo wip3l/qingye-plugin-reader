@@ -53,6 +53,10 @@ export struct PluginSandboxWebView {
   @Prop headerHeight: number = 0;
   /** custom 模式下右上角悬浮胶囊占用的宽度（含边距），以 --qy-capsule-inset 注入。 */
   @Prop capsuleInset: number = 0;
+  /** 清单是否显示胶囊；false 时 --qy-capsule-inset 初始为 0，面板 setNavigation({ capsule }) 可再切换。 */
+  @Prop capsuleVisible: boolean = true;
+  /** 容器是否允许面板关掉胶囊；半屏 sheet 始终保留关闭按钮，传 false。 */
+  @Prop capsuleHideable: boolean = true;
   navController: PluginPanelNavController = new PluginPanelNavController();
   onCloseRequest: () => void = (): void => {};
   onNavigationChange: (state: PluginPanelNavState) => void = (): void => {};
@@ -377,7 +381,9 @@ export struct PluginSandboxWebView {
     const customNav = navStyle === NAV_STYLE_CUSTOM;
     const px = (v: number): number => Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
     const safeTop = customNav ? px(this.safeTop) : 0;
-    const capsuleInset = customNav ? px(this.capsuleInset) : 0;
+    const hostCapsuleInset = customNav ? px(this.capsuleInset) : 0;
+    const capsuleHideable = customNav && this.capsuleHideable;
+    const capsuleInset = this.capsuleVisible || !capsuleHideable ? hostCapsuleInset : 0;
     const navHeight = px(this.headerHeight);
     const safeBottomRule = safeBottom > 0
       ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
@@ -450,6 +456,10 @@ body {
   const refreshListeners = new Set();
   const actionListeners = new Set();
   const navState = { title: '', canGoBack: false, handlesRefresh: false, actions: [] };
+  // 胶囊显隐与状态栏样式只在面板设置过时才上报，没设置过时宿主按清单。
+  const hostCapsuleInset = ${hostCapsuleInset};
+  const capsuleHideable = ${capsuleHideable ? 'true' : 'false'};
+  const statusBarStyles = ['auto', 'light', 'dark', 'hidden'];
 
   // 声明了 bytesFollow 的回复，等紧随其后的 ArrayBuffer。
   let binaryReply = null;
@@ -557,7 +567,9 @@ body {
       title: navState.title,
       canGoBack: navState.canGoBack,
       handlesRefresh: navState.handlesRefresh,
-      actions: navState.actions
+      actions: navState.actions,
+      capsule: navState.capsule,
+      statusBar: navState.statusBar
     });
   }
 
@@ -584,6 +596,13 @@ body {
     const o = opts && typeof opts === 'object' ? opts : {};
     if (typeof o.title === 'string') navState.title = o.title;
     if (typeof o.canGoBack === 'boolean') navState.canGoBack = o.canGoBack;
+    if (typeof o.capsule === 'boolean' && capsuleHideable) {
+      navState.capsule = o.capsule;
+      document.documentElement.style.setProperty('--qy-capsule-inset', (o.capsule ? hostCapsuleInset : 0) + 'px');
+    }
+    if (typeof o.statusBar === 'string' && statusBarStyles.indexOf(o.statusBar) >= 0) {
+      navState.statusBar = o.statusBar;
+    }
     if (Array.isArray(o.actions)) {
       navState.actions = o.actions
         .filter(function(a) { return a && typeof a === 'object'; })

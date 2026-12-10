@@ -89,9 +89,14 @@ export function applyReaderSystemBars(mainWindow: window.Window, showStatus: boo
     .then(applyIndicator, applyIndicator);
 }
 
+/**
+ * lightStatusIcons 单独指定状态栏图标深浅（true 浅色、false 深色），不传时跟随 darkMode。
+ * 轻应用沉浸面板用它让状态栏图标配合自己的背景。
+ */
 export function syncSystemBars(context: Context, darkMode: boolean, backgroundColor?: string,
-  hideStatusBar: boolean = false): void {
+  hideStatusBar: boolean = false, lightStatusIcons?: boolean): void {
   const bg = backgroundColor || ThemeRuntime.pageColor(darkMode);
+  const statusLight = lightStatusIcons === undefined ? darkMode : lightStatusIcons;
   window.getLastWindow(context).then((mainWindow: window.Window) => {
     mainWindow.setWindowBackgroundColor(bg);
     mainWindow.setWindowLayoutFullScreen(true);
@@ -100,8 +105,8 @@ export function syncSystemBars(context: Context, darkMode: boolean, backgroundCo
     syncSystemSafeAreas(mainWindow);
     mainWindow.setWindowSystemBarProperties({
       statusBarColor: '#00000000',
-      isStatusBarLightIcon: darkMode,
-      statusBarContentColor: systemBarContentColor(darkMode, ThemeRuntime.primaryTextColor(darkMode)),
+      isStatusBarLightIcon: statusLight,
+      statusBarContentColor: systemBarContentColor(statusLight, ThemeRuntime.primaryTextColor(statusLight)),
       navigationBarColor: '#00000000',
       isNavigationBarLightIcon: darkMode,
       navigationBarContentColor: ThemeRuntime.primaryTextColor(darkMode)

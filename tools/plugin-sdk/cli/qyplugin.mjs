@@ -537,6 +537,18 @@ export function validatePluginDirectory(pluginDir) {
               errors.push(`contributes.homeTabs[${idx}].navigationStyle 无效（仅支持 default | custom）: ${tab.navigationStyle}`);
             }
           }
+          if (tab.capsule !== undefined && typeof tab.capsule !== 'boolean') {
+            errors.push(`contributes.homeTabs[${idx}].capsule 必须是布尔值`);
+          }
+          if (tab.statusBar !== undefined && tab.statusBar !== '') {
+            if (!['auto', 'light', 'dark', 'hidden'].includes(tab.statusBar)) {
+              errors.push(`contributes.homeTabs[${idx}].statusBar 无效（仅支持 auto | light | dark | hidden）: ${tab.statusBar}`);
+            }
+          }
+          if ((tab.capsule === false || (typeof tab.statusBar === 'string' && tab.statusBar !== '' && tab.statusBar !== 'auto')) &&
+            tab.navigationStyle !== 'custom') {
+            errors.push(`contributes.homeTabs[${idx}] 的 capsule / statusBar 只在 navigationStyle 为 custom 时可用`);
+          }
           if (tab.slot !== undefined && tab.slot !== '') {
             if (tab.slot !== 'bottomBar' && tab.slot !== 'toolsOnly') {
               errors.push(`contributes.homeTabs[${idx}].slot 无效（仅支持 bottomBar | toolsOnly）: ${tab.slot}`);

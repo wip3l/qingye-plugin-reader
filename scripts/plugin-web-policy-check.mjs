@@ -170,6 +170,8 @@ assert.match(
     'safeTop',
     'navHeight',
     'capsuleInset',
+    'hostCapsuleInset',
+    'capsuleHideable',
     `return ${templateExpr.replace(/this\.darkMode/g, 'false')};`
   )(
     '#FFFFFF',
@@ -185,7 +187,9 @@ assert.match(
     'custom',
     38,
     52,
-    94
+    94,
+    94,
+    true
   );
   assert.ok(renderedHtml.includes('--qy-safe-top: 38px;'), 'preamble must inject --qy-safe-top');
   assert.ok(renderedHtml.includes('--qy-nav-height: 52px;'), 'preamble must inject --qy-nav-height');
@@ -207,9 +211,13 @@ assert.match(
     history: { pushState(state) { historyEntries.push(state); } }
   };
   const htmlAttrs = {};
+  const htmlStyle = {};
   const preambleCtx = vm.createContext({
     window: sandboxWindow,
-    document: { documentElement: { setAttribute: (k, v) => { htmlAttrs[k] = v; } } },
+    document: { documentElement: {
+      setAttribute: (k, v) => { htmlAttrs[k] = v; },
+      style: { setProperty: (k, v) => { htmlStyle[k] = v; } }
+    } },
     atob,
     btoa,
     encodeURIComponent,
@@ -294,6 +302,23 @@ assert.match(
   last = sent[sent.length - 1];
   assert.equal(last.payload.title, '榜单');
   assert.equal(last.payload.canGoBack, true, 'setTitle must keep previously reported fields');
+  assert.equal('capsule' in last.payload, false, 'capsule is only reported once the panel sets it');
+  assert.equal('statusBar' in last.payload, false, 'statusBar is only reported once the panel sets it');
+
+  // Immersive panel: hide the capsule (inset follows live) and pick the status bar style
+  ui.setNavigation({ capsule: false, statusBar: 'light' });
+  last = sent[sent.length - 1];
+  assert.equal(last.payload.capsule, false);
+  assert.equal(last.payload.statusBar, 'light');
+  assert.equal(htmlStyle['--qy-capsule-inset'], '0px', 'hiding the capsule must zero --qy-capsule-inset');
+  ui.setNavigation({ statusBar: 'bogus' });
+  last = sent[sent.length - 1];
+  assert.equal(last.payload.statusBar, 'light', 'unknown status bar styles must be ignored');
+  assert.equal(last.payload.capsule, false, 'capsule must stay as previously reported');
+  ui.setNavigation({ capsule: true, statusBar: 'auto' });
+  last = sent[sent.length - 1];
+  assert.equal(last.payload.capsule, true);
+  assert.equal(htmlStyle['--qy-capsule-inset'], '94px', 'showing the capsule must restore the host inset');
 
   let refreshed = 0;
   const offRefresh = ui.onRefresh(() => { refreshed++; });

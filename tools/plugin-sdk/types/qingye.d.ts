@@ -1282,6 +1282,10 @@ export interface QingyeWebPanelBridge {
       title?: string;
       canGoBack?: boolean;
       actions?: Array<{ id: string; label: string; icon?: string }>;
+      /** 仅 custom：显示或隐藏宿主右上角胶囊，覆盖清单 capsule；半屏 sheet 里忽略（始终保留关闭按钮）。 */
+      capsule?: boolean;
+      /** 仅 custom：状态栏样式，覆盖清单 statusBar。light 浅色图标，dark 深色图标，hidden 隐藏状态栏。 */
+      statusBar?: 'auto' | 'light' | 'dark' | 'hidden';
     }): Promise<boolean>;
     setTitle(title: string): Promise<boolean>;
     onBack(listener: () => void): () => void;

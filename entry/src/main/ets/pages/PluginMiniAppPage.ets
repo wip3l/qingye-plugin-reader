@@ -7,7 +7,12 @@ import {
   normalizeNavigationStyle,
   PluginPanelNavAction,
   PluginPanelNavController,
-  PluginPanelNavState
+  PluginPanelNavState,
+  resolvePanelCapsuleVisible,
+  resolvePanelStatusBar,
+  STATUS_BAR_DARK,
+  STATUS_BAR_HIDDEN,
+  STATUS_BAR_LIGHT
 } from '../core/plugin/PluginPanelNav';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
@@ -41,7 +46,7 @@ const PAGE_CAPSULE_WIDTH: number = 74;
 @Entry
 @Component
 struct PluginMiniAppPage {
-  @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('appDarkMode') @Watch('applySystemBars') appDarkMode: boolean = false;
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
@@ -57,14 +62,15 @@ struct PluginMiniAppPage {
   @State directPanelTitle: string = '';
   @State directEnabled: boolean = false;
   @State directNavigationStyle: string = 'default';
-  @State navState: PluginPanelNavState = new PluginPanelNavState();
-  @State resolvedTab: ResolvedPluginHomeTab | null = null;
+  @State @Watch('applySystemBars') navState: PluginPanelNavState = new PluginPanelNavState();
+  @State @Watch('applySystemBars') resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
   @State preparing: boolean = false;
   @State reloadNonce: number = 0;
   @State showCapsuleMenu: boolean = false;
 
   private alive: boolean = false;
+  private pageVisible: boolean = true;
   private loadVersion: number = 0;
   private navController: PluginPanelNavController = new PluginPanelNavController();
 
@@ -76,7 +82,7 @@ struct PluginMiniAppPage {
     this.directPanelPath = params && params.panelPath ? String(params.panelPath) : '';
     this.directPanelTitle = params && params.panelTitle ? String(params.panelTitle) : '';
     this.directNavigationStyle = normalizeNavigationStyle(params ? params.navigationStyle : undefined);
-    syncSystemBars(getContext(this), this.appDarkMode);
+    this.applySystemBars();
     if (this.tabFullId) {
       PluginHubStateStore.recordOpen(getContext(this), this.tabFullId).catch(() => {});
     }
@@ -84,11 +90,48 @@ struct PluginMiniAppPage {
   }
 
   onPageShow(): void {
-    syncSystemBars(getContext(this), this.appDarkMode);
+    this.pageVisible = true;
+    this.applySystemBars();
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+    this.restoreSystemBars();
   }
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.restoreSystemBars();
+  }
+
+  /** 面板（清单或运行时）要的状态栏样式：隐藏状态栏或指定图标深浅，只在 custom 导航生效。 */
+  private applySystemBars(): void {
+    if (!this.pageVisible) return;
+    const style = this.statusBarStyle();
+    const lightIcons: boolean | undefined = style === STATUS_BAR_LIGHT ? true :
+      (style === STATUS_BAR_DARK ? false : undefined);
+    syncSystemBars(getContext(this), this.appDarkMode, undefined, style === STATUS_BAR_HIDDEN, lightIcons);
+  }
+
+  /** 离开轻应用页时把状态栏恢复成跟随应用，下一页自己的同步不必关心面板改过什么。 */
+  private restoreSystemBars(): void {
+    if (this.statusBarStyle() !== 'auto') {
+      syncSystemBars(getContext(this), this.appDarkMode);
+    }
+  }
+
+  private statusBarStyle(): string {
+    const manifest = this.resolvedTab ? this.resolvedTab.statusBar : 'auto';
+    return resolvePanelStatusBar(this.isCustomNav(), manifest, this.navState);
+  }
+
+  /** custom 导航下面板可以不要胶囊（清单 capsule: false 或运行时 setNavigation({ capsule: false })）。 */
+  private showsCapsule(): boolean {
+    return resolvePanelCapsuleVisible(this.isCustomNav(), this.manifestCapsule(), this.navState);
+  }
+
+  private manifestCapsule(): boolean {
+    return this.resolvedTab ? this.resolvedTab.capsule : true;
   }
 
   /** 系统返回手势 / 返回键：面板有内部可返回页时先交给面板。 */
@@ -429,6 +472,7 @@ struct PluginMiniAppPage {
         safeTop: this.statusBarHeight,
         headerHeight: PAGE_HEADER_HEIGHT,
         capsuleInset: PAGE_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
+        capsuleVisible: this.manifestCapsule(),
         navController: this.navController,
         onCloseRequest: (): void => {
           router.back();
@@ -458,7 +502,8 @@ struct PluginMiniAppPage {
       .height('100%')
 
       // custom：宿主不画标题栏，只悬浮胶囊；面板用 --qy-safe-top / --qy-capsule-inset 避让。
-      if (this.isCustomNav()) {
+      // 面板关掉胶囊时整屏交给面板，退出靠系统返回手势或 qingye.close()。
+      if (this.isCustomNav() && this.showsCapsule()) {
         Row() {
           this.capsule()
         }

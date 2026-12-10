@@ -451,6 +451,7 @@ export struct PluginMiniAppSheet {
         safeTop: 0,
         headerHeight: SHEET_HEADER_HEIGHT,
         capsuleInset: SHEET_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
+        capsuleHideable: false,
         navController: this.navController,
         onCloseRequest: this.onClose,
         onNavigationChange: (state: PluginPanelNavState): void => {

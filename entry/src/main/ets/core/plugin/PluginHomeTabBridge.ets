@@ -13,7 +13,9 @@ import {
   PluginRegistry
 } from '@legado/pluginengine';
 import { fileUri } from '../../platform/FileUri';
+import { normalizeStatusBarStyle } from './PluginPanelNav';
 import { HomeTabBarSettingsStore, HomeTabBarSlotEntry } from '../../utils/HomeTabBarSettingsStore';
+import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 
 export type PluginBottomBarPanelPoster = (pluginId: string, data: Object | null) => void;
 
@@ -37,6 +39,10 @@ export class ResolvedPluginHomeTab {
   presentation: string = 'sheet';
   /** default：宿主画标题栏；custom：插件自绘顶栏，宿主只留悬浮胶囊。未声明时按 default。 */
   navigationStyle: string = 'default';
+  /** 清单里的胶囊开关（仅 custom 生效）；面板可用 qingye.ui.setNavigation({ capsule }) 临时覆盖。 */
+  capsule: boolean = true;
+  /** 清单里的状态栏样式 auto | light | dark | hidden（仅 custom 生效）。 */
+  statusBar: string = 'auto';
   /** bottomBar（默认）可进入底栏候选；toolsOnly 仅进轻应用与工具入口。 */
   slot: string = 'bottomBar';
 }
@@ -140,6 +146,8 @@ export class PluginHomeTabBridge {
       resolved.iconUri = PluginHomeTabBridge.resolveIconUri(item.plugin.installDir, item.contribution.icon);
       resolved.presentation = item.contribution.presentation === 'page' ? 'page' : 'sheet';
       resolved.navigationStyle = item.contribution.navigationStyle === 'custom' ? 'custom' : 'default';
+      resolved.capsule = item.contribution.capsule !== false;
+      resolved.statusBar = normalizeStatusBarStyle(item.contribution.statusBar);
       resolved.slot = item.contribution.slot === 'toolsOnly' ? 'toolsOnly' : 'bottomBar';
       list.push(resolved);
       map.set(fullId, resolved);
@@ -286,6 +294,20 @@ export class PluginHomeTabBridge {
       return tab.iconUri;
     }
     return $r('app.media.ic_tab_plugin');
+  }
+
+  /**
+   * 底栏上的插件页签图标：主题包给这个插件页签换了图标时用主题包的（见 ThemeAssetRegistry.pluginTabIcon），
+   * 否则用插件自带的。
+   */
+  static resolveThemedIcon(iconPackId: string, fullId: string, selected: boolean = false,
+    darkMode: boolean = false): ResourceStr {
+    const parsed = parsePluginHomeTabId(fullId);
+    if (parsed) {
+      const themed = ThemeAssetRegistry.pluginTabIcon(iconPackId, parsed.pluginId, parsed.tabId, selected, darkMode);
+      if (themed) return themed;
+    }
+    return PluginHomeTabBridge.resolveIcon(fullId);
   }
 
   /**

@@ -483,7 +483,7 @@ def run_calc(payload):
   - 面板内可直接使用标准 `WebAssembly`（含 `WebAssembly.instantiateStreaming(fetch('./codec.wasm'))` 流式编译同源 `assets/` 下的 `.wasm` 模块，或经 `window.qingye.fs.readBytes('assets/codec.wasm')` 读取后调用 `WebAssembly.instantiate`）；JS `eval` / `new Function` 仍保持禁用，且受控图片代理端点（`__proxy_image` / `__source_cover`）仅允许 `<img>` 类图片请求，拦截 `fetch` / `XHR` 直接读取。
   - 同时注入与应用浅/深色主题同步的 CSS 变量与 `color-scheme`：
     - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）、`--qy-safe-bottom`（底栏/导航条安全避让高度）
-    - 顶部导航相关（见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的 `navigationStyle`）：`--qy-safe-top`（状态栏避让，仅 `custom`）、`--qy-nav-height`（宿主胶囊所在导航行高度）、`--qy-capsule-inset`（右上角胶囊占用宽度，仅 `custom`；`default` 下均为 `0px`）
+    - 顶部导航相关（见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的 `navigationStyle`）：`--qy-safe-top`（状态栏避让，仅 `custom`）、`--qy-nav-height`（宿主胶囊所在导航行高度）、`--qy-capsule-inset`（右上角胶囊占用宽度，仅 `custom`；`default` 下均为 `0px`；胶囊被 `capsule: false` 或 `setNavigation({ capsule: false })` 隐藏时为 `0px`，运行时切换会实时更新）
     - 根节点属性 `<html data-qy-nav="host | custom">`：`host` 表示宿主已画标题栏。带 `data-qy-nav-hide` 属性的元素在 `host` 下自动隐藏，同一份页面因此能同时适配两种模式
 - **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**（`ui.proxyImageUrl` 与 `onMessage` / `onStateChange` 注册本身除外），与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
 
@@ -504,7 +504,7 @@ def run_calc(payload):
 | `window.qingye.audio.player.*` | 后台主音频/播客队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setTimer` / `getState` / `setLevelSampling` / `onStateChange` / `onLevel`（需 `audio.playback`） |
 | `window.qingye.video.player.*` | 宿主原生全屏视频播放队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setMuted` / `setSubtitles` / `updateTrackSource` / `getState` / `onStateChange`（需 `video.playback`；`play` 须在用户手势中调用） |
 | `window.qingye.ui.navigationStyle` | 当前顶栏模式：`"default"`（宿主画标题栏）或 `"custom"`（插件自绘顶栏） |
-| `window.qingye.ui.setNavigation({ title?, canGoBack?, actions? })` | 上报导航状态，只合并传入的字段。`title`：宿主标题栏显示的标题（上限 32 字，空串恢复 `panelTitle`）；`canGoBack`：面板内有可返回的子页面时设为 `true`，宿主的返回按钮与系统返回手势会先触发 `onBack`，而不是直接关闭面板；`actions`：`[{ id, label, icon? }]`（最多 6 个，`label` 上限 12 字），显示在胶囊「更多」菜单顶部，`icon` 可选 `refresh` / `search` / `filter` / `sort` / `settings` / `share` / `add` / `edit` / `delete` / `download` / `star` / `bookmark` / `book` / `grid` / `discover` / `list` / `timer` / `info` |
+| `window.qingye.ui.setNavigation({ title?, canGoBack?, actions? })` | 上报导航状态，只合并传入的字段。`title`：宿主标题栏显示的标题（上限 32 字，空串恢复 `panelTitle`）；`canGoBack`：面板内有可返回的子页面时设为 `true`，宿主的返回按钮与系统返回手势会先触发 `onBack`，而不是直接关闭面板；`actions`：`[{ id, label, icon? }]`（最多 6 个，`label` 上限 12 字），显示在胶囊「更多」菜单顶部，`icon` 可选 `refresh` / `search` / `filter` / `sort` / `settings` / `share` / `add` / `edit` / `delete` / `download` / `star` / `bookmark` / `book` / `grid` / `discover` / `list` / `timer` / `info`。仅 `custom` 时还可传 `capsule`（`true` / `false`，显示或隐藏右上角胶囊，覆盖清单）与 `statusBar`（`auto` / `light` / `dark` / `hidden`，覆盖清单），见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) |
 | `window.qingye.ui.setTitle(title)` | `setNavigation({ title })` 的简写 |
 | `window.qingye.ui.onBack(fn)` | 在 `canGoBack: true` 时接收宿主返回事件，返回取消订阅函数（没声明 `canGoBack` 时返回规则见表下说明） |
 | `window.qingye.ui.onRefresh(fn)` | 注册后，宿主的「刷新」只调用 `fn` 让面板重新拉数据，不整页重载；全部取消订阅后恢复整页重载 |
@@ -1397,6 +1397,22 @@ playBtn.onclick = () => window.qingye.video.player.play({
     ```
 
   - 想让同一份页面两种模式都能用：给自绘顶栏加 `data-qy-nav-hide` 属性，`default` 下会被宿主自动隐藏。参考 [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover)。
+- `capsule`（可选，布尔，默认 `true`）：仅 `navigationStyle: "custom"` 可设为 `false`，隐藏宿主右上角胶囊（独立页的「更多 | 关闭」、首页底栏页的「更多」），整屏交给面板，`--qy-capsule-inset` 随之为 `0px`。隐藏后：
+  - 独立页靠系统返回手势或 `window.qingye.close()` 退出，面板应自己提供关闭入口；
+  - 首页底栏页的刷新、插件设置等菜单项不再可见，需要时请在面板内提供；
+  - 半屏 Sheet 始终保留胶囊，保证用户能关闭。
+- `statusBar`（可选，默认 `"auto"`）：仅 `navigationStyle: "custom"` 生效，用于沉浸式面板：
+  - `"auto"`：跟随应用深浅色；
+  - `"light"`：浅色状态栏图标，适合深色背景（如深色封面、星空图）；
+  - `"dark"`：深色状态栏图标，适合浅色背景；
+  - `"hidden"`：隐藏状态栏，面板完全全屏（`--qy-safe-top` 仍是状态栏高度，刘海或挖孔屏上请自行决定是否避让）。
+  - 独立页离开时、首页底栏切到其他页签时，宿主会恢复默认状态栏；半屏 Sheet 不改状态栏。
+- 两者都可以在运行时用 `window.qingye.ui.setNavigation({ capsule, statusBar })` 临时覆盖（例如进入全屏播放时隐藏胶囊和状态栏），面板整页重新加载后回到清单值。
+
+  ```json
+  { "id": "radio", "title": "电台", "panel": "assets/index.html",
+    "presentation": "page", "navigationStyle": "custom", "capsule": false, "statusBar": "light" }
+  ```
 - 兼容 `runtime: "html" | "js" | "python"`，不支持 `runtime: "declarative"`；插件被关闭或卸载后，底栏页签与轻应用收纳项会自动隐藏且不影响首页其它页签。
 - **榜单 / 发现类轻应用**：面板自己抓取榜单展示，用户点中某本书或某部剧时调用 `window.qingye.source.openSearch(name)`，宿主会收起轻应用 Sheet，带关键词打开全网搜索。搜索用的是用户已启用的书源，结果不回传给插件，因此无需申请 `source.manage`：
 
