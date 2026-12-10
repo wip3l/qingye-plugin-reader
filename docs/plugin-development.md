@@ -526,6 +526,17 @@ def run_calc(payload):
 > [!IMPORTANT]
 > **HTML 面板用户手势门禁**：以下 11 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
 > `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`。
+>
+> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
+>
+> ```js
+> card.onclick = async () => {
+>   const page = await qingye.source.search(title, 1);       // 先把标题解析成宿主条目
+>   if (page.items[0]) await qingye.source.openBook(page.items[0].id);
+> };
+> ```
+>
+> 脚本派发的合成事件（`el.click()`、`dispatchEvent`）不算点击；`plugin.install`、`ui.openUrl`、`ui.pickFile`、`ui.readText` 仍必须在交互回调里**同步**调用。
 
 **返回键与系统侧滑返回**（全屏页、Sheet、首页插件页签都一样）按以下顺序处理：
 
@@ -1663,7 +1674,7 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | 升级时提示「签名者不同」或「不能降级」 | 已签名插件升级必须用同一私钥且版本号不低于当前已安装版本；开发阶段请保持签名方式一致，或在手机上先卸载旧版。 |
 | `contentProcessor` 运行后章节里的插图或段评气泡消失 | 宿主用 `\uE000QYM_<idx>_\uE001` 保护内部标记，请勿使用过于宽泛的正则（如清除所有非打印/私有区字符）误删 `\uE000`–`\uE001`。 |
 | `http.get` 传了 `maxBytes` 却仍在探测直播流/SSE 时卡住或报超出上限 | `truncateOnLimit` 默认为 `false`；必须显式传入 `truncateOnLimit: true`（或 `returnPartialOnTimeout: true`）才会进入 `requestInStream` 有界切片通道，单传 `maxBytes` 仅作为整包上限校验。 |
-| HTML 面板调用 `ui.openUrl` / `ui.openPanel` / `ui.readText` / `ui.pickFile` / `plugin.install` / `video.player.play` / `ui.tabs.openSettings` 报非用户手势被拦截 | 这些受控交互接口受用户手势门禁保护，必须在点击/触摸事件回调内同步调用，不要在页面初始化、定时器或后台推送回调中直接触发。 |
+| HTML 面板调用 `ui.openUrl` / `ui.openPanel` / `ui.readText` / `ui.pickFile` / `plugin.install` / `video.player.play` / `ui.tabs.openSettings` 报非用户手势被拦截 | 这些受控交互接口受用户手势门禁保护，必须由点击/触摸触发，不要在页面初始化、定时器或后台推送回调中直接触发。打开类接口（`openBook`、`openPanel`、`video.player.play` 等）可在点击后 10 秒内的异步链里调用一次；同一次点击里已经打开过一次、或异步耗时超过 10 秒，都会被拦截。 |
 | `plugin.install` 返回 `self_upgrade_forbidden` 或 `busy` | 宿主禁止插件通过 API 升级自身（请引导用户在插件管理页手动更新）；同一时间仅允许一个安装预览或系统交互弹窗，收到 `busy` 时请提示用户先完成当前弹窗。 |
 | `video.player.setSpeed(0.5)` 生效后变成 `0.75` | 视频播放器倍速范围为 `0.75–3.0`（与音频播放器的 `0.5–3.0` 不同），低于 `0.75` 会自动钳位至 `0.75`。 |
 | Wasm 编译或 `Memory.grow` 抛 `RangeError` / `CompileError` | 确认 `.wasm` 体积 ≤ `32 MiB` 且总内存未超出单会话 `64 MiB` 配额；当前引擎为单线程解释器，不支持 `Memory({ shared: true })`；HTML 面板中请勿使用 `eval` / `new Function`。 |

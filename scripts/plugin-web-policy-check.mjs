@@ -284,13 +284,22 @@ assert.match(
       }
     }
     let gestureListener = null;
-    const gestureWindow = { addEventListener: (type, fn) => { if (type === 'message') gestureListener = fn; }, history: {} };
+    const captureListeners = {};
+    let fakeNow = 1000000;
+    const gestureWindow = {
+      addEventListener: (type, fn, capture) => {
+        if (type === 'message') gestureListener = fn;
+        else if (capture === true) captureListeners[type] = fn;
+      },
+      history: {}
+    };
     vm.runInContext(scriptMatch[1], vm.createContext({
       window: gestureWindow,
       document: { documentElement: { setAttribute: () => {} } },
       navigator: new Navigator(),
       Navigator,
       UserActivation,
+      Date: { now: () => fakeNow },
       atob, btoa, encodeURIComponent, ArrayBuffer, Uint8Array
     }));
     const gestureSent = [];
@@ -311,6 +320,41 @@ assert.match(
     q.invoke('source.openBook', { itemId: 'x' });
     assert.equal(gestureSent[gestureSent.length - 1], 'source.openBook', 'a real gesture must let the call through');
     assert.ok(!gestureSent.includes('source.openSearch'), 'rejected calls must not reach the host');
+
+    // Issue 3：点击 → await 搜索 → openBook。真实点击之后的宽限期内放行一次「打开类」调用，用掉即作废。
+    gestureActive = false;
+    for (const type of ['pointerup', 'touchend', 'click', 'keydown']) {
+      assert.equal(typeof captureListeners[type], 'function', `preamble must record trusted ${type} in the capture phase`);
+    }
+    const sentCount = () => gestureSent.length;
+    captureListeners.click({ type: 'click', isTrusted: false });
+    await assert.rejects(q.source.openBook('x'), /用户点击/, 'synthetic (untrusted) clicks must not grant a gesture');
+    captureListeners.click({ type: 'click', isTrusted: true });
+    fakeNow += 6000; // 已超过 Chromium 约 5 秒的瞬时激活
+    await assert.rejects(q.plugin.install({}), /用户点击/, 'install still needs a live gesture');
+    await assert.rejects(q.invoke('ui.openUrl', { url: 'https://example.com' }), /用户点击/, 'openUrl still needs a live gesture');
+    let before = sentCount();
+    q.source.openBook('x');
+    assert.equal(sentCount(), before + 1, 'openBook within the grace window after a trusted click must go through');
+    await assert.rejects(q.source.openBook('y'), /用户点击/, 'one click grants a single deferred open');
+    captureListeners.pointerup({ type: 'pointerup', isTrusted: true });
+    before = sentCount();
+    q.invoke('ui.openPanel', { panel: 'assets/a.html' });
+    assert.equal(sentCount(), before + 1, 'raw invoke honors the grace window too');
+    captureListeners.keydown({ type: 'keydown', key: 'a', isTrusted: true });
+    await assert.rejects(q.source.openSearch('k'), /用户点击/, 'typing must not grant a gesture');
+    captureListeners.keydown({ type: 'keydown', key: 'Enter', isTrusted: true });
+    before = sentCount();
+    q.source.openSearch('k');
+    assert.equal(sentCount(), before + 1, 'Enter counts as a gesture');
+    captureListeners.click({ type: 'click', isTrusted: true });
+    fakeNow += 10001;
+    await assert.rejects(q.source.openBook('z'), /用户点击/, 'the grace window expires after 10s');
+    captureListeners.click({ type: 'click', isTrusted: true });
+    gestureActive = true;
+    q.source.openBook('live');
+    gestureActive = false;
+    await assert.rejects(q.source.openBook('again'), /用户点击/, 'a live-gesture open also spends the click');
   }
 
   // Navigation bridge: style attribute, setNavigation RPC, host-driven back / refresh / action events

@@ -1193,7 +1193,10 @@ export interface QingyeWebPanelBridge {
      */
     search(keyword: string, options?: QingyeSourceSearchOptions | number): Promise<QingyeSourceItemPage>;
     search(sourceId: string, keyword: string, page?: number | QingyeSourceSearchOptions): Promise<QingyeSourceItemPage>;
-    /** 推入宿主书籍详情页；必须在用户点击等交互中调用。 */
+    /**
+     * 推入宿主书籍详情页；须由用户点击触发：可在点击回调里同步调用，或在点击后 10 秒内的异步链里
+     * （如 `await source.search(...)` 之后）调用一次，一次点击只换一次打开。
+     */
     openBook(itemId: string): Promise<boolean>;
   };
   readonly sync: {

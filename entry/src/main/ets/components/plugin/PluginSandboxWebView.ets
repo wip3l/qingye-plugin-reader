@@ -463,6 +463,43 @@ ${backgroundRule}body {
       return false;
     }
   }
+  // 点击之后隔一段异步（await source.search / callPlugin）再打开详情是常见写法，但 Chromium 的瞬时激活约 5 秒就过期，
+  // 搜索往往更久。这里在捕获阶段记下最近一次真实点击（isTrusted 由浏览器给出，插件伪造不了），
+  // 之后 GESTURE_GRACE_MS 内允许一次「打开类」调用，用掉即作废；安装、外链、选文件、读剪贴板仍要求当下的手势。
+  const GESTURE_GRACE_MS = 10000;
+  const dateNow = Date.now;
+  let gestureGrantAt = 0;
+  function nowMs() {
+    return reflectApply(dateNow, Date, []);
+  }
+  function noteTrustedGesture(event) {
+    if (!event || event.isTrusted !== true) return;
+    if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+    gestureGrantAt = nowMs();
+  }
+  ['pointerup', 'touchend', 'click', 'keydown'].forEach(function(type) {
+    window.addEventListener(type, noteTrustedGesture, true);
+  });
+  const DEFERRED_GESTURE_METHODS = {
+    'source.openBook': 1,
+    'source.openSearch': 1,
+    'source.setExploreFilter': 1,
+    'ui.openPanel': 1,
+    'plugin.openRoute': 1,
+    'video.player.play': 1,
+    'ui.tabs.openSettings': 1
+  };
+  // 手势检查并消耗：当下处在交互里直接放行；否则看最近一次真实点击是否还在宽限期内。放行后宽限作废，一次点击只换一次打开。
+  function takeGesture(method) {
+    if (hasUserActivation()) {
+      gestureGrantAt = 0;
+      return true;
+    }
+    if (DEFERRED_GESTURE_METHODS[method] !== 1 || gestureGrantAt <= 0) return false;
+    const elapsed = nowMs() - gestureGrantAt;
+    gestureGrantAt = 0;
+    return elapsed >= 0 && elapsed <= GESTURE_GRACE_MS;
+  }
   let port = null;
   let nextId = 1;
   const pending = new Map();
@@ -678,7 +715,7 @@ ${backgroundRule}body {
   }
   function publicInvoke(method, payload, bytes) {
     const name = String(method || '');
-    if (GESTURE_METHODS[name] === 1 && !hasUserActivation()) {
+    if (GESTURE_METHODS[name] === 1 && !takeGesture(name)) {
       return Promise.reject(new Error(name + ' 必须在用户点击等交互中调用'));
     }
     return invoke(name, payload, bytes);
@@ -757,7 +794,7 @@ ${backgroundRule}body {
       getSummary: function() { return invoke('source.getSummary', {}); },
       openRoute: function(target) { return invoke('source.openRoute', { target: String(target || '') }); },
       openSearch: function(keyword) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('source.openSearch')) {
           return Promise.reject(new Error('source.openSearch 必须在用户点击等交互中调用'));
         }
         return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
@@ -766,7 +803,7 @@ ${backgroundRule}body {
       exploreMenus: function(sourceId) { return invoke('source.exploreMenus', { sourceId: String(sourceId || '') }); },
       exploreFilters: function(sourceId) { return invoke('source.exploreFilters', { sourceId: String(sourceId || '') }); },
       setExploreFilter: function(sourceId, title, option) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('source.setExploreFilter')) {
           return Promise.reject(new Error('source.setExploreFilter 必须在用户点击等交互中调用'));
         }
         return invoke('source.setExploreFilter', {
@@ -801,7 +838,7 @@ ${backgroundRule}body {
         return invoke('source.search', meta);
       },
       openBook: function(itemId) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('source.openBook')) {
           return Promise.reject(new Error('source.openBook 必须在用户点击等交互中调用'));
         }
         return invoke('source.openBook', { itemId: String(itemId || '') });
@@ -810,14 +847,14 @@ ${backgroundRule}body {
     plugin: Object.freeze({
       getSummary: function() { return invoke('plugin.getSummary', {}); },
       openRoute: function(target, options) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('plugin.openRoute')) {
           return Promise.reject(new Error('plugin.openRoute 必须在用户点击等交互中调用'));
         }
         var o = options && typeof options === 'object' ? options : {};
         return invoke('plugin.openRoute', Object.assign({}, o, { target: String(target || '') }));
       },
       install: function(spec, bytes) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('plugin.install')) {
           return Promise.reject(new Error('plugin.install 必须在用户点击等交互中调用'));
         }
         var s = spec && typeof spec === 'object' ? Object.assign({}, spec) : {};
@@ -965,7 +1002,7 @@ ${backgroundRule}body {
     video: Object.freeze({
       player: Object.freeze({
         play: function(spec) {
-          if (!hasUserActivation()) {
+          if (!takeGesture('video.player.play')) {
             return Promise.reject(new Error('video.player.play 必须在用户点击等交互中调用'));
           }
           return invoke('video.player.play', spec || {});
@@ -1020,7 +1057,7 @@ ${backgroundRule}body {
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       pickFile: function(spec) {
         var s = spec || {};
-        if (!hasUserActivation()) {
+        if (!takeGesture('ui.pickFile')) {
           return Promise.reject(new Error('ui.pickFile 必须在用户点击等交互中调用'));
         }
         return invoke('ui.pickFile', s).then(function(res) {
@@ -1034,20 +1071,20 @@ ${backgroundRule}body {
       share: function(spec, bytes) { return invoke('ui.share', spec || {}, bytes); },
       copyText: function(text) { return invoke('ui.copyText', { text: String(text == null ? '' : text) }); },
       readText: function(opts) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('ui.readText')) {
           return Promise.reject(new Error('ui.readText 必须在用户点击等交互中调用'));
         }
         return invoke('ui.readText', opts && typeof opts === 'object' ? opts : {});
       },
       openUrl: function(url, opts) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('ui.openUrl')) {
           return Promise.reject(new Error('ui.openUrl 必须在用户点击等交互中调用'));
         }
         var o = opts && typeof opts === 'object' ? opts : {};
         return invoke('ui.openUrl', Object.assign({}, o, { url: String(url == null ? '' : url) }));
       },
       openPanel: function(spec) {
-        if (!hasUserActivation()) {
+        if (!takeGesture('ui.openPanel')) {
           return Promise.reject(new Error('ui.openPanel 必须在用户点击等交互中调用'));
         }
         var o = spec && typeof spec === 'object' ? spec : {};
@@ -1057,7 +1094,7 @@ ${backgroundRule}body {
         getBottomBar: function() { return invoke('ui.tabs.getBottomBar', {}); },
         isMounted: function(tabId) { return invoke('ui.tabs.isMounted', { tabId: tabId == null ? '' : String(tabId) }); },
         openSettings: function() {
-          if (!hasUserActivation()) {
+          if (!takeGesture('ui.tabs.openSettings')) {
             return Promise.reject(new Error('ui.tabs.openSettings 必须在用户点击等交互中调用'));
           }
           return invoke('ui.tabs.openSettings', {});
