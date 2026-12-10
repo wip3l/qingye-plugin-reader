@@ -113,6 +113,9 @@ try {
       getTitleReaderFontFamily() { return ''; }
       getRegexRules() { return this.testSlices ? [{}] : []; }
       getRegexTextSlices() { return this.testSlices || []; }
+      // 正则命中由 testSlices 直接给出，规则只要“有”；本书人名上色按没有算。
+      getRegexRules() { return this.testSlices ? [{}] : []; }
+      getReaderNameRules() { return []; }
       ${method('buildReaderV2RegexStyles')}
     }
     globalThis.titleApi = { ReaderV2ChapterHeadStyle, ReaderTitleSplit, ReaderTitleStyleCodec, ReaderTitleStyleSettings,
