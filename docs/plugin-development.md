@@ -480,13 +480,14 @@ def run_calc(payload):
 - **自动注入的 CSP 与主题变量**：
   - 宿主会在主文档 `</head>` 前自动注入严格 CSP：
     ```text
-    default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';
+    default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://theme.qingye.local; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';
     ```
   - 面板内可直接使用标准 `WebAssembly`（含 `WebAssembly.instantiateStreaming(fetch('./codec.wasm'))` 流式编译同源 `assets/` 下的 `.wasm` 模块，或经 `window.qingye.fs.readBytes('assets/codec.wasm')` 读取后调用 `WebAssembly.instantiate`）；JS `eval` / `new Function` 仍保持禁用，且受控图片代理端点（`__proxy_image` / `__source_cover`）仅允许 `<img>` 类图片请求，拦截 `fetch` / `XHR` 直接读取。
   - 同时注入与应用浅/深色主题同步的 CSS 变量与 `color-scheme`：
     - `--qy-page-bg`、`--qy-card-bg`、`--qy-text`、`--qy-subtext`、`--qy-accent`、`--qy-divider`、`--qy-radius`（默认 `14px`）、`--qy-safe-bottom`（底栏/导航条安全避让高度）
     - 顶部导航相关（见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的 `navigationStyle`）：`--qy-safe-top`（状态栏避让，仅 `custom`）、`--qy-nav-height`（宿主胶囊所在导航行高度）、`--qy-capsule-inset`（右上角胶囊占用宽度，仅 `custom`；`default` 下均为 `0px`；胶囊被 `capsule: false` 或 `setNavigation({ capsule: false })` 隐藏时为 `0px`，运行时切换会实时更新）
     - 根节点属性 `<html data-qy-nav="host | custom">`：`host` 表示宿主已画标题栏。带 `data-qy-nav-hide` 属性的元素在 `host` 下自动隐藏，同一份页面因此能同时适配两种模式
+    - 主题壁纸：`--qy-wallpaper-url`（当前首页主题背景图，形如 `url("https://theme.qingye.local/wallpaper?v=…")`；主题没有背景图、背景是纯色或用户关了首页背景时为 `none`）、`--qy-wallpaper-aspect`（宿主显示这张图用的宽高比 `1080 / 1350`）、`--qy-wallpaper-blur`（宿主已应用的模糊，恒为 `0px`）、`--qy-wallpaper-dim`（宿主已应用的整体压暗，恒为 `0`；宿主只把图的下半部渐隐成 `--qy-page-bg`）。`<html data-qy-wallpaper="1|0">` 表示有没有壁纸。见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的「自己画壁纸」
 - **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**（`ui.proxyImageUrl` 与 `onMessage` / `onStateChange` 注册本身除外），与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
 
 | 方法 / 属性 | 说明 |
@@ -1436,6 +1437,21 @@ playBtn.onclick = () => window.qingye.video.player.play({
   { "id": "discover_tab", "title": "榜单", "panel": "assets/index.html",
     "presentation": "page", "navigationStyle": "custom", "backgroundStyle": "transparent" }
   ```
+- **自己画壁纸**（任何 HTML 面板都可用，不限页签，也不需要 `backgroundStyle`）：想自己控制模糊、遮罩、渐隐时，用宿主注入的 `--qy-wallpaper-url` 画一层底图。它是当前生效的首页主题背景图，与书架、透明页签垫的是同一张；没有壁纸时为 `none`，记得准备降级：
+
+  ```css
+  .page-backdrop {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background: var(--qy-wallpaper-url, none) center top / cover no-repeat, var(--qy-page-bg);
+    filter: blur(12px) saturate(1.1);
+  }
+  .page-scrim { position: fixed; inset: 0; z-index: 0; background: var(--qy-page-bg); opacity: .55; pointer-events: none; }
+  html[data-qy-wallpaper="0"] .page-backdrop { display: none; }
+  ```
+
+  - 壁纸来自独立的 `https://theme.qingye.local` 源：CSS 背景与 `<img>` 可以显示，但它对面板是跨源资源，画进 `canvas` 后读不出像素、`fetch` 也读不到内容（主题包里可能是用户自己的照片）。要按壁纸明暗选文字色，请用主题变量 `--qy-text` 或 `color-scheme`，不要取色。
+  - 动图背景按应用「播放动图」开关返回动图或第一帧静图；书架设置里另选的自定义背景只属于书架，不会出现在这里。
+  - 变量在面板加载时注入，换主题、切深浅色后面板整页重新加载才会更新（`backgroundStyle: "transparent"` 由宿主垫图的方式则实时跟随）。
 
   ```json
   { "id": "radio", "title": "电台", "panel": "assets/index.html",

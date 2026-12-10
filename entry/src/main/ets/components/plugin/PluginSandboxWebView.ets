@@ -2,7 +2,8 @@ import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
 import { PluginRegistry } from '@legado/pluginengine';
-import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy } from '../../core/plugin/PluginWebAssetPolicy';
+import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy, THEME_WALLPAPER_ORIGIN } from '../../core/plugin/PluginWebAssetPolicy';
+import { PluginThemeWallpaper } from '../../core/plugin/PluginThemeWallpaper';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
 import { PluginAudioBridge } from '../../core/plugin/PluginAudioBridge';
 import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
@@ -406,11 +407,15 @@ export struct PluginSandboxWebView {
       ? `html, body {\n  background-color: transparent;\n}\nbody {\n  color-scheme: ${colorScheme};\n}\n`
       : '';
     const pageBackground = transparent ? 'transparent' : 'var(--qy-page-bg)';
+    // 主题壁纸（方案 B）：面板自己决定怎么画（模糊、遮罩、渐隐）。宿主显示时不模糊、不整体压暗，只把底部淡成页面底色。
+    const hasWallpaper = PluginThemeWallpaper.has(this.darkMode);
+    const wallpaperValue = hasWallpaper ?
+      `url("${PluginWebAssetPolicy.themeWallpaperUrl(PluginThemeWallpaper.version(this.darkMode))}")` : 'none';
     const safeBottomRule = safeBottom > 0
       ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
       : '';
 
-    return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';">
+    return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: ${THEME_WALLPAPER_ORIGIN}; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';">
 <style id="qingye-theme-tokens">
 :root {${rootColorScheme}
   --qy-page-bg: ${pageBg};
@@ -424,6 +429,10 @@ export struct PluginSandboxWebView {
   --qy-safe-top: ${safeTop}px;
   --qy-nav-height: ${navHeight}px;
   --qy-capsule-inset: ${capsuleInset}px;
+  --qy-wallpaper-url: ${wallpaperValue};
+  --qy-wallpaper-aspect: 1080 / 1350;
+  --qy-wallpaper-blur: 0px;
+  --qy-wallpaper-dim: 0;
 }
 html[data-qy-nav="host"] [data-qy-nav-hide] {
   display: none !important;
@@ -513,6 +522,7 @@ ${backgroundRule}body {
   const hasBackdrop = ${transparent && this.hostBackdrop ? 'true' : 'false'};
   document.documentElement.setAttribute('data-qy-background', backgroundStyle);
   document.documentElement.setAttribute('data-qy-backdrop', hasBackdrop ? '1' : '0');
+  document.documentElement.setAttribute('data-qy-wallpaper', ${hasWallpaper ? "'1'" : "'0'"});
   const backListeners = new Set();
   const refreshListeners = new Set();
   const actionListeners = new Set();
@@ -1184,6 +1194,41 @@ ${backgroundRule}body {
   }
 
   /** source.read 结果里的封面：宿主按书源规则下载（必要时解密），不经插件 domains 白名单，也不把原地址交给面板。 */
+  /**
+   * 主题壁纸：只回图片请求，且不带 CORS 头——对插件页面是跨源资源，能显示但读不到像素。
+   * 每次都按当前主题取图，地址里的版本号只负责让缓存失效。
+   */
+  private serveThemeWallpaper(url: string, req?: WebResourceRequest): WebResourceResponse | null {
+    if (!PluginWebAssetPolicy.isThemeWallpaperUrl(url)) return null;
+    if (!PluginSandboxWebView.allowsImageRequest(req)) {
+      return PluginSandboxWebView.denyResponse('Wallpaper requires image request');
+    }
+    const resp = new WebResourceResponse();
+    resp.setResponseIsReady(false);
+    const fail = (): void => {
+      resp.setResponseData('');
+      resp.setResponseCode(404);
+      resp.setReasonMessage('No wallpaper');
+      resp.setResponseIsReady(true);
+    };
+    PluginThemeWallpaper.loadBytes(getContext(this), this.darkMode)
+      .then((bytes: Uint8Array | null) => {
+        const mime = bytes ? PluginSandboxWebView.detectImageMime(bytes) : '';
+        if (!bytes || !mime) {
+          fail();
+          return;
+        }
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        resp.setResponseCode(200);
+        resp.setReasonMessage('OK');
+        resp.setResponseMimeType(mime);
+        resp.setResponseData(buf);
+        resp.setResponseIsReady(true);
+      })
+      .catch(() => fail());
+    return resp;
+  }
+
   private serveSourceCover(url: string, req?: WebResourceRequest): WebResourceResponse | null {
     const itemId = PluginSourceAccessBridge.parseCoverProxyUrl(url, this.pluginId);
     if (!itemId) return null;
@@ -1420,6 +1465,8 @@ ${backgroundRule}body {
             }
             const isMainFrame = event?.request?.isMainFrame() === true;
             if (!isMainFrame) {
+              const wallpaper = this.serveThemeWallpaper(url, event?.request);
+              if (wallpaper) return wallpaper;
               const sourceCover = this.serveSourceCover(url, event?.request);
               if (sourceCover) return sourceCover;
               const proxied = this.serveProxiedImage(url, event?.request);

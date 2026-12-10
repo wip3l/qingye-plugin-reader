@@ -1,6 +1,12 @@
 import { normalizeSafePluginRelPath } from '@legado/pluginengine';
 
 export const PLUGIN_VIRTUAL_ORIGIN: string = 'https://plugin.qingye.local';
+/**
+ * 主题壁纸单独放在另一个虚拟源下：对插件页面是跨源图片，CSS 背景与 <img> 能显示，
+ * 但画进 canvas 会被污染、fetch 没有 CORS 头读不到，插件脚本拿不到像素（主题包里可能是用户自己的照片）。
+ */
+export const THEME_WALLPAPER_ORIGIN: string = 'https://theme.qingye.local';
+const THEME_WALLPAPER_PATH: string = '/wallpaper';
 
 export interface ResolvedPluginWebAsset {
   pluginId: string;
@@ -149,6 +155,18 @@ export class PluginWebAssetPolicy {
     if (url === 'about:blank' || url === 'about:srcdoc') return true;
     const resolved = PluginWebAssetPolicy.resolveVirtualAsset(url, expectedPluginId);
     return resolved !== null;
+  }
+
+  /** 面板注入的壁纸地址；v 只用来让主题切换后浏览器缓存失效，取图时宿主总是读当前生效的那张。 */
+  static themeWallpaperUrl(version: string): string {
+    return `${THEME_WALLPAPER_ORIGIN}${THEME_WALLPAPER_PATH}?v=${encodeURIComponent(version || '0')}`;
+  }
+
+  static isThemeWallpaperUrl(url: string): boolean {
+    const base = `${THEME_WALLPAPER_ORIGIN}${THEME_WALLPAPER_PATH}`;
+    if (!url || !url.startsWith(base)) return false;
+    const rest = url.slice(base.length);
+    return rest === '' || rest.startsWith('?');
   }
 
   static allowsImageProxyRequest(method: string, secFetchDest: string, accept: string): boolean {

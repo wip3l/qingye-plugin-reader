@@ -22,6 +22,20 @@ vm.runInContext(
 );
 const { PluginWebAssetPolicy } = ctx.api;
 
+// 主题壁纸地址：独立虚拟源，只认 /wallpaper（可带查询），不与插件资源、图片代理混用。
+{
+  const wallpaperUrl = PluginWebAssetPolicy.themeWallpaperUrl('12.3.d.grid');
+  assert.equal(wallpaperUrl, 'https://theme.qingye.local/wallpaper?v=12.3.d.grid');
+  assert.ok(PluginWebAssetPolicy.isThemeWallpaperUrl(wallpaperUrl));
+  assert.ok(PluginWebAssetPolicy.isThemeWallpaperUrl('https://theme.qingye.local/wallpaper'));
+  assert.ok(!PluginWebAssetPolicy.isThemeWallpaperUrl('https://theme.qingye.local/wallpaper/../etc'));
+  assert.ok(!PluginWebAssetPolicy.isThemeWallpaperUrl('https://theme.qingye.local/wallpaperx'));
+  assert.ok(!PluginWebAssetPolicy.isThemeWallpaperUrl('https://theme.qingye.local.evil.com/wallpaper'));
+  assert.ok(!PluginWebAssetPolicy.isThemeWallpaperUrl('https://plugin.qingye.local/wallpaper'));
+  assert.equal(PluginWebAssetPolicy.resolveVirtualAsset(wallpaperUrl, 'io.qingye.sample.jsdict'), null,
+    'the wallpaper origin must not resolve to plugin assets');
+}
+
 // 1. Virtual URL builder
 const panelUrl = PluginWebAssetPolicy.buildPanelUrl('io.qingye.sample.jsdict', 'assets/card.html');
 assert.equal(panelUrl, 'https://plugin.qingye.local/io.qingye.sample.jsdict/assets/card.html');
@@ -158,6 +172,7 @@ assert.match(
   // backgroundStyle 相关的局部变量：先按默认不透明渲染，下面再单独渲染一次透明面板。
   const renderBackground = (transparent, hostBackdrop) => new Function(
     'rootColorScheme', 'backgroundRule', 'pageBackground', 'transparent',
+    'THEME_WALLPAPER_ORIGIN', 'hasWallpaper', 'wallpaperValue',
     'pageBg', 'cardBg', 'textPrimary', 'textSub', 'accent', 'divider', 'safeBottom', 'safeBottomRule', 'initJson',
     'proxyBase', 'navStyle', 'safeTop', 'navHeight', 'capsuleInset', 'hostCapsuleInset', 'capsuleHideable',
     `return ${templateExpr.replace(/this\.darkMode/g, 'true').replace(/this\.hostBackdrop/g, String(hostBackdrop))};`
@@ -166,6 +181,7 @@ assert.match(
     transparent ? 'html, body {\n  background-color: transparent;\n}\nbody {\n  color-scheme: dark;\n}\n' : '',
     transparent ? 'transparent' : 'var(--qy-page-bg)',
     transparent,
+    'https://theme.qingye.local', transparent, transparent ? 'url("https://theme.qingye.local/wallpaper?v=7.0.d.grid")' : 'none',
     '#111111', '#222222', '#EEEEEE', '#999999', '#0A59F7', '#333333', 0, '', '{}',
     'https://plugin.qingye.local/io.demo/__proxy_image', 'default', 0, 52, 0, 0, false
   );
@@ -180,9 +196,19 @@ assert.match(
     assert.match(clear, /body \{\n  background-color: transparent;/, 'transparent panels do not paint --qy-page-bg');
     assert.ok(clear.includes('const backgroundStyle = "transparent";') && clear.includes('const hasBackdrop = true;'));
     assert.ok(renderBackground(true, false).includes('const hasBackdrop = false;'));
+    // 方案 B：主题壁纸变量。有壁纸时给跨源地址，没有时为 none；CSP 只多放行壁纸源，不放开其他外部图片。
+    assert.ok(opaque.includes('--qy-wallpaper-url: none;') && opaque.includes("setAttribute('data-qy-wallpaper', '0')"));
+    assert.ok(clear.includes('--qy-wallpaper-url: url("https://theme.qingye.local/wallpaper?v=7.0.d.grid");'));
+    assert.ok(clear.includes("setAttribute('data-qy-wallpaper', '1')"));
+    for (const html of [opaque, clear]) {
+      assert.ok(html.includes("img-src 'self' data: https://theme.qingye.local;"), 'CSP must allow only the wallpaper origin');
+      assert.ok(html.includes('--qy-wallpaper-aspect: 1080 / 1350;') && html.includes('--qy-wallpaper-blur: 0px;') &&
+        html.includes('--qy-wallpaper-dim: 0;'));
+    }
   }
   const renderedHtml = new Function(
     'rootColorScheme', 'backgroundRule', 'pageBackground', 'transparent',
+    'THEME_WALLPAPER_ORIGIN', 'hasWallpaper', 'wallpaperValue',
     'pageBg',
     'cardBg',
     'textPrimary',
@@ -205,6 +231,7 @@ assert.match(
     '',
     'var(--qy-page-bg)',
     false,
+    'https://theme.qingye.local', false, 'none',
     '#FFFFFF',
     '#F5F5F5',
     '#111111',
@@ -573,6 +600,21 @@ assert.match(
   for (const gestureMethod of ['ui.openUrl', 'ui.readText', 'plugin.openRoute', 'plugin.install', 'video.player.play', 'ui.tabs.openSettings']) {
     assert.ok(webViewSource.includes(`'${gestureMethod}': 1`), `GESTURE_METHODS must guard ${gestureMethod}`);
   }
+}
+
+{
+  const sandboxSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+  const wallpaperSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginThemeWallpaper.ets'), 'utf8');
+  assert.match(sandboxSrc, /if \(!isMainFrame\) \{\s*const wallpaper = this\.serveThemeWallpaper\(url, event\?\.request\);/,
+    'wallpaper is only served to subresource requests');
+  assert.match(sandboxSrc, /private serveThemeWallpaper[\s\S]{0,300}if \(!PluginSandboxWebView\.allowsImageRequest\(req\)\)/,
+    'wallpaper route answers image requests only');
+  assert.ok(!/serveThemeWallpaper[\s\S]{0,1500}Access-Control-Allow-Origin/.test(sandboxSrc),
+    'wallpaper responses must not carry CORS headers (keeps pixels unreadable to plugin scripts)');
+  assert.ok(wallpaperSrc.includes('if (ThemeRuntime.homeBackdropFill(darkMode, layout)) return null;') &&
+    wallpaperSrc.includes('return ThemeRuntime.homeBackdrop(darkMode, layout);'),
+    'wallpaper follows the home theme backdrop, not the shelf custom backdrop');
+  assert.ok(!wallpaperSrc.includes('ShelfBackdropStore'), 'the shelf custom backdrop (user photo) is never exposed');
 }
 
 console.log('plugin-web-policy-check passed');
