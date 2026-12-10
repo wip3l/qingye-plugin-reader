@@ -8,6 +8,7 @@ import {
   PluginRegistry,
   PluginSourceExploreFilter,
   PluginSourceExploreMenu,
+  PluginSourceExploreOptions,
   PluginSourceInfo,
   PluginSourceItem,
   PluginSourceItemPage,
@@ -336,23 +337,53 @@ export class PluginSourceAccessBridge {
     for (const id of stale) scope.menus.delete(id);
   }
 
+  /** 这个书源是调用方插件自己声明的内容源（影子书源地址里的插件 id 与调用方一致）。 */
+  private static isOwnContentSource(pluginId: string, source: BookSource): boolean {
+    return PluginContentSourceBridge.isPluginSource(source) &&
+      parsePluginShadowSourceUrl(source.bookSourceUrl || '').pluginId === pluginId;
+  }
+
   static async explore(context: Context, pluginId: string, sourceId: string, menuId: string,
-    page: number): Promise<PluginSourceItemPage> {
+    page: number, options?: PluginSourceExploreOptions): Promise<PluginSourceItemPage> {
     PluginSourceAccessBridge.assertOnlineReading();
     const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
     const scope = PluginSourceAccessBridge.scope(pluginId);
-    let entry = scope.menus.get(menuId);
-    if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
-      await PluginSourceAccessBridge.exploreMenus(context, pluginId, sourceId);
-      entry = scope.menus.get(menuId);
+    const customUrl = options && options.url ? options.url : '';
+    const filters = options && options.filters && Object.keys(options.filters).length > 0 ? options.filters : undefined;
+    // 自定义地址 / 筛选原样交给内容源 handler：只允许插件对自己的内容源这么做，
+    // 别人的书源（含其他插件的内容源）仍只能按 exploreMenus 给出的菜单浏览。
+    if ((customUrl || filters) && !PluginSourceAccessBridge.isOwnContentSource(pluginId, source)) {
+      throw new Error('source.explore 的 url / filters 只能用于本插件自己声明的内容源');
     }
-    if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
-      throw new Error('发现菜单不存在，请重新调用 source.exploreMenus');
+    let target: ExploreEntry;
+    if (customUrl) {
+      target = { title: '', url: customUrl, sourceUrl: source.bookSourceUrl, sourceName: source.bookSourceName || '' };
+    } else {
+      let entry = scope.menus.get(menuId);
+      if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
+        await PluginSourceAccessBridge.exploreMenus(context, pluginId, sourceId);
+        entry = scope.menus.get(menuId);
+      }
+      if (!entry || entry.sourceUrl !== source.bookSourceUrl) {
+        throw new Error('发现菜单不存在，请重新调用 source.exploreMenus');
+      }
+      target = entry;
     }
-    const target: ExploreEntry = entry;
+    if (filters) {
+      // 复制一份再带上筛选，别改到缓存里的菜单条目。
+      target = {
+        title: target.title,
+        url: target.url,
+        sourceUrl: target.sourceUrl,
+        sourceName: target.sourceName,
+        groupTitle: target.groupTitle,
+        filters: filters
+      };
+    }
+    const exploreTarget: ExploreEntry = target;
     const pageInfo = new ExplorePageInfo();
     const books = await PluginSourceAccessBridge.withExploreSlot(scope,
-      (): Promise<SearchBook[]> => scope.explore.explore(target, page, MAX_EXPLORE_ITEMS, null, pageInfo));
+      (): Promise<SearchBook[]> => scope.explore.explore(exploreTarget, page, MAX_EXPLORE_ITEMS, null, pageInfo));
     const result: PluginSourceItemPage = {
       items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, MAX_EXPLORE_ITEMS)),
       notice: books.length === 0 ? scope.explore.getNoticeMessage() : '',

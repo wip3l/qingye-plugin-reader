@@ -735,7 +735,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.source.exploreMenus(sourceId)` | `source.read` | 该书源的发现菜单 `[{ id, title, group }]` |
 | `qingye.source.exploreFilters(sourceId)` | `source.read` | 该书源的平台与筛选项 `[{ title, options, selected, kind: "platform" \| "filter" }]`；没有时为空数组 |
 | `qingye.source.setExploreFilter(sourceId, title, option)` | `source.read` | 切换平台或筛选（写入书源变量，与应用发现页共用同一份选择），返回切换后的平台与筛选项；菜单随之变化，需重新调用 `exploreMenus` |
-| `qingye.source.explore(sourceId, menuId, page?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished, hasMore, total?, pageCount? }`；`finished` 恒为 `true`，翻页看 `hasMore` |
+| `qingye.source.explore(sourceId, menuId, page?, { url?, filters? }?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished, hasMore, total?, pageCount? }`；`finished` 恒为 `true`，翻页看 `hasMore`。`url` / `filters` 只对本插件自己的内容源生效，用于组合筛选，见 6.10.2 |
 | `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }`；也接受 `search(sourceId, keyword, page?)` |
 | `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
 | `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
@@ -1482,6 +1482,18 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
   ```
 
   没有平台项、但菜单带 `group`（如「男频 / 女频」）的书源，可以直接按 `group` 在本地分组展示，不需要切换。
+- **自定义筛选（本插件自己的内容源）**：分类页要「题材 × 状态 × 地区 × 排序」组合筛选时，不必把每种组合都预生成成菜单。对**本插件 `contentSources` 声明的源**，`explore` 可以带第四个参数 `{ url?, filters? }`，宿主把它原样交给该源的 `explore` handler（入参 `{ url, page, filters }`），返回的条目照样有宿主 `id`，点中可直接 `openBook`：
+
+  ```js
+  const self = (await qingye.source.list()).find((s) => s.isPlugin && s.name === '示例站 · 小说');
+  const page = await qingye.source.explore(self.id, null, 1, {
+    url: 'category',                                       // 给了 url 时 menuId 可传 null；也可沿用某个菜单 id
+    filters: { genre: 'xuanhuan', status: 'finished', region: 'cn', sort: 'hot' }
+  });
+  card.onclick = () => qingye.source.openBook(page.items[0].id);
+  ```
+
+  `filters` 至多 16 项，键为 1-32 位字母、数字、点、连字符或下划线，值为字符串 / 数字 / 布尔（统一转成至多 128 字的字符串，空值丢弃）；`url` 1-512 字。对别人的书源（含其他插件的内容源）传 `url` / `filters` 会报错——它们仍只能按 `exploreMenus` 的菜单浏览，筛选走 `setExploreFilter`。后台 JS / Python 插件的 `qingye.source.explore` 参数相同（Python 也可写 `explore(sid, None, 1, url=..., filters=...)`）。
 - **限制**：以上方法都只能由用户前台交互触发，正文处理、阅读事件等后台管道调用会被拦截；HTML 面板里的 `openBook` 与 `setExploreFilter` 还必须在点击等手势回调中调用。声明 `source.read` 的插件与 `source.manage` 一样需要用户确认在线解析须知，未启用在线阅读时抛错。
 
 ### 6.11 `ticketStyles`（票夹自定义票面样式）

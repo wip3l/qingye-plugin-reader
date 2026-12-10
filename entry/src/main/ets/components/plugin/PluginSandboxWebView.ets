@@ -812,9 +812,20 @@ ${backgroundRule}body {
           option: String(option == null ? '' : option)
         });
       },
-      explore: function(sourceId, menuId, page) {
+      // explore(sourceId, menuId, page, { url?, filters? }) 或 explore(sourceId, menuId, { page?, url?, filters? })；
+      // url / filters 只对本插件自己的内容源生效，原样交给它的 explore handler，给了 url 时 menuId 可传 null。
+      explore: function(sourceId, menuId, page, opts) {
+        var o = opts;
+        if (page !== null && typeof page === 'object') {
+          o = page;
+          page = o.page;
+        }
         var meta = { sourceId: String(sourceId || ''), menuId: String(menuId || '') };
         if (page !== undefined && page !== null) meta.page = Number(page);
+        if (o && typeof o === 'object') {
+          if (o.url !== undefined && o.url !== null) meta.url = String(o.url);
+          if (o.filters !== undefined && o.filters !== null) meta.filters = o.filters;
+        }
         return invoke('source.explore', meta);
       },
       search: function(keyword, opts) {

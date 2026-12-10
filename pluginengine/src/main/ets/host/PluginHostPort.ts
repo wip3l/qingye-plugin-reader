@@ -231,6 +231,17 @@ export interface PluginSourceItemPage {
   pageCount?: number;
 }
 
+/**
+ * source.explore 的可选参数（已由能力守卫校验）：只对调用方插件自己声明的内容源生效，
+ * 原样交给该内容源的 explore handler（`{ url, page, filters }`），用于题材 × 状态 × 排序之类的组合筛选。
+ */
+export interface PluginSourceExploreOptions {
+  /** 自定义分类地址，替代 menuId。 */
+  url?: string;
+  /** 筛选键值，透传为 handler 入参 filters。 */
+  filters?: Record<string, string>;
+}
+
 export interface PluginSourceSearchRequest {
   keyword: string;
   sourceIds: string[];
@@ -732,7 +743,8 @@ export interface PluginEngineHostPort {
   getPluginSourceExploreFilters?(pluginId: string, sourceId: string): Promise<PluginSourceExploreFilter[]>;
   setPluginSourceExploreFilter?(pluginId: string, sourceId: string, title: string,
     option: string): Promise<PluginSourceExploreFilter[]>;
-  explorePluginSource?(pluginId: string, sourceId: string, menuId: string, page: number): Promise<PluginSourceItemPage>;
+  explorePluginSource?(pluginId: string, sourceId: string, menuId: string, page: number,
+    options?: PluginSourceExploreOptions): Promise<PluginSourceItemPage>;
   searchPluginSources?(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage>;
   openPluginSourceBook?(pluginId: string, itemId: string): Promise<boolean>;
 

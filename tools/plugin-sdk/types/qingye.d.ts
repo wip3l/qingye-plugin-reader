@@ -714,6 +714,15 @@ export interface QingyeSourceInfo {
   isPlugin: boolean;
 }
 
+/** `source.explore` 的自定义分类 / 筛选（仅本插件自己的内容源）。 */
+export interface QingyeSourceExploreOptions {
+  page?: number;
+  /** 自定义分类地址，替代 menuId；1-512 字。 */
+  url?: string;
+  /** 至多 16 项；键 1-32 位字母、数字、点、连字符或下划线；值为字符串 / 数字 / 布尔（转成至多 128 字的字符串，空值丢弃）。 */
+  filters?: Record<string, string | number | boolean>;
+}
+
 export interface QingyeSourceExploreMenu {
   id: string;
   title: string;
@@ -997,7 +1006,9 @@ export interface QingyeHostNamespace {
     exploreFilters(sourceId: string): QingyeSourceExploreFilter[];
     /** 切换平台或筛选（写入书源变量，与发现页共用），返回切换后的平台 / 筛选项。 */
     setExploreFilter(sourceId: string, title: string, option: string): QingyeSourceExploreFilter[];
-    explore(sourceId: string, menuId: string, page?: number): QingyeSourceItemPage;
+    /** 见面板版 `source.explore`：`url` / `filters` 只对本插件自己的内容源生效。 */
+    explore(sourceId: string, menuId: string | null, page?: number | QingyeSourceExploreOptions,
+      options?: QingyeSourceExploreOptions): QingyeSourceItemPage;
     search(keyword: string, options?: QingyeSourceSearchOptions): QingyeSourceItemPage;
     /** 推入宿主书籍详情页。 */
     openBook(itemId: string): boolean;
@@ -1186,7 +1197,13 @@ export interface QingyeWebPanelBridge {
     exploreFilters(sourceId: string): Promise<QingyeSourceExploreFilter[]>;
     /** 切换平台或筛选（写入书源变量，与发现页共用）；必须在用户点击等交互中调用。返回切换后的平台 / 筛选项。 */
     setExploreFilter(sourceId: string, title: string, option: string): Promise<QingyeSourceExploreFilter[]>;
-    explore(sourceId: string, menuId: string, page?: number): Promise<QingyeSourceItemPage>;
+    /**
+     * 浏览一页发现。`options.url` / `options.filters` 只对**本插件自己声明的内容源**生效：原样交给它的 explore handler
+     * （入参 `{ url, page, filters }`），用于题材 × 状态 × 排序之类的组合筛选；给了 `url` 时 `menuId` 可传 `null`。
+     * 返回的条目带宿主 id，可直接 `openBook`。也可写成 `explore(sourceId, menuId, { page, url, filters })`。
+     */
+    explore(sourceId: string, menuId: string | null, page?: number | QingyeSourceExploreOptions,
+      options?: QingyeSourceExploreOptions): Promise<QingyeSourceItemPage>;
     /**
      * 用书源搜索。结果按书名 / 作者与关键词的相关性过滤；全部被过滤时 `notice` 会说明过滤了多少条。
      * 也接受与 explore 同序的 `search(sourceId, keyword, page?)`，等价于 `search(keyword, { sourceIds: [sourceId], page })`。

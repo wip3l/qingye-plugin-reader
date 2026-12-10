@@ -36,6 +36,7 @@ import {
   PluginPickFileSource,
   PluginResolvedAudioSource,
   PluginSourceRouteTarget,
+  PluginSourceExploreOptions,
   PluginSourceSearchRequest,
   PluginSyncRouteTarget,
   PluginVideoDrmSpec,
@@ -424,6 +425,62 @@ export function normalizePluginSourceFilterText(raw: unknown, label: string, max
     throw new Error(`${label} 必须是 1-${maxLen} 个字符的文字`);
   }
   return text;
+}
+
+const MAX_PLUGIN_SOURCE_EXPLORE_FILTERS: number = 16;
+const MAX_PLUGIN_SOURCE_EXPLORE_URL_CHARS: number = 512;
+const MAX_PLUGIN_SOURCE_FILTER_VALUE_CHARS: number = 128;
+const PLUGIN_SOURCE_FILTER_KEY_RE: RegExp = /^[A-Za-z0-9_.-]{1,32}$/;
+const RESERVED_FILTER_KEYS: ReadonlySet<string> = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * source.explore 的 { url?, filters? }：url 是 1-512 字的分类地址（替代 menuId）；filters 至多 16 个键，
+ * 键为 1-32 位字母数字点连字符下划线，值为字符串 / 数字 / 布尔（统一转成至多 128 字的字符串，空值丢弃）。
+ */
+export function normalizePluginSourceExploreOptions(meta: Record<string, unknown>): PluginSourceExploreOptions {
+  const out: PluginSourceExploreOptions = {};
+  const rawUrl = meta['url'];
+  if (rawUrl !== undefined && rawUrl !== null && rawUrl !== '') {
+    const url = String(rawUrl).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!url || url.length > MAX_PLUGIN_SOURCE_EXPLORE_URL_CHARS) {
+      throw new Error(`source.explore 的 url 必须是 1-${MAX_PLUGIN_SOURCE_EXPLORE_URL_CHARS} 个字符`);
+    }
+    out.url = url;
+  }
+  const rawFilters = meta['filters'];
+  if (rawFilters === undefined || rawFilters === null) return out;
+  if (typeof rawFilters !== 'object' || Array.isArray(rawFilters)) {
+    throw new Error('source.explore 的 filters 必须是 { 键: 值 } 对象');
+  }
+  const record = rawFilters as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length > MAX_PLUGIN_SOURCE_EXPLORE_FILTERS) {
+    throw new Error(`source.explore 的 filters 最多 ${MAX_PLUGIN_SOURCE_EXPLORE_FILTERS} 项`);
+  }
+  const filters: Record<string, string> = {};
+  let count = 0;
+  for (const key of keys) {
+    if (!PLUGIN_SOURCE_FILTER_KEY_RE.test(key) || RESERVED_FILTER_KEYS.has(key)) {
+      throw new Error(`source.explore 的 filters 键 "${key.slice(0, 40)}" 无效（1-32 位字母、数字、点、连字符或下划线）`);
+    }
+    const value = record[key];
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+      throw new Error(`source.explore 的 filters.${key} 只能是字符串、数字或布尔值`);
+    }
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      throw new Error(`source.explore 的 filters.${key} 不是有效数字`);
+    }
+    const text = String(value).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (text.length > MAX_PLUGIN_SOURCE_FILTER_VALUE_CHARS) {
+      throw new Error(`source.explore 的 filters.${key} 超过 ${MAX_PLUGIN_SOURCE_FILTER_VALUE_CHARS} 个字符`);
+    }
+    if (!text) continue;
+    filters[key] = text;
+    count++;
+  }
+  if (count > 0) out.filters = filters;
+  return out;
 }
 
 const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
@@ -1128,7 +1185,10 @@ export function assertPluginCallPermitted(
       normalizePluginSourceFilterText(meta['option'], 'source.setExploreFilter 的 option', 128);
     }
     if (method === 'source.explore') {
-      normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
+      // 给了自定义 url 时 menuId 可以省略；否则仍须是 exploreMenus 返回过的菜单 id。
+      if (!normalizePluginSourceExploreOptions(meta).url) {
+        normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
+      }
       normalizePluginSourcePage(meta['page'], method);
     }
     if (method === 'source.search') {
@@ -2388,12 +2448,13 @@ export class PluginHostDispatcher {
 
       case 'source.explore': {
         const sourceId = normalizePluginSourceToken(meta['sourceId'], 'source.explore 的 sourceId');
-        const menuId = normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
+        const exploreOptions = normalizePluginSourceExploreOptions(meta);
+        const menuId = exploreOptions.url ? '' : normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
         const page = normalizePluginSourcePage(meta['page'], 'source.explore');
         if (!this.port.explorePluginSource) {
           return { metaJson: JSON.stringify({ items: [], notice: '', finished: true, hasMore: false }) };
         }
-        const result = await this.port.explorePluginSource(manifest.id, sourceId, menuId, page);
+        const result = await this.port.explorePluginSource(manifest.id, sourceId, menuId, page, exploreOptions);
         return { metaJson: JSON.stringify(result) };
       }
 

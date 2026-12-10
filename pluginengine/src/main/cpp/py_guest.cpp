@@ -283,10 +283,19 @@ class _SourceNamespace:
             'option': '' if option is None else str(option)
         })
     setExploreFilter = set_explore_filter
-    def explore(self, source_id, menu_id, page=None):
+    def explore(self, source_id, menu_id, page=None, opts=None, url=None, filters=None):
+        if isinstance(page, dict):
+            opts, page = page, page.get('page')
+        o = opts if isinstance(opts, dict) else {}
         meta = {'sourceId': str(source_id or ''), 'menuId': str(menu_id or '')}
         if page is not None:
             meta['page'] = int(page)
+        u = url if url is not None else o.get('url')
+        f = filters if filters is not None else o.get('filters')
+        if u is not None:
+            meta['url'] = str(u)
+        if f is not None:
+            meta['filters'] = f
         return _raw_call('source.explore', meta)
     def search(self, keyword, opts=None):
         o = opts if isinstance(opts, dict) else {}

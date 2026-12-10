@@ -12,6 +12,8 @@ export interface ExploreEntry {
   sourceUrl: string;
   sourceName: string;
   groupTitle?: string;
+  /** 仅插件内容源：透传给 explore handler 的筛选值（插件经 source.explore 自定义筛选时才有）。 */
+  filters?: Record<string, string>;
 }
 
 export interface ExploreSourceOption {
@@ -209,7 +211,7 @@ export class ExploreCoordinator {
     if (!source || cancelled()) return [];
     if (PluginContentSourceBridge.isPluginSource(source)) {
       try {
-        const result = await PluginContentSourceBridge.exploreWithMeta(source, entry.url, page);
+        const result = await PluginContentSourceBridge.exploreWithMeta(source, entry.url, page, entry.filters);
         if (pageInfo) {
           pageInfo.total = result.total;
           pageInfo.pageCount = result.pageCount;

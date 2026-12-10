@@ -81,6 +81,7 @@ import {
   PluginSourceInfo,
   PluginSourceItemPage,
   PluginSourceRouteTarget,
+  PluginSourceExploreOptions,
   PluginSourceSearchRequest,
   PluginSourceSummary,
   PluginSummary,
@@ -1101,8 +1102,8 @@ export class AppPluginHost implements PluginEngineHostPort {
   }
 
   async explorePluginSource(pluginId: string, sourceId: string, menuId: string,
-    page: number): Promise<PluginSourceItemPage> {
-    return PluginSourceAccessBridge.explore(this.context, pluginId, sourceId, menuId, page);
+    page: number, options?: PluginSourceExploreOptions): Promise<PluginSourceItemPage> {
+    return PluginSourceAccessBridge.explore(this.context, pluginId, sourceId, menuId, page, options);
   }
 
   async searchPluginSources(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage> {

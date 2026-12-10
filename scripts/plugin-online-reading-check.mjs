@@ -199,8 +199,9 @@ try {
       sourceCalls.push(['setFilter', pluginId, sourceId, title, option]);
       return [{ title, options: ['起点', '番茄'], selected: option, kind: 'platform' }];
     },
-    explorePluginSource: async (pluginId, sourceId, menuId, page) => {
+    explorePluginSource: async (pluginId, sourceId, menuId, page, options) => {
       sourceCalls.push(['explore', pluginId, sourceId, menuId, page]);
+      lastExploreOptions = JSON.parse(JSON.stringify(options || {}));
       return { items: [], notice: '', finished: true };
     },
     searchPluginSources: async (pluginId, request) => {
@@ -213,6 +214,7 @@ try {
     }
   };
   const sourceCalls = [];
+  let lastExploreOptions = null;
 
   PluginRegistry.resetForTests();
   PluginEngineHost.install(mockPort);
@@ -373,6 +375,51 @@ try {
   await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
     JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1' }), undefined, fg);
   assert.deepEqual(sourceCalls.at(-1), ['explore', 'io.qingye.test.source_reader', 'aaaabbbbccccdddd', 'm1', 1]);
+  assert.deepEqual(lastExploreOptions, {}, 'plain menu explore carries no custom options');
+
+  // Issue 4：自定义 url / filters 透传给内容源 handler（宿主只对本插件自己的内容源放行，见 PluginSourceAccessBridge）。
+  await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: '', page: 2, url: ' category	',
+      filters: { genre: 'xuanhuan', status: ' finished ', year: 2024, vip: false, empty: '', none: null } }), undefined, fg);
+  assert.deepEqual(sourceCalls.at(-1), ['explore', 'io.qingye.test.source_reader', 'aaaabbbbccccdddd', '', 2],
+    'with a custom url the menuId may be omitted');
+  assert.deepEqual(lastExploreOptions, {
+    url: 'category',
+    filters: { genre: 'xuanhuan', status: 'finished', year: '2024', vip: 'false' }
+  }, 'filters are trimmed, stringified and empty values dropped');
+  await dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+    JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1', filters: { sort: 'hot' } }), undefined, fg);
+  assert.deepEqual(lastExploreOptions, { filters: { sort: 'hot' } }, 'filters also work on top of a menu id');
+  const badExplore = async (extra, pattern, label) => assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+      JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1', ...extra }), undefined, fg), pattern, label);
+  await badExplore({ filters: ['a'] }, /filters 必须是/, 'filters must be an object');
+  await badExplore({ filters: { 'bad key': 'x' } }, /filters 键/, 'filter keys are restricted');
+  await badExplore({ filters: JSON.parse('{"__proto__":"x"}') }, /filters 键/, 'reserved keys are rejected');
+  await badExplore({ filters: { a: { nested: 1 } } }, /只能是字符串、数字或布尔值/);
+  await badExplore({ filters: { a: 'x'.repeat(129) } }, /超过 128/);
+  await badExplore({ filters: Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['k' + i, 'v'])) }, /最多 16 项/);
+  await badExplore({ url: 'x'.repeat(513) }, /url 必须是/);
+  await assert.rejects(
+    () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
+      JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: '' }), undefined, fg),
+    /menuId 无效/, 'without url a menu id is still required'
+  );
+  {
+    const accessSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginSourceAccessBridge.ets'), 'utf8');
+    assert.ok(accessSrc.includes("if ((customUrl || filters) && !PluginSourceAccessBridge.isOwnContentSource(pluginId, source)) {"),
+      'custom url / filters are only allowed on the calling plugin own content sources');
+    assert.ok(accessSrc.includes("parsePluginShadowSourceUrl(source.bookSourceUrl || '').pluginId === pluginId"));
+    const coordSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/book/ExploreCoordinator.ts'), 'utf8');
+    assert.ok(coordSrc.includes('PluginContentSourceBridge.exploreWithMeta(source, entry.url, page, entry.filters)'),
+      'ExploreCoordinator forwards entry filters to the plugin handler');
+    const webSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+    assert.ok(webSrc.includes('explore: function(sourceId, menuId, page, opts) {') && webSrc.includes('meta.filters = o.filters;'));
+    const qjsSrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
+    assert.ok(qjsSrc.includes('explore: (sourceId, menuId, page, opts) => {') && qjsSrc.includes('meta.filters = o.filters;'));
+    const pySrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
+    assert.ok(pySrc.includes("def explore(self, source_id, menu_id, page=None, opts=None, url=None, filters=None):"));
+  }
   await assert.rejects(
     () => dispatcher.dispatch(readerManifest, pluginsRoot, 'source.explore',
       JSON.stringify({ sourceId: 'aaaabbbbccccdddd', menuId: 'm1', page: 0 }), undefined, fg),

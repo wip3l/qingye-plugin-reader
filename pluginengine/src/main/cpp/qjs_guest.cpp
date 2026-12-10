@@ -324,9 +324,15 @@ const char* kJsPrelude = R"JS(
       setExploreFilter: (sourceId, title, option) => call('source.setExploreFilter', {
         sourceId: String(sourceId ?? ''), title: String(title ?? ''), option: String(option ?? '')
       }),
-      explore: (sourceId, menuId, page) => {
+      explore: (sourceId, menuId, page, opts) => {
+        let o = opts;
+        if (page !== null && typeof page === 'object') { o = page; page = o.page; }
         const meta = { sourceId: String(sourceId ?? ''), menuId: String(menuId ?? '') };
         if (page !== undefined && page !== null) meta.page = Number(page);
+        if (o && typeof o === 'object') {
+          if (o.url !== undefined && o.url !== null) meta.url = String(o.url);
+          if (o.filters !== undefined && o.filters !== null) meta.filters = o.filters;
+        }
         return call('source.explore', meta);
       },
       search: (keyword, opts) => {
