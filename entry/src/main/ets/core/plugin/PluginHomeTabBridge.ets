@@ -147,7 +147,8 @@ export class PluginHomeTabBridge {
 
     PluginHomeTabBridge.cachedList = list;
     PluginHomeTabBridge.cachedMap = map;
-    PluginHomeTabBridge.cacheRevision = rev;
+    // 插件清单还没从持久化读完时不记版本号，下次取时重新汇总，避免冷启动把空列表留在缓存里。
+    PluginHomeTabBridge.cacheRevision = reg.isInitialized() ? rev : -1;
   }
 
   static listTabs(): ResolvedPluginHomeTab[] {

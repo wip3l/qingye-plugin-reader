@@ -106,6 +106,8 @@ export class PluginRegistry {
   private pool: PluginSessionPool | null = null;
   private initialized: boolean = false;
   private initPromise: Promise<void> | null = null;
+  /** 每次从持久化加载清单加一；后台影子书源同步据此判断自己是否已过期。 */
+  private loadGeneration: number = 0;
   private revision: number = 1;
   private listeners: Set<PluginRegistryListener> = new Set();
 
@@ -122,6 +124,11 @@ export class PluginRegistry {
 
   getRevision(): number {
     return this.revision;
+  }
+
+  /** 已从持久化读完插件清单（不含后台影子书源同步）。 */
+  isInitialized(): boolean {
+    return this.initialized;
   }
 
   subscribe(listener: PluginRegistryListener): () => void {
@@ -251,14 +258,53 @@ export class PluginRegistry {
       } catch (_) {}
     }
     this.initialized = true;
-    for (const rec of this.records.values()) {
-      if (getManifestContentSources(rec.manifest).length > 0) {
-        try {
-          await port.syncShadowBookSource(rec.manifest, rec.enabled);
-        } catch (_) {}
-      }
-    }
+    // 先通知界面插件清单已就绪：底栏插件页签、轻应用等不必等影子书源写库。
+    // 书源多时逐个同步可能很慢，若把通知压到同步之后，冷启动时首页会一直拿着空的插件清单。
     this.bumpRevision();
+    const generation = ++this.loadGeneration;
+    this.syncShadowSourcesInBackground(generation).catch(() => {});
+  }
+
+  /** 单个插件影子书源同步的最长等待；超时只是不再等它，不影响其余插件和界面。 */
+  static readonly SHADOW_SYNC_TIMEOUT_MS: number = 15000;
+
+  /**
+   * 启动后在后台逐个同步带 contentSources 插件的影子书源。每个插件单独限时、单独兜错；
+   * 同步时取插件当下的启用状态。期间若重新加载了清单（恢复备份等），旧的一轮直接作废。
+   */
+  private async syncShadowSourcesInBackground(generation: number): Promise<void> {
+    const port = PluginEngineHost.port();
+    const ids = Array.from(this.records.keys());
+    let changed = false;
+    for (const id of ids) {
+      if (generation !== this.loadGeneration) return;
+      const rec = this.records.get(id);
+      if (!rec || getManifestContentSources(rec.manifest).length === 0) continue;
+      try {
+        const result = await PluginRegistry.withTimeout(
+          port.syncShadowBookSource(rec.manifest, rec.enabled),
+          PluginRegistry.SHADOW_SYNC_TIMEOUT_MS
+        );
+        if (result !== false) changed = true;
+      } catch (_) {}
+    }
+    if (changed && generation === this.loadGeneration) {
+      this.bumpRevision();
+    }
+  }
+
+  /** 超时返回 false（视作没有改动），原 Promise 继续在后台跑完。 */
+  private static withTimeout(task: Promise<boolean>, ms: number): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(false), ms);
+      task.then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      }, (err: Object) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
   }
 
   private normalizeGroupName(raw: unknown): string {

@@ -697,7 +697,8 @@ export interface PluginEngineHostPort {
   openVerifyWeb(pluginId: string, spec: PluginVerifyWebSpec): Promise<string>;
 
   // Shadow book source lifecycle sync for contentSource plugins
-  syncShadowBookSource(manifest: PluginManifest, enabled: boolean): Promise<void>;
+  /** 返回书源库是否有改动；旧实现不返回值时按可能有改动处理。 */
+  syncShadowBookSource(manifest: PluginManifest, enabled: boolean): Promise<boolean>;
   removeShadowBookSource(pluginId: string): Promise<void>;
 
   // Online reading & book source manager bridge hooks (optional for test mocks)

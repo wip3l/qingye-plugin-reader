@@ -2515,6 +2515,22 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   }
 
   /** 只返回显式置底的书源；最后一项的位置不能用来推断用户意图。 */
+  /** 只取以 prefix 开头的书源地址（按原文比较，不当通配符），不加载书源正文字段。 */
+  async getBookSourceUrlsWithPrefix(prefix: string): Promise<string[]> {
+    if (!this.store || !prefix) return [];
+    const resultSet = await this.store.querySql(
+      'SELECT bookSourceUrl FROM book_sources WHERE substr(bookSourceUrl, 1, ?) = ?', [prefix.length, prefix]);
+    const urls: string[] = [];
+    try {
+      while (resultSet.goToNextRow()) {
+        urls.push(resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl')));
+      }
+    } finally {
+      resultSet.close();
+    }
+    return urls;
+  }
+
   async getBottomBookSourceUrls(): Promise<string[]> {
     if (!this.store) return [];
     const predicates = new relationalStore.RdbPredicates('book_sources');

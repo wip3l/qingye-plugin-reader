@@ -2067,13 +2067,25 @@ export class ReaderSettingsStore {
     return ReaderSettingsStore.SCREEN_ORIENTATION_SYSTEM;
   }
 
-  private static normalizeTapZoneActions(actions: string): string {
+  /** 点击区域里“菜单”动作的取值。 */
+  static readonly TAP_ACTION_MENU: number = 1;
+  /** 兜底时放回菜单的格子：九宫格正中间。 */
+  static readonly TAP_ZONE_CENTER_INDEX: number = 4;
+
+  /**
+   * 九宫格至少要留一个“菜单”格：全部改成翻页或无动作后，阅读界面就再也唤不出菜单（也就进不了设置改回来）。
+   * 没有菜单格时把正中间那格放回菜单；旧版本存下的这种配置读出来时同样修正。
+   */
+  static normalizeTapZoneActions(actions: string): string {
     const fallback = [3, 3, 2, 3, 1, 2, 2, 2, 2];
     const parts = (actions || '').split(',');
     const result: number[] = [];
     for (let i = 0; i < 9; i++) {
       const parsed = Number(parts[i]);
       result.push(Number.isFinite(parsed) && parsed >= 0 && parsed <= 3 ? Math.round(parsed) : fallback[i]);
+    }
+    if (!result.includes(ReaderSettingsStore.TAP_ACTION_MENU)) {
+      result[ReaderSettingsStore.TAP_ZONE_CENTER_INDEX] = ReaderSettingsStore.TAP_ACTION_MENU;
     }
     return result.join(',');
   }

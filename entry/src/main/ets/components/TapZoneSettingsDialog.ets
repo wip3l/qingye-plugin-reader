@@ -3,6 +3,7 @@ import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { DialogStyle } from '../theme/DialogStyle';
+import { HdsFeedback } from '../utils/HdsFeedback';
 
 /**
  * 点击区域动作设置内容（配合系统自定义对话框使用，表面材质由系统渲染）。
@@ -28,8 +29,19 @@ export struct TapZoneSettingsDialogContent {
   cycleAction(index: number): void {
     const list = this.actionsList();
     const safeIndex = Math.max(0, Math.min(8, Math.round(index)));
-    list[safeIndex] = (list[safeIndex] + 1) % 4;
+    const next = (list[safeIndex] + 1) % 4;
+    // 这是最后一个菜单格时不让改走，否则阅读界面再也唤不出菜单。
+    if (list[safeIndex] === ReaderSettingsStore.TAP_ACTION_MENU && next !== ReaderSettingsStore.TAP_ACTION_MENU &&
+      TapZoneSettingsDialogContent.menuCount(list) <= 1) {
+      HdsFeedback.showToast('至少保留一个“菜单”区域，否则阅读时无法唤出菜单；可先把别的格子设成菜单再改这一格');
+      return;
+    }
+    list[safeIndex] = next;
     this.saveActions(list.join(','));
+  }
+
+  static menuCount(list: number[]): number {
+    return list.filter((action: number): boolean => action === ReaderSettingsStore.TAP_ACTION_MENU).length;
   }
 
   saveActions(actions: string): void {
@@ -41,14 +53,7 @@ export struct TapZoneSettingsDialogContent {
   }
 
   normalizeActions(actions: string): string {
-    const fallback = [3, 3, 2, 3, 1, 2, 2, 2, 2];
-    const parts = (actions || '').split(',');
-    const result: number[] = [];
-    for (let i = 0; i < 9; i++) {
-      const parsed = Number(parts[i]);
-      result.push(Number.isFinite(parsed) && parsed >= 0 && parsed <= 3 ? Math.round(parsed) : fallback[i]);
-    }
-    return result.join(',');
+    return ReaderSettingsStore.normalizeTapZoneActions(actions);
   }
 
   actionLabel(action: number): string {
@@ -118,7 +123,7 @@ export struct TapZoneSettingsDialogContent {
       .height(48)
       .alignItems(VerticalAlign.Center)
 
-      Text('点击九宫格可循环设置：无动作、菜单、下一页、上一页')
+      Text('点击九宫格可循环设置：无动作、菜单、下一页、上一页；至少保留一个菜单区域')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .width('100%')

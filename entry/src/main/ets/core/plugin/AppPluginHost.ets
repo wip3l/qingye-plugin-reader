@@ -884,7 +884,8 @@ export class AppPluginHost implements PluginEngineHostPort {
     }
   }
 
-  async syncShadowBookSource(manifest: PluginManifest, enabled: boolean): Promise<void> {
+  /** 返回书源库是否有改动；没变的影子书源不再重写，避免冷启动时每次都写库。 */
+  async syncShadowBookSource(manifest: PluginManifest, enabled: boolean): Promise<boolean> {
     const entries = getManifestShadowSourceEntries(manifest);
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
@@ -911,6 +912,7 @@ export class AppPluginHost implements PluginEngineHostPort {
         existing.enabled !== enabled ||
         existing.enabledExplore !== nextEnabledExplore ||
         existing.exploreUrl !== nextExploreUrl;
+      if (!changed) continue;
       const source = existing || new BookSource();
       source.bookSourceUrl = url;
       source.bookSourceName = nextName;
@@ -922,19 +924,21 @@ export class AppPluginHost implements PluginEngineHostPort {
       source.exploreUrl = nextExploreUrl;
       source.lastUpdateTime = now;
       await db.insertBookSource(source);
-      if (changed) changedUrls.push(url);
+      changedUrls.push(url);
     }
-    const allSources = await db.getAllBookSources();
-    for (const existing of allSources) {
-      const parsed = parsePluginShadowSourceUrl(existing.bookSourceUrl || '');
-      if (parsed.pluginId === manifest.id && !activeUrls.has(existing.bookSourceUrl)) {
-        await db.deleteBookSource(existing.bookSourceUrl);
-        changedUrls.push(existing.bookSourceUrl);
+    // 只查这个插件前缀下的书源地址，不再把全部书源（含 jsLib 等大字段）读进内存。
+    const ownUrls = await db.getBookSourceUrlsWithPrefix(AppPluginHost.shadowBookSourceUrl(manifest.id));
+    for (const ownUrl of ownUrls) {
+      const parsed = parsePluginShadowSourceUrl(ownUrl || '');
+      if (parsed.pluginId === manifest.id && !activeUrls.has(ownUrl)) {
+        await db.deleteBookSource(ownUrl);
+        changedUrls.push(ownUrl);
       }
     }
     if (changedUrls.length > 0) {
       await ExploreResultCache.invalidateSources(this.context, changedUrls);
     }
+    return changedUrls.length > 0;
   }
 
   async removeShadowBookSource(pluginId: string): Promise<void> {
