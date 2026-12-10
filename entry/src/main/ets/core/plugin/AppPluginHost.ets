@@ -20,6 +20,7 @@ import {
   Bookmark,
   BookSource,
   BudgetedRegexReplace,
+  CookieStore,
   digestHashHex,
   HttpClient,
   HttpRequest,
@@ -29,6 +30,7 @@ import {
 import {
   buildPluginShadowSourceUrl,
   getManifestShadowSourceEntries,
+  matchesDomainAllowlist,
   parsePluginShadowSourceUrl,
   PluginAccountRouteTarget,
   PluginAccountSummary,
@@ -111,6 +113,7 @@ import { PluginSourceAccessBridge } from './PluginSourceAccessBridge';
 import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 import { PluginVideoBridge } from './PluginVideoBridge';
+import { PluginCookieJars } from './PluginCookieJar';
 
 /** 返回 false 表示这一页现在接不了（被盖住等），交给下一个订阅者或宿主兜底。 */
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => boolean | void;
@@ -464,6 +467,10 @@ export class AppPluginHost implements PluginEngineHostPort {
       }
     }
     if (touched) await store.flush();
+  }
+
+  async clearPluginCookies(pluginId: string): Promise<void> {
+    PluginCookieJars.clearPlugin(pluginId);
   }
 
   async httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse> {
@@ -925,7 +932,44 @@ export class AppPluginHost implements PluginEngineHostPort {
       return res.body || '';
     } finally {
       AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
+      // 验证窗口是 ArkWeb 页面，Cookie 落在全局库；插件请求用自己的分库，把这次验证 / 登录得到的
+      // Cookie 记到插件名下，否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
+      AppPluginHost.importVerifyCookies(pluginId, spec.url);
     }
+  }
+
+  /**
+   * 只导入验证地址所在主机，以及清单里与它同站（末两级域名相同）的精确域名的 Cookie；通配域名无法枚举，不导入。
+   * 每个主机都要在插件的 domains 白名单内（打开验证窗口前引擎已校验过起始地址，这里再兜一次底），
+   * 不能借验证窗口把白名单外站点的登录 Cookie 带进插件。
+   */
+  private static importVerifyCookies(pluginId: string, url: string): void {
+    try {
+      const host = AppPluginHost.hostOf(url);
+      if (!host) return;
+      const site = host.split('.').slice(-2).join('.');
+      const targets: string[] = [`https://${host}/`];
+      const rec = PluginRegistry.getInstance().getPlugin(pluginId);
+      const domains: string[] = rec ? rec.manifest.domains : [];
+      if (!matchesDomainAllowlist(host, domains)) return;
+      for (const domain of domains) {
+        const clean = domain.trim().toLowerCase().replace(/:\d+$/, '');
+        if (!clean || clean.includes('*') || clean === host) continue;
+        if (clean === site || clean.endsWith(`.${site}`)) targets.push(`https://${clean}/`);
+      }
+      const jar = PluginCookieJars.forPlugin(pluginId);
+      for (const target of targets) {
+        const pairs = CookieStore.getRequestCookie(target);
+        if (pairs) jar.importPairs(target, pairs);
+      }
+    } catch (error) {
+      console.warn('[AppPluginHost] import verify cookies failed:', pluginId, String(error));
+    }
+  }
+
+  private static hostOf(url: string): string {
+    const match = (url || '').match(/^https?:\/\/(?:[^@\/?#]*@)?([^\/?#:]+)/i);
+    return match ? match[1].toLowerCase() : '';
   }
 
   /** 返回书源库是否有改动；没变的影子书源不再重写，避免冷启动时每次都写库。 */

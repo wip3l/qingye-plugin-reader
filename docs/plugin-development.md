@@ -386,7 +386,9 @@ my-plugin.qyplugin (ZIP)
   - 私有/保留/回环 IPv4 与 IPv6（涵盖简写、十进制整数、八进制、十六进制与 IPv4 映射 IPv6，如 `127.1`、`2130706433`、`0x7f.0.0.1`、`[::ffff:127.0.0.1]`、`100.64.0.0/10`、`169.254.0.0/16` 等）；
   - 本机与内网主机后缀：`localhost`、`.localhost`、`.local`、`.internal`、`.home.arpa`；
   - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒）。
-- **Cookie 隔离**：每个插件的 HTTP 请求按 `plugin://<pluginId>` 分区存储 Cookie，与主应用及其他插件隔离。
+- **Cookie 隔离**：每个插件有自己的 Cookie 库（`qingye.http`、插件内容源的封面 / 正文图片下载共用），按 RFC 6265 处理 `Domain` / `Path` / `Expires` / `Max-Age` / `Secure`；插件请求**不会**带上用户在应用内（书源、网页登录）的 Cookie，插件响应写下的 Cookie 也不会进入应用或其他插件。会话 Cookie 只在内存中，重启应用即失效；带过期时间的持久保存，每个插件最多 `300` 条（超出丢最旧的）。卸载插件时清空。
+  - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView，结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，保存 30 天，下次验证覆盖）；只导入 `domains` 白名单内的主机。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
+  - **升级说明**：此前插件 Cookie 与应用共用全局库；升级后插件 Cookie 库从空开始，依赖 Cookie 登录的插件需要用户重新登录一次。
 - **已知系统限制**：HarmonyOS API 22 以下系统网络栈无法停在 `3xx`，重定向会由系统自动跟随；宿主在收到响应后对可观测的 `finalUrl` 事后复核，不合规即丢弃响应。
 
 ### 3.6 在线内容扩展使用须知触发条件
@@ -729,7 +731,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }`。有 `handler` 时宿主先调用它（入参为 `data`），返回对象作为面板初始数据；当前页面接不了面板时（如首页插件页签）以全屏页打开 |
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
-| `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
+| `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串；窗口里得到的 Cookie 会导入本插件的 Cookie 库（见 3.5「Cookie 隔离」） |
 | `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/...", source?: "file" \| "image" \| "camera" }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。`accept` 也可写图片 MIME（`image/*` 等同 `.png .jpg .jpeg .webp .gif .bmp`，或 `image/png`、`image/jpeg` 等）。`source` 选来源：`"file"` 系统文件选择器、`"image"` 系统图库、`"camera"` 系统相机现拍（照片不进图库）；省略时 `accept` 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则直接用文件选择器（`as: "text"` 总是文件选择器）。图库 / 拍照得到的 HEIC 等不在 `accept` 内的格式、或超过大小上限的照片，宿主按 EXIF 摆正、必要时缩小后转成 `accept` 允许的格式（JPEG / WebP / PNG），返回的 `name` 扩展名随之改变。所选文件扩展名不在 `accept` 内时报错；用户取消返回 `null` |
 | `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
 | `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |

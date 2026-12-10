@@ -62,7 +62,7 @@ import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { StartupCoverTextStore } from '../utils/StartupCoverTextStore';
 import { Book, BookSourceRuntimeStore, NativeSourceInteraction, SourceScriptNotice,
-  TlsTrustStore } from '@legado/sourceengine';
+  SourceCookieJar, TlsTrustStore } from '@legado/sourceengine';
 import { AppSourceInteraction } from '../utils/AppSourceInteraction';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { CrashReportStore } from '../utils/CrashReportStore';
@@ -85,6 +85,8 @@ import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
 import { SourceFormProfile } from '../core/book/SourceFormProfile';
 import { SourceErrorState } from '../core/book/SourceErrorState';
+import { PluginCookieJars } from '../core/plugin/PluginCookieJar';
+import { PluginCookiePreferences } from '../core/plugin/PluginCookiePreferences';
 import { ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
@@ -200,7 +202,9 @@ export default class EntryAbility extends UIAbility {
       const loader = await import('../core/ticket/ReadingTicketLoader');
       await loader.ReadingTicketLoader.keepForDeletedBook(ticketContext, book, reason);
     };
-    SourceErrorState.install();
+    // 插件请求（plugin:// 来源）的 Cookie 按插件分库，书源仍用全局 ArkWeb Cookie。
+    PluginCookieJars.configure(new PluginCookiePreferences(this.context.getApplicationContext()));
+    SourceErrorState.install({ cookies: (sourceUrl: string): SourceCookieJar => PluginCookieJars.forSource(sourceUrl) });
     SourceScriptNotice.setHandler((sourceName: string, message: string): void => {
       HdsFeedback.showToast(sourceName ? `${sourceName}：${message}` : message);
     });

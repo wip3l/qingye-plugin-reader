@@ -658,6 +658,9 @@ export class PluginRegistry {
       await port.clearPluginSecrets(pluginId);
     } catch (_) {}
     try {
+      if (port.clearPluginCookies) await port.clearPluginCookies(pluginId);
+    } catch (_) {}
+    try {
       await port.savePluginKvJson(pluginId, '');
     } catch (_) {}
     const basePluginDir = `${port.pluginsRootDir()}/${pluginId}`;

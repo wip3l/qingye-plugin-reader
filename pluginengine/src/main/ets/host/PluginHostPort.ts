@@ -671,6 +671,8 @@ export interface PluginEngineHostPort {
   getSecret(pluginId: string, key: string): Promise<string>;
   setSecret(pluginId: string, key: string, value: string): Promise<void>;
   clearPluginSecrets(pluginId: string): Promise<void>;
+  /** 卸载时清掉插件自己的 Cookie 分库；没有分库的宿主不实现。 */
+  clearPluginCookies?(pluginId: string): Promise<void>;
 
   // Host capabilities exposed to plugins
   httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse>;

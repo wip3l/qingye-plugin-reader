@@ -1,4 +1,4 @@
-import { BookSource, SourceEngineHost, SourceExecutionState } from '@legado/sourceengine';
+import { BookSource, SourceEngineHost, SourceEngineHostAdapter, SourceExecutionState } from '@legado/sourceengine';
 
 /**
  * 书源阶段的失败原因按书源地址分开记。引擎默认只有一个全局键，书架检查、边听边下、换源等并发任务
@@ -8,8 +8,10 @@ import { BookSource, SourceEngineHost, SourceExecutionState } from '@legado/sour
 export class SourceErrorState implements SourceExecutionState {
   private errors: Map<string, string> = new Map<string, string>();
 
-  static install(): void {
-    SourceEngineHost.install({ state: new SourceErrorState() });
+  /** 引擎端口只能整体安装一次；其它端口（如插件 Cookie 分库）经 adapter 一并带进来。 */
+  static install(adapter: SourceEngineHostAdapter = {}): void {
+    adapter.state = new SourceErrorState();
+    SourceEngineHost.install(adapter);
   }
 
   bindSource(source: BookSource, target: BookSource): void {
