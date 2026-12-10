@@ -160,6 +160,7 @@ function harness(t, nestedTarget = false) {
         reloadFromPersistence: async () => { active.pluginRegistryReloads = (active.pluginRegistryReloads || 0) + 1; }
       })
     },
+    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', load: async () => [] },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
     LocalBookService: {
       TYPE_EPUB: 1,
