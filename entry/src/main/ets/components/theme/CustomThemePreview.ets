@@ -758,6 +758,8 @@ export struct CustomThemePreview {
     settings.frameTint = frame.tint;
     settings.frameBand = frame.band;
     settings.frameShift = frame.shift;
+    settings.frameGapBefore = frame.gapBefore;
+    settings.frameGapAfter = frame.gapAfter;
     return settings;
   }
 
@@ -796,6 +798,8 @@ export struct CustomThemePreview {
     settings.frameTint = frame.tint;
     settings.frameBand = frame.band;
     settings.frameShift = frame.shift;
+    settings.frameGapBefore = frame.gapBefore;
+    settings.frameGapAfter = frame.gapAfter;
     return settings;
   }
 

@@ -4610,6 +4610,8 @@ struct ThemeColorSettingsPage {
     settings.frameTint = bubble.frameTint;
     settings.frameBand = bubble.frameBand;
     settings.frameShift = bubble.frameShift;
+    settings.frameGapBefore = bubble.frameGapBefore;
+    settings.frameGapAfter = bubble.frameGapAfter;
     return settings;
   }
 
@@ -7333,6 +7335,8 @@ struct ThemeColorSettingsPage {
     settings.frameTint = bubble.frameTint;
     settings.frameBand = bubble.frameBand;
     settings.frameShift = bubble.frameShift;
+    settings.frameGapBefore = bubble.frameGapBefore;
+    settings.frameGapAfter = bubble.frameGapAfter;
     return settings;
   }
 

@@ -41,6 +41,7 @@ import {
   BubbleFrameRepeat,
   normalizeBubbleFrameBand,
   normalizeBubbleFrameShift,
+  normalizeBubbleFrameGap,
   normalizeBubbleFrameSlice,
   ThemePackageLimits,
   ThemePackageNavigation,
@@ -1258,6 +1259,8 @@ export class SchemeAssetService {
     target.frameTint = settings.frameTint === true;
     target.frameBand = normalizeBubbleFrameBand(settings.frameBand);
     target.frameShift = normalizeBubbleFrameShift(settings.frameShift);
+    target.frameGapBefore = normalizeBubbleFrameGap(settings.frameGapBefore);
+    target.frameGapAfter = normalizeBubbleFrameGap(settings.frameGapAfter);
   }
 
   /** 浅色、深色两套气泡素材一起清掉。 */
@@ -1527,6 +1530,8 @@ export class SchemeAssetService {
       bubble.frameTint = false;
       bubble.frameBand = 0;
       bubble.frameShift = 0;
+      bubble.frameGapBefore = 0;
+      bubble.frameGapAfter = 0;
       SchemeAssetService.storeBubble(record, dark, bubble, title);
     });
   }
