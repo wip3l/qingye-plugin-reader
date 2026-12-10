@@ -11,6 +11,7 @@ import {
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
+import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
@@ -276,14 +277,15 @@ struct PluginSettingsPage {
 
   @Builder
   headerActions() {
-    Button('保存')
-      .height(32)
-      .fontSize(AppFontSize.CAPTION)
-      .fontColor('#FFFFFF')
-      .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
-      .onClick(() => {
+    ImmersiveHeaderAction({
+      label: '保存',
+      tint: ThemeRuntime.accentColor(this.appDarkMode),
+      accessibilityLabel: '保存插件设置',
+      onTap: () => {
         this.saveAll();
-      })
+      }
+    })
+      .margin({ right: AppSpacing.XL })
   }
 
   @Builder

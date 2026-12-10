@@ -3037,7 +3037,7 @@ export struct BookshelfPage {
             if (this.isCompanionLayout()) {
               this.shelfGroupButton()
             }
-            if (this.bookshelfTypeCategoryEnabled) {
+            if (this.hasShelfTypeChoices()) {
               this.shelfCategoryButton()
             }
             this.shelfFilterButton()
@@ -16853,9 +16853,14 @@ export struct BookshelfPage {
     .onClick(() => this.toggleShelfCategory())
   }
 
-  /** 书架底层的分类栏（分组页那一层没有分类栏）。 */
+  /** 书架底层的分类栏（分组页那一层没有分类栏）。只有一个分类可选时不显示，免得顶着一个没法切换的标签。 */
   showsShelfScopeTabs(): boolean {
-    return this.bookshelfTypeCategoryEnabled && !this.isBookMultiSelect;
+    return this.hasShelfTypeChoices() && !this.isBookMultiSelect;
+  }
+
+  /** 开着“书籍分类”且分类栏里至少有两项可切换。 */
+  hasShelfTypeChoices(): boolean {
+    return this.bookshelfTypeCategoryEnabled && this.shelfTypeTabIds.length > 1;
   }
 
   @Builder
@@ -17357,7 +17362,7 @@ export struct BookshelfPage {
       }
       this.shelfSoloMenuItem('分组', this.shelfBaseGroupId() === 0 ? '全部书籍' : this.shelfGroupTitle(),
         $r('sys.symbol.folder'), false, true, (): void => this.openShelfMenuFromSolo('group'))
-      if (this.bookshelfTypeCategoryEnabled) {
+      if (this.hasShelfTypeChoices()) {
         this.shelfSoloMenuItem('分类栏', this.shelfCategoryExpanded ? '已展开' : '已收起',
           $r('sys.symbol.square_stack_3d'), false, false, (): void => {
             this.showShelfSoloMenu = false;

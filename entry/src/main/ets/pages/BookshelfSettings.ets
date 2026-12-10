@@ -432,8 +432,8 @@ struct BookshelfSettingsPage {
     }
     this.itemDivider()
     SettingSwitchRow({
-      title: '书籍分类',
-      description: '书架顶部按小说、漫画、有声书等类型分页',
+      title: '显示书架分类标签',
+      description: '书架顶部按小说、漫画、有声书、视频等类型分页；关闭后不显示分类栏，所有书合并显示',
       isOn: this.bookshelfTypeCategoryEnabled,
       showDivider: false,
       onChange: (value: boolean) => {

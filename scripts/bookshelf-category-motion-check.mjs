@@ -9,7 +9,7 @@ const compile = code => stripTypeScriptTypes(code.replace(/^import .*;\r?\n/gm, 
 const names = ['setShelfPage', 'applyShelfScope', 'refreshShelfTypeTabs', 'booksForShelfScope', 'isInShelfView',
   'matchesShelfGroup', 'shelfBookType', 'activeShelfTypeTab', 'shelfPageKey', 'shelfPageOrder', 'isTileLayout', 'isCompanionLayout', 'isBookcaseLayout',
   'switchShelfScopeBySelection', 'canSelectShelfPage', 'shelfCategoryPage', 'markShelfScopePanGesture', 'clearShelfScopeTransition', 'shelfBookViewPrefix', 'shelfBookRenderKey',
-  'shelfScopeTabIndex', 'shelfScopeTabHighlighted', 'onPrivateShelfEnabledChanged', 'showsShelfScopeTabs',
+  'shelfScopeTabIndex', 'shelfScopeTabHighlighted', 'onPrivateShelfEnabledChanged', 'showsShelfScopeTabs', 'hasShelfTypeChoices',
   'toggleShelfPrivateByHeaderDoubleTap', 'shelfBaseGroupId', 'isTileGroupPageKey', 'pageGroupId', 'pageTypeKey',
   'tileGroupPageKey'];
 const methods = names.map(name => {
@@ -129,6 +129,7 @@ for (const [layout, folders, active] of [['compact', false, 'list'], ['loose', f
   shelf.allBooks = [];
   shelf.applyShelfScope(false);
   assert.deepEqual(Array.from(shelf.shelfTypeTabIds), ['all'], 'an empty shelf still has one page');
+  assert.equal(shelf.showsShelfScopeTabs(), false, 'a single category page has no category bar');
   // 关闭“书籍分类”：只有“全部”一页、没有分类栏，所有类型平铺。
   shelf.allBooks = books;
   shelf.bookshelfShowAllTypeTab = true;
