@@ -35,6 +35,8 @@ export interface QingyeHttpResponse {
   headers: Record<string, string>;
   text: string;
   finalUrl: string;
+  /** 本次请求总耗时（毫秒，含宿主逐跳跟随的重定向）；可用于线路测速。http.batch 失败项也带此字段。 */
+  durationMs?: number;
   bytes?: Uint8Array;
   /** 是否因达到 maxBytes 或流式超时而截断返回 */
   truncated?: boolean;
@@ -749,8 +751,14 @@ export interface QingyeSourceItemPage {
   items: QingyeSourceItem[];
   /** 书源给出的提示（需要变量、需要人机验证、加载失败等）；没有时为空串。 */
   notice: string;
-  /** search：是否在时限内跑完所有书源；explore 恒为 true。 */
+  /** search：是否在时限内跑完所有书源；explore 恒为 true（本页已加载完，**不表示没有下一页**，翻页请看 hasMore）。 */
   finished: boolean;
+  /** 仅 explore：是否还有下一页。内容源 handler 返回了 hasMore / pageCount 时照用，否则本页有条目即为 true。 */
+  hasMore?: boolean;
+  /** 仅 explore：插件内容源 handler 返回的总条数，未提供时缺省。 */
+  total?: number;
+  /** 仅 explore：插件内容源 handler 返回的总页数，未提供时缺省。 */
+  pageCount?: number;
 }
 
 export interface QingyeSourceSearchOptions {
@@ -1176,7 +1184,12 @@ export interface QingyeWebPanelBridge {
     /** 切换平台或筛选（写入书源变量，与发现页共用）；必须在用户点击等交互中调用。返回切换后的平台 / 筛选项。 */
     setExploreFilter(sourceId: string, title: string, option: string): Promise<QingyeSourceExploreFilter[]>;
     explore(sourceId: string, menuId: string, page?: number): Promise<QingyeSourceItemPage>;
-    search(keyword: string, options?: QingyeSourceSearchOptions): Promise<QingyeSourceItemPage>;
+    /**
+     * 用书源搜索。结果按书名 / 作者与关键词的相关性过滤；全部被过滤时 `notice` 会说明过滤了多少条。
+     * 也接受与 explore 同序的 `search(sourceId, keyword, page?)`，等价于 `search(keyword, { sourceIds: [sourceId], page })`。
+     */
+    search(keyword: string, options?: QingyeSourceSearchOptions | number): Promise<QingyeSourceItemPage>;
+    search(sourceId: string, keyword: string, page?: number | QingyeSourceSearchOptions): Promise<QingyeSourceItemPage>;
     /** 推入宿主书籍详情页；必须在用户点击等交互中调用。 */
     openBook(itemId: string): Promise<boolean>;
   };
@@ -1301,6 +1314,11 @@ export interface QingyeWebPanelBridge {
     readText(options?: QingyeReadClipboardOptions): Promise<string | null>;
     /** 需 ui.openUrl，必须由用户点击触发。仅允许 http(s)，经确认弹窗后交由系统浏览器打开 */
     openUrl(url: string, options?: QingyeOpenUrlOptions): Promise<boolean>;
+    /**
+     * 必须由用户点击触发。打开本插件包内另一个 HTML 面板（如设置页）。有 `handler` 时宿主先调用它，
+     * 返回对象作为新面板的初始数据；当前页面接不了面板（如首页页签）时以全屏页打开。
+     */
+    openPanel(spec: QingyePanelOpenSpec): Promise<boolean>;
     readonly tabs: {
       getBottomBar(): Promise<QingyeBottomBarState>;
       isMounted(tabId?: string): Promise<boolean>;

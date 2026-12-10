@@ -21,6 +21,7 @@ import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
+import { PluginPanelNavController, PluginPanelNavState } from '../core/plugin/PluginPanelNav';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginAccountBridge } from '../core/plugin/PluginAccountBridge';
 import { PluginAiFeaturesBridge } from '../core/plugin/PluginAiFeaturesBridge';
@@ -107,6 +108,9 @@ struct PluginManagerPage {
   @State batchCompletedCount: number = 0;
 
   @State showToolPanelSheet: boolean = false;
+  // 工具面板的返回：先交给面板内部页 / WebView 历史，退到底才关 Sheet（与首页轻应用 Sheet 一致）。
+  private toolPanelNav: PluginPanelNavController = new PluginPanelNavController();
+  @State toolPanelNavState: PluginPanelNavState = new PluginPanelNavState();
   @State activePanelPluginId: string = '';
   @State activePanelTitle: string = '';
   @State activePanelPath: string = '';
@@ -121,6 +125,8 @@ struct PluginManagerPage {
   private activeApiInstallToken: number = 0;
 
   private unsubscribePanel: (() => void) | null = null;
+  // 被别的页（如插件全屏面板）盖住时不接 ui.openPanel，免得在看不见的页上弹 Sheet。
+  private pageVisible: boolean = true;
   private unsubscribePanelClose: (() => void) | null = null;
   private unsubscribePluginManagerPanelClose: (() => void) | null = null;
   private unsubscribeSyncPanelClose: (() => void) | null = null;
@@ -141,12 +147,14 @@ struct PluginManagerPage {
       this.showUrlImportDialog = true;
     }
     this.syncBars();
-    this.unsubscribePanel = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec) => {
+    this.unsubscribePanel = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec): boolean => {
+      if (!this.pageVisible) return false;
       this.activePanelPluginId = spec.pluginId;
       this.activePanelTitle = spec.title;
       this.activePanelPath = spec.panelPath;
       this.activePanelInitJson = JSON.stringify(spec.initialData ?? {});
       this.showToolPanelSheet = true;
+      return true;
     });
     this.unsubscribePanelClose = PluginOnlineReadingBridge.subscribePanelClose(() => {
       this.showToolPanelSheet = false;
@@ -246,10 +254,15 @@ struct PluginManagerPage {
   }
 
   onPageShow(): void {
+    this.pageVisible = true;
     this.syncBars();
     this.reloadList();
     this.checkPendingExternalImport();
     this.checkPendingApiInstall();
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
   }
 
   onBackPress(): boolean {
@@ -1913,7 +1926,7 @@ struct PluginManagerPage {
   toolPanelSheetContent() {
     Column() {
       Row() {
-        Text(this.activePanelTitle || '插件面板')
+        Text(this.toolPanelNavState.title || this.activePanelTitle || '插件面板')
           .fontSize(AppFontSize.BODY_LARGE)
           .fontWeight(FontWeight.Medium)
           .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
@@ -1935,8 +1948,12 @@ struct PluginManagerPage {
         panelPath: this.activePanelPath,
         initialDataJson: this.activePanelInitJson,
         darkMode: this.appDarkMode,
+        navController: this.toolPanelNav,
         onCloseRequest: () => {
           this.showToolPanelSheet = false;
+        },
+        onNavigationChange: (state: PluginPanelNavState): void => {
+          this.toolPanelNavState = state;
         }
       })
         .layoutWeight(1)
@@ -2465,7 +2482,16 @@ struct PluginManagerPage {
         .bindSheet($$this.showToolPanelSheet, this.toolPanelSheetContent(), {
           height: '82%',
           showClose: false,
-          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode)
+          backgroundColor: ThemeRuntime.pageColor(this.appDarkMode),
+          onWillDismiss: (action: DismissSheetAction): void => {
+            if (action.reason === DismissReason.PRESS_BACK && this.toolPanelNav.dispatchBack()) {
+              return;
+            }
+            this.showToolPanelSheet = false;
+          },
+          onDisappear: () => {
+            this.toolPanelNavState = new PluginPanelNavState();
+          }
         })
 
       Column()

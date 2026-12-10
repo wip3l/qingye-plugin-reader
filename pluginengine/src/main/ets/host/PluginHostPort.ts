@@ -219,8 +219,13 @@ export interface PluginSourceItemPage {
   items: PluginSourceItem[];
   /** 书源给出的提示（需要变量、需要验证、加载失败等），没有时为空串。 */
   notice: string;
-  /** search 是否在时限内跑完全部书源。 */
+  /** search：是否在时限内跑完全部书源；explore：恒为 true（本页已加载完，不表示没有下一页）。 */
   finished: boolean;
+  /** 仅 explore：是否还有下一页。书源给了 hasMore / pageCount 时照用，否则本页有条目即为 true。 */
+  hasMore?: boolean;
+  /** 仅 explore：插件内容源 handler 返回的总条数 / 总页数，没给时缺省。 */
+  total?: number;
+  pageCount?: number;
 }
 
 export interface PluginSourceSearchRequest {

@@ -1850,12 +1850,15 @@ export class PluginHostDispatcher {
           truncateOnLimit: sliceOpts.truncateOnLimit || undefined,
           returnPartialOnTimeout: sliceOpts.returnPartialOnTimeout || undefined
         };
+        const startedAt = Date.now();
         const resp = await this.performHttpRequest(manifest, req);
         const outMeta: Record<string, unknown> = {
           status: resp.status,
           headers: resp.headers,
           text: resp.text,
-          finalUrl: resp.finalUrl
+          finalUrl: resp.finalUrl,
+          // 含逐跳重定向的总耗时（毫秒），插件测速 / 选线路用。
+          durationMs: Date.now() - startedAt
         };
         if (resp.truncated !== undefined) outMeta['truncated'] = resp.truncated;
         if (resp.bytesRead !== undefined) outMeta['bytesRead'] = resp.bytesRead;
@@ -1894,6 +1897,7 @@ export class PluginHostDispatcher {
               timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
               followRedirects: false
             };
+            const startedAt = Date.now();
             try {
               const resp = await this.performHttpRequest(manifest, req);
               const entry: Record<string, unknown> = {
@@ -1901,7 +1905,8 @@ export class PluginHostDispatcher {
                 status: resp.status,
                 headers: resp.headers,
                 text: resp.text,
-                finalUrl: resp.finalUrl
+                finalUrl: resp.finalUrl,
+                durationMs: Date.now() - startedAt
               };
               if (responseType === 'bytes' && resp.bytes) {
                 totalBinaryBytes += resp.bytes.byteLength;
@@ -1918,6 +1923,7 @@ export class PluginHostDispatcher {
                 headers: {},
                 text: '',
                 finalUrl: '',
+                durationMs: Date.now() - startedAt,
                 error: err instanceof Error ? err.message : String(err)
               };
             }
@@ -2385,7 +2391,7 @@ export class PluginHostDispatcher {
         const menuId = normalizePluginSourceToken(meta['menuId'], 'source.explore 的 menuId');
         const page = normalizePluginSourcePage(meta['page'], 'source.explore');
         if (!this.port.explorePluginSource) {
-          return { metaJson: JSON.stringify({ items: [], notice: '', finished: true }) };
+          return { metaJson: JSON.stringify({ items: [], notice: '', finished: true, hasMore: false }) };
         }
         const result = await this.port.explorePluginSource(manifest.id, sourceId, menuId, page);
         return { metaJson: JSON.stringify(result) };

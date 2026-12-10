@@ -31,6 +31,8 @@ interface PluginMiniAppPageParams {
   panelPath?: string;
   panelTitle?: string;
   navigationStyle?: string;
+  /** direct 模式（ui.openPanel 兜底打开）带给面板的初始数据，JSON 串。 */
+  initialDataJson?: string;
 }
 
 const PAGE_HEADER_HEIGHT: number = 52;
@@ -62,6 +64,7 @@ struct PluginMiniAppPage {
   @State directPanelTitle: string = '';
   @State directEnabled: boolean = false;
   @State directNavigationStyle: string = 'default';
+  private directInitialDataJson: string = '';
   @State @Watch('applySystemBars') navState: PluginPanelNavState = new PluginPanelNavState();
   @State @Watch('applySystemBars') resolvedTab: ResolvedPluginHomeTab | null = null;
   @State initialDataJson: string = '{}';
@@ -82,6 +85,7 @@ struct PluginMiniAppPage {
     this.directPanelPath = params && params.panelPath ? String(params.panelPath) : '';
     this.directPanelTitle = params && params.panelTitle ? String(params.panelTitle) : '';
     this.directNavigationStyle = normalizeNavigationStyle(params ? params.navigationStyle : undefined);
+    this.directInitialDataJson = params && typeof params.initialDataJson === 'string' ? params.initialDataJson : '';
     this.applySystemBars();
     if (this.tabFullId) {
       PluginHubStateStore.recordOpen(getContext(this), this.tabFullId).catch(() => {});
@@ -172,7 +176,7 @@ struct PluginMiniAppPage {
       if (rec && !this.directPanelTitle) {
         this.directPanelTitle = rec.manifest.name;
       }
-      this.initialDataJson = JSON.stringify({ source: 'pluginMiniAppPage' });
+      this.initialDataJson = this.directInitialDataJson || JSON.stringify({ source: 'pluginMiniAppPage' });
       this.preparing = false;
       if (forceReload && this.directEnabled) {
         this.reloadNonce++;

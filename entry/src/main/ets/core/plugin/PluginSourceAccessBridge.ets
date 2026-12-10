@@ -17,7 +17,7 @@ import {
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { BookCoverCache } from '../../utils/BookCoverCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
-import { ExploreCoordinator, ExploreEntry, ExploreFilterGroup } from '../book/ExploreCoordinator';
+import { ExploreCoordinator, ExploreEntry, ExploreFilterGroup, ExplorePageInfo } from '../book/ExploreCoordinator';
 import { SearchCoordinator, SearchProgress } from '../book/SearchCoordinator';
 import { PluginContentSourceBridge } from './PluginContentSourceBridge';
 import { PLUGIN_VIRTUAL_ORIGIN } from './PluginWebAssetPolicy';
@@ -337,14 +337,28 @@ export class PluginSourceAccessBridge {
       throw new Error('发现菜单不存在，请重新调用 source.exploreMenus');
     }
     const target: ExploreEntry = entry;
+    const pageInfo = new ExplorePageInfo();
     const books = await PluginSourceAccessBridge.withExploreSlot(scope,
-      (): Promise<SearchBook[]> => scope.explore.explore(target, page, MAX_EXPLORE_ITEMS));
+      (): Promise<SearchBook[]> => scope.explore.explore(target, page, MAX_EXPLORE_ITEMS, null, pageInfo));
     const result: PluginSourceItemPage = {
       items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, MAX_EXPLORE_ITEMS)),
       notice: books.length === 0 ? scope.explore.getNoticeMessage() : '',
-      finished: true
+      finished: true,
+      hasMore: PluginSourceAccessBridge.exploreHasMore(pageInfo, page, books.length)
     };
+    if (pageInfo.total !== undefined) result.total = pageInfo.total;
+    if (pageInfo.pageCount !== undefined) result.pageCount = pageInfo.pageCount;
     return result;
+  }
+
+  /**
+   * 下一页还有没有：书源明说 hasMore 就照办；给了总页数按页码算；都没给时，本页有条目就当还有，
+   * 由插件翻到空页为止（和发现页上滑加载一致）。
+   */
+  private static exploreHasMore(info: ExplorePageInfo, page: number, count: number): boolean {
+    if (info.hasMore !== undefined) return info.hasMore;
+    if (info.pageCount !== undefined && info.pageCount > 0) return Math.max(1, page) < info.pageCount;
+    return count > 0;
   }
 
   /** 每个插件同时最多跑几页发现，其余排队：榜单页一口气请求十几个分区时不至于把书源站点打爆。 */
@@ -423,6 +437,11 @@ export class PluginSourceAccessBridge {
       notice = '部分书源需要人机验证，可在应用内搜索完成验证后重试';
     } else if (books.length === 0) {
       notice = coordinator.getLastFailureReason();
+      const filtered = coordinator.getRelevanceFilteredCount();
+      if (!notice && filtered > 0) {
+        // 书源有返回，但书名/作者都对不上关键词：说清楚，别让插件对着空列表猜。
+        notice = `书源返回了 ${filtered} 条结果，但书名或作者与关键词「${request.keyword}」不匹配，已全部过滤`;
+      }
     }
     const result: PluginSourceItemPage = {
       items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, request.limit)),

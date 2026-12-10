@@ -51,6 +51,13 @@ class ExplorePlatformSelector {
   currentLabel: string = '';
 }
 
+/** Paging hints a source gave for one explore page; only plugin content sources report them today. */
+export class ExplorePageInfo {
+  total?: number;
+  pageCount?: number;
+  hasMore?: boolean;
+}
+
 export class ExploreCoordinator {
   private http: HttpClient = new HttpClient(10000);
   private noticeMessage: string = '';
@@ -183,7 +190,7 @@ export class ExploreCoordinator {
   }
 
   async explore(entry: ExploreEntry, page: number = 1, maxItems: number = 0,
-    debugContext: BookSourceDebugContext | null = null): Promise<SearchBook[]> {
+    debugContext: BookSourceDebugContext | null = null, pageInfo: ExplorePageInfo | null = null): Promise<SearchBook[]> {
     const generation = this.loadGeneration;
     const cancelled = (): boolean => generation !== this.loadGeneration;
     this.noticeMessage = '';
@@ -191,7 +198,13 @@ export class ExploreCoordinator {
     if (!source || cancelled()) return [];
     if (PluginContentSourceBridge.isPluginSource(source)) {
       try {
-        return await PluginContentSourceBridge.explore(source, entry.url, page);
+        const result = await PluginContentSourceBridge.exploreWithMeta(source, entry.url, page);
+        if (pageInfo) {
+          pageInfo.total = result.total;
+          pageInfo.pageCount = result.pageCount;
+          pageInfo.hasMore = result.hasMore;
+        }
+        return result.books;
       } catch (e) {
         if (cancelled()) return [];
         const message = e instanceof Error ? e.message : String(e || '');

@@ -650,4 +650,47 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.ok(doc.includes(sym), `docs/plugin-development.md missing ${sym}`);
 }
 
+// 2026-12-10 插件作者反馈的小修批次：search 三参写法、explore 分页、面板 openPanel、工具 Sheet 返回、http 耗时。
+{
+  const start = webview.indexOf('search: function(keyword, opts) {');
+  const endToken = "return invoke('source.search', meta);";
+  const end = webview.indexOf(endToken, start);
+  assert.ok(start > 0 && end > start, 'PluginSandboxWebView must define source.search shim');
+  const body = webview.slice(start + 'search: function(keyword, opts) {'.length, end + endToken.length);
+  const calls = [];
+  const search = new Function('invoke', `return function(keyword, opts) {${body}};`)(
+    (method, meta) => { calls.push({ method, meta }); return meta; }
+  );
+  assert.deepEqual(search('海贼', { sourceIds: ['s1'], page: 2 }), { keyword: '海贼', sourceIds: ['s1'], page: 2 });
+  assert.deepEqual(search('src01', '海贼', 3), { keyword: '海贼', sourceIds: ['src01'], page: 3 });
+  assert.deepEqual(search('src01', '海贼', { limit: 5 }), { keyword: '海贼', sourceIds: ['src01'], limit: 5 });
+  assert.deepEqual(search('海贼', 2), { keyword: '海贼', page: 2 });
+  assert.ok(calls.every((c) => c.method === 'source.search'));
+}
+{
+  const guardSrc = readFile('pluginengine/src/main/ets/host/PluginCapabilityGuard.ts');
+  const accessBridge = readFile('entry/src/main/ets/core/plugin/PluginSourceAccessBridge.ets');
+  const searchCoordinator = readFile('entry/src/main/ets/core/book/SearchCoordinator.ts');
+  const exploreCoordinator = readFile('entry/src/main/ets/core/book/ExploreCoordinator.ts');
+  const appHost = readFile('entry/src/main/ets/core/plugin/AppPluginHost.ets');
+  const pluginManager = readFile('entry/src/main/ets/pages/PluginManager.ets');
+  const miniAppPage = readFile('entry/src/main/ets/pages/PluginMiniAppPage.ets');
+  assert.ok(searchCoordinator.includes('getRelevanceFilteredCount'), 'SearchCoordinator must count relevance-filtered books');
+  assert.ok(accessBridge.includes('getRelevanceFilteredCount()'), 'source.search must explain fully filtered results');
+  assert.ok(exploreCoordinator.includes('exploreWithMeta') && exploreCoordinator.includes('pageInfo'),
+    'ExploreCoordinator must keep plugin paging hints');
+  assert.ok(accessBridge.includes('hasMore: PluginSourceAccessBridge.exploreHasMore('), 'source.explore must return hasMore');
+  assert.ok(webview.includes("'ui.openPanel': 1") && webview.includes('openPanel: function(spec)'),
+    'HTML panels must expose gesture-gated ui.openPanel');
+  assert.ok(appHost.includes("url: 'pages/PluginMiniAppPage'") && appHost.includes('fn(resolved) !== false'),
+    'ui.openPanel must fall back to a full-page panel when nobody handles it');
+  assert.ok(miniAppPage.includes('directInitialDataJson'), 'PluginMiniAppPage direct mode must accept initial data');
+  assert.ok(pluginManager.includes('this.toolPanelNav.dispatchBack()') && pluginManager.includes('if (!this.pageVisible) return false;'),
+    'PluginManager tool sheet must route back gestures into the panel and decline opens while hidden');
+  assert.ok((guardSrc.match(/durationMs: Date\.now\(\) - startedAt/g) || []).length >= 3,
+    'http.request / http.batch results must carry durationMs');
+  assert.ok(dts.includes('durationMs?: number') && dts.includes('hasMore?: boolean') && dts.includes('openPanel(spec: QingyePanelOpenSpec): Promise<boolean>'),
+    'qingye.d.ts must document durationMs / hasMore / panel openPanel');
+}
+
 console.log('plugin-api-batches-check passed');

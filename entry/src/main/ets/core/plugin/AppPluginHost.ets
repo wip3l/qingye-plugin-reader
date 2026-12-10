@@ -7,7 +7,7 @@ import picker from '@ohos.file.picker';
 import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
-import { window } from '@kit.ArkUI';
+import { router, window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileUri } from '@kit.CoreFileKit';
@@ -112,7 +112,8 @@ import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 import { PluginVideoBridge } from './PluginVideoBridge';
 
-export type PanelOpenListener = (spec: PluginPanelOpenSpec) => void;
+/** 返回 false 表示这一页现在接不了（被盖住等），交给下一个订阅者或宿主兜底。 */
+export type PanelOpenListener = (spec: PluginPanelOpenSpec) => boolean | void;
 export type PanelMessageListener = (data: Object | null) => void;
 export type SearchEmitListener = (pluginId: string, items: Record<string, Object | null>[]) => void;
 
@@ -831,11 +832,54 @@ export class AppPluginHost implements PluginEngineHostPort {
   }
 
   async openPluginPanel(spec: PluginPanelOpenSpec): Promise<void> {
+    // 不等面板真正打开：spec.handler 要再调一次插件，而 ui.openPanel 常在插件自己的 handler 里调用，
+    // 在这里等它会让外层 handler 卡住等内层。
+    this.resolveAndOpenPanel(spec).catch((err: Object): void => {
+      console.warn('[AppPluginHost] openPanel failed:', spec.pluginId, spec.panelPath, String(err));
+    });
+  }
+
+  /** 有 handler 时先跑一次，把它返回的对象当面板初始数据（与插件管理里 tools 入口一致），再交给订阅页或兜底页。 */
+  private async resolveAndOpenPanel(spec: PluginPanelOpenSpec): Promise<void> {
+    let initialData: Object | null = spec.initialData ?? null;
+    const rec = PluginRegistry.getInstance().getPlugin(spec.pluginId);
+    if (spec.handler && rec && rec.manifest.runtime !== 'html') {
+      const payload: Record<string, Object> = {};
+      if (initialData && typeof initialData === 'object') {
+        const base = initialData as Record<string, Object>;
+        for (const key of Object.keys(base)) payload[key] = base[key];
+      }
+      try {
+        const res = await PluginRegistry.getInstance().invokePlugin<Object | null>(spec.pluginId, spec.handler,
+          payload, { cpuTimeoutMs: 4000, wallTimeoutMs: 30000 });
+        if (res.data && typeof res.data === 'object') initialData = res.data;
+      } catch (_) {
+        // handler 失败照样打开面板，用调用方给的 data。
+      }
+    }
+    const resolved: PluginPanelOpenSpec = {
+      pluginId: spec.pluginId,
+      title: spec.title,
+      panelPath: spec.panelPath,
+      initialData: initialData
+    };
+    let handled = false;
     for (const fn of AppPluginHost.panelOpenListeners) {
       try {
-        fn(spec);
+        if (fn(resolved) !== false) handled = true;
       } catch (_) {}
     }
+    if (handled) return;
+    // 首页页签、轻应用半屏/全屏页都没订阅：以前什么也不发生却返回 true，现在推一页全屏面板兜底。
+    await router.pushUrl({
+      url: 'pages/PluginMiniAppPage',
+      params: {
+        pluginId: resolved.pluginId,
+        panelPath: resolved.panelPath,
+        panelTitle: resolved.title || '',
+        initialDataJson: JSON.stringify(initialData ?? {})
+      }
+    });
   }
 
   postMessageToOpenPanel(pluginId: string, data: Object | null): void {

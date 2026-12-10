@@ -635,6 +635,7 @@ body {
     'source.openBook': 1,
     'ui.pickFile': 1,
     'ui.openUrl': 1,
+    'ui.openPanel': 1,
     'ui.readText': 1,
     'plugin.openRoute': 1,
     'plugin.install': 1,
@@ -757,6 +758,17 @@ body {
       },
       search: function(keyword, opts) {
         var o = (opts && typeof opts === 'object') ? opts : {};
+        if (typeof opts === 'string') {
+          // 兼容 search(sourceId, keyword, page|opts)：与 explore(sourceId, menuId, page) 同序的写法，
+          // 以前会把 sourceId 当关键词搜全部书源，结果全被相关性过滤掉。
+          var extra = arguments[2];
+          o = (extra && typeof extra === 'object') ? extra : {};
+          if (typeof extra === 'number') o = { page: extra };
+          o = Object.assign({}, o, { sourceIds: [String(keyword || '')] });
+          keyword = opts;
+        } else if (typeof opts === 'number') {
+          o = { page: opts };
+        }
         var meta = { keyword: String(keyword == null ? '' : keyword) };
         if (Array.isArray(o.sourceIds)) meta.sourceIds = o.sourceIds.map(function(id) { return String(id || ''); });
         if (o.page !== undefined && o.page !== null) meta.page = Number(o.page);
@@ -1007,6 +1019,13 @@ body {
         }
         var o = opts && typeof opts === 'object' ? opts : {};
         return invoke('ui.openUrl', Object.assign({}, o, { url: String(url == null ? '' : url) }));
+      },
+      openPanel: function(spec) {
+        if (!hasUserActivation()) {
+          return Promise.reject(new Error('ui.openPanel 必须在用户点击等交互中调用'));
+        }
+        var o = spec && typeof spec === 'object' ? spec : {};
+        return invoke('ui.openPanel', Object.assign({}, o, { panel: String(o.panel == null ? '' : o.panel) }));
       },
       tabs: Object.freeze({
         getBottomBar: function() { return invoke('ui.tabs.getBottomBar', {}); },

@@ -514,20 +514,23 @@ def run_calc(payload):
 | `window.qingye.ui.saveFile(spec, bytes?)` / `share(spec, bytes?)` / `copyText(text)` | 系统保存面板、系统分享（需 `file.export`）与只写剪贴板（需 `clipboard.write`） |
 | `window.qingye.ui.readText(opts?)` | 弹出带系统 `PasteButton` 的确认框一次性读取剪贴板文本（需 `clipboard.read`，必须在用户点击中调用，取消返回 `null`） |
 | `window.qingye.ui.openUrl(url, opts?)` | 弹出含来源域名提示的确认框后交由系统浏览器打开外部 `http(s)` 网页（需 `ui.openUrl`，必须在用户点击中调用，无需 `domains`） |
+| `window.qingye.ui.openPanel({ panel, title?, data?, handler? })` | 打开本插件包内另一个 HTML 面板（如设置页），必须在用户点击中调用；参数与后台 `qingye.ui.openPanel` 相同。首页插件页签、轻应用里调用时以全屏页打开 |
 | `window.qingye.ui.tabs.*` | 只读查询与引导首页底栏：`getBottomBar()`、`isMounted(tabId?)`、`openSettings()`（需用户点击）、`onBottomBarChange(fn)`（均需 `ui.tabs`） |
 | `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与 PNG/JPEG/GIF/BMP/WebP 魔数检测，URL 上限 `4096` 字、headers 最多 `6` 个且 JSON ≤ `2048` 字、单图超时 `15s`、上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
 | `window.qingye.close()` | 关闭当前面板 |
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `http.request`、`parser.css`、`crypto.hash` 等） |
 
 > [!IMPORTANT]
-> **HTML 面板用户手势门禁**：以下 10 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
-> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`。
+> **HTML 面板用户手势门禁**：以下 11 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
+> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`。
 
 **返回键与系统侧滑返回**（全屏页、Sheet、首页插件页签都一样）按以下顺序处理：
 
 1. 面板用 `setNavigation({ canGoBack: true })` 声明了内部可返回页 → 触发 `onBack`，由面板自己退；
 2. 否则，面板首页之后 WebView 还有历史（`history.pushState`、改 `location.hash`、包内页面之间跳转）→ WebView 后退一步，页面按 `popstate` 恢复视图；
 3. 都没有 → 关闭面板（首页插件页签回到书架）。
+
+插件管理里点卡片打开的工具 / 页签面板 Sheet 同样按此顺序处理。
 
 所以多级目录用 `pushState` 记录、`popstate` 恢复即可逐级返回，不必自己监听触摸模拟返回；首次进入建议用 `replaceState` 写入根视图的 `state`。有历史可退时宿主页头也会显示返回钮。系统侧滑手势由系统识别，页面收不到这次触摸，这是正常现象。
 
@@ -629,7 +632,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 - `qingye.http.batch(requests, options?)` / `qingye.http.all(requests, options?)`：由宿主侧并发执行多个请求并按原序返回数组。
   - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。
   - `options`：`{ concurrency?: number }`（并发数自动钳位至 `1–6`，默认 `4`）。
-  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, bytes?, error? }`（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
+  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
 
 **请求参数 `options`**：
 
@@ -645,7 +648,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `truncateOnLimit` | `boolean` | `false` | 设为 `true` 时启用系统流式通道 `requestInStream`（未传 `maxBytes` 则默认 `256 KiB`），读满上限立即中止连接并按截断成功返回（`truncated: true`）；适合探测无 `Content-Length` 的直播流（ICY / MPEG-TS / FLV）或截取文件头 |
 | `returnPartialOnTimeout` | `boolean` | `false` | 设为 `true` 时同样启用系统流式切片通道 `requestInStream`：当长连接在 `timeoutMs` 内未结束但已收到响应头/部分字节时，直接返回已读切片并标记 `timedOut: true`、`truncated: true`，而不是按超时失败抛错（适合短窗口 SSE 快照） |
 
-**返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
+**返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
 
 **流式切片探测示例**（截取直播电台流头 / ICY 元数据或短窗口 SSE 快照，不会等到流断开或超时）：
 
@@ -718,12 +721,12 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.source.exploreMenus(sourceId)` | `source.read` | 该书源的发现菜单 `[{ id, title, group }]` |
 | `qingye.source.exploreFilters(sourceId)` | `source.read` | 该书源的平台与筛选项 `[{ title, options, selected, kind: "platform" \| "filter" }]`；没有时为空数组 |
 | `qingye.source.setExploreFilter(sourceId, title, option)` | `source.read` | 切换平台或筛选（写入书源变量，与应用发现页共用同一份选择），返回切换后的平台与筛选项；菜单随之变化，需重新调用 `exploreMenus` |
-| `qingye.source.explore(sourceId, menuId, page?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished }` |
-| `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }` |
+| `qingye.source.explore(sourceId, menuId, page?)` | `source.read` | 浏览一页发现，返回 `{ items, notice, finished, hasMore, total?, pageCount? }`；`finished` 恒为 `true`，翻页看 `hasMore` |
+| `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }`；也接受 `search(sourceId, keyword, page?)` |
 | `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
 | `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
-| `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }` |
+| `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }`。有 `handler` 时宿主先调用它（入参为 `data`），返回对象作为面板初始数据；当前页面接不了面板时（如首页插件页签）以全屏页打开 |
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串 |
@@ -1226,7 +1229,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 | --- | --- | --- | --- | --- |
 | `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（也可返回 `{ error: { code?, message?, retryAfterMs? } }`）；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables?, extra?, coverHeaders? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
 | `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题 | `3s` / `25s` |
-| `explore` | `hasExplore: true` 时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
+| `explore` | `hasExplore: true` 时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`；这是 handler 返回给宿主的格式，HTML 面板 `qingye.source.explore` 拿到的是 `{ items, notice, finished, hasMore, total?, pageCount? }`，见 6.10.2）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
 | `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 `12` 项，键 ≤ `24` 字、值 ≤ `80` 字，详情页统一渲染；`coverHeaders` 最多 `8` 项，在搜索/发现/详情封面加载均生效，自动走插件域名与 Cookie 隔离） | `4s` / `30s` |
 | `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `Chapter[]`，或 `{ chapters: Chapter[] }`，或分组线路 `{ groups: [{ id?, name, chapters: Chapter[] }] }`；单章支持 `{ title, url, isVip?, variable?, lineId?, lineName?, coverUrl?, durationMs?, label?, description? }`（`label` ≤ `32` 字、`description` ≤ `200` 字） | `8s` / `60s` |
 | `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, lineId?, lineName? }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url (或 src), headers? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
@@ -1441,8 +1444,8 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
 - **插件拿到什么**：书源只有名称、分组、`mediaType`（`novel` / `comic` / `audio` / `video` / `file`，插件内容源取其声明的形态）与能否搜索 / 发现；条目只有书名、作者、简介、分类、状态、最新章节、字数、更新时间、`mediaType`（含 `video`）、封面与所属书源。书源地址、规则、`jsLib`、书源变量、请求头、Cookie 与登录信息一律不交给插件。
 - **id 规则**：书源与菜单 `id` 是按插件生成的稳定哈希，同一插件跨重启不变；条目 `id` 是随机令牌，每个插件最多保留最近 1500 条、6 小时，过期后 `openBook` 会提示重新加载列表。
 - **封面**：`coverUrl` 是宿主代理地址（`https://plugin.qingye.local/<插件 id>/__source_cover?item=…`），由宿主按书源规则下载并解密，直接用于本插件 HTML 面板的 `<img>` 或 CSS 背景即可；不受插件 `domains` 白名单约束，也无法在别的插件里加载。
-- **search**：默认搜全部已启用书源，`sourceIds` 可限定（最多 64 个）；`limit` 1-200（默认 60），凑够即停；`timeoutMs` 钳位到 3-60 秒（默认 30 秒），到点返回已有结果并置 `finished: false`。同一插件新发起的搜索会取消上一次。
-- **explore**：每个插件同时最多跑 4 页发现，其余排队；空结果时 `notice` 给出书源提示（需要填写书源变量、加载失败等）。
+- **search**：默认搜全部已启用书源，`sourceIds` 可限定（最多 64 个）；`limit` 1-200（默认 60），凑够即停；`timeoutMs` 钳位到 3-60 秒（默认 30 秒），到点返回已有结果并置 `finished: false`。同一插件新发起的搜索会取消上一次。结果按书名 / 作者与关键词的相关性过滤（与应用内搜索一致）；书源有返回但全部被过滤时，`notice` 会写明过滤了多少条。也可写成与 `explore` 同序的 `search(sourceId, keyword, page?)`，等价于 `search(keyword, { sourceIds: [sourceId], page })`。
+- **explore**：每个插件同时最多跑 4 页发现，其余排队；空结果时 `notice` 给出书源提示（需要填写书源变量、加载失败等）。分页看 `hasMore`：插件内容源 handler 返回了 `hasMore` / `pageCount` 时照用（`total` / `pageCount` 也原样带回），否则本页有条目即为 `true`，翻到空页为止。`finished` 只表示本页已加载完，恒为 `true`，不要拿它判断有没有下一页。
 - **平台切换**：聚合榜单类书源常带「平台 / 来源」选择（起点、番茄、七猫……）。`exploreFilters(sourceId)` 返回 `kind: "platform"` 的平台项与 `kind: "filter"` 的普通筛选（排序、频道等），来源包括登录脚本里的 `sourceList`、发现脚本的选择控件与原生书源的变量筛选。`setExploreFilter(sourceId, title, option)` 执行书源自己的切换脚本并写入书源变量，所以它和应用「发现」页的切换是**同一份状态**：插件切过去，发现页打开这个书源时也是这个平台，反之亦然。切换后旧菜单 `id` 作废，请重新 `exploreMenus` 再加载分区：
 
   ```js
@@ -1646,7 +1649,7 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 | 升级时提示「签名者不同」或「不能降级」 | 已签名插件升级必须用同一私钥且版本号不低于当前已安装版本；开发阶段请保持签名方式一致，或在手机上先卸载旧版。 |
 | `contentProcessor` 运行后章节里的插图或段评气泡消失 | 宿主用 `\uE000QYM_<idx>_\uE001` 保护内部标记，请勿使用过于宽泛的正则（如清除所有非打印/私有区字符）误删 `\uE000`–`\uE001`。 |
 | `http.get` 传了 `maxBytes` 却仍在探测直播流/SSE 时卡住或报超出上限 | `truncateOnLimit` 默认为 `false`；必须显式传入 `truncateOnLimit: true`（或 `returnPartialOnTimeout: true`）才会进入 `requestInStream` 有界切片通道，单传 `maxBytes` 仅作为整包上限校验。 |
-| HTML 面板调用 `ui.openUrl` / `ui.readText` / `ui.pickFile` / `plugin.install` / `video.player.play` / `ui.tabs.openSettings` 报非用户手势被拦截 | 这些受控交互接口受用户手势门禁保护，必须在点击/触摸事件回调内同步调用，不要在页面初始化、定时器或后台推送回调中直接触发。 |
+| HTML 面板调用 `ui.openUrl` / `ui.openPanel` / `ui.readText` / `ui.pickFile` / `plugin.install` / `video.player.play` / `ui.tabs.openSettings` 报非用户手势被拦截 | 这些受控交互接口受用户手势门禁保护，必须在点击/触摸事件回调内同步调用，不要在页面初始化、定时器或后台推送回调中直接触发。 |
 | `plugin.install` 返回 `self_upgrade_forbidden` 或 `busy` | 宿主禁止插件通过 API 升级自身（请引导用户在插件管理页手动更新）；同一时间仅允许一个安装预览或系统交互弹窗，收到 `busy` 时请提示用户先完成当前弹窗。 |
 | `video.player.setSpeed(0.5)` 生效后变成 `0.75` | 视频播放器倍速范围为 `0.75–3.0`（与音频播放器的 `0.5–3.0` 不同），低于 `0.75` 会自动钳位至 `0.75`。 |
 | Wasm 编译或 `Memory.grow` 抛 `RangeError` / `CompileError` | 确认 `.wasm` 体积 ≤ `32 MiB` 且总内存未超出单会话 `64 MiB` 配额；当前引擎为单线程解释器，不支持 `Memory({ shared: true })`；HTML 面板中请勿使用 `eval` / `new Function`。 |
