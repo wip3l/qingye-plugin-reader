@@ -19,7 +19,12 @@ assert.match(appJson, /"versionName":\s*"1\.\d+\.\d+"/);
 
 const utdJson = readProjectFile('entry/src/main/resources/rawfile/arkdata/utd/utd.json5');
 assert.ok(utdJson.includes('io.qingye.modular.qyplugin'));
-assert.ok(!utdJson.includes('io.legado.read'));
+// 开源轻页的类型名只能出现在引用声明里（两个应用都装时让打开方式同时列出两边），不能自己再定义一遍
+const [ownUtds, referencedUtds = ''] = utdJson.split('"ReferenceUniformDataTypeDeclarations"');
+assert.ok(!ownUtds.includes('io.legado.read'));
+for (const kind of ['qytheme', 'qybook', 'fb2', 'fbz']) {
+  assert.ok(referencedUtds.includes(`"io.legado.read.${kind}"`), `utd.json5 should reference io.legado.read.${kind}`);
+}
 
 // 2. Native C++ Runtime Verification (QuickJS + PocketPy v1.4.6)
 const pyGuest = readProjectFile('pluginengine/src/main/cpp/py_guest.cpp');
