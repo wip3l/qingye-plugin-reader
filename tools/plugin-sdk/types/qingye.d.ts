@@ -707,7 +707,10 @@ export interface QingyeSourceInfo {
   group: string;
   mediaType: 'novel' | 'comic' | 'audio' | 'video' | 'file';
   canSearch: boolean;
+  /** 书源有发现能力，`exploreMenus` / `explore` 可用；与它是否出现在宿主发现页无关。 */
   canExplore: boolean;
+  /** 书源当前是否出现在宿主发现页（用户的发现开关；插件内容源由 `hasExplore` 决定）。 */
+  inDiscover: boolean;
   isPlugin: boolean;
 }
 

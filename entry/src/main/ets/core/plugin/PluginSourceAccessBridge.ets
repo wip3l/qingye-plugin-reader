@@ -36,11 +36,18 @@ class PluginSourceScope {
   sourceUrls: Map<string, string> = new Map<string, string>();
   sourceListAt: number = 0;
   menus: Map<string, ExploreEntry> = new Map<string, ExploreEntry>();
-  explore: ExploreCoordinator = new ExploreCoordinator();
+  explore: ExploreCoordinator = PluginSourceScope.createExplore();
   activeExplores: number = 0;
   exploreWaiters: Array<() => void> = [];
   search: SearchCoordinator | null = null;
   searchSerial: number = 0;
+
+  /** 插件浏览书源不受「发现页是否展示」开关限制：书源有发现地址就能取菜单（见 hasExplore 与 enabledExplore 的分工）。 */
+  private static createExplore(): ExploreCoordinator {
+    const coordinator = new ExploreCoordinator();
+    coordinator.ignoreDiscoverToggle = true;
+    return coordinator;
+  }
 }
 
 const SOURCE_COVER_SEGMENT: string = '__source_cover';
@@ -153,6 +160,11 @@ export class PluginSourceAccessBridge {
     return all.filter((source: BookSource): boolean => source.enabled && !!(source.bookSourceUrl || '').trim());
   }
 
+  /** 书源有没有发现能力；与用户是否让它出现在发现页（enabledExplore）无关。 */
+  private static hasExploreUrl(source: BookSource): boolean {
+    return !!(source.exploreUrl || '').trim();
+  }
+
   static async listSources(context: Context, pluginId: string): Promise<PluginSourceInfo[]> {
     PluginSourceAccessBridge.assertOnlineReading();
     const scope = PluginSourceAccessBridge.scope(pluginId);
@@ -168,7 +180,8 @@ export class PluginSourceAccessBridge {
         group: (source.bookSourceGroup || '').trim(),
         mediaType: PluginSourceAccessBridge.mediaTypeOfSource(source),
         canSearch: SearchCoordinator.isSearchableSource(source),
-        canExplore: source.enabledExplore && !!(source.exploreUrl || '').trim(),
+        canExplore: PluginSourceAccessBridge.hasExploreUrl(source),
+        inDiscover: source.enabledExplore && PluginSourceAccessBridge.hasExploreUrl(source),
         isPlugin: PluginContentSourceBridge.isPluginSource(source)
       };
       out.push(info);
@@ -201,7 +214,7 @@ export class PluginSourceAccessBridge {
   static async exploreMenus(context: Context, pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]> {
     PluginSourceAccessBridge.assertOnlineReading();
     const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
-    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+    if (!PluginSourceAccessBridge.hasExploreUrl(source)) {
       return [];
     }
     const scope = PluginSourceAccessBridge.scope(pluginId);
@@ -230,7 +243,7 @@ export class PluginSourceAccessBridge {
   static async exploreFilters(context: Context, pluginId: string, sourceId: string): Promise<PluginSourceExploreFilter[]> {
     PluginSourceAccessBridge.assertOnlineReading();
     const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
-    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+    if (!PluginSourceAccessBridge.hasExploreUrl(source)) {
       return [];
     }
     const scope = PluginSourceAccessBridge.scope(pluginId);
@@ -248,7 +261,7 @@ export class PluginSourceAccessBridge {
     option: string): Promise<PluginSourceExploreFilter[]> {
     PluginSourceAccessBridge.assertOnlineReading();
     const source = await PluginSourceAccessBridge.resolveSource(context, pluginId, sourceId);
-    if (!source.enabledExplore || !(source.exploreUrl || '').trim()) {
+    if (!PluginSourceAccessBridge.hasExploreUrl(source)) {
       throw new Error('这个书源没有发现');
     }
     const url = source.bookSourceUrl;

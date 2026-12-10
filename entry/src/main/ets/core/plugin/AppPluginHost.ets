@@ -990,8 +990,10 @@ export class AppPluginHost implements PluginEngineHostPort {
       const nextComment = `[${manifest.runtime.toUpperCase()} 插件 v${manifest.version}] ${manifest.description}`;
       // 与 NativeSourceSpec.bookSourceType 一致：1=有声、2=漫画、0=文本/视频（3 在 Legado 中是 WEB_FILE，非视频；视频通过书籍变量 tab="video" 识别）。
       const nextType = cs.mediaType === 'audio' ? 1 : (cs.mediaType === 'comic' ? 2 : 0);
+      // hasExplore 只决定发现页展示（enabledExplore）；只要声明了 explore handler 就保留发现地址，
+      // 这样 hasExplore: false 的源不进发现页，插件面板仍能用 source.exploreMenus / explore 取菜单与列表。
       const nextEnabledExplore = Boolean(enabled && cs.hasExplore);
-      const nextExploreUrl = cs.hasExplore ? '插件分类::plugin://explore' : '';
+      const nextExploreUrl = cs.handlers.explore ? '插件分类::plugin://explore' : '';
       const changed = !existing ||
         existing.bookSourceName !== nextName ||
         existing.bookSourceGroup !== nextGroup ||

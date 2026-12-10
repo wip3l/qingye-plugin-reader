@@ -178,7 +178,10 @@ export interface PluginSourceInfo {
   /** novel | comic | audio | video | file */
   mediaType: string;
   canSearch: boolean;
+  /** 书源有发现能力，exploreMenus / explore 可用；与是否出现在发现页无关。 */
   canExplore: boolean;
+  /** 书源当前出现在宿主发现页（用户的发现开关，插件内容源的 hasExplore）。 */
+  inDiscover: boolean;
   isPlugin: boolean;
 }
 

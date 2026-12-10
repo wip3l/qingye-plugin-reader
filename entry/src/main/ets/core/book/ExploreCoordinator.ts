@@ -69,6 +69,11 @@ export class ExploreCoordinator {
   private menuCache: Record<string, { entries: ExploreEntry[]; cachedAt: number }> = {};
   private menuCacheRevision: number = 0;
   private loadGeneration: number = 0;
+  /**
+   * 为 true 时按书源地址取菜单不再要求书源开着「发现」（enabledExplore 只管发现页展示）：
+   * 插件经 source.read 浏览书源用，发现页、车机、局域网等调用方保持默认 false。
+   */
+  ignoreDiscoverToggle: boolean = false;
 
   /** Invalidate only this coordinator's work; shared browser users remain unaffected. */
   cancelPending(): void {
@@ -144,16 +149,22 @@ export class ExploreCoordinator {
     return options;
   }
 
+  private async enabledSourceByUrl(sourceUrl: string): Promise<BookSource[]> {
+    const source = await appDb.getBookSource(sourceUrl);
+    return source && source.enabled ? [source] : [];
+  }
+
   async getEntries(platform: string = '', sourceUrl: string = '',
     debugContext: BookSourceDebugContext | null = null): Promise<ExploreEntry[]> {
     const generation = this.loadGeneration;
     const cancelled = (): boolean => generation !== this.loadGeneration;
     this.noticeMessage = '';
-    const sources = await appDb.getEnabledBookSourcesForExplore();
+    const sources = this.ignoreDiscoverToggle && sourceUrl ?
+      await this.enabledSourceByUrl(sourceUrl) : await appDb.getEnabledBookSourcesForExplore();
     const entries: ExploreEntry[] = [];
     for (const source of sources) {
       if (cancelled()) return [];
-      if (!source.enabledExplore || !source.exploreUrl) continue;
+      if (!source.exploreUrl || (!source.enabledExplore && !this.ignoreDiscoverToggle)) continue;
       if (sourceUrl && source.bookSourceUrl !== sourceUrl) continue;
       if (PluginContentSourceBridge.isPluginSource(source)) {
         // 和原生书源一样按书源兜住：一个插件书源出错（被停用、超时）不能把其它书源的发现分类一起拖空。

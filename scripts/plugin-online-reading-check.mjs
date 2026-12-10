@@ -185,7 +185,7 @@ try {
     },
     listPluginSources: async (pluginId) => {
       sourceCalls.push(['list', pluginId]);
-      return [{ id: 'aaaabbbbccccdddd', name: '起点', group: '榜单', mediaType: 'novel', canSearch: true, canExplore: true, isPlugin: false }];
+      return [{ id: 'aaaabbbbccccdddd', name: '起点', group: '榜单', mediaType: 'novel', canSearch: true, canExplore: true, inDiscover: true, isPlugin: false }];
     },
     getPluginSourceExploreMenus: async (pluginId, sourceId) => {
       sourceCalls.push(['menus', pluginId, sourceId]);
@@ -580,5 +580,25 @@ assert.ok(
 const sourceMgrEntry = searchSettings('书源管理')[0];
 assert.equal(sourceMgrEntry?.title, '书源管理');
 assert.equal(sourceMgrEntry?.requiresSourceManager, true);
+
+// Issue 2：hasExplore 只管发现页展示，不影响插件经 source.read 取发现菜单 / 列表。
+{
+  const read = (rel) => fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+  const hostSrc = read('entry/src/main/ets/core/plugin/AppPluginHost.ets');
+  const accessSrc = read('entry/src/main/ets/core/plugin/PluginSourceAccessBridge.ets');
+  const exploreSrc = read('entry/src/main/ets/core/book/ExploreCoordinator.ts');
+  assert.ok(hostSrc.includes("const nextExploreUrl = cs.handlers.explore ? '插件分类::plugin://explore' : '';"),
+    'shadow sources keep their explore url whenever an explore handler exists');
+  assert.ok(hostSrc.includes('const nextEnabledExplore = Boolean(enabled && cs.hasExplore);'),
+    'hasExplore still decides whether the shadow source shows on the discover page');
+  assert.ok(!accessSrc.includes('source.enabledExplore ||'), 'source.read explore must not depend on the discover toggle');
+  assert.ok(accessSrc.includes('coordinator.ignoreDiscoverToggle = true;'), 'plugin explore coordinators ignore the discover toggle');
+  assert.ok(accessSrc.includes('inDiscover: source.enabledExplore && PluginSourceAccessBridge.hasExploreUrl(source),'));
+  assert.ok(exploreSrc.includes("if (!source.exploreUrl || (!source.enabledExplore && !this.ignoreDiscoverToggle)) continue;"),
+    'getEntries still skips hidden sources for the discover page');
+  assert.ok(exploreSrc.includes('this.ignoreDiscoverToggle && sourceUrl ?'), 'only a single-source lookup bypasses the toggle');
+  assert.ok(/getExploreSources\(\)[\s\S]{0,200}if \(!source\.enabledExplore \|\| !source\.exploreUrl\) continue;/.test(exploreSrc),
+    'discover source list keeps honoring enabledExplore');
+}
 
 console.log('plugin-online-reading-check passed');
