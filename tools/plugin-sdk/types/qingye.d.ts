@@ -1418,8 +1418,13 @@ export interface QingyeWebPanelBridge {
       openSettings(): Promise<boolean>;
       onBottomBarChange(listener: (state: QingyeBottomBarState) => void): () => void;
     };
-    /** 构造受控同源图片代理地址（走 network / domains / SSRF 校验，可直接赋给 <img src>） */
+    /**
+     * 构造受控同源图片代理地址（走 network / domains / SSRF 校验，可直接赋给 <img src>）。同步返回，无需 await；
+     * 已是本插件代理地址（如 source.explore 返回的 coverUrl）原样返回；非 http(s) 返回空串。
+     */
     proxyImageUrl(url: string, headers?: Record<string, string>): string;
+    /** 一批同步换成代理地址，逐项规则同 proxyImageUrl；列表渲染时一次调用即可。 */
+    proxyImageUrls(urls: string[], headers?: Record<string, string>): string[];
   };
 }
 

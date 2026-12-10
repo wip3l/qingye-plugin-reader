@@ -497,6 +497,19 @@ export function validatePluginDirectory(pluginDir) {
         }
       }
     }
+    if (contributes.primaryAction !== undefined) {
+      const action = typeof contributes.primaryAction === 'string' ? contributes.primaryAction.trim() : '';
+      const colon = action.indexOf(':');
+      const kind = colon > 0 ? action.slice(0, colon) : action;
+      const targetId = colon > 0 ? action.slice(colon + 1) : '';
+      const ids = (list) => (Array.isArray(list) ? list : []).map((item) => (item && typeof item.id === 'string' ? item.id.trim() : ''));
+      const ok = action === 'settings' ||
+        (kind === 'tool' && ids(contributes.tools).includes(targetId)) ||
+        (kind === 'homeTab' && ids(contributes.homeTabs).includes(targetId));
+      if (!ok) {
+        errors.push(`contributes.primaryAction "${action}" 无效：只支持 settings、tool:<已声明的工具 id>、homeTab:<已声明的底栏 id>`);
+      }
+    }
     if (contributes.homeTabs !== undefined) {
       if (!Array.isArray(contributes.homeTabs)) {
         errors.push('contributes.homeTabs 必须是数组');

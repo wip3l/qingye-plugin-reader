@@ -656,6 +656,40 @@ assert.throws(
   );
 }
 
+// 4b. primaryAction：点卡片打开什么，只能点名已声明的工具 / 底栏或 settings；运行时与 CLI 校验一致。
+{
+  const withAction = (primaryAction) => ({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.primary', name: 'Primary', version: '1.0.0', runtime: 'html',
+    contributes: {
+      tools: [{ id: 'dash', title: '仪表盘', panel: 'assets/a.html' }, { id: 'settings', title: '设置', panel: 'assets/b.html' }],
+      homeTabs: [{ id: 'home', title: '首页', panel: 'assets/c.html' }],
+      primaryAction
+    }
+  });
+  assert.equal(validatePluginManifest(withAction('tool:settings')).contributes.primaryAction, 'tool:settings');
+  assert.equal(validatePluginManifest(withAction('homeTab:home')).contributes.primaryAction, 'homeTab:home');
+  assert.equal(validatePluginManifest(withAction('settings')).contributes.primaryAction, 'settings');
+  for (const bad of ['tool:missing', 'homeTab:dash', 'panel:dash', '', 42]) {
+    assert.throws(() => validatePluginManifest(withAction(bad)), /primaryAction/, `primaryAction ${bad} must be rejected`);
+  }
+  const tmpPrimary = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-primary-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpPrimary, 'assets'));
+    for (const f of ['a.html', 'b.html', 'c.html']) fs.writeFileSync(path.join(tmpPrimary, 'assets', f), '<p>x</p>');
+    fs.writeFileSync(path.join(tmpPrimary, 'manifest.json'), JSON.stringify(withAction('tool:missing')));
+    const cliBad = validatePluginDirectory(tmpPrimary);
+    assert.ok(cliBad.errors.some((e) => e.includes('primaryAction')), 'CLI rejects an unknown primaryAction target');
+    fs.writeFileSync(path.join(tmpPrimary, 'manifest.json'), JSON.stringify(withAction('tool:settings')));
+    assert.ok(!validatePluginDirectory(tmpPrimary).errors.some((e) => e.includes('primaryAction')), 'CLI accepts a declared tool');
+  } finally {
+    fs.rmSync(tmpPrimary, { recursive: true, force: true });
+  }
+  const managerSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/PluginManager.ets'), 'utf8');
+  assert.ok(managerSrc.includes("if (c.primaryAction === 'settings') return '';") &&
+    managerSrc.includes('const t = this.primaryTool(rec);') && managerSrc.includes('const tab = this.primaryHomeTab(rec);'),
+    'the plugin card honors primaryAction');
+}
+
 // 5. Validate & pack all SDK sample plugins against both CLI and runtime validator
 const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-pack-test-'));
 try {

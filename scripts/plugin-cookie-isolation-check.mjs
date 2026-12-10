@@ -143,17 +143,32 @@ class MemoryStorage {
   assert.ok(errorState.includes('SourceEngineHost.install(adapter)'), 'SourceErrorState.install must keep other ports');
   assert.ok(appHost.includes('if (!host || !matchesDomainAllowlist(host, domains)) continue;'),
     'verifyWeb must import cookies only for allowlisted hosts');
-  // 只导入窗口里新出现 / 变了的 Cookie：打开前先对全局库做快照，结束后对比
+  // 插件的验证 / 登录窗口是无痕会话：打开前清空无痕库，结束时只导入窗口交回（或无痕库里）目标主机的 Cookie，再清空
   const verifyFn = appHost.slice(appHost.indexOf('async openVerifyWeb('), appHost.indexOf('async openLoginWeb('));
-  assert.ok(verifyFn.indexOf('snapshotGlobalCookies(targets)') >= 0 &&
-    verifyFn.indexOf('snapshotGlobalCookies(targets)') < verifyFn.indexOf('handler.openBrowser(') &&
-    verifyFn.includes('importChangedCookies(pluginId, targets, before)'), 'verifyWeb snapshots before opening and imports only changes');
+  assert.ok(verifyFn.indexOf('beginIsolatedWindow(targets)') >= 0 &&
+    verifyFn.indexOf('beginIsolatedWindow(targets)') < verifyFn.indexOf('handler.openBrowser(') &&
+    verifyFn.includes('endIsolatedWindow(pluginId, targets)'), 'verifyWeb runs in an isolated session');
   const loginFn = appHost.slice(appHost.indexOf('async openLoginWeb('), appHost.indexOf('private static verifyCookieTargets('));
-  assert.ok(loginFn.indexOf('snapshotGlobalCookies(targets)') < loginFn.indexOf('handler.openBrowser(') &&
-    loginFn.includes('const imported = AppPluginHost.importChangedCookies(pluginId, targets, before);') &&
+  assert.ok(loginFn.indexOf('beginIsolatedWindow(targets)') < loginFn.indexOf('handler.openBrowser(') &&
+    loginFn.includes('imported = AppPluginHost.endIsolatedWindow(pluginId, targets);') &&
     !loginFn.includes('PluginCookieJars.forPlugin(pluginId).getCookie('),
-    'loginWeb returns only cookies that changed in its own window, never the whole jar');
-  assert.ok(appHost.includes('if (old[name] === now[name]) continue;') && appHost.includes('if (plain[name] === undefined) secureNames.push(name);'));
+    'loginWeb returns only cookies from its own isolated window, never the whole jar');
+  assert.ok(appHost.includes('webview.WebCookieManager.clearAllCookiesSync(true);') &&
+    appHost.includes('webview.WebStorage.deleteAllData(true);') &&
+    appHost.includes('webview.WebCookieManager.fetchCookieSync(url, true)'), 'isolated cookies / storage are read and wiped from the incognito store');
+  assert.ok(!appHost.includes('CookieStore.getRequestCookie('), 'plugin windows never read the app-wide cookie store');
+  assert.ok(appHost.includes('if (plain[name] === undefined) secureNames.push(name);'));
+  const verifyPage = readFile('entry/src/main/ets/pages/VerifyWeb.ets');
+  assert.ok(verifyPage.includes('incognitoMode: this.isolatedSession'), 'plugin windows use an incognito WebView');
+  assert.ok(/if \(!this\.isolatedSession\) \{\s+await this\.syncDocumentCookiesAwait\(verifyUrl\);/.test(verifyPage),
+    'an isolated window never copies its cookies into the app-wide store');
+  assert.ok(/publishBrowserAwaitResult\(body: string, error: string\): void \{\s+if \(!this\.browserAwaitToken\) return;\s+this\.captureIsolatedCookies\(\);/.test(verifyPage),
+    'every exit path (done, back, callback, disappear) hands the isolated cookies back');
+  assert.ok(verifyPage.includes('webview.WebCookieManager.fetchCookieSync(target, true)'));
+  const panelSrc = readFile('entry/src/main/ets/components/plugin/PluginSandboxWebView.ets');
+  const commentSrc = readFile('entry/src/main/ets/components/NativeCommentPageView.ets');
+  assert.ok(panelSrc.includes('.domStorageAccess(false)') && commentSrc.includes('.domStorageAccess(false)'),
+    'other incognito webviews keep DOM storage off, so wiping incognito storage cannot hurt them');
   assert.ok(!appHost.includes('importVerifyCookies('), 'the old import-everything path is gone');
   assert.ok(appHost.includes("cookieSource: `plugin://${pluginId}`"), 'plugin HTTP must keep its plugin:// cookie source');
   assert.ok(registry.includes('port.clearPluginCookies'), 'uninstall must clear plugin cookies');

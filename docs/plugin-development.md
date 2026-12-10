@@ -387,7 +387,7 @@ my-plugin.qyplugin (ZIP)
   - 本机与内网主机后缀：`localhost`、`.localhost`、`.local`、`.internal`、`.home.arpa`；
   - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒）。
 - **Cookie 隔离**：每个插件有自己的 Cookie 库（`qingye.http`、插件内容源的封面 / 正文图片下载共用），按 RFC 6265 处理 `Domain` / `Path` / `Expires` / `Max-Age` / `Secure`；插件请求**不会**带上用户在应用内（书源、网页登录）的 Cookie，插件响应写下的 Cookie 也不会进入应用或其他插件。会话 Cookie 只在内存中，重启应用即失效；带过期时间的持久保存，每个插件最多 `300` 条（超出丢最旧的）。卸载插件时清空。
-  - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView，结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名上**这次窗口里新出现或值变了**的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，只在 https 下可见的标为 Secure，保存 30 天，下次验证覆盖）；只导入 `domains` 白名单内的主机。打开窗口前就有的 Cookie（用户在应用里登录书源、在别的插件窗口里登录留下的）不会导入——用户已在应用内登录过同一站点时，需要在窗口里重新登录一次，插件才拿得到登录态。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
+  - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView 的**无痕会话**：打开时不带应用里书源登录、其他插件窗口留下的任何 Cookie 与页面存储，窗口里得到的 Cookie 也不写进应用的全局 Cookie 库。结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名在窗口里可见的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，只在 https 下可见的标为 Secure，保存 30 天，下次验证覆盖），随后清空无痕会话；只导入 `domains` 白名单内的主机。用户在应用里已登录过同一站点时，窗口里仍需登录一次。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
   - **升级说明**：此前插件 Cookie 与应用共用全局库；升级后插件 Cookie 库从空开始，依赖 Cookie 登录的插件需要用户重新登录一次。
 - **已知系统限制**：HarmonyOS API 22 以下系统网络栈无法停在 `3xx`，重定向会由系统自动跟随；宿主在收到响应后对可观测的 `finalUrl` 事后复核，不合规即丢弃响应。
 
@@ -520,7 +520,8 @@ def run_calc(payload):
 | `window.qingye.ui.openUrl(url, opts?)` | 弹出含来源域名提示的确认框后交由系统浏览器打开外部 `http(s)` 网页（需 `ui.openUrl`，必须在用户点击中调用，无需 `domains`） |
 | `window.qingye.ui.openPanel({ panel, title?, data?, handler? })` | 打开本插件包内另一个 HTML 面板（如设置页），必须在用户点击中调用；参数与后台 `qingye.ui.openPanel` 相同。首页插件页签、轻应用里调用时以全屏页打开 |
 | `window.qingye.ui.tabs.*` | 只读查询与引导首页底栏：`getBottomBar()`、`isMounted(tabId?)`、`openSettings()`（需用户点击）、`onBottomBarChange(fn)`（均需 `ui.tabs`） |
-| `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（可直接用于 `<img src>`，走宿主 `network` / `domains` / SSRF 校验与 PNG/JPEG/GIF/BMP/WebP 魔数检测，URL 上限 `4096` 字、headers 最多 `6` 个且 JSON ≤ `2048` 字、单图超时 `15s`、上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
+| `window.qingye.ui.proxyImageUrl(url, headers?)` | 构造同源受控图片代理地址 `https://plugin.qingye.local/<pluginId>/__proxy_image?url=...`（**同步返回，无需 `await`**，可直接用于 `<img src>`；已是本插件代理地址（如 `source.explore` 的 `coverUrl`）原样返回，可放心统一套一层；走宿主 `network` / `domains` / SSRF 校验与 PNG/JPEG/GIF/BMP/WebP 魔数检测，URL 上限 `4096` 字、headers 最多 `6` 个且 JSON ≤ `2048` 字、单图超时 `15s`、上限 `16 MiB`，允许头：`Accept`/`Accept-Language`/`Referer`/`Origin`/`User-Agent`/`Authorization`） |
+| `window.qingye.ui.proxyImageUrls(urls, headers?)` | 一批同步换成代理地址（逐项规则同上）。面板里渲染自己抓取的列表（`callPlugin` 返回的搜索结果等）时，外链封面**必须**经代理才能显示（沙箱拦截外链图片），用它一次处理整列：`const covers = qingye.ui.proxyImageUrls(items.map((i) => i.coverUrl), { Referer: 'https://site.example/' })` |
 | `window.qingye.close()` | 关闭当前面板 |
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `http.request`、`parser.css`、`crypto.hash` 等） |
 
@@ -650,6 +651,21 @@ const draftIds = await window.qingye.fs.list('data/drafts');
   - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。
   - `options`：`{ concurrency?: number, minIntervalMs?: number }`（并发数自动钳位至 `1–6`，默认 `4`；`minIntervalMs` 是各项的默认节流间隔，单项可自己覆盖）。
   - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, queuedMs?, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，不含节流排队，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
+  - **线路测速 / 镜像挑选**：宿主不做自动故障转移（哪些请求在各镜像间等价只有插件知道），用 `batch` 的单项 `durationMs` 几行即可，结果存进 `kv` 下次直接用：
+
+    ```js
+    async function pickMirror(mirrors, path = '/') {           // mirrors: ['https://a.example.com', ...]
+      const cached = await qingye.kv.get('mirror');
+      if (cached && mirrors.includes(cached.url) && Date.now() - cached.at < 6 * 3600e3) return cached.url;
+      const res = await qingye.http.batch(mirrors.map((m) => ({ url: m + path, timeoutMs: 5000 })), { concurrency: 6 });
+      const ok = res.map((r, i) => ({ url: mirrors[i], r })).filter((x) => x.r.ok && x.r.status < 400)
+        .sort((a, b) => a.r.durationMs - b.r.durationMs);
+      const best = ok.length ? ok[0].url : mirrors[0];
+      await qingye.kv.set('mirror', { url: best, at: Date.now() });
+      return best;
+    }
+    // 请求失败（超时 / 5xx）时 qingye.kv.delete('mirror') 再 pickMirror，即可切到下一条可用线路。
+    ```
 
 **请求参数 `options`**：
 
@@ -683,9 +699,9 @@ if (r.cookies.SESSDATA || r.storage.access_token) {
 }
 ```
 
-- 窗口与 `ui.verifyWeb` 相同。用户登录后点「完成」（或页面跳到 `callbackUrlPrefix`）即结束。**`cookies` 只含这次窗口里新出现或值变了的 Cookie**：用户此前在应用里登录过同一站点时，要在窗口里重新登录一次才取得到；`storage` 只在用户点「完成」时读取（命中回调前缀时不读，OAuth 流程请从回调地址里取 code / token），读的是结束页的当前值。窗口里的 Cookie 照常导入本插件 Cookie 库，之后 `qingye.http` 请求同站点会自动带上，多数情况插件**不需要**自己拼 Cookie 头。只有要把 token 放进 `Authorization` 等请求头时才需要取回值。
+- 窗口与 `ui.verifyWeb` 相同。用户登录后点「完成」（或页面跳到 `callbackUrlPrefix`）即结束。窗口是无痕会话，**`cookies` 只可能来自用户在这个窗口里的登录**（应用里其他登录态窗口看不到）；`storage` 只在用户点「完成」时读取（命中回调前缀时不读，OAuth 流程请从回调地址里取 code / token），读的是结束页的当前值。窗口里的 Cookie 照常导入本插件 Cookie 库，之后 `qingye.http` 请求同站点会自动带上，多数情况插件**不需要**自己拼 Cookie 头。只有要把 token 放进 `Authorization` 等请求头时才需要取回值。
 - **只给点名的值**：`cookieNames` / `storageKeys` 至少给一个，各至多 20 个，不支持「全部」。Cookie 只读白名单内的 `cookieUrl`；存储值只在结束页仍在白名单内时返回（用户点到别的站点则为空）。
-- 用户直接关掉窗口时 `completed` 为 `false`，窗口里已新得到的 Cookie 仍会返回，由插件判断是否登录成功。
+- 用户直接关掉窗口时 `completed` 为 `false`，窗口里已得到的 Cookie 仍会返回，由插件判断是否登录成功。
 - HTML 面板里须由用户点击触发；JS / Python 运行时在前台交互中调用。取回的值请存进 `qingye.secrets`，不要写进 KV 或日志。调试台日志只记录取回了哪些名字，不记录值。
 
 **运行时授权域名（用户自定义镜像 / 线路）**：插件让用户填自己的镜像站时，不必为此把 `domains` 写成 `"*"`（那会触发《在线内容扩展使用须知》）。`domains` 照常写精确域名，用户填入新地址后调用：
@@ -1430,6 +1446,17 @@ playBtn.onclick = () => window.qingye.video.player.play({
 ```
 
 - 若声明了 `handler`（仅 `js`/`python` 生效，`runtime: "html"` 会忽略），打开面板前先调用 `handler({})` 并把返回值注入 `window.qingye.initData`。
+- **点卡片打开什么**：默认依次取第一个 `tools`、第一个 `homeTabs`、票夹，都没有则进插件配置页（manifest `settings` 生成的原生设置、授权域名等）。`contributes.primaryAction` 可以指定：`"settings"`（配置页）、`"tool:<id>"`、`"homeTab:<id>"`，id 必须是本清单已声明的，否则安装时报错。内容源插件想让用户一点卡片就进设置时用它：
+
+```json
+"contributes": {
+  "contentSources": [{ "id": "main", "name": "某某漫画", "mediaType": "comic", "handlers": { "search": "search" } }],
+  "tools": [{ "id": "settings", "title": "线路与登录", "panel": "assets/settings.html" }],
+  "primaryAction": "tool:settings"
+}
+```
+
+  卡片「⋯」菜单里的「配置」始终进配置页。
 
 #### 6.10.1 `homeTabs`（首页底栏快捷面板与轻应用收纳）
 

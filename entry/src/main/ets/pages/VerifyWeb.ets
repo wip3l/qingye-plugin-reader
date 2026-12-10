@@ -157,6 +157,12 @@ struct VerifyWebPage {
   private oauthCallbackPrefix: string = '';
   /** 插件 ui.loginWeb：结束时要从页面存储取回的键；null 表示不是插件登录窗口。 */
   private loginStorageKeys: string[] | null = null;
+  /**
+   * 插件的验证 / 登录窗口：无痕会话，与应用里书源登录、其他插件互不可见。
+   * 窗口里得到的 Cookie 不写进应用全局 Cookie 库，结束时只按宿主给的目标主机读出来交给宿主导入插件分库。
+   */
+  private isolatedSession: boolean = false;
+  private isolatedCookieTargets: string[] = [];
   private browserPayloadToken: string = '';
   private browserPayloadHtml: string = '';
   private browserPayloadBaseUrl: string = '';
@@ -212,6 +218,21 @@ struct VerifyWebPage {
         AppStorage.get<string>('pendingVerificationCallbackPrefix') || '').trim();
       if (this.oauthCallbackPrefix) {
         AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
+      }
+      this.isolatedSession = (AppStorage.get<string>('pendingPluginIsolatedBrowser') || '') === '1';
+      AppStorage.setOrCreate('pendingPluginIsolatedBrowser', '');
+      if (this.isolatedSession) {
+        const targetsRaw = AppStorage.get<string>('pendingPluginCookieTargets') || '';
+        AppStorage.setOrCreate('pendingPluginCookieTargets', '');
+        AppStorage.setOrCreate('pluginIsolatedCookies', '');
+        try {
+          const parsed = JSON.parse(targetsRaw || '[]') as Object;
+          this.isolatedCookieTargets = Array.isArray(parsed) ? (parsed as Object[])
+            .filter((t: Object): boolean => typeof t === 'string' && /^https:\/\//.test(t as string))
+            .map((t: Object): string => t as string).slice(0, 16) : [];
+        } catch (_) {
+          this.isolatedCookieTargets = [];
+        }
       }
       const loginKeysRaw = AppStorage.get<string>('pendingPluginLoginStorageKeys') || '';
       if (loginKeysRaw) {
@@ -304,7 +325,7 @@ struct VerifyWebPage {
           .color(this.accentColor())
       }
 
-      Web({ src: this.url, controller: this.controller })
+      Web({ src: this.url, controller: this.controller, incognitoMode: this.isolatedSession })
         .width('100%')
         .layoutWeight(1)
         .javaScriptAccess(true)
@@ -597,14 +618,17 @@ struct VerifyWebPage {
     this.browserAwaitCompleted = true;
     try {
       const verifyUrl = this.currentUrl || this.url;
-      await this.syncDocumentCookiesAwait(verifyUrl);
-      this.saveCookies(verifyUrl);
-      if (this.url && verifyUrl !== this.url) {
-        this.saveCookies(this.url);
-        AppCookies.copyCookies(verifyUrl, this.url);
+      // 无痕的插件窗口不碰应用全局 Cookie 库：它的 Cookie 由宿主按目标主机读出、只导入插件分库。
+      if (!this.isolatedSession) {
+        await this.syncDocumentCookiesAwait(verifyUrl);
+        this.saveCookies(verifyUrl);
+        if (this.url && verifyUrl !== this.url) {
+          this.saveCookies(this.url);
+          AppCookies.copyCookies(verifyUrl, this.url);
+        }
+        this.syncBookSourceLoginCookies();
+        AppCookies.saveSync();
       }
-      this.syncBookSourceLoginCookies();
-      AppCookies.saveSync();
       await this.captureLoginStorage();
       const raw = await this.controller.runJavaScript(this.browserAwaitResultScript());
       const body = this.normalizeBrowserScriptResult(raw);
@@ -678,8 +702,30 @@ struct VerifyWebPage {
     }
   }
 
+  /**
+   * 无痕窗口结束（完成、返回、命中回调、页面销毁）时，把目标主机在无痕库里可见的 Cookie 读出来交给宿主。
+   * 同时读 http 版本，宿主据此把只在 https 下可见的标成 Secure。
+   */
+  captureIsolatedCookies(): void {
+    if (!this.isolatedSession) return;
+    const out: Record<string, Record<string, string>> = {};
+    for (const target of this.isolatedCookieTargets) {
+      const entry: Record<string, string> = {};
+      try {
+        entry['https'] = webview.WebCookieManager.fetchCookieSync(target, true) || '';
+        entry['http'] = webview.WebCookieManager.fetchCookieSync(target.replace(/^https:/, 'http:'), true) || '';
+      } catch (_) {
+        entry['https'] = '';
+        entry['http'] = '';
+      }
+      out[target] = entry;
+    }
+    AppStorage.setOrCreate('pluginIsolatedCookies', JSON.stringify(out));
+  }
+
   publishBrowserAwaitResult(body: string, error: string): void {
     if (!this.browserAwaitToken) return;
+    this.captureIsolatedCookies();
     AppStorage.setOrCreate('bookSourceBrowserAwaitResultBody', body || '');
     AppStorage.setOrCreate('bookSourceBrowserAwaitResultError', error || '');
     AppStorage.setOrCreate('bookSourceBrowserAwaitResultToken', this.browserAwaitToken);

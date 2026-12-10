@@ -8,6 +8,7 @@ import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
 import { router, window } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileUri } from '@kit.CoreFileKit';
@@ -20,7 +21,6 @@ import {
   Bookmark,
   BookSource,
   BudgetedRegexReplace,
-  CookieStore,
   digestHashHex,
   HttpClient,
   HttpRequest,
@@ -977,7 +977,7 @@ ${spec.host}${reasonLine}
     }
     AppStorage.setOrCreate('pendingVerificationCallbackPrefix', spec.callbackUrlPrefix || '');
     const targets = AppPluginHost.verifyCookieTargets(pluginId, [spec.url]);
-    const before = AppPluginHost.snapshotGlobalCookies(targets);
+    AppPluginHost.beginIsolatedWindow(targets);
     try {
       const res = await handler.openBrowser({
         sourceUrl: AppPluginHost.shadowBookSourceUrl(pluginId),
@@ -991,9 +991,9 @@ ${spec.host}${reasonLine}
       return res.body || '';
     } finally {
       AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
-      // 验证窗口是 ArkWeb 页面，Cookie 落在全局库；插件请求用自己的分库，把这次验证 / 登录在窗口里新得到的
-      // Cookie 记到插件名下，否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
-      AppPluginHost.importChangedCookies(pluginId, targets, before);
+      // 验证窗口是无痕会话；插件请求用自己的分库，把窗口里得到的 Cookie 记到插件名下，
+      // 否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
+      AppPluginHost.endIsolatedWindow(pluginId, targets);
     }
   }
 
@@ -1011,8 +1011,9 @@ ${spec.host}${reasonLine}
     AppStorage.setOrCreate('pendingPluginLoginStorageKeys', JSON.stringify(spec.storageKeys));
     AppStorage.setOrCreate('pluginLoginWebStorage', '');
     const targets = AppPluginHost.verifyCookieTargets(pluginId, [spec.url, spec.cookieUrl]);
-    const before = AppPluginHost.snapshotGlobalCookies(targets);
+    AppPluginHost.beginIsolatedWindow(targets);
     let completed = false;
+    let imported: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
     let error = '';
     try {
       const res = await handler.openBrowser({
@@ -1026,6 +1027,7 @@ ${spec.host}${reasonLine}
     } finally {
       AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
       AppStorage.setOrCreate('pendingPluginLoginStorageKeys', '');
+      imported = AppPluginHost.endIsolatedWindow(pluginId, targets);
     }
     let storageUrl = '';
     const storage: Record<string, string> = {};
@@ -1044,9 +1046,7 @@ ${spec.host}${reasonLine}
         }
       } catch (_) {}
     }
-    // 只导入、只返回这个窗口里新出现或变化了的 Cookie：用户此前在应用内（书源登录、别的插件的窗口）登录得到的
-    // Cookie 不会因为本插件打开了同一站点就交给它。
-    const imported = AppPluginHost.importChangedCookies(pluginId, targets, before);
+    // 登录窗口是无痕会话：返回的只可能是用户在这个窗口里登录得到的 Cookie，应用内其他登录态它看不到。
     const cookies: Record<string, string> = {};
     const cookieTarget = AppPluginHost.cookieTargetOf(spec.cookieUrl || spec.url);
     const changed = imported.get(cookieTarget);
@@ -1094,17 +1094,55 @@ ${spec.host}${reasonLine}
     return host ? `https://${host}/` : '';
   }
 
-  /** 全局 Cookie 库里各目标主机当前可见的 Cookie（名 → 值），打开窗口前记一份作对照。 */
-  private static snapshotGlobalCookies(targets: string[]): Map<string, Record<string, string>> {
-    const out: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
-    for (const target of targets) {
-      try {
-        out.set(target, AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target)));
-      } catch (_) {
-        out.set(target, {});
-      }
+  /**
+   * 插件验证 / 登录窗口用无痕会话：打开前清空无痕 Cookie 与页面存储（HTML 面板、评论页等无痕页面都关了 DOM 存储，
+   * 也不保存外站 Cookie），窗口看不到应用里书源登录或其他插件留下的登录态，插件也拿不到它们。
+   */
+  private static beginIsolatedWindow(targets: string[]): void {
+    AppPluginHost.resetIsolatedBrowserData();
+    AppStorage.setOrCreate('pluginIsolatedCookies', '');
+    AppStorage.setOrCreate('pendingPluginCookieTargets', JSON.stringify(targets));
+    AppStorage.setOrCreate('pendingPluginIsolatedBrowser', '1');
+  }
+
+  /** 窗口结束：导入窗口交回的 Cookie（窗口没交回时直接读无痕库兜底），再把无痕会话清干净。 */
+  private static endIsolatedWindow(pluginId: string, targets: string[]): Map<string, Record<string, string>> {
+    AppStorage.setOrCreate('pendingPluginIsolatedBrowser', '');
+    AppStorage.setOrCreate('pendingPluginCookieTargets', '');
+    let captured: Record<string, Object> = {};
+    const raw = AppStorage.get<string>('pluginIsolatedCookies') || '';
+    AppStorage.setOrCreate('pluginIsolatedCookies', '');
+    try {
+      if (raw) captured = JSON.parse(raw) as Record<string, Object>;
+    } catch (_) {
+      captured = {};
     }
-    return out;
+    const result = AppPluginHost.importWindowCookies(pluginId, targets, captured);
+    AppPluginHost.resetIsolatedBrowserData();
+    return result;
+  }
+
+  private static resetIsolatedBrowserData(): void {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(true);
+    } catch (_) {}
+    try {
+      webview.WebStorage.deleteAllData(true);
+    } catch (_) {}
+  }
+
+  private static isolatedCookieText(captured: Record<string, Object>, target: string, scheme: string): string {
+    const entry = captured[target];
+    if (entry && typeof entry === 'object') {
+      const value = (entry as Record<string, Object>)[scheme];
+      if (typeof value === 'string') return value as string;
+    }
+    try {
+      const url = scheme === 'http' ? target.replace(/^https:/, 'http:') : target;
+      return webview.WebCookieManager.fetchCookieSync(url, true) || '';
+    } catch (_) {
+      return '';
+    }
   }
 
   private static parseCookiePairs(pairs: string): Record<string, string> {
@@ -1119,30 +1157,26 @@ ${spec.host}${reasonLine}
   }
 
   /**
-   * 把窗口结束后全局库里新出现或值变了的 Cookie 导入插件 Cookie 库，返回各目标导入了哪些。
-   * 窗口打开前就有的（应用内书源登录、其他插件窗口留下的）不导入。只在 https 下可见的标成 Secure。
+   * 把无痕窗口里目标主机可见的 Cookie 导入插件 Cookie 库（只认宿主给出的白名单目标），返回各目标导入了哪些。
+   * 只在 https 下可见的标成 Secure。
    */
-  private static importChangedCookies(pluginId: string, targets: string[],
-    before: Map<string, Record<string, string>>): Map<string, Record<string, string>> {
+  private static importWindowCookies(pluginId: string, targets: string[],
+    captured: Record<string, Object>): Map<string, Record<string, string>> {
     const result: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
     try {
       const jar = PluginCookieJars.forPlugin(pluginId);
       for (const target of targets) {
-        const now = AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target));
-        const old = before.get(target) || {};
-        const plain = AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target.replace(/^https:/, 'http:')));
-        const changed: Record<string, string> = {};
+        const now = AppPluginHost.parseCookiePairs(AppPluginHost.isolatedCookieText(captured, target, 'https'));
+        const plain = AppPluginHost.parseCookiePairs(AppPluginHost.isolatedCookieText(captured, target, 'http'));
         const parts: string[] = [];
         const secureNames: string[] = [];
         for (const name of Object.keys(now)) {
-          if (old[name] === now[name]) continue;
-          changed[name] = now[name];
           parts.push(`${name}=${now[name]}`);
           if (plain[name] === undefined) secureNames.push(name);
         }
         if (parts.length === 0) continue;
         jar.importPairs(target, parts.join('; '), secureNames);
-        result.set(target, changed);
+        result.set(target, now);
       }
     } catch (error) {
       console.warn('[AppPluginHost] import verify cookies failed:', pluginId, String(error));

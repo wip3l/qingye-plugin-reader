@@ -13,6 +13,7 @@ import {
   PluginPanelOpenSpec,
   PluginRegistry,
   PluginSortMode,
+  PluginToolContribution,
   requiresWebParseGate
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -1259,12 +1260,45 @@ struct PluginManagerPage {
   }
 
   /** 卡片点按的主动作：有工具面板或底栏面板时打开面板，有票夹样式时去票夹；都没有（或已停用）返回空串，点按改为进配置。 */
+  /** 清单 primaryAction 点名的工具面板；没点名工具时为 null。 */
+  private primaryTool(rec: InstalledPluginRecord): PluginToolContribution | null {
+    const c = rec.manifest.contributes;
+    const action = c.primaryAction || '';
+    if (!c.tools || c.tools.length === 0) return null;
+    if (action.startsWith('tool:')) {
+      const id = action.slice('tool:'.length);
+      for (const t of c.tools) {
+        if (t.id === id) return t;
+      }
+      return null;
+    }
+    return action ? null : c.tools[0];
+  }
+
+  private primaryHomeTab(rec: InstalledPluginRecord): PluginHomeTabContribution | null {
+    const c = rec.manifest.contributes;
+    const action = c.primaryAction || '';
+    if (!c.homeTabs || c.homeTabs.length === 0) return null;
+    if (action.startsWith('homeTab:')) {
+      const id = action.slice('homeTab:'.length);
+      for (const t of c.homeTabs) {
+        if (t.id === id) return t;
+      }
+      return null;
+    }
+    return action ? null : c.homeTabs[0];
+  }
+
   private mainActionLabel(rec: InstalledPluginRecord): string {
     if (!rec.enabled) return '';
     const c = rec.manifest.contributes;
-    if (c.tools && c.tools.length > 0) return c.tools[0].title || '打开面板';
-    if (c.homeTabs && c.homeTabs.length > 0) return c.homeTabs[0].panelTitle || c.homeTabs[0].title || '打开面板';
-    if (c.ticketStyles && c.ticketStyles.length > 0) return '去票夹';
+    // primaryAction: "settings" 时卡片直接进配置页（返回空串即走配置页）。
+    if (c.primaryAction === 'settings') return '';
+    const tool = this.primaryTool(rec);
+    if (tool) return tool.title || '打开面板';
+    const tab = this.primaryHomeTab(rec);
+    if (tab) return tab.panelTitle || tab.title || '打开面板';
+    if (!c.primaryAction && c.ticketStyles && c.ticketStyles.length > 0) return '去票夹';
     return '';
   }
 
@@ -1302,22 +1336,22 @@ struct PluginManagerPage {
 
   private runMainAction(rec: InstalledPluginRecord): void {
     const c = rec.manifest.contributes;
-    if (c.tools && c.tools.length > 0) {
-      const t = c.tools[0];
+    const t = this.primaryTool(rec);
+    if (t) {
       const payload: Record<string, Object> = {};
       payload['toolId'] = t.id;
       this.openPluginPanelWithOptionalHandler(rec, t.title, t.panel, payload, t.handler);
       return;
     }
-    if (c.homeTabs && c.homeTabs.length > 0) {
-      const tab = c.homeTabs[0];
+    const tab = this.primaryHomeTab(rec);
+    if (tab) {
       const payload: Record<string, Object> = {};
       payload['tabId'] = tab.id;
       payload['source'] = 'pluginManager';
       this.openPluginPanelWithOptionalHandler(rec, tab.panelTitle || tab.title, tab.panel, payload, tab.handler);
       return;
     }
-    if (c.ticketStyles && c.ticketStyles.length > 0) {
+    if (!c.primaryAction && c.ticketStyles && c.ticketStyles.length > 0) {
       router.pushUrl({ url: 'pages/TicketAlbum' }).catch(() => {});
     }
   }

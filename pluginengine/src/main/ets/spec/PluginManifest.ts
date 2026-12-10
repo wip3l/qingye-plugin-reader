@@ -413,6 +413,11 @@ export interface PluginContributes {
   eyeTurnManager?: PluginEyeTurnManagerContribution;
   tools?: PluginToolContribution[];
   homeTabs?: PluginHomeTabContribution[];
+  /**
+   * 插件管理里点卡片打开什么：`settings`（插件配置页）、`tool:<id>`、`homeTab:<id>`。
+   * 不写时依次取第一个工具面板、第一个底栏面板、票夹，都没有则进配置页。
+   */
+  primaryAction?: string;
   ticketStyles?: PluginTicketStyleContribution[];
   exporters?: PluginExporterContribution[];
   readerEvents?: PluginReaderEventsContribution;
@@ -1458,6 +1463,20 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       throw new Error('contributes.videoRefresh 必须提供 handler');
     }
     result.videoRefresh = { handler };
+  }
+
+  if (raw['primaryAction'] !== undefined) {
+    const action = asTrimmedString(raw['primaryAction'], 80);
+    const colon = action.indexOf(':');
+    const kind = colon > 0 ? action.slice(0, colon) : action;
+    const targetId = colon > 0 ? action.slice(colon + 1) : '';
+    const ok = action === 'settings' ||
+      (kind === 'tool' && !!result.tools && result.tools.some((t: PluginToolContribution): boolean => t.id === targetId)) ||
+      (kind === 'homeTab' && !!result.homeTabs && result.homeTabs.some((t: PluginHomeTabContribution): boolean => t.id === targetId));
+    if (!ok) {
+      throw new Error(`contributes.primaryAction "${action}" 无效：只支持 settings、tool:<已声明的工具 id>、homeTab:<已声明的底栏 id>`);
+    }
+    result.primaryAction = action;
   }
 
   return result;

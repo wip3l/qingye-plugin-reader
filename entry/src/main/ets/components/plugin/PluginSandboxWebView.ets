@@ -563,6 +563,18 @@ ${backgroundRule}body {
     'network.requestDomain': 1,
     'ui.loginWeb': 1
   };
+  // 受控图片代理地址；已经是本插件代理地址（如 source.explore 给的 coverUrl）原样返回，不会套两层。
+  const PROXY_IMAGE_BASE = ${JSON.stringify(proxyBase)};
+  function proxyImageUrlOf(url, headers) {
+    var u = String(url || '').trim();
+    if (u.indexOf(PROXY_IMAGE_BASE + '?') === 0) return u;
+    if (!/^https?:\\/\\//i.test(u)) return '';
+    var out = PROXY_IMAGE_BASE + '?url=' + encodeURIComponent(u);
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+      out += '&headers=' + encodeURIComponent(JSON.stringify(headers));
+    }
+    return out;
+  }
   // 最近一次点按还没用掉且在宽限期内（不消耗）。
   function hasFreshGesture() {
     if (gestureGrantAt <= 0) return false;
@@ -1234,12 +1246,13 @@ ${backgroundRule}body {
         }
       }),
       proxyImageUrl: function(url, headers) {
-        var u = String(url || '').trim();
-        if (!/^https?:\\/\\//i.test(u)) return '';
-        var out = ${JSON.stringify(proxyBase)} + '?url=' + encodeURIComponent(u);
-        if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
-          out += '&headers=' + encodeURIComponent(JSON.stringify(headers));
-        }
+        return proxyImageUrlOf(url, headers);
+      },
+      // 一批同步换成代理地址（不经宿主往返）：列表渲染时一步到位。
+      proxyImageUrls: function(urls, headers) {
+        if (!Array.isArray(urls)) return [];
+        var out = [];
+        for (var i = 0; i < urls.length; i++) out.push(proxyImageUrlOf(urls[i], headers));
         return out;
       }
     })

@@ -292,6 +292,21 @@ assert.match(
     'https://plugin.qingye.local/io.qingye.account/__proxy_image?url=https%3A%2F%2Fimg.example.com%2Fa.webp'
   );
   assert.equal(sandboxWindow.qingye.ui.proxyImageUrl('file:///etc/passwd'), '');
+  {
+    const ui0 = sandboxWindow.qingye.ui;
+    const proxied = ui0.proxyImageUrl('https://img.example.com/a.webp');
+    assert.equal(ui0.proxyImageUrl(proxied), proxied, 'an already-proxied url is returned unchanged, not double-wrapped');
+    assert.deepEqual(JSON.parse(JSON.stringify(ui0.proxyImageUrls(['https://img.example.com/a.webp', proxied, 'data:x', null],
+      { Referer: 'https://site.example/' }))), [
+      'https://plugin.qingye.local/io.qingye.account/__proxy_image?url=https%3A%2F%2Fimg.example.com%2Fa.webp&headers=' +
+        encodeURIComponent(JSON.stringify({ Referer: 'https://site.example/' })),
+      proxied, '', ''
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(ui0.proxyImageUrls('nope'))), []);
+    assert.equal(ui0.proxyImageUrl('https://plugin.qingye.local/other.plugin/__proxy_image?url=x').startsWith(
+      'https://plugin.qingye.local/io.qingye.account/__proxy_image?url=https%3A%2F%2Fplugin.qingye.local'), true,
+      "another plugin's proxy url is not passed through as this plugin's");
+  }
 
   // Gesture-gated methods: the check must hold for the raw qingye.invoke too, and must read the native
   // userActivation getters captured before plugin scripts run, so overriding them later does not help.
