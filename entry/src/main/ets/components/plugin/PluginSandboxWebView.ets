@@ -496,7 +496,8 @@ ${backgroundRule}body {
     'ui.openPanel': 1,
     'plugin.openRoute': 1,
     'video.player.play': 1,
-    'ui.tabs.openSettings': 1
+    'ui.tabs.openSettings': 1,
+    'network.requestDomain': 1
   };
   // 手势检查并消耗：当下处在交互里直接放行；否则看最近一次真实点击是否还在宽限期内。放行后宽限作废，一次点击只换一次打开。
   function takeGesture(method) {
@@ -711,7 +712,8 @@ ${backgroundRule}body {
     'plugin.openRoute': 1,
     'plugin.install': 1,
     'video.player.play': 1,
-    'ui.tabs.openSettings': 1
+    'ui.tabs.openSettings': 1,
+    'network.requestDomain': 1
   };
   var audioLevelSubs = new Map();
   function syncAudioLevelSampling() {
@@ -800,6 +802,19 @@ ${backgroundRule}body {
         });
       },
       all: function(requests, opts) { return window.qingye.http.batch(requests, opts); }
+    }),
+    // 用户自定义镜像等清单外域名：宿主弹窗确认后加入本插件白名单（须由用户点击触发）。
+    network: Object.freeze({
+      requestDomain: function(host, opts) {
+        if (!takeGesture('network.requestDomain')) {
+          return Promise.reject(new Error('network.requestDomain 必须在用户点击等交互中调用'));
+        }
+        var meta = { host: String(host == null ? '' : host) };
+        if (opts && typeof opts === 'object' && opts.reason != null) meta.reason = String(opts.reason);
+        return invoke('network.requestDomain', meta);
+      },
+      grantedDomains: function() { return invoke('network.grantedDomains', {}); },
+      revokeDomain: function(host) { return invoke('network.revokeDomain', { host: String(host == null ? '' : host) }); }
     }),
     reader: Object.freeze({
       getBookContext: function() { return invoke('reader.getBookContext', {}); },

@@ -242,6 +242,15 @@ export interface PluginSourceExploreOptions {
   filters?: Record<string, string>;
 }
 
+export interface PluginDomainGrantRequest {
+  pluginId: string;
+  pluginName: string;
+  /** 已规范化的主机（可带端口），如 mirror.example.org 或 mirror.example.org:8443 */
+  host: string;
+  /** 插件给出的用途说明（已清洗，可能为空） */
+  reason: string;
+}
+
 export interface PluginSourceSearchRequest {
   keyword: string;
   sourceIds: string[];
@@ -687,6 +696,14 @@ export interface PluginEngineHostPort {
   clearPluginSecrets(pluginId: string): Promise<void>;
   /** 卸载时清掉插件自己的 Cookie 分库；没有分库的宿主不实现。 */
   clearPluginCookies?(pluginId: string): Promise<void>;
+  /**
+   * 运行时域名授权（network.requestDomain）：用户确认后追加进该插件的 domains 白名单，持久保存、卸载清除。
+   * get 是同步调用（每次宿主调用都要合进白名单），宿主应缓存在内存里。
+   */
+  getPluginDomainGrants?(pluginId: string): string[];
+  setPluginDomainGrants?(pluginId: string, hosts: string[]): Promise<void>;
+  /** 弹出宿主确认框：插件请求访问某个域名，用户同意返回 true。 */
+  confirmPluginDomainGrant?(spec: PluginDomainGrantRequest): Promise<boolean>;
 
   // Host capabilities exposed to plugins
   httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse>;

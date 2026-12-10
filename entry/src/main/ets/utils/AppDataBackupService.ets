@@ -324,6 +324,7 @@ export class AppDataBackupService {
     'private_shelf_secrets': '隐私书架的密码',
     'qingye_plugin_secrets_v1': '插件密钥，仅留在本机不导出',
     'qingye_plugin_cookies_v1': '插件的站点 Cookie 是这台设备上的登录会话，与应用的网页 Cookie 一样不导出',
+    'qingye_plugin_domain_grants_v1': '插件的运行时域名授权是用户在这台设备上逐个确认的，换设备后重新确认',
     'private_shelf_settings': '隐私书架的密码与生物识别只在这台设备上有效',
     'web_parse_settings': '网页解析总开关，不由备份改动',
     'display_lab_settings': '墨水屏灰阶只对这台设备的屏幕有意义',

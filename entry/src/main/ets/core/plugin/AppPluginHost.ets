@@ -82,6 +82,7 @@ import {
   PluginSourceItemPage,
   PluginSourceRouteTarget,
   PluginSourceExploreOptions,
+  PluginDomainGrantRequest,
   PluginSourceSearchRequest,
   PluginSourceSummary,
   PluginSummary,
@@ -115,6 +116,7 @@ import { PluginHomeTabBridge } from './PluginHomeTabBridge';
 import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 import { PluginVideoBridge } from './PluginVideoBridge';
 import { PluginCookieJars } from './PluginCookieJar';
+import { PluginDomainGrants } from './PluginDomainGrants';
 
 /** 返回 false 表示这一页现在接不了（被盖住等），交给下一个订阅者或宿主兜底。 */
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => boolean | void;
@@ -472,6 +474,43 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async clearPluginCookies(pluginId: string): Promise<void> {
     PluginCookieJars.clearPlugin(pluginId);
+  }
+
+  getPluginDomainGrants(pluginId: string): string[] {
+    return PluginDomainGrants.list(pluginId);
+  }
+
+  async setPluginDomainGrants(pluginId: string, hosts: string[]): Promise<void> {
+    await PluginDomainGrants.set(pluginId, hosts);
+  }
+
+  async confirmPluginDomainGrant(spec: PluginDomainGrantRequest): Promise<boolean> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) return false;
+    const win = await window.getLastWindow(uiCtx);
+    const dark = AppStorage.get<boolean>('appDarkMode') === true;
+    const reasonLine = spec.reason ? `
+用途：${spec.reason}` : '';
+    const message = `插件「${spec.pluginName}」请求访问一个不在它清单里的网站：
+
+${spec.host}${reasonLine}
+
+` +
+      '允许后，该插件之后可以向这个网站发送请求（会带上它在该站的登录信息），直到你在插件设置里撤销或卸载插件。' +
+      '只在这是你自己填写或信任的地址时允许。';
+    try {
+      const picked = await ThemedDialog.showDialog(win.getUIContext(), {
+        title: '允许访问新网站？',
+        message: message,
+        buttons: [
+          { text: '不允许', color: ThemeRuntime.subTextColor(dark) },
+          { text: '允许', color: ThemeRuntime.accentColor(dark), primary: true }
+        ]
+      }, dark);
+      return picked.index === 1;
+    } catch (_) {
+      return false;
+    }
   }
 
   async httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse> {
@@ -951,7 +990,7 @@ export class AppPluginHost implements PluginEngineHostPort {
       const site = host.split('.').slice(-2).join('.');
       const targets: string[] = [`https://${host}/`];
       const rec = PluginRegistry.getInstance().getPlugin(pluginId);
-      const domains: string[] = rec ? rec.manifest.domains : [];
+      const domains: string[] = rec ? PluginDomainGrants.effectiveDomains(rec.manifest) : [];
       if (!matchesDomainAllowlist(host, domains)) return;
       for (const domain of domains) {
         const clean = domain.trim().toLowerCase().replace(/:\d+$/, '');

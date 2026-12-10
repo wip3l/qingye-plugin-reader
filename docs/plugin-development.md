@@ -525,10 +525,10 @@ def run_calc(payload):
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `http.request`、`parser.css`、`crypto.hash` 等） |
 
 > [!IMPORTANT]
-> **HTML 面板用户手势门禁**：以下 11 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
-> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`。
+> **HTML 面板用户手势门禁**：以下 12 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
+> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`。
 >
-> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
+> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
 >
 > ```js
 > card.onclick = async () => {
@@ -639,7 +639,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 ### 网络请求（`qingye.http`）
 
-全部方法均需 `network` 权限与 `domains` 白名单（访问内网另需 `network.lan`）。
+全部方法均需 `network` 权限与 `domains` 白名单（访问内网另需 `network.lan`）；用户自己填的镜像等清单外域名可用 `qingye.network.requestDomain` 运行时授权，见下文。
 
 - `qingye.http.request(options, bodyBytes?)`
 - `qingye.http.get(url, options?)`
@@ -665,6 +665,23 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `returnPartialOnTimeout` | `boolean` | `false` | 设为 `true` 时同样启用系统流式切片通道 `requestInStream`：当长连接在 `timeoutMs` 内未结束但已收到响应头/部分字节时，直接返回已读切片并标记 `timedOut: true`、`truncated: true`，而不是按超时失败抛错（适合短窗口 SSE 快照） |
 
 **返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, queuedMs?: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
+
+**运行时授权域名（用户自定义镜像 / 线路）**：插件让用户填自己的镜像站时，不必为此把 `domains` 写成 `"*"`（那会触发《在线内容扩展使用须知》）。`domains` 照常写精确域名，用户填入新地址后调用：
+
+```js
+saveBtn.onclick = async () => {                      // HTML 面板里须由用户点击触发
+  const host = input.value.trim();                   // 可以是 mirror.example.org、带端口或完整网址
+  if (await qingye.network.requestDomain(host, { reason: '你填写的镜像站' })) {
+    await qingye.kv.set('mirror', host);
+  }
+};
+```
+
+- 宿主弹窗写明插件名、目标网站与用途，用户点「允许」后该主机加入本插件白名单并持久保存，`http.*`、逐跳重定向、媒体地址、`ui.verifyWeb` 等所有白名单检查都认它；返回 `true`。用户拒绝返回 `false`。已在清单 `domains`（含 `*.example.com` 通配）或之前授权过的主机直接返回 `true`，不弹窗。
+- 只授权具体主机，不接受通配符，子域名要分别授权；与清单 `domains` 一样，不带端口的授权不限端口，带端口（`host:8443`）则只放行该端口；IP 地址与本机 / 局域网主机不能运行时授权（需要的话在清单声明 `network.lan` 并写进 `domains`）。每个插件最多 32 个授权。
+- 仅限用户前台交互：HTML 面板里须由点击触发（点击后 10 秒内的异步链也可，一次点击一次），后台管道调用会被拦截。
+- `qingye.network.grantedDomains()` 列出已授权的主机，`qingye.network.revokeDomain(host)` 撤销。用户也可在「插件设置」里看到并撤销；卸载插件时全部清除。授权只存在本机，不随数据备份导出。
+- 运行时授权不改变须知门禁：只声明精确域名的插件用了它也不需要确认在线内容扩展须知。
 
 **频控与节流**：站点有频控（如「请求过于频繁，请 1 小时后再试」）时，不必自己数时间：
 

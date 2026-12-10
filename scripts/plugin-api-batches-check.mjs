@@ -39,7 +39,7 @@ vm.runInContext(
     '\nglobalThis.api = {' +
     ' validatePluginManifest, assertPluginCallPermitted, PluginHostDispatcher,' +
     ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS,' +
-    ' normalizeHttpMinInterval, normalizePluginSleepMs' +
+    ' normalizeHttpMinInterval, normalizePluginSleepMs, normalizeGrantableDomain, MAX_PLUGIN_DOMAIN_GRANTS' +
     '};',
   ctx
 );
@@ -52,7 +52,9 @@ const {
   validateAndParseVideoSource,
   KNOWN_PLUGIN_PERMISSIONS,
   normalizeHttpMinInterval,
-  normalizePluginSleepMs
+  normalizePluginSleepMs,
+  normalizeGrantableDomain,
+  MAX_PLUGIN_DOMAIN_GRANTS
 } = ctx.api;
 
 // ==================== 0. Permissions & Manifest Validation ====================
@@ -801,6 +803,101 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.ok(webSrc.includes('sleep: function(ms) {') && webSrc.includes('meta.minIntervalMs = opts.minIntervalMs;'));
   const dts2 = fs.readFileSync(path.join(projectRoot, 'tools/plugin-sdk/types/qingye.d.ts'), 'utf8');
   assert.ok(dts2.includes('minIntervalMs?: number;') && dts2.includes('sleep(ms: number): void;') && dts2.includes('queuedMs?: number;'));
+}
+
+// ==================== Issue 9：运行时授权域名 network.requestDomain ====================
+{
+  // 规范化：完整网址取主机，保留端口；拒绝通配、IP、本机 / 局域网（无 network.lan 时）
+  assert.equal(normalizeGrantableDomain('https://Mirror.Example.org/path?q=1', false), 'mirror.example.org');
+  assert.equal(normalizeGrantableDomain('mirror.example.org:8443', false), 'mirror.example.org:8443');
+  assert.equal(normalizeGrantableDomain(' mirror.example.org. ', false), 'mirror.example.org');
+  for (const bad of ['', '*.example.org', '*', 'mirror', 'a b.com', 'evil.com/path', 'user@evil.com', '-bad.example.org',
+    '93.184.216.34', 'localhost', '192.168.1.10', 'nas.local', 'mirror.example.org:99999']) {
+    assert.throws(() => normalizeGrantableDomain(bad, false), /./, `must reject ${JSON.stringify(bad)}`);
+  }
+  assert.equal(normalizeGrantableDomain('192.168.1.10:8080', true), '192.168.1.10:8080', 'network.lan may grant LAN hosts');
+
+  const grantManifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.mirror', name: 'Mirror', version: '1.0.0',
+    runtime: 'js', main: 'src/index.js', permissions: ['network'], domains: ['api.example.com', '*.cdn.example.com']
+  });
+  const grants = new Map();
+  const confirmCalls = [];
+  let confirmAnswer = false;
+  const requested = [];
+  const grantPort = {
+    isWebParseEnabled: () => false,   // 只声明精确域名：运行时授权不触发在线内容须知
+    pluginsRootDir: () => '/sandbox/plugins',
+    resolveHostAddresses: async () => ['93.184.216.34'],
+    getPluginDomainGrants: (pid) => (grants.get(pid) || []).slice(),
+    setPluginDomainGrants: async (pid, hosts) => { grants.set(pid, hosts.slice()); },
+    confirmPluginDomainGrant: async (spec) => { confirmCalls.push(spec); return confirmAnswer; },
+    httpRequest: async (_pid, req) => {
+      requested.push(req.url);
+      return { status: 200, headers: {}, text: 'ok', finalUrl: req.url };
+    }
+  };
+  const d = new PluginHostDispatcher(grantPort, () => ({}), async () => {});
+  const fg = { interactive: true };
+  const call = (method, meta, opts = fg) => d.dispatch(grantManifest, '/sandbox/plugins/io.qingye.test.mirror', method, JSON.stringify(meta), undefined, opts);
+
+  await assert.rejects(call('http.request', { url: 'https://mirror.example.org/a' }), /domains 白名单/);
+  await assert.rejects(call('network.requestDomain', { host: 'mirror.example.org' }, { interactive: false }), /前台交互/);
+  assert.throws(() => assertPluginCallPermitted(validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.nonet', name: 'NoNet', version: '1.0.0', runtime: 'js', main: 'src/index.js'
+  }), 'network.requestDomain', { host: 'mirror.example.org' }, true, fg), /network/);
+
+  // 用户拒绝：不授权
+  confirmAnswer = false;
+  assert.equal(JSON.parse((await call('network.requestDomain', { host: 'mirror.example.org', reason: '你填写的\n镜像站' })).metaJson), false);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].host, 'mirror.example.org');
+  assert.equal(confirmCalls[0].pluginName, 'Mirror');
+  assert.ok(!confirmCalls[0].reason.includes('\n'), 'reason is sanitized for the dialog');
+  await assert.rejects(call('http.request', { url: 'https://mirror.example.org/a' }), /domains 白名单/);
+
+  // 用户同意：加入白名单，请求放行；再次请求不再弹窗
+  confirmAnswer = true;
+  assert.equal(JSON.parse((await call('network.requestDomain', { host: 'https://mirror.example.org/x' })).metaJson), true);
+  assert.deepEqual(grants.get('io.qingye.test.mirror'), ['mirror.example.org']);
+  await call('http.request', { url: 'https://mirror.example.org/a' });
+  assert.equal(requested.at(-1), 'https://mirror.example.org/a');
+  await call('network.requestDomain', { host: 'mirror.example.org' });
+  await call('network.requestDomain', { host: 'api.example.com' });
+  await call('network.requestDomain', { host: 'img.cdn.example.com' });
+  assert.equal(confirmCalls.length, 2, 'already-allowed hosts (granted, declared or wildcard-declared) need no dialog');
+  // 授权是精确主机：子域名不算；不带端口的授权与清单 domains 一样不限端口
+  await assert.rejects(call('http.request', { url: 'https://sub.mirror.example.org/a' }), /domains 白名单/);
+  await call('http.request', { url: 'https://mirror.example.org:8443/a' });
+
+  assert.deepEqual(JSON.parse((await call('network.grantedDomains', {})).metaJson), ['mirror.example.org']);
+  assert.equal(JSON.parse((await call('network.revokeDomain', { host: 'mirror.example.org' })).metaJson), true);
+  assert.equal(JSON.parse((await call('network.revokeDomain', { host: 'mirror.example.org' })).metaJson), false);
+  await assert.rejects(call('http.request', { url: 'https://mirror.example.org/a' }), /domains 白名单/, 'revoked hosts are blocked again');
+
+  // 上限
+  grants.set('io.qingye.test.mirror', Array.from({ length: MAX_PLUGIN_DOMAIN_GRANTS }, (_, i) => `m${i}.example.net`));
+  await assert.rejects(call('network.requestDomain', { host: 'one-more.example.net' }), /上限 32/);
+  grants.set('io.qingye.test.mirror', []);
+
+  const guardSrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/host/PluginCapabilityGuard.ts'), 'utf8');
+  assert.ok(guardSrc2.includes('const manifest = this.effectiveManifest(declaredManifest);'),
+    'every host call must see the effective (declared + granted) allowlist');
+  const registrySrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/registry/PluginRegistry.ts'), 'utf8');
+  assert.ok(registrySrc.includes('await port.setPluginDomainGrants(pluginId, [])'), 'uninstall clears domain grants');
+  const hostSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/AppPluginHost.ets'), 'utf8');
+  assert.ok(hostSrc.includes('async confirmPluginDomainGrant(spec: PluginDomainGrantRequest)') &&
+    hostSrc.includes('PluginDomainGrants.effectiveDomains(rec.manifest)'));
+  const catalogSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginCatalogBridge.ets'), 'utf8');
+  assert.ok(catalogSrc.includes('manifestWithDomains(conn.plugin.manifest, PluginDomainGrants.list(conn.plugin.manifest.id))'));
+  const settingsSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/PluginSettings.ets'), 'utf8');
+  assert.ok(settingsSrc.includes('PluginDomainGrants.revoke(this.pluginId, host)'), 'plugin settings lets the user revoke grants');
+  const webSrc2 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+  assert.ok(webSrc2.includes("if (!takeGesture('network.requestDomain')) {"), 'panel requestDomain is gesture-gated');
+  assert.equal((webSrc2.match(/'network\.requestDomain': 1/g) || []).length, 2, 'requestDomain is in both gesture tables');
+  const qjsSrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
+  const pySrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
+  assert.ok(qjsSrc2.includes("call('network.requestDomain', meta)") && pySrc2.includes('"http", "network", "parser"'));
 }
 
 console.log('plugin-api-batches-check passed');

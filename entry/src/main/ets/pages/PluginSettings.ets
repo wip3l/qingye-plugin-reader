@@ -17,6 +17,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { syncSystemBars } from '../utils/SystemBars';
+import { PluginDomainGrants } from '../core/plugin/PluginDomainGrants';
 
 @Entry
 @Component
@@ -24,6 +25,7 @@ struct PluginSettingsPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageProp('webParseNoticeAccepted') webParseNoticeAccepted: boolean = false;
+  @StorageProp('pluginDomainGrantRevision') pluginDomainGrantRevision: number = 0;
 
   @State pluginId: string = '';
   @State record: InstalledPluginRecord | null = null;
@@ -63,6 +65,12 @@ struct PluginSettingsPage {
       }
     }
     this.secretExistsMap = existsNext;
+  }
+
+  /** 用户运行时授权给这个插件的域名；读 pluginDomainGrantRevision 让授权或撤销后刷新。 */
+  private grantedDomains(): string[] {
+    if (this.pluginDomainGrantRevision < 0 || !this.pluginId) return [];
+    return PluginDomainGrants.list(this.pluginId);
   }
 
   private async saveAll(): Promise<void> {
@@ -602,6 +610,33 @@ struct PluginSettingsPage {
             Text(`网络白名单：${this.record.manifest.domains.join(', ')}`)
               .fontSize(AppFontSize.CAPTION)
               .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          }
+          if (this.grantedDomains().length > 0) {
+            Text('你允许访问的网站（可随时撤销）')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .margin({ top: AppSpacing.SM })
+            ForEach(this.grantedDomains(), (host: string) => {
+              Row({ space: AppSpacing.SM }) {
+                Text(host)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text('撤销')
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+                  .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 4, bottom: 4 })
+                  .accessibilityText(`撤销对 ${host} 的访问授权`)
+                  .onClick(() => {
+                    PluginDomainGrants.revoke(this.pluginId, host).then(() => {
+                      HdsFeedback.showToast(`已撤销对 ${host} 的访问`);
+                    });
+                  })
+              }
+              .width('100%')
+            }, (host: string) => host)
           }
         }
         .width('100%')

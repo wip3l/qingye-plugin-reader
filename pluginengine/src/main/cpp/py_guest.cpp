@@ -142,6 +142,23 @@ class _FsNamespace:
     def remove(self, path):
         return _raw_call('fs.remove', {'path': str(path)})
 
+class _NetworkNamespace:
+    def request_domain(self, host, reason=None, opts=None):
+        if isinstance(reason, dict):
+            opts, reason = reason, None
+        meta = {'host': '' if host is None else str(host)}
+        why = reason if reason is not None else (opts.get('reason') if isinstance(opts, dict) else None)
+        if why is not None:
+            meta['reason'] = str(why)
+        return _raw_call('network.requestDomain', meta)
+    requestDomain = request_domain
+    def granted_domains(self):
+        return _raw_call('network.grantedDomains', {})
+    grantedDomains = granted_domains
+    def revoke_domain(self, host):
+        return _raw_call('network.revokeDomain', {'host': '' if host is None else str(host)})
+    revokeDomain = revoke_domain
+
 class _HttpNamespace:
     def _normalize_opts(self, options):
         opts = dict(options) if isinstance(options, dict) else {}
@@ -643,6 +660,7 @@ class _QingyeModule:
     kv = _KvNamespace()
     fs = _FsNamespace()
     http = _HttpNamespace()
+    network = _NetworkNamespace()
     parser = _ParserNamespace()
     crypto = _CryptoNamespace()
     reader = _ReaderNamespace()
@@ -746,7 +764,7 @@ public:
             pkpy::PyVar inst = vm_->call(clsObj);
             for (const char* attrName : {
                      "raw_call", "sleep", "env", "config", "secrets", "kv", "fs",
-                     "http", "parser", "crypto", "reader", "source", "plugin", "sync",
+                     "http", "network", "parser", "crypto", "reader", "source", "plugin", "sync",
                      "account", "mimo", "cast",
                      "aiSuperRes", "ai_super_res",
                      "aiColor", "ai_color",

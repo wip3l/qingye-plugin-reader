@@ -6,6 +6,7 @@ import {
   BoundPluginContribution,
   isIpLiteralHost,
   isPrivateIpAddress,
+  manifestWithDomains,
   normalizeSafePluginRelPath,
   PluginCatalogConnectorContribution,
   PluginEngineHost,
@@ -15,6 +16,7 @@ import {
 } from '@legado/pluginengine';
 import { LocalBookFile, LocalBookService } from '../book/LocalBookService';
 import { fileUri } from '../../platform/FileUri';
+import { PluginDomainGrants } from './PluginDomainGrants';
 
 export interface PluginCatalogItem {
   id: string;
@@ -90,7 +92,9 @@ export class PluginCatalogBridge {
     if (!conn.plugin.manifest.permissions.includes('network')) {
       throw new Error('通过 downloadUrl 下载书籍需要声明 "network" 权限');
     }
-    assertPluginUrlPermitted(conn.plugin.manifest, rawUrl);
+    // 用户运行时授权的域名（network.requestDomain）也算白名单，与宿主调用一致。
+    assertPluginUrlPermitted(
+      manifestWithDomains(conn.plugin.manifest, PluginDomainGrants.list(conn.plugin.manifest.id)), rawUrl);
     if (!conn.plugin.manifest.permissions.includes('network.lan') && PluginEngineHost.isInstalled()) {
       const resolver = PluginEngineHost.port().resolveHostAddresses;
       if (resolver) {

@@ -234,6 +234,15 @@ const char* kJsPrelude = R"JS(
       rename: (from, to) => call('fs.rename', { from: String(from), to: String(to) }),
       remove: (path) => call('fs.remove', { path: String(path) })
     }),
+    network: Object.freeze({
+      requestDomain: (host, opts) => {
+        const meta = { host: String(host ?? '') };
+        if (opts && typeof opts === 'object' && opts.reason != null) meta.reason = String(opts.reason);
+        return call('network.requestDomain', meta);
+      },
+      grantedDomains: () => call('network.grantedDomains', {}),
+      revokeDomain: (host) => call('network.revokeDomain', { host: String(host ?? '') })
+    }),
     http: Object.freeze({
       request: (options, bodyBytes) => call('http.request', options || {}, bodyBytes),
       get: (url, options = {}) => call('http.request', Object.assign({}, options, { url: String(url), method: 'GET' })),

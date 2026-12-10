@@ -24,6 +24,7 @@ import {
   PluginAudioPlayerState,
   PluginAudioTrackResolved,
   PluginCastRouteTarget,
+  PluginDomainGrantRequest,
   PluginEngineHostPort,
   PluginEyeTurnRouteTarget,
   PluginHttpRequest,
@@ -88,6 +89,9 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['fs.remove', 'storage'],
   ['http.request', 'network'],
   ['http.batch', 'network'],
+  ['network.requestDomain', 'network'],
+  ['network.grantedDomains', 'network'],
+  ['network.revokeDomain', 'network'],
   ['reader.getBookContext', 'bookshelf.read'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
@@ -240,6 +244,52 @@ const MAX_HTTP_MIN_INTERVAL_MS: number = 30000;
 const MAX_HTTP_THROTTLE_WAIT_MS: number = 120000;
 /** qingye.sleep 单次上限；只计墙钟（宿主调用期间不计 CPU 预算），总时长仍受 handler 的墙钟超时约束。 */
 const MAX_PLUGIN_SLEEP_MS: number = 10000;
+
+/** 清单的副本，domains 追加若干条（运行时授权的域名）；没有可追加的就原样返回。 */
+export function manifestWithDomains(manifest: PluginManifest, extraDomains: string[]): PluginManifest {
+  if (!extraDomains || extraDomains.length === 0) return manifest;
+  const extended: PluginManifest = { ...manifest, domains: manifest.domains.concat(extraDomains) };
+  return extended;
+}
+
+/** 每个插件最多保留多少个运行时授权域名。 */
+export const MAX_PLUGIN_DOMAIN_GRANTS: number = 32;
+
+/**
+ * network.requestDomain 的目标：可以是完整地址（取其主机与端口）或 `host[:port]`。
+ * 只接受具体域名——不接受通配、IP 字面量与本机 / 局域网主机（后两者需 network.lan）。返回 `host` 或 `host:port`。
+ */
+export function normalizeGrantableDomain(raw: unknown, allowLan: boolean): string {
+  let text = String(raw ?? '').trim();
+  if (!text || text.length > 300) {
+    throw new Error('network.requestDomain 需要一个域名，如 mirror.example.org');
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    const parsed = parsePluginUrl(text);
+    text = parsed.hostPort;
+  } else if (/[\/?#@\s]/.test(text)) {
+    throw new Error(`"${text.slice(0, 64)}" 不是有效的域名`);
+  }
+  const hp = splitHostPort(text);
+  const host = hp.host;
+  if (host.includes('*')) {
+    throw new Error('运行时授权只接受具体域名，不支持通配符');
+  }
+  if (!host || host.length > 253 || !/^[a-z0-9.-]+$/.test(host) || !host.includes('.') ||
+    host.split('.').some((label: string): boolean => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))) {
+    if (!(allowLan && isIpLiteralHost(host))) {
+      throw new Error(`"${host.slice(0, 64)}" 不是有效的域名`);
+    }
+  }
+  if (hp.port && (!/^\d{1,5}$/.test(hp.port) || Number(hp.port) < 1 || Number(hp.port) > 65535)) {
+    throw new Error(`端口 "${hp.port}" 无效`);
+  }
+  const value = hp.port ? `${host}:${hp.port}` : host;
+  if (!allowLan && (isIpLiteralHost(host) || isPrivateOrLoopbackHost(value))) {
+    throw new Error('IP 地址与本机 / 局域网主机不能运行时授权（需在清单声明 network.lan 并写进 domains）');
+  }
+  return value;
+}
 
 /** http.request / http.batch 的 minIntervalMs：0（默认，不节流）到 30000 毫秒。 */
 export function normalizeHttpMinInterval(raw: unknown, label: string): number {
@@ -1134,6 +1184,13 @@ export function assertPluginCallPermitted(
     normalizePluginSleepMs(meta['ms']);
   }
 
+  if (method === 'network.requestDomain') {
+    if (options && options.interactive === false) {
+      throw new Error('network.requestDomain 仅允许在用户前台交互中调用');
+    }
+    normalizeGrantableDomain(meta['host'], manifest.permissions.includes('network.lan'));
+  }
+
   if (method === 'http.batch') {
     const reqs = meta['requests'];
     if (!Array.isArray(reqs)) {
@@ -1746,18 +1803,90 @@ export class PluginHostDispatcher {
     return `${pluginDir}/${cleanRel}`;
   }
 
+  /** 用户运行时授权的域名；宿主不支持时为空。 */
+  private domainGrants(pluginId: string): string[] {
+    if (!this.port.getPluginDomainGrants) return [];
+    try {
+      return this.port.getPluginDomainGrants(pluginId) || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /**
+   * 本次调用实际生效的清单：domains 追加用户运行时授权的域名。所有白名单检查（请求、逐跳重定向、
+   * 媒体地址、安装包地址……）都从这里拿到同一份名单；授权只会是具体域名，不会引入 "*"，不改变须知门禁。
+   */
+  private effectiveManifest(manifest: PluginManifest): PluginManifest {
+    return manifestWithDomains(manifest, this.domainGrants(manifest.id));
+  }
+
   async dispatch(
-    manifest: PluginManifest,
+    declaredManifest: PluginManifest,
     pluginDir: string,
     method: string,
     metaJson: string,
     bytes?: Uint8Array,
     options?: HostDispatchOptions
   ): Promise<HostCallResult> {
+    const manifest = this.effectiveManifest(declaredManifest);
     const meta: Record<string, unknown> = metaJson ? (JSON.parse(metaJson) as Record<string, unknown>) : {};
     assertPluginCallPermitted(manifest, method, meta, this.port.isWebParseEnabled(), options);
 
     switch (method) {
+      case 'network.grantedDomains':
+        return { metaJson: JSON.stringify(this.domainGrants(manifest.id)) };
+
+      case 'network.revokeDomain': {
+        const host = normalizeGrantableDomain(meta['host'], true);
+        const current = this.domainGrants(manifest.id);
+        const next = current.filter((item: string): boolean => item !== host);
+        if (next.length === current.length || !this.port.setPluginDomainGrants) {
+          return { metaJson: 'false' };
+        }
+        await this.port.setPluginDomainGrants(manifest.id, next);
+        return { metaJson: 'true' };
+      }
+
+      case 'network.requestDomain': {
+        const host = normalizeGrantableDomain(meta['host'], manifest.permissions.includes('network.lan'));
+        // 清单里已经声明过（含 *.example.com 通配）或之前授权过：直接放行，不再打扰用户。
+        if (matchesDomainAllowlist(host, manifest.domains)) {
+          return { metaJson: 'true' };
+        }
+        if (!this.port.confirmPluginDomainGrant || !this.port.setPluginDomainGrants) {
+          throw new Error('当前环境不支持运行时授权域名');
+        }
+        const current = this.domainGrants(manifest.id);
+        if (current.length >= MAX_PLUGIN_DOMAIN_GRANTS) {
+          throw new Error(`已授权的域名达到上限 ${MAX_PLUGIN_DOMAIN_GRANTS} 个，请先用 network.revokeDomain 撤销不用的`);
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有正在进行的系统交互弹窗，请等待完成后重试');
+        }
+        const request: PluginDomainGrantRequest = {
+          pluginId: manifest.id,
+          pluginName: manifest.name,
+          host,
+          reason: sanitizeUiPromptNote(meta['reason'], 60)
+        };
+        this.interactiveDialogActive = true;
+        let granted = false;
+        try {
+          granted = await this.port.confirmPluginDomainGrant(request);
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+        if (!granted) return { metaJson: 'false' };
+        const latest = this.domainGrants(manifest.id);
+        if (latest.indexOf(host) < 0) {
+          await this.port.setPluginDomainGrants(manifest.id, latest.concat([host]).slice(0, MAX_PLUGIN_DOMAIN_GRANTS));
+        }
+        // 新授权的主机可能刚被 DNS 检查判过；让下一次请求重新解析。
+        this.dnsVerdicts.delete(host.split(':')[0]);
+        return { metaJson: 'true' };
+      }
+
       case 'env.sleep': {
         const ms = normalizePluginSleepMs(meta['ms']);
         if (ms > 0) await delayMs(ms);

@@ -961,6 +961,15 @@ export interface QingyeHostNamespace {
     rename(fromRelPath: string, toRelPath: string): boolean;
     remove(relPath: string): boolean;
   };
+  /** 需 `network`。用户自定义镜像等清单外域名的运行时授权，见文档「运行时授权域名」。 */
+  readonly network: {
+    /** 仅限前台交互：宿主弹窗请用户确认，同意后加入本插件白名单并持久保存；已在白名单内直接返回 true。 */
+    requestDomain(host: string, options?: { reason?: string }): boolean;
+    /** 用户已授权的域名（不含清单 domains）。 */
+    grantedDomains(): string[];
+    /** 撤销一个授权；不在授权列表里返回 false。 */
+    revokeDomain(host: string): boolean;
+  };
   readonly http: {
     request(options: QingyeHttpRequestOptions, bodyBytes?: Uint8Array | ArrayBuffer): QingyeHttpResponse;
     get(url: string, options?: Omit<QingyeHttpRequestOptions, 'url' | 'method'>): QingyeHttpResponse;
@@ -1179,6 +1188,12 @@ export interface QingyeWebPanelBridge {
     mkdir(relPath: string): Promise<boolean>;
     rename(fromRelPath: string, toRelPath: string): Promise<boolean>;
     remove(relPath: string): Promise<boolean>;
+  };
+  /** 需 `network`。`requestDomain` 须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次）。 */
+  readonly network: {
+    requestDomain(host: string, options?: { reason?: string }): Promise<boolean>;
+    grantedDomains(): Promise<string[]>;
+    revokeDomain(host: string): Promise<boolean>;
   };
   readonly http: {
     get(url: string, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method'>): Promise<QingyeHttpResponse>;
