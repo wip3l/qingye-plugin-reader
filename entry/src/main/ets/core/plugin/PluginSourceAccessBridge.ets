@@ -31,6 +31,9 @@ import { SearchCoordinator, SearchProgress } from '../book/SearchCoordinator';
 import { PluginContentSourceBridge } from './PluginContentSourceBridge';
 import { PLUGIN_VIRTUAL_ORIGIN } from './PluginWebAssetPolicy';
 
+/** 一次 source.search / explore 最多把多少条书源引擎请求记进插件轨迹（轨迹总共只留 80 条，别把插件自己的请求挤光）。 */
+const MAX_ENGINE_TRACES_PER_CALL: number = 40;
+
 /** 宿主替插件记住的一条结果：真实 SearchBook 只留在这里，插件拿到的是随机 id。 */
 class SourceItemRecord {
   pluginId: string = '';
@@ -397,7 +400,7 @@ export class PluginSourceAccessBridge {
       books = await PluginSourceAccessBridge.withExploreSlot(scope,
         (): Promise<SearchBook[]> => scope.explore.explore(exploreTarget, page, MAX_EXPLORE_ITEMS, debug, pageInfo));
     } finally {
-      await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.explore', debug, [source]);
+      await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.explore', debug, [source], false);
     }
     if (books.length === 0) {
       const exploreNotice = scope.explore.getNoticeMessage();
@@ -496,8 +499,9 @@ export class PluginSourceAccessBridge {
       finished = true;
     }
     if (scope.search === coordinator) scope.search = null;
-    const hostRequests = await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.search', debug, targets);
     if (serial !== scope.searchSerial) {
+      // 已被新搜索取代：轨迹照记（用指定书源对名字，不为它再查书源表），不写汇总。
+      await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.search', debug, targets, false);
       const superseded: PluginSourceItemPage = { items: [], notice: '搜索已被新的搜索取代', finished: false };
       return superseded;
     }
@@ -512,6 +516,7 @@ export class PluginSourceAccessBridge {
         notice = `书源返回了 ${filtered} 条结果，但书名或作者与关键词「${request.keyword}」不匹配，已全部过滤`;
       }
     }
+    const hostRequests = await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.search', debug, targets, true);
     const result: PluginSourceItemPage = {
       items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, request.limit)),
       notice: notice,
@@ -520,7 +525,8 @@ export class PluginSourceAccessBridge {
     PluginSourceAccessBridge.logSummary(pluginId,
       `source.search「${request.keyword}」第 ${Math.max(1, request.page || 1)} 页：` +
         `${targets.length > 0 ? `${targets.length} 个指定书源` : '全部可搜索书源'}，返回 ${result.items.length} 条，` +
-        `宿主请求 ${hostRequests} 次${finished ? '' : '（已超时，返回已到的部分）'}${notice ? `；${notice}` : ''}`,
+        `宿主请求 ${hostRequests >= MAX_ENGINE_TRACES_PER_CALL ? `至少 ${hostRequests}` : hostRequests} 次` +
+        `${finished ? '' : '（已超时，返回已到的部分）'}${notice ? `；${notice}` : ''}`,
       result.items.length === 0);
     return result;
   }
@@ -649,17 +655,25 @@ export class PluginSourceAccessBridge {
    * 按主机对上书源名写进 note；正文预览、请求头等不带过去。
    */
   private static async recordEngineTraces(context: Context, pluginId: string, via: string,
-    debug: BookSourceDebugContext, knownSources: BookSource[]): Promise<number> {
+    debug: BookSourceDebugContext, knownSources: BookSource[], lookupNames: boolean): Promise<number> {
     const requests: BookSourceDebugNetworkTrace[] = [];
+    const startedAts: number[] = [];
     const steps: BookSourceDebugStep[] = debug.session.steps;
     for (const step of steps) {
-      for (const req of step.requests) requests.push(req);
+      for (const req of step.requests) {
+        if (requests.length >= MAX_ENGINE_TRACES_PER_CALL) break;
+        requests.push(req);
+        startedAts.push(step.startedAt || debug.session.startedAt || Date.now());
+      }
     }
     if (requests.length === 0) return 0;
     let sources: BookSource[] = knownSources;
-    if (sources.length === 0) {
+    if (sources.length === 0 && lookupNames) {
       try {
-        sources = await PluginSourceAccessBridge.enabledSources(context);
+        // 只读名字与地址等轻量字段，不解析规则：书源多时也不至于为了对名字把整张表读一遍。
+        const db = AppDatabase.getInstance();
+        await db.initWithContext(context);
+        sources = await db.getBookSourceSummaries();
       } catch (_) {
         sources = [];
       }
@@ -669,10 +683,9 @@ export class PluginSourceAccessBridge {
       const host = PluginSourceAccessBridge.hostOf(source.bookSourceUrl || '');
       if (host && !nameByHost.has(host)) nameByHost.set(host, source.bookSourceName || host);
     }
-    const startedAt = debug.session.startedAt || Date.now();
-    const traces: PluginNetworkTrace[] = requests.map((req: BookSourceDebugNetworkTrace): PluginNetworkTrace => {
+    const traces: PluginNetworkTrace[] = requests.map((req: BookSourceDebugNetworkTrace, index: number): PluginNetworkTrace => {
       const trace: PluginNetworkTrace = {
-        timestamp: startedAt,
+        timestamp: startedAts[index],
         method: req.method || 'GET',
         url: req.url || '',
         status: req.statusCodeAvailable ? req.statusCode : 0,

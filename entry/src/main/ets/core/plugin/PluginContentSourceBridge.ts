@@ -54,6 +54,19 @@ export class PluginContentSourceBridge {
     return Boolean(source && source.bookSourceUrl && source.bookSourceUrl.startsWith('plugin://'));
   }
 
+  /**
+   * 这个书源能不能在应用发现页展示：普通书源一律可以；插件内容源要清单声明了 hasExplore。
+   * hasExplore: false 的插件源也有发现地址（给插件自己的 source.explore 用），书源管理里「启用发现」不能把它放进发现页。
+   */
+  static discoverAllowed(source: BookSource | null | undefined): boolean {
+    if (!source || !PluginContentSourceBridge.isPluginSource(source)) return true;
+    const parsed = parsePluginShadowSourceUrl(source.bookSourceUrl);
+    const rec = PluginRegistry.getInstance().getPlugin(parsed.pluginId);
+    if (!rec) return false;
+    const entry = resolveManifestContentSource(rec.manifest, parsed.sourceId);
+    return !!entry && entry.contribution.hasExplore === true;
+  }
+
   static isEncodedPluginCover(raw: string): boolean {
     return Boolean(raw && raw.includes(PluginContentSourceBridge.PLUGIN_COVER_MARKER));
   }

@@ -790,7 +790,7 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
     Promise.all(flood.slice(5)),
     new Promise((resolve) => setTimeout(() => resolve(['timeout']), 1000))
   ]);
-  assert.match(floodOutcome[0], /排队已超过 120 秒/, 'an over-long queue must fail fast');
+  assert.match(floodOutcome[0], /排队已超过 50 秒/, 'an over-long queue must fail fast');
 
   // qingye.sleep：宿主侧等待
   const t0 = Date.now();
@@ -910,7 +910,21 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.equal(sanitizeUrlForTrace('https://user:pw@api.example.com/s?q=%E6%96%97&token=abc&page=2#frag'),
     'https://api.example.com/s?q=%E6%96%97&token=[REDACTED]&page=2');
   assert.equal(sanitizeUrlForTrace('https://a.example.com/?Sign=1&access_token=x&key=word'),
-    'https://a.example.com/?Sign=[REDACTED]&access_token=[REDACTED]&key=word');
+    'https://a.example.com/?Sign=[REDACTED]&access_token=[REDACTED]&key=[REDACTED]');
+  // 名字按子串认：各种写法的 token / 签名 / 会话都遮住；普通参数保留；路径里的 ;jsessionid= 与 ; 分隔也认
+  assert.equal(sanitizeUrlForTrace('https://a.example.com/p;jsessionid=abc?auth_token=1&authToken=2&oauth_token=3' +
+    '&api-key=4&X-Amz-Signature=5&X-Amz-Credential=6&PHPSESSID=7&uid=8&q=hello&wd=%E4%B9%A6;token=9'),
+    'https://a.example.com/p;jsessionid=[REDACTED]?auth_token=[REDACTED]&authToken=[REDACTED]&oauth_token=[REDACTED]' +
+    '&api-key=[REDACTED]&X-Amz-Signature=[REDACTED]&X-Amz-Credential=[REDACTED]&PHPSESSID=[REDACTED]&uid=[REDACTED]&q=hello&wd=%E4%B9%A6;token=[REDACTED]');
+  const hdr2 = sanitizeHeadersForTrace({
+    'x-access-key': 'k', 'Authentication-Info': 'nextnonce=1', 'Refresh': '0; url=https://c.example.com/?token=z&q=1',
+    'Link': '<https://c.example.com/next?sig=1>; rel="next"', 'Content-Location': 'https://c.example.com/a?session=s'
+  });
+  assert.equal(hdr2['x-access-key'], '[REDACTED]');
+  assert.equal(hdr2['Authentication-Info'], '[REDACTED]');
+  assert.equal(hdr2['Refresh'], '0; url=https://c.example.com/?token=[REDACTED]&q=1');
+  assert.equal(hdr2['Link'], '<https://c.example.com/next?sig=[REDACTED]>; rel="next"');
+  assert.equal(hdr2['Content-Location'], 'https://c.example.com/a?session=[REDACTED]');
   assert.ok(sanitizeUrlForTrace(`https://a.example.com/?q=${'x'.repeat(3000)}`).length <= 1025);
   const hdr = sanitizeHeadersForTrace({
     'Content-Type': 'text/html', 'Set-Cookie': 'sid=abc; Path=/, theme=dark; Path=/',
@@ -984,9 +998,29 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
 
   const bridgeSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginSourceAccessBridge.ets'), 'utf8');
   assert.ok(bridgeSrc.includes('debugContext: debug') &&
-    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.search', debug, targets)") &&
-    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.explore', debug, [source])"),
+    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.search', debug, targets, true)") &&
+    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.explore', debug, [source], false)"),
     'source.search / source.explore hand engine requests to the plugin trace');
+  assert.ok(bridgeSrc.includes('sources = await db.getBookSourceSummaries();') &&
+    !/recordEngineTraces[\s\S]{0,1200}enabledSources\(context\)/.test(bridgeSrc),
+    'naming traces must not load every book source with parsed rules');
+  assert.ok(bridgeSrc.includes('if (requests.length >= MAX_ENGINE_TRACES_PER_CALL) break;') &&
+    bridgeSrc.includes('startedAts.push(step.startedAt'), 'engine traces are capped per call and use their own step time');
+
+  // 复查修正：后台 openPanel 不推页且不套娃；plugin.call 的 interactive 由面板决定；授权域名覆盖安装包与视频刷新
+  const hostSrc4 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/AppPluginHost.ets'), 'utf8');
+  assert.ok(hostSrc4.includes('if (spec.background === true) {') && hostSrc4.includes('AppPluginHost.panelOpening.has(spec.pluginId)'));
+  const guardSrc4 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/host/PluginCapabilityGuard.ts'), 'utf8');
+  assert.ok(guardSrc4.includes("background: options !== undefined && options.interactive === false"));
+  assert.ok(/fetchProtectedBinaryForPlugin\([\s\S]{0,300}const manifest = this\.effectiveManifest\(declaredManifest\);/.test(guardSrc4),
+    'package downloads honor runtime domain grants');
+  const registrySrc4 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/registry/PluginRegistry.ts'), 'utf8');
+  assert.ok(registrySrc4.includes("const interactive = parsed['interactive'] !== false;"));
+  const videoSrc4 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginVideoBridge.ets'), 'utf8');
+  assert.ok(videoSrc4.includes('manifestWithDomains(rec.manifest, PluginDomainGrants.list(pluginId))'), 'video refresh honors runtime domain grants');
+  const bookSourceSrc4 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/BookSource.ets'), 'utf8');
+  assert.ok(bookSourceSrc4.includes('if (enabled && !PluginContentSourceBridge.discoverAllowed(source)) continue;'),
+    'batch "enable discover" must not put hasExplore:false plugin sources into the discover page');
   assert.ok(bridgeSrc.includes("via: 'source.cover'"), 'failed cover proxies are traced');
   assert.match(bridgeSrc, /logSummary\(pluginId,\s+`source\.search「/, 'source.search logs a summary line');
   const debugSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/PluginDebug.ets'), 'utf8');
@@ -1064,12 +1098,12 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.equal(specs.at(-1).cookieUrl, 'https://api.example.com/');
 
   const verifySrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/VerifyWeb.ets'), 'utf8');
-  assert.ok(verifySrc.includes('await this.captureLoginStorage();') && verifySrc.includes('this.captureLoginStorage().finally('),
-    'storage is captured both on 完成 and on the OAuth callback');
+  assert.ok(verifySrc.includes('await this.captureLoginStorage();') && !verifySrc.includes('this.captureLoginStorage().finally('),
+    'storage is read only when the user taps 完成, never on a (possibly site-triggered) callback redirect');
   assert.ok(verifySrc.includes("AppStorage.setOrCreate('pendingPluginLoginStorageKeys', '');"), 'login keys are one-shot');
   const hostSrc3 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/AppPluginHost.ets'), 'utf8');
   assert.ok(hostSrc3.includes('async openLoginWeb(pluginId: string, spec: PluginLoginWebSpec)') &&
-    hostSrc3.includes('PluginCookieJars.forPlugin(pluginId).getCookie(spec.cookieUrl || spec.url)'));
+    hostSrc3.includes('const changed = imported.get(cookieTarget);'), 'loginWeb returns only cookies changed in its window');
   const webSrc3 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
   assert.ok(webSrc3.includes("if (!takeGesture('ui.loginWeb')) {"));
   assert.equal((webSrc3.match(/'ui\.loginWeb': 1/g) || []).length, 2);

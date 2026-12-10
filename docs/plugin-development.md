@@ -387,7 +387,7 @@ my-plugin.qyplugin (ZIP)
   - 本机与内网主机后缀：`localhost`、`.localhost`、`.local`、`.internal`、`.home.arpa`；
   - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒）。
 - **Cookie 隔离**：每个插件有自己的 Cookie 库（`qingye.http`、插件内容源的封面 / 正文图片下载共用），按 RFC 6265 处理 `Domain` / `Path` / `Expires` / `Max-Age` / `Secure`；插件请求**不会**带上用户在应用内（书源、网页登录）的 Cookie，插件响应写下的 Cookie 也不会进入应用或其他插件。会话 Cookie 只在内存中，重启应用即失效；带过期时间的持久保存，每个插件最多 `300` 条（超出丢最旧的）。卸载插件时清空。
-  - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView，结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，保存 30 天，下次验证覆盖）；只导入 `domains` 白名单内的主机。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
+  - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView，结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名上**这次窗口里新出现或值变了**的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，只在 https 下可见的标为 Secure，保存 30 天，下次验证覆盖）；只导入 `domains` 白名单内的主机。打开窗口前就有的 Cookie（用户在应用里登录书源、在别的插件窗口里登录留下的）不会导入——用户已在应用内登录过同一站点时，需要在窗口里重新登录一次，插件才拿得到登录态。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
   - **升级说明**：此前插件 Cookie 与应用共用全局库；升级后插件 Cookie 库从空开始，依赖 Cookie 登录的插件需要用户重新登录一次。
 - **已知系统限制**：HarmonyOS API 22 以下系统网络栈无法停在 `3xx`，重定向会由系统自动跟随；宿主在收到响应后对可观测的 `finalUrl` 事后复核，不合规即丢弃响应。
 
@@ -528,7 +528,7 @@ def run_calc(payload):
 > **HTML 面板用户手势门禁**：以下 13 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
 > `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`。
 >
-> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
+> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`——允许「点击后先做一段异步再打开」：用户真实点按（`click`、手指没有移动的抬起；键盘为非连发的 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点按即作废，下一次打开需要新的点按。滚动、滑动结束不算点按。典型写法：
 >
 > ```js
 > card.onclick = async () => {
@@ -537,7 +537,9 @@ def run_calc(payload):
 > };
 > ```
 >
-> 脚本派发的合成事件（`el.click()`、`dispatchEvent`）不算点击；`plugin.install`、`ui.openUrl`、`ui.pickFile`、`ui.readText` 仍必须在交互回调里**同步**调用。
+> 脚本派发的合成事件（`el.click()`、`dispatchEvent`）不算点击；`plugin.install`、`ui.openUrl`、`ui.pickFile`、`ui.readText` 仍必须在交互回调里**同步**调用。所有受门禁的接口都一次点按只放行一次（包括同步调用）。
+>
+> `callPlugin` 不受门禁，但只有在点按后 10 秒内调用时，后台 handler 才算「前台交互」；页面加载、定时器里调用的 handler 按后台处理，不能弹授权、登录、保存 / 分享等系统窗口。宿主前导脚本先于面板自己的任何脚本执行（注入在 `<!DOCTYPE>` 之后），面板改写 `Date.now`、`Reflect` 等不影响门禁。
 
 **返回键与系统侧滑返回**（全屏页、Sheet、首页插件页签都一样）按以下顺序处理：
 
@@ -681,9 +683,9 @@ if (r.cookies.SESSDATA || r.storage.access_token) {
 }
 ```
 
-- 窗口与 `ui.verifyWeb` 相同。用户登录后点「完成」（或页面跳到 `callbackUrlPrefix`）即结束；窗口里的 Cookie 照常导入本插件 Cookie 库，之后 `qingye.http` 请求同站点会自动带上，多数情况插件**不需要**自己拼 Cookie 头。只有要把 token 放进 `Authorization` 等请求头时才需要取回值。
+- 窗口与 `ui.verifyWeb` 相同。用户登录后点「完成」（或页面跳到 `callbackUrlPrefix`）即结束。**`cookies` 只含这次窗口里新出现或值变了的 Cookie**：用户此前在应用里登录过同一站点时，要在窗口里重新登录一次才取得到；`storage` 只在用户点「完成」时读取（命中回调前缀时不读，OAuth 流程请从回调地址里取 code / token），读的是结束页的当前值。窗口里的 Cookie 照常导入本插件 Cookie 库，之后 `qingye.http` 请求同站点会自动带上，多数情况插件**不需要**自己拼 Cookie 头。只有要把 token 放进 `Authorization` 等请求头时才需要取回值。
 - **只给点名的值**：`cookieNames` / `storageKeys` 至少给一个，各至多 20 个，不支持「全部」。Cookie 只读白名单内的 `cookieUrl`；存储值只在结束页仍在白名单内时返回（用户点到别的站点则为空）。
-- 用户直接关掉窗口时 `completed` 为 `false`，已取到的 Cookie 仍会返回，由插件判断是否登录成功。
+- 用户直接关掉窗口时 `completed` 为 `false`，窗口里已新得到的 Cookie 仍会返回，由插件判断是否登录成功。
 - HTML 面板里须由用户点击触发；JS / Python 运行时在前台交互中调用。取回的值请存进 `qingye.secrets`，不要写进 KV 或日志。调试台日志只记录取回了哪些名字，不记录值。
 
 **运行时授权域名（用户自定义镜像 / 线路）**：插件让用户填自己的镜像站时，不必为此把 `domains` 写成 `"*"`（那会触发《在线内容扩展使用须知》）。`domains` 照常写精确域名，用户填入新地址后调用：
@@ -705,7 +707,7 @@ saveBtn.onclick = async () => {                      // HTML 面板里须由用�
 
 **频控与节流**：站点有频控（如「请求过于频繁，请 1 小时后再试」）时，不必自己数时间：
 
-- 请求带 `minIntervalMs`：宿主按「插件 + 主机」排队，本次请求要与该主机上一个请求的**发出时刻**至少隔这么久。面板与后台脚本共用同一份排队记录；不带 `minIntervalMs` 的请求不等待，但会被记为「上一个请求」。`http.batch` 里同一主机的项会按间隔依次发出，并发数照样生效于不同主机。排队超过 120 秒直接抛错，提示降低并发；返回值的 `queuedMs` 是实际排队毫秒数，`durationMs` 不含排队。
+- 请求带 `minIntervalMs`：宿主按「插件 + 主机」排队，本次请求要与该主机上一个请求的**发出时刻**至少隔这么久。面板与后台脚本共用同一份排队记录；不带 `minIntervalMs` 的请求不等待，但会被记为「上一个请求」。`http.batch` 里同一主机的项会按间隔依次发出，并发数照样生效于不同主机。排队超过 50 秒直接抛错（短于宿主调用的默认墙钟 60 秒），提示降低并发；返回值的 `queuedMs` 是实际排队毫秒数，`durationMs` 不含排队。
 - `qingye.sleep(ms)`（`0–10000` 毫秒）：在请求之间、重试退避时等待。后台 JS（QuickJS 没有 `setTimeout`）与 Python 插件里同步返回，由宿主计时，**只计墙钟、不计 CPU 预算**（Python 别用 `time.sleep`，那会耗掉 CPU 预算）；总时长仍受 handler 墙钟超时约束。HTML 面板里同名方法返回 `Promise`。
 
 ```js
@@ -798,7 +800,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
 | `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
-| `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }`。有 `handler` 时宿主先调用它（入参为 `data`），返回对象作为面板初始数据；当前页面接不了面板时（如首页插件页签）以全屏页打开 |
+| `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }`。有 `handler` 时宿主先调用它（入参为 `data`），返回对象作为面板初始数据；当前页面接不了面板时（如首页插件页签）以全屏页打开；后台管道（内容源 handler 等非前台交互）里调用时只交给已打开的接收页面，不会推新页。同一插件同一时刻只处理一个打开请求，`handler` 里再调用 `ui.openPanel` 会被忽略 |
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串；窗口里得到的 Cookie 会导入本插件的 Cookie 库（见 3.5「Cookie 隔离」） |
@@ -1531,7 +1533,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 
 ```js
 // manifest.json: "runtime": "html", "permissions": ["source.read", "storage"]
-const sources = (await qingye.source.list()).filter((s) => s.canExplore);
+const sources = (await qingye.source.list()).filter((s) => s.canExplore && s.inDiscover); // 只用用户在发现页开着的书源；去掉 inDiscover 则包含用户关掉「发现」的书源
 const menus = await qingye.source.exploreMenus(sources[0].id);       // [{ id, title, group }]
 const page = await qingye.source.explore(sources[0].id, menus[0].id, 1);
 for (const item of page.items) {

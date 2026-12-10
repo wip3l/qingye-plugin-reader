@@ -489,11 +489,9 @@ struct VerifyWebPage {
     if (this.browserAwaitToken && this.oauthCallbackPrefix && requestUrl.startsWith(this.oauthCallbackPrefix)) {
       if (!this.browserAwaitCompleted) {
         this.browserAwaitCompleted = true;
-        // 插件登录窗口：回调页还没加载，当前仍是登录站点，先取存储值再收尾。
-        this.captureLoginStorage().finally((): void => {
-          this.publishBrowserAwaitResult(requestUrl, '');
-          this.backSafely();
-        });
+        // 命中回调前缀可能是站点自己跳转的，不算用户确认：插件登录窗口此时不读页面存储（只有点「完成」才读）。
+        this.publishBrowserAwaitResult(requestUrl, '');
+        this.backSafely();
       }
       return true;
     }

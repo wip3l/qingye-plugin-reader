@@ -175,7 +175,7 @@ export class PluginCookieJar implements SourceCookieJar {
    * 把用户在网页验证 / 登录窗口里拿到的 Cookie（`a=1; b=2`，没有属性）记到本插件名下，
    * 作为该主机的 host-only Cookie。只在用户亲自打开验证窗口后由宿主调用。
    */
-  importPairs(url: string, pairs: string): number {
+  importPairs(url: string, pairs: string, secureNames?: string[]): number {
     const target = parseCookieUrl(url);
     if (!target || !pairs) return 0;
     this.ensureLoaded();
@@ -188,7 +188,8 @@ export class PluginCookieJar implements SourceCookieJar {
       const name = pair.substring(0, index).trim();
       const value = pair.substring(index + 1).trim();
       if (!name || name.length + value.length > MAX_COOKIE_BYTES) continue;
-      this.store({ n: name, v: value, d: target.host, h: true, p: '/', e: expiresAt, s: false, c: this.now() });
+      const secure = !!secureNames && secureNames.indexOf(name) >= 0;
+      this.store({ n: name, v: value, d: target.host, h: true, p: '/', e: expiresAt, s: secure, c: this.now() });
       count++;
     }
     this.saveAsync();

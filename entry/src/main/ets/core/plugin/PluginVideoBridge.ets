@@ -1,6 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import {
+  manifestWithDomains,
   PluginRegistry,
   PluginVideoPlaySpec,
   PluginVideoPlayerState,
@@ -10,6 +11,7 @@ import {
   validateAndParseVideoSource
 } from '@legado/pluginengine';
 import { PluginVideoSession } from '../../utils/PluginVideoSession';
+import { PluginDomainGrants } from './PluginDomainGrants';
 
 export type PluginVideoPanelPoster = (pluginId: string, data: Object | null) => void;
 
@@ -113,7 +115,7 @@ export class PluginVideoBridge {
       }
       const raw = res.data as Record<string, Object | null>;
       const source = validateAndParseVideoSource(
-        rec.manifest,
+        manifestWithDomains(rec.manifest, PluginDomainGrants.list(pluginId)),
         raw as Record<string, Object>,
         rec.installDir,
         'videoRefresh'

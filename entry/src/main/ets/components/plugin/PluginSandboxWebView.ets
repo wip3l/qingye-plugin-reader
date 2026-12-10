@@ -38,6 +38,31 @@ interface PendingPanelRequest {
 }
 const MAX_PROXY_IMAGE_BYTES: number = 16 * 1024 * 1024;
 
+/**
+ * 把宿主前导注入面板 HTML。CSP 与脚本必须先于插件自己的任何脚本执行（门禁要趁插件改写 Date.now、Reflect.apply、
+ * userActivation 之前取到原生值），所以放在文档最前面（<!DOCTYPE> 之后，其余标记之前）；
+ * 主题变量样式仍放在 </head> 前，保持插件样式与宿主样式原来的层叠顺序。
+ */
+export function injectPanelPreamble(htmlText: string, preamble: string): string {
+  const styleAt = preamble.indexOf('\n<style id="qingye-theme-tokens">');
+  const scriptAt = preamble.indexOf('\n<script>', styleAt >= 0 ? styleAt : 0);
+  let early = preamble;
+  let late = '';
+  if (styleAt >= 0 && scriptAt > styleAt) {
+    early = preamble.slice(0, styleAt) + preamble.slice(scriptAt);
+    late = preamble.slice(styleAt, scriptAt);
+  }
+  const doctype = /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i.exec(htmlText);
+  const prologEnd = doctype ? doctype[0].length : 0;
+  const prolog = doctype ? htmlText.slice(0, prologEnd) : '<!DOCTYPE html>';
+  let rest = htmlText.slice(prologEnd);
+  if (late) {
+    const headClose = rest.search(/<\/head>/i);
+    rest = headClose >= 0 ? `${rest.slice(0, headClose)}${late}${rest.slice(headClose)}` : `${late}${rest}`;
+  }
+  return `${prolog}${early}${rest}`;
+}
+
 @Component
 export struct PluginSandboxWebView {
   @Prop @Watch('onPanelTargetChanged') pluginId: string = '';
@@ -473,22 +498,60 @@ ${backgroundRule}body {
     }
   }
   // 点击之后隔一段异步（await source.search / callPlugin）再打开详情是常见写法，但 Chromium 的瞬时激活约 5 秒就过期，
-  // 搜索往往更久。这里在捕获阶段记下最近一次真实点击（isTrusted 由浏览器给出，插件伪造不了），
-  // 之后 GESTURE_GRACE_MS 内允许一次「打开类」调用，用掉即作废；安装、外链、选文件、读剪贴板仍要求当下的手势。
+  // 搜索往往更久。这里在捕获阶段记下最近一次真实点按（isTrusted 由浏览器给出，插件伪造不了），每次点按发一张「票」：
+  // 受门禁的调用都要用掉一张未用过的票——当下的点击里可直接用（安装、外链、选文件、读剪贴板还要求浏览器的瞬时激活仍在），
+  // 「打开类」接口在点按后 GESTURE_GRACE_MS 内也可用。一次点按只换一次调用。
+  // 只认 click、没有移动的 pointerup 和非连发的 Enter / 空格：滚动、滑动结束时的 touchend 不算点按。
   const GESTURE_GRACE_MS = 10000;
+  const TAP_SLOP_PX = 16;
   const dateNow = Date.now;
+  const mathAbs = Math.abs;
   let gestureGrantAt = 0;
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+  let pointerDownValid = false;
+  let lastPointerTapAt = 0;
   function nowMs() {
     return reflectApply(dateNow, Date, []);
   }
-  function noteTrustedGesture(event) {
-    if (!event || event.isTrusted !== true) return;
-    if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+  function grantGesture() {
     gestureGrantAt = nowMs();
   }
-  ['pointerup', 'touchend', 'click', 'keydown'].forEach(function(type) {
-    window.addEventListener(type, noteTrustedGesture, true);
-  });
+  function onTrustedPointerDown(event) {
+    if (!event || event.isTrusted !== true) return;
+    pointerDownX = Number(event.clientX) || 0;
+    pointerDownY = Number(event.clientY) || 0;
+    pointerDownValid = true;
+  }
+  function onTrustedPointerCancel(event) {
+    if (!event || event.isTrusted !== true) return;
+    pointerDownValid = false;
+  }
+  function onTrustedPointerUp(event) {
+    if (!event || event.isTrusted !== true || !pointerDownValid) return;
+    pointerDownValid = false;
+    const dx = mathAbs((Number(event.clientX) || 0) - pointerDownX);
+    const dy = mathAbs((Number(event.clientY) || 0) - pointerDownY);
+    if (dx > TAP_SLOP_PX || dy > TAP_SLOP_PX) return;
+    lastPointerTapAt = nowMs();
+    grantGesture();
+  }
+  function onTrustedClick(event) {
+    if (!event || event.isTrusted !== true) return;
+    // 同一次点按先有 pointerup 再有 click：pointerup 已发过票，click 不再补发（否则用掉一张还能再拿一张）。
+    if (lastPointerTapAt > 0 && nowMs() - lastPointerTapAt < 1000) return;
+    grantGesture();
+  }
+  function onTrustedKeyDown(event) {
+    if (!event || event.isTrusted !== true || event.repeat === true) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    grantGesture();
+  }
+  window.addEventListener('pointerdown', onTrustedPointerDown, true);
+  window.addEventListener('pointercancel', onTrustedPointerCancel, true);
+  window.addEventListener('pointerup', onTrustedPointerUp, true);
+  window.addEventListener('click', onTrustedClick, true);
+  window.addEventListener('keydown', onTrustedKeyDown, true);
   const DEFERRED_GESTURE_METHODS = {
     'source.openBook': 1,
     'source.openSearch': 1,
@@ -500,16 +563,18 @@ ${backgroundRule}body {
     'network.requestDomain': 1,
     'ui.loginWeb': 1
   };
-  // 手势检查并消耗：当下处在交互里直接放行；否则看最近一次真实点击是否还在宽限期内。放行后宽限作废，一次点击只换一次打开。
-  function takeGesture(method) {
-    if (hasUserActivation()) {
-      gestureGrantAt = 0;
-      return true;
-    }
-    if (DEFERRED_GESTURE_METHODS[method] !== 1 || gestureGrantAt <= 0) return false;
+  // 最近一次点按还没用掉且在宽限期内（不消耗）。
+  function hasFreshGesture() {
+    if (gestureGrantAt <= 0) return false;
     const elapsed = nowMs() - gestureGrantAt;
-    gestureGrantAt = 0;
     return elapsed >= 0 && elapsed <= GESTURE_GRACE_MS;
+  }
+  // 手势检查并消耗：没有未用过的点按一律拒绝；非打开类还要求浏览器的瞬时激活仍在。放行即作废，一次点按只换一次调用。
+  function takeGesture(method) {
+    if (!hasFreshGesture()) return false;
+    if (DEFERRED_GESTURE_METHODS[method] !== 1 && !hasUserActivation()) return false;
+    gestureGrantAt = 0;
+    return true;
   }
   let port = null;
   let nextId = 1;
@@ -738,7 +803,11 @@ ${backgroundRule}body {
   window.qingye = Object.freeze({
     initData: window.__QINGYE_INIT__,
     invoke: publicInvoke,
-    callPlugin: function(handler, payload) { return invoke('plugin.call', { handler: handler, payload: payload || {} }); },
+    // interactive：最近点按过（不消耗那张票）才把 handler 当作前台交互；页面加载时就调的 handler 按后台处理，
+    // 不能借它弹授权 / 登录 / 保存等系统窗口。
+    callPlugin: function(handler, payload) {
+      return invoke('plugin.call', { handler: handler, payload: payload || {}, interactive: hasFreshGesture() });
+    },
     onMessage: function(fn) { listeners.add(fn); return function() { listeners.delete(fn); }; },
     close: function() { return invoke('ui.closePanel', {}); },
     env: Object.freeze({ info: function() { return invoke('env.info', {}); } }),
@@ -1398,11 +1467,7 @@ ${backgroundRule}body {
 
         if (isMainFrame && pureMime === 'text/html') {
           const htmlText = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-          const preamble = this.buildInjectedPreamble();
-          const headClose = htmlText.search(/<\/head>/i);
-          const injected = headClose >= 0
-            ? `${htmlText.slice(0, headClose)}${preamble}${htmlText.slice(headClose)}`
-            : `<!DOCTYPE html><html><head>${preamble}</head><body>${htmlText}</body></html>`;
+          const injected = injectPanelPreamble(htmlText, this.buildInjectedPreamble());
           resp.setResponseData(injected);
         } else {
           resp.setResponseData(buf);

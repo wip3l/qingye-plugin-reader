@@ -258,7 +258,8 @@ interface NormalizedHttpSliceOptions {
 /** 同一插件对同一主机的请求最小间隔上限：超过 30 秒的节流应由插件自己排期。 */
 const MAX_HTTP_MIN_INTERVAL_MS: number = 30000;
 /** 节流排队最长等多久；再往后排说明请求堆得太多，直接报错让插件降速，免得调用方卡死。 */
-const MAX_HTTP_THROTTLE_WAIT_MS: number = 120000;
+// 小于宿主调用默认墙钟（60 秒）：排得比调用本身还久的请求，调用方已经超时走了，再发出去没有意义。
+const MAX_HTTP_THROTTLE_WAIT_MS: number = 50000;
 /** qingye.sleep 单次上限；只计墙钟（宿主调用期间不计 CPU 预算），总时长仍受 handler 的墙钟超时约束。 */
 const MAX_PLUGIN_SLEEP_MS: number = 10000;
 
@@ -1211,10 +1212,15 @@ export function assertPluginUrlPermitted(manifest: PluginManifest, rawUrl: strin
   }
 }
 
-/** 查询参数名像凭据的（token、sign、password……）：轨迹里只留参数名。搜索词等普通参数保留，便于排查。 */
+/**
+ * 查询参数名像凭据的：轨迹里只留参数名。按子串认（auth_token、authToken、X-Amz-Signature、PHPSESSID、api-key 都算），
+ * 宁可多遮几个普通参数；搜索词这类 q / wd / keyword 照常保留，便于排查。
+ */
 const TRACE_SECRET_PARAM: RegExp =
-  /^(?:access_?token|refresh_?token|token|api_?key|app_?key|access_?key|secret|client_?secret|password|passwd|pwd|sign|signature|sig|auth|authorization|session|session_?id|sid|ticket|cookie|credential|otp|code)$/i;
-const TRACE_SECRET_HEADER: RegExp = /cookie|authorization|token|secret|password|passwd|api[-_]?key|signature|session/i;
+  /token|secret|passw|pwd|sign|auth|sess|credential|ticket|cookie|otp|api[-_]?key|app[-_]?key|access[-_]?key|^key$|^sig$|^sid$|^uid$|^code$|^x-amz-/i;
+const TRACE_SECRET_HEADER: RegExp = /cookie|authori[sz]ation|authentication|token|secret|passw|api[-_]?key|access[-_]?key|signature|session|credential/i;
+/** 值里带地址的响应头：地址部分按查询参数规则脱敏。 */
+const TRACE_URL_HEADER: RegExp = /^(location|content-location|refresh|link)$/i;
 const MAX_TRACE_URL_CHARS: number = 1024;
 const MAX_TRACE_HEADERS: number = 40;
 const MAX_TRACE_HEADER_VALUE: number = 256;
@@ -1227,20 +1233,20 @@ export function sanitizeUrlForTrace(rawUrl: string): string {
   const hashIdx = text.indexOf('#');
   if (hashIdx >= 0) text = text.slice(0, hashIdx);
   text = text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i, '$1');
-  const qIdx = text.indexOf('?');
-  if (qIdx >= 0) {
-    const query = text.slice(qIdx + 1).split('&').map((pair: string): string => {
-      const eq = pair.indexOf('=');
-      if (eq < 0) return pair;
-      let name = pair.slice(0, eq);
-      try {
-        name = decodeURIComponent(name);
-      } catch (_) {}
-      return TRACE_SECRET_PARAM.test(name.trim()) ? `${pair.slice(0, eq)}=[REDACTED]` : pair;
-    }).join('&');
-    text = `${text.slice(0, qIdx)}?${query}`;
-  }
+  // 查询串与路径里的 ;name=value（如 ;jsessionid=）都按参数处理，& 与 ; 两种分隔都认。
+  text = text.replace(/([?&;])([^=&;?#]+)=([^&;#?]*)/g, (whole: string, sep: string, rawName: string): string => {
+    let name = rawName;
+    try {
+      name = decodeURIComponent(rawName);
+    } catch (_) {}
+    return TRACE_SECRET_PARAM.test(name.trim()) ? `${sep}${rawName}=[REDACTED]` : whole;
+  });
   return text.length > MAX_TRACE_URL_CHARS ? `${text.slice(0, MAX_TRACE_URL_CHARS)}…` : text;
+}
+
+/** 头部值里出现的 http(s) 地址逐个脱敏（Refresh: 0; url=…、Link: <…>; rel=…）。 */
+function sanitizeEmbeddedUrls(value: string): string {
+  return value.replace(/https?:\/\/[^\s<>"',]+/gi, (url: string): string => sanitizeUrlForTrace(url));
 }
 
 /** 轨迹里的响应头：凭据类整值隐去（Set-Cookie 只留名字），单值截断，最多 40 个。 */
@@ -1259,7 +1265,7 @@ export function sanitizeHeadersForTrace(headers: Record<string, string> | undefi
     } else if (TRACE_SECRET_HEADER.test(key)) {
       shown = '[REDACTED]';
     } else {
-      shown = key.toLowerCase() === 'location' ? sanitizeUrlForTrace(value) : value;
+      shown = TRACE_URL_HEADER.test(key) ? sanitizeEmbeddedUrls(value) : value;
     }
     out[key] = shown.length > MAX_TRACE_HEADER_VALUE ? `${shown.slice(0, MAX_TRACE_HEADER_VALUE)}…` : shown;
     count++;
@@ -1954,11 +1960,13 @@ export class PluginHostDispatcher {
    * 仅供宿主内部受控流程代表插件下载二进制（例如 .qyplugin 包），完整复用域名白名单、逐跳重定向与 DNS 防护。
    */
   async fetchProtectedBinaryForPlugin(
-    manifest: PluginManifest,
+    declaredManifest: PluginManifest,
     url: string,
     maxBytes: number = MAX_PLUGIN_INSTALL_PACKAGE_BYTES,
     timeoutMs: number = 25000
   ): Promise<Uint8Array> {
+    // 与 dispatch 一致：用户运行时授权的域名也算白名单。
+    const manifest = this.effectiveManifest(declaredManifest);
     if (!manifest.permissions.includes('network')) {
       throw new Error(`插件 "${manifest.name}" 未声明 "network" 权限`);
     }
@@ -2542,7 +2550,8 @@ export class PluginHostDispatcher {
           title: String(meta['title'] || manifest.name),
           panelPath: panelRel,
           initialData: meta['data'],
-          handler: meta['handler'] ? String(meta['handler']) : undefined
+          handler: meta['handler'] ? String(meta['handler']) : undefined,
+          background: options !== undefined && options.interactive === false
         });
         return { metaJson: 'true' };
       }

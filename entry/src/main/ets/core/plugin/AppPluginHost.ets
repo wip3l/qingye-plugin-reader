@@ -139,6 +139,8 @@ export class AppPluginHost implements PluginEngineHostPort {
   private static installedInstance: AppPluginHost | null = null;
   private static uiAbilityContext: common.UIAbilityContext | null = null;
   private static panelOpenListeners: Set<PanelOpenListener> = new Set();
+  /** 正在处理 ui.openPanel 的插件：同一插件一次只处理一个，防 handler 里再打开自己无限推页。 */
+  private static panelOpening: Set<string> = new Set<string>();
   private static panelMsgListeners: Map<string, Set<PanelMessageListener>> = new Map();
   private static searchEmitListeners: Map<string, Set<SearchEmitListener>> = new Map();
 
@@ -881,10 +883,18 @@ ${spec.host}${reasonLine}
   }
 
   async openPluginPanel(spec: PluginPanelOpenSpec): Promise<void> {
+    // 同一插件一次只处理一个打开请求：handler 里再调 ui.openPanel（包括打开自己）会无限套娃推页。
+    if (AppPluginHost.panelOpening.has(spec.pluginId)) {
+      console.warn('[AppPluginHost] openPanel ignored: another panel is opening', spec.pluginId, spec.panelPath);
+      return;
+    }
+    AppPluginHost.panelOpening.add(spec.pluginId);
     // 不等面板真正打开：spec.handler 要再调一次插件，而 ui.openPanel 常在插件自己的 handler 里调用，
     // 在这里等它会让外层 handler 卡住等内层。
     this.resolveAndOpenPanel(spec).catch((err: Object): void => {
       console.warn('[AppPluginHost] openPanel failed:', spec.pluginId, spec.panelPath, String(err));
+    }).finally((): void => {
+      AppPluginHost.panelOpening.delete(spec.pluginId);
     });
   }
 
@@ -919,6 +929,11 @@ ${spec.host}${reasonLine}
       } catch (_) {}
     }
     if (handled) return;
+    // 后台管道（内容源 handler 等）发起的不兜底推页：不能在用户没点的时候盖住当前页面。
+    if (spec.background === true) {
+      console.warn('[AppPluginHost] openPanel from background ignored (no subscribed page):', spec.pluginId);
+      return;
+    }
     // 首页页签、轻应用半屏/全屏页都没订阅：以前什么也不发生却返回 true，现在推一页全屏面板兜底。
     await router.pushUrl({
       url: 'pages/PluginMiniAppPage',
@@ -961,6 +976,8 @@ ${spec.host}${reasonLine}
       throw new Error('当前环境无法打开网页验证窗口');
     }
     AppStorage.setOrCreate('pendingVerificationCallbackPrefix', spec.callbackUrlPrefix || '');
+    const targets = AppPluginHost.verifyCookieTargets(pluginId, [spec.url]);
+    const before = AppPluginHost.snapshotGlobalCookies(targets);
     try {
       const res = await handler.openBrowser({
         sourceUrl: AppPluginHost.shadowBookSourceUrl(pluginId),
@@ -974,9 +991,9 @@ ${spec.host}${reasonLine}
       return res.body || '';
     } finally {
       AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
-      // 验证窗口是 ArkWeb 页面，Cookie 落在全局库；插件请求用自己的分库，把这次验证 / 登录得到的
+      // 验证窗口是 ArkWeb 页面，Cookie 落在全局库；插件请求用自己的分库，把这次验证 / 登录在窗口里新得到的
       // Cookie 记到插件名下，否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
-      AppPluginHost.importVerifyCookies(pluginId, spec.url);
+      AppPluginHost.importChangedCookies(pluginId, targets, before);
     }
   }
 
@@ -993,6 +1010,8 @@ ${spec.host}${reasonLine}
     AppStorage.setOrCreate('pendingVerificationCallbackPrefix', spec.callbackUrlPrefix || '');
     AppStorage.setOrCreate('pendingPluginLoginStorageKeys', JSON.stringify(spec.storageKeys));
     AppStorage.setOrCreate('pluginLoginWebStorage', '');
+    const targets = AppPluginHost.verifyCookieTargets(pluginId, [spec.url, spec.cookieUrl]);
+    const before = AppPluginHost.snapshotGlobalCookies(targets);
     let completed = false;
     let error = '';
     try {
@@ -1025,16 +1044,14 @@ ${spec.host}${reasonLine}
         }
       } catch (_) {}
     }
-    AppPluginHost.importVerifyCookies(pluginId, spec.url);
-    if (storageUrl && /^https?:\/\//i.test(storageUrl)) AppPluginHost.importVerifyCookies(pluginId, storageUrl);
-    if (spec.cookieUrl && spec.cookieUrl !== spec.url) AppPluginHost.importVerifyCookies(pluginId, spec.cookieUrl);
+    // 只导入、只返回这个窗口里新出现或变化了的 Cookie：用户此前在应用内（书源登录、别的插件的窗口）登录得到的
+    // Cookie 不会因为本插件打开了同一站点就交给它。
+    const imported = AppPluginHost.importChangedCookies(pluginId, targets, before);
     const cookies: Record<string, string> = {};
-    const header = PluginCookieJars.forPlugin(pluginId).getCookie(spec.cookieUrl || spec.url);
-    for (const item of header.split(';')) {
-      const index = item.indexOf('=');
-      if (index <= 0) continue;
-      const name = item.substring(0, index).trim();
-      if (name && cookies[name] === undefined) cookies[name] = item.substring(index + 1).trim();
+    const cookieTarget = AppPluginHost.cookieTargetOf(spec.cookieUrl || spec.url);
+    const changed = imported.get(cookieTarget);
+    if (changed) {
+      for (const name of Object.keys(changed)) cookies[name] = changed[name];
     }
     const result: PluginLoginWebResult = {
       completed: completed,
@@ -1052,28 +1069,85 @@ ${spec.host}${reasonLine}
    * 每个主机都要在插件的 domains 白名单内（打开验证窗口前引擎已校验过起始地址，这里再兜一次底），
    * 不能借验证窗口把白名单外站点的登录 Cookie 带进插件。
    */
-  private static importVerifyCookies(pluginId: string, url: string): void {
-    try {
+  private static verifyCookieTargets(pluginId: string, urls: string[]): string[] {
+    const targets: string[] = [];
+    const rec = PluginRegistry.getInstance().getPlugin(pluginId);
+    const domains: string[] = rec ? PluginDomainGrants.effectiveDomains(rec.manifest) : [];
+    for (const url of urls) {
       const host = AppPluginHost.hostOf(url);
-      if (!host) return;
+      if (!host || !matchesDomainAllowlist(host, domains)) continue;
       const site = host.split('.').slice(-2).join('.');
-      const targets: string[] = [`https://${host}/`];
-      const rec = PluginRegistry.getInstance().getPlugin(pluginId);
-      const domains: string[] = rec ? PluginDomainGrants.effectiveDomains(rec.manifest) : [];
-      if (!matchesDomainAllowlist(host, domains)) return;
+      const own = `https://${host}/`;
+      if (targets.indexOf(own) < 0) targets.push(own);
       for (const domain of domains) {
         const clean = domain.trim().toLowerCase().replace(/:\d+$/, '');
         if (!clean || clean.includes('*') || clean === host) continue;
-        if (clean === site || clean.endsWith(`.${site}`)) targets.push(`https://${clean}/`);
+        const target = `https://${clean}/`;
+        if ((clean === site || clean.endsWith(`.${site}`)) && targets.indexOf(target) < 0) targets.push(target);
       }
+    }
+    return targets;
+  }
+
+  private static cookieTargetOf(url: string): string {
+    const host = AppPluginHost.hostOf(url);
+    return host ? `https://${host}/` : '';
+  }
+
+  /** 全局 Cookie 库里各目标主机当前可见的 Cookie（名 → 值），打开窗口前记一份作对照。 */
+  private static snapshotGlobalCookies(targets: string[]): Map<string, Record<string, string>> {
+    const out: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
+    for (const target of targets) {
+      try {
+        out.set(target, AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target)));
+      } catch (_) {
+        out.set(target, {});
+      }
+    }
+    return out;
+  }
+
+  private static parseCookiePairs(pairs: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const item of (pairs || '').split(';')) {
+      const index = item.indexOf('=');
+      if (index <= 0) continue;
+      const name = item.substring(0, index).trim();
+      if (name && out[name] === undefined) out[name] = item.substring(index + 1).trim();
+    }
+    return out;
+  }
+
+  /**
+   * 把窗口结束后全局库里新出现或值变了的 Cookie 导入插件 Cookie 库，返回各目标导入了哪些。
+   * 窗口打开前就有的（应用内书源登录、其他插件窗口留下的）不导入。只在 https 下可见的标成 Secure。
+   */
+  private static importChangedCookies(pluginId: string, targets: string[],
+    before: Map<string, Record<string, string>>): Map<string, Record<string, string>> {
+    const result: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
+    try {
       const jar = PluginCookieJars.forPlugin(pluginId);
       for (const target of targets) {
-        const pairs = CookieStore.getRequestCookie(target);
-        if (pairs) jar.importPairs(target, pairs);
+        const now = AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target));
+        const old = before.get(target) || {};
+        const plain = AppPluginHost.parseCookiePairs(CookieStore.getRequestCookie(target.replace(/^https:/, 'http:')));
+        const changed: Record<string, string> = {};
+        const parts: string[] = [];
+        const secureNames: string[] = [];
+        for (const name of Object.keys(now)) {
+          if (old[name] === now[name]) continue;
+          changed[name] = now[name];
+          parts.push(`${name}=${now[name]}`);
+          if (plain[name] === undefined) secureNames.push(name);
+        }
+        if (parts.length === 0) continue;
+        jar.importPairs(target, parts.join('; '), secureNames);
+        result.set(target, changed);
       }
     } catch (error) {
       console.warn('[AppPluginHost] import verify cookies failed:', pluginId, String(error));
     }
+    return result;
   }
 
   private static hostOf(url: string): string {

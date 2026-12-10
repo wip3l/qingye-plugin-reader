@@ -330,8 +330,13 @@ assert.match(
       atob, btoa, encodeURIComponent, ArrayBuffer, Uint8Array
     }));
     const gestureSent = [];
+    const gesturePayloads = [];
     gestureListener({ data: '__qingye_init_port__', ports: [{ postMessage: (wire) => {
-      if (typeof wire === 'string') gestureSent.push(JSON.parse(wire).method);
+      if (typeof wire === 'string') {
+        const msg = JSON.parse(wire);
+        gestureSent.push(msg.method);
+        gesturePayloads.push(msg.payload);
+      }
     }, onmessage: null }] });
     const q = gestureWindow.qingye;
     await assert.rejects(q.invoke('source.openBook', { itemId: 'x' }), /用户点击/, 'raw invoke must be gesture-gated');
@@ -343,45 +348,113 @@ assert.match(
       'overriding userActivation after the preamble must not pass the gesture check');
     q.invoke('env.info', {});
     assert.equal(gestureSent[gestureSent.length - 1], 'env.info', 'ungated methods must not need a gesture');
+    // 只有浏览器的瞬时激活、没有真实点按记录：不放行（插件不能靠别处残留的激活连续打开）。
     gestureActive = true;
-    q.invoke('source.openBook', { itemId: 'x' });
-    assert.equal(gestureSent[gestureSent.length - 1], 'source.openBook', 'a real gesture must let the call through');
-    assert.ok(!gestureSent.includes('source.openSearch'), 'rejected calls must not reach the host');
-
-    // Issue 3：点击 → await 搜索 → openBook。真实点击之后的宽限期内放行一次「打开类」调用，用掉即作废。
+    await assert.rejects(q.invoke('source.openBook', { itemId: 'x' }), /用户点击/, 'activation alone (no recorded tap) is not enough');
     gestureActive = false;
-    for (const type of ['pointerup', 'touchend', 'click', 'keydown']) {
+    assert.ok(!gestureSent.includes('source.openSearch'), 'rejected calls must not reach the host');
+    assert.ok(!gestureSent.includes('source.openBook'), 'rejected calls must not reach the host');
+
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown']) {
       assert.equal(typeof captureListeners[type], 'function', `preamble must record trusted ${type} in the capture phase`);
     }
+    assert.equal(captureListeners.touchend, undefined, 'touchend (fires after every scroll) must not count as a tap');
     const sentCount = () => gestureSent.length;
+    const tapAt = (x, y, dx = 0, dy = 0) => {
+      captureListeners.pointerdown({ type: 'pointerdown', isTrusted: true, clientX: x, clientY: y });
+      captureListeners.pointerup({ type: 'pointerup', isTrusted: true, clientX: x + dx, clientY: y + dy });
+    };
+
+    // 合成事件不算
     captureListeners.click({ type: 'click', isTrusted: false });
     await assert.rejects(q.source.openBook('x'), /用户点击/, 'synthetic (untrusted) clicks must not grant a gesture');
+
+    // 一次点击一次：同步也好、宽限期内也好，用掉就没了
     captureListeners.click({ type: 'click', isTrusted: true });
-    fakeNow += 6000; // 已超过 Chromium 约 5 秒的瞬时激活
+    let before = sentCount();
+    q.source.openBook('x');
+    assert.equal(sentCount(), before + 1, 'a trusted click lets one gated call through');
+    await assert.rejects(q.source.openBook('y'), /用户点击/, 'one click grants a single gated call');
+
+    // 点击后 6 秒：浏览器激活已过期，打开类仍可用；安装 / 外链要求当下激活，被拒时不消耗这次点按
+    captureListeners.click({ type: 'click', isTrusted: true });
+    fakeNow += 6000;
     await assert.rejects(q.plugin.install({}), /用户点击/, 'install still needs a live gesture');
     await assert.rejects(q.invoke('ui.openUrl', { url: 'https://example.com' }), /用户点击/, 'openUrl still needs a live gesture');
-    let before = sentCount();
+    before = sentCount();
     q.source.openBook('x');
     assert.equal(sentCount(), before + 1, 'openBook within the grace window after a trusted click must go through');
     await assert.rejects(q.source.openBook('y'), /用户点击/, 'one click grants a single deferred open');
-    captureListeners.pointerup({ type: 'pointerup', isTrusted: true });
+
+    // 同一次点按 pointerup 之后的 click 不再补发一张票
+    tapAt(100, 200);
     before = sentCount();
     q.invoke('ui.openPanel', { panel: 'assets/a.html' });
-    assert.equal(sentCount(), before + 1, 'raw invoke honors the grace window too');
+    assert.equal(sentCount(), before + 1, 'a still pointer tap grants a gesture');
+    captureListeners.click({ type: 'click', isTrusted: true });
+    await assert.rejects(q.source.openBook('again'), /用户点击/, 'the click that follows the same tap must not grant a second open');
+
+    // 滑动、被浏览器接管成滚动（pointercancel）都不算点按
+    fakeNow += 2000;
+    tapAt(100, 200, 0, 80);
+    await assert.rejects(q.source.openBook('swipe'), /用户点击/, 'a pointer that moved (scroll / swipe) is not a tap');
+    captureListeners.pointerdown({ type: 'pointerdown', isTrusted: true, clientX: 10, clientY: 10 });
+    captureListeners.pointercancel({ type: 'pointercancel', isTrusted: true });
+    captureListeners.pointerup({ type: 'pointerup', isTrusted: true, clientX: 10, clientY: 10 });
+    await assert.rejects(q.source.openBook('cancel'), /用户点击/, 'a cancelled pointer is not a tap');
+
+    // 键盘：字母、连发的 Enter 不算；Enter 算
     captureListeners.keydown({ type: 'keydown', key: 'a', isTrusted: true });
     await assert.rejects(q.source.openSearch('k'), /用户点击/, 'typing must not grant a gesture');
+    captureListeners.keydown({ type: 'keydown', key: 'Enter', repeat: true, isTrusted: true });
+    await assert.rejects(q.source.openSearch('k'), /用户点击/, 'auto-repeat keys must not grant a gesture');
     captureListeners.keydown({ type: 'keydown', key: 'Enter', isTrusted: true });
     before = sentCount();
     q.source.openSearch('k');
     assert.equal(sentCount(), before + 1, 'Enter counts as a gesture');
+
+    // 宽限期 10 秒
     captureListeners.click({ type: 'click', isTrusted: true });
     fakeNow += 10001;
     await assert.rejects(q.source.openBook('z'), /用户点击/, 'the grace window expires after 10s');
+
+    // 当下的点击 + 浏览器激活：安装类放行并消耗
     captureListeners.click({ type: 'click', isTrusted: true });
     gestureActive = true;
-    q.source.openBook('live');
+    q.plugin.install({ url: 'https://example.com/a.qyplugin' });
+    assert.equal(gestureSent[gestureSent.length - 1], 'plugin.install', 'install with a live tap goes through');
+    await assert.rejects(q.source.openBook('again'), /用户点击/, 'a live-gesture call also spends the tap');
     gestureActive = false;
-    await assert.rejects(q.source.openBook('again'), /用户点击/, 'a live-gesture open also spends the click');
+
+    // callPlugin：最近点按过才标 interactive，且不消耗那次点按
+    fakeNow += 20000;
+    q.callPlugin('load', {});
+    assert.equal(gestureSent[gestureSent.length - 1], 'plugin.call');
+    assert.equal(gesturePayloads[gesturePayloads.length - 1].interactive, false, 'callPlugin without a recent tap runs as background');
+    captureListeners.click({ type: 'click', isTrusted: true });
+    q.callPlugin('save', {});
+    assert.equal(gesturePayloads[gesturePayloads.length - 1].interactive, true, 'callPlugin right after a tap runs as interactive');
+    before = sentCount();
+    q.source.openBook('after-call');
+    assert.equal(sentCount(), before + 1, 'callPlugin does not spend the tap');
+  }
+
+  // 前导注入位置：CSP 与门禁脚本在 <!DOCTYPE> 之后、插件任何标记之前；主题样式仍在 </head> 前。
+  {
+    const webSrcForInject = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+    const fnMatch = webSrcForInject.replace(/\r\n/g, '\n').match(/export function injectPanelPreamble[\s\S]*?\n}\n/);
+    assert.ok(fnMatch, 'injectPanelPreamble must exist');
+    const inject = vm.runInNewContext(`(${stripTypeScriptTypes(fnMatch[0].replace(/^export /, '')).replace(/^function injectPanelPreamble/, 'function')})`);
+    const pre = '<meta http-equiv="Content-Security-Policy" content="x">\n<style id="qingye-theme-tokens">\n:root{}\n</style>\n<script>\nGATE\n</script>';
+    const page = '<!-- c -->\n<!doctype html>\n<html><head><script>EVIL</script><link rel="stylesheet" href="a.css"></head><body>x</body></html>';
+    const out = inject(page, pre);
+    assert.ok(out.startsWith('<!-- c -->\n<!doctype html><meta http-equiv="Content-Security-Policy"'), 'CSP goes right after the doctype');
+    assert.ok(out.indexOf('GATE') < out.indexOf('EVIL'), 'the gate script runs before any plugin script');
+    assert.ok(out.indexOf('<style id="qingye-theme-tokens">') > out.indexOf('a.css') &&
+      out.indexOf('<style id="qingye-theme-tokens">') < out.indexOf('</head>'), 'theme tokens keep their place at the end of <head>');
+    const bare = inject('<script>EVIL</script><p>hi</p>', pre);
+    assert.ok(bare.startsWith('<!DOCTYPE html><meta'), 'pages without a doctype get one (standards mode) before the preamble');
+    assert.ok(bare.indexOf('GATE') < bare.indexOf('EVIL'));
   }
 
   // Navigation bridge: style attribute, setNavigation RPC, host-driven back / refresh / action events

@@ -82,6 +82,8 @@ export interface PluginPanelOpenSpec {
   panelPath: string;
   initialData?: Object | null;
   handler?: string;
+  /** 后台管道（非前台交互）发起：只交给已订阅的页面，不兜底推新页。 */
+  background?: boolean;
 }
 
 export interface PluginVerifyWebSpec {

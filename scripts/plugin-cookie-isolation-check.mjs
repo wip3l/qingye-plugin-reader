@@ -107,6 +107,10 @@ class MemoryStorage {
   assert.equal(jar.importPairs('https://login.site.com/', 'token=t1; uid=42; =bad; noeq'), 2);
   assert.equal(jar.getCookie('https://login.site.com/'), 'token=t1; uid=42');
   assert.equal(jar.getCookie('https://www.site.com/'), '', '导入的是 host-only Cookie');
+  // 只在 https 下可见的 Cookie 导入后仍是 Secure：明文 http 请求不带
+  assert.equal(jar.importPairs('https://sec.site.com/', 'sess=s1; plain=p1', ['sess']), 2);
+  assert.equal(jar.getCookie('https://sec.site.com/'), 'sess=s1; plain=p1');
+  assert.equal(jar.getCookie('http://sec.site.com/'), 'plain=p1', 'Secure imports are not sent over http');
   clock += 31 * 24 * 3600 * 1000;
   assert.equal(jar.getCookie('https://login.site.com/'), '', '导入的 Cookie 30 天后过期');
   assert.ok(storage.load('io.demo.c'));
@@ -137,9 +141,20 @@ class MemoryStorage {
   assert.ok(entryAbility.includes('PluginCookieJars.configure(new PluginCookiePreferences(') &&
     entryAbility.includes('PluginCookieJars.forSource(sourceUrl)'), 'EntryAbility must install the plugin cookie port');
   assert.ok(errorState.includes('SourceEngineHost.install(adapter)'), 'SourceErrorState.install must keep other ports');
-  assert.ok(appHost.includes('AppPluginHost.importVerifyCookies(pluginId, spec.url)') &&
-    appHost.includes('if (!matchesDomainAllowlist(host, domains)) return;'),
+  assert.ok(appHost.includes('if (!host || !matchesDomainAllowlist(host, domains)) continue;'),
     'verifyWeb must import cookies only for allowlisted hosts');
+  // 只导入窗口里新出现 / 变了的 Cookie：打开前先对全局库做快照，结束后对比
+  const verifyFn = appHost.slice(appHost.indexOf('async openVerifyWeb('), appHost.indexOf('async openLoginWeb('));
+  assert.ok(verifyFn.indexOf('snapshotGlobalCookies(targets)') >= 0 &&
+    verifyFn.indexOf('snapshotGlobalCookies(targets)') < verifyFn.indexOf('handler.openBrowser(') &&
+    verifyFn.includes('importChangedCookies(pluginId, targets, before)'), 'verifyWeb snapshots before opening and imports only changes');
+  const loginFn = appHost.slice(appHost.indexOf('async openLoginWeb('), appHost.indexOf('private static verifyCookieTargets('));
+  assert.ok(loginFn.indexOf('snapshotGlobalCookies(targets)') < loginFn.indexOf('handler.openBrowser(') &&
+    loginFn.includes('const imported = AppPluginHost.importChangedCookies(pluginId, targets, before);') &&
+    !loginFn.includes('PluginCookieJars.forPlugin(pluginId).getCookie('),
+    'loginWeb returns only cookies that changed in its own window, never the whole jar');
+  assert.ok(appHost.includes('if (old[name] === now[name]) continue;') && appHost.includes('if (plain[name] === undefined) secureNames.push(name);'));
+  assert.ok(!appHost.includes('importVerifyCookies('), 'the old import-everything path is gone');
   assert.ok(appHost.includes("cookieSource: `plugin://${pluginId}`"), 'plugin HTTP must keep its plugin:// cookie source');
   assert.ok(registry.includes('port.clearPluginCookies'), 'uninstall must clear plugin cookies');
   assert.ok(doc.includes('Cookie 隔离') && doc.includes('ui.verifyWeb') && doc.includes('30 天'),

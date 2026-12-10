@@ -5902,6 +5902,8 @@ struct BookSourcePage {
     try {
       const db = AppDatabase.getInstance();
       for (const source of selectedSources) {
+        // 没声明 hasExplore 的插件内容源不进发现页（它的发现地址只给插件自己用）。
+        if (enabled && !PluginContentSourceBridge.discoverAllowed(source)) continue;
         source.enabledExplore = enabled;
         await db.updateBookSourceListFields(source.bookSourceUrl, { enabledExplore: enabled ? 1 : 0 });
       }

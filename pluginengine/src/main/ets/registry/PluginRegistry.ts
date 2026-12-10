@@ -717,7 +717,9 @@ export class PluginRegistry {
         rec.manifest.permissions.includes('file.export') ||
         rec.manifest.permissions.includes('file.import');
       const wallTimeoutMs = needsInteractiveTimeout ? 300000 : undefined;
-      const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs, interactive: true });
+      // 面板只在最近有真实点按时标 interactive；页面加载时调的 handler 按后台处理（不能弹授权 / 登录 / 保存等窗口）。
+      const interactive = parsed['interactive'] !== false;
+      const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs, interactive });
       return { metaJson: JSON.stringify(res.data), bytes: res.bytes };
     }
     const { dispatcher } = this.ensureRuntime();

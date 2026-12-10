@@ -35,7 +35,7 @@ export interface QingyeHttpRequestOptions {
   returnPartialOnTimeout?: boolean;
   /**
    * 与本插件上一个发往同一主机的请求至少间隔多少毫秒才发出（0-30000，默认 0 不节流）。
-   * 按「插件 + 主机」排队，面板与后台脚本共用；排队超过 120 秒直接报错。
+   * 按「插件 + 主机」排队，面板与后台脚本共用；排队超过 50 秒直接报错。
    */
   minIntervalMs?: number;
 }
@@ -1253,13 +1253,13 @@ export interface QingyeWebPanelBridge {
   readonly source: {
     getSummary(): Promise<QingyeSourceSummary>;
     openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
-    /** 带关键词打开宿主全网搜索。无需权限；必须在用户点击等交互中调用，关键词 1-100 字符。 */
+    /** 带关键词打开宿主全网搜索。无需权限；须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次），关键词 1-100 字符。 */
     openSearch(keyword: string): Promise<boolean>;
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): Promise<QingyeSourceInfo[]>;
     exploreMenus(sourceId: string): Promise<QingyeSourceExploreMenu[]>;
     exploreFilters(sourceId: string): Promise<QingyeSourceExploreFilter[]>;
-    /** 切换平台或筛选（写入书源变量，与发现页共用）；必须在用户点击等交互中调用。返回切换后的平台 / 筛选项。 */
+    /** 切换平台或筛选（写入书源变量，与发现页共用）；须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次）。返回切换后的平台 / 筛选项。 */
     setExploreFilter(sourceId: string, title: string, option: string): Promise<QingyeSourceExploreFilter[]>;
     /**
      * 浏览一页发现。`options.url` / `options.filters` 只对**本插件自己声明的内容源**生效：原样交给它的 explore handler
@@ -1408,7 +1408,7 @@ export interface QingyeWebPanelBridge {
     /** 需 ui.openUrl，必须由用户点击触发。仅允许 http(s)，经确认弹窗后交由系统浏览器打开 */
     openUrl(url: string, options?: QingyeOpenUrlOptions): Promise<boolean>;
     /**
-     * 必须由用户点击触发。打开本插件包内另一个 HTML 面板（如设置页）。有 `handler` 时宿主先调用它，
+     * 须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次）。打开本插件包内另一个 HTML 面板（如设置页）。有 `handler` 时宿主先调用它，
      * 返回对象作为新面板的初始数据；当前页面接不了面板（如首页页签）时以全屏页打开。
      */
     openPanel(spec: QingyePanelOpenSpec): Promise<boolean>;
