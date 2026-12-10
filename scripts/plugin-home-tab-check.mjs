@@ -253,4 +253,34 @@ assert.ok(indexPage.includes('EXTRA_HUB'));
 assert.ok(tabBarSettingsPage.includes('EXTRA_HUB'));
 assert.ok(themeScene.includes('EXTRA_HUB'));
 
+// homeTabs[].backgroundStyle: transparent —— 面板透明，首页页签与独立页垫主题背景图，Sheet 透出材质底。
+{
+  const dts = readProjectFile('tools/plugin-sdk/types/qingye.d.ts');
+  const doc = readProjectFile('docs/plugin-development.md');
+  assert.ok(bridge.includes("resolved.backgroundStyle = item.contribution.backgroundStyle === 'transparent' ? 'transparent' : 'opaque';"),
+    'PluginHomeTabBridge must resolve backgroundStyle');
+  assert.ok(sandbox.includes("@Prop backgroundStyle: string = 'opaque';") && sandbox.includes('@Prop hostBackdrop: boolean = false;'),
+    'PluginSandboxWebView must accept backgroundStyle / hostBackdrop');
+  assert.ok(sandbox.includes('.backgroundColor(this.surfaceColor())') &&
+    sandbox.includes("return this.isTransparent() ? Color.Transparent : ThemeRuntime.pageColor(this.darkMode);"),
+    'transparent panels must clear the Web component and loading overlay backgrounds');
+  assert.ok(sandbox.includes('html, body {') && sandbox.includes("const pageBackground = transparent ? 'transparent' : 'var(--qy-page-bg)';"),
+    'transparent panels must inject transparent html/body backgrounds');
+  assert.ok(sandbox.includes("const rootColorScheme = transparent ? '' :"),
+    'transparent panels must not put color-scheme on :root (dark root canvas would hide the backdrop)');
+  assert.ok(sandbox.includes('backgroundStyle: backgroundStyle,') && sandbox.includes('hasBackdrop: hasBackdrop,') &&
+    sandbox.includes("setAttribute('data-qy-backdrop'"), 'panels must see backgroundStyle / hasBackdrop');
+  for (const [name, src] of [['PluginHomeTabPage', homeTabPage], ['PluginMiniAppPage', miniAppPage]]) {
+    assert.ok(src.includes('if (this.showsThemeBackdrop()) {') && src.includes('HomeThemeBackdrop({ shelfLayout: this.bookshelfLayoutMode })'),
+      `${name} must mount the theme backdrop under transparent panels`);
+    assert.ok(src.includes("backgroundStyle: this.isTransparentPanel() ? 'transparent' : 'opaque',") &&
+      src.includes('hostBackdrop: this.showsThemeBackdrop(),'), `${name} must pass backgroundStyle to the sandbox`);
+  }
+  assert.ok(homeTabPage.includes('reveal: this.showsThemeBackdrop() ? 0 : 1'), 'home tab header must let the backdrop show through');
+  assert.ok(miniAppSheet.includes("backgroundStyle: this.isTransparentPanel() ? 'transparent' : 'opaque',") &&
+    miniAppSheet.includes('.backgroundColor(this.isTransparentPanel() ? Color.Transparent'), 'sheet must clear its container for transparent panels');
+  assert.ok(dts.includes("readonly backgroundStyle: 'opaque' | 'transparent';") && dts.includes('readonly hasBackdrop: boolean;'));
+  assert.ok(doc.includes('`backgroundStyle`（可选，默认 `"opaque"`）'), 'docs must describe homeTabs backgroundStyle');
+}
+
 console.log('plugin-home-tab-check passed');

@@ -17,6 +17,7 @@ import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { HeaderBackdrop } from '../common/HeaderBackdrop';
+import { HomeThemeBackdrop } from './HomeThemeBackdrop';
 import { ImmersiveMaterialSurface } from '../ImmersiveMaterialSurface';
 import { PluginSandboxWebView } from '../plugin/PluginSandboxWebView';
 
@@ -39,6 +40,8 @@ export struct PluginHomeTabPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  /** 透明面板垫的背景图跟书架当前布局的主题背景一致，切页签时视觉连续。 */
+  @StorageProp('bookshelfLayoutMode') bookshelfLayoutMode: string = 'companion';
   @StorageProp('pluginRegistryRevision') @Watch('onTargetChanged') pluginRegistryRevision: number = 0;
 
   @State @Watch('publishStatusBar') resolvedTab: ResolvedPluginHomeTab | null = null;
@@ -151,6 +154,17 @@ export struct PluginHomeTabPage {
 
   private isCustomNav(): boolean {
     return this.resolvedTab !== null && normalizeNavigationStyle(this.resolvedTab.navigationStyle) === NAV_STYLE_CUSTOM;
+  }
+
+  /** 清单 backgroundStyle: transparent：面板透明，下面垫主题背景图。 */
+  private isTransparentPanel(): boolean {
+    return this.resolvedTab !== null && this.resolvedTab.backgroundStyle === 'transparent';
+  }
+
+  /** 透明面板且主题有背景（图片或纯色）时才垫；读 themeRevision 让换主题后跟着变。 */
+  private showsThemeBackdrop(): boolean {
+    return this.isTransparentPanel() && this.themeRevision >= 0 &&
+      ThemeRuntime.hasHomeBackdrop(this.appDarkMode, this.bookshelfLayoutMode);
   }
 
   private manifestCapsule(): boolean {
@@ -274,7 +288,8 @@ export struct PluginHomeTabPage {
         backdropHeight: this.statusBarHeight + PluginHomeTabPage.HEADER_HEIGHT,
         statusBarHeight: this.statusBarHeight,
         backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-        reveal: 1
+        // 面板在标题栏下方而不是滚到它后面：垫了背景图时标题栏不铺材质，直接透出背景图。
+        reveal: this.showsThemeBackdrop() ? 0 : 1
       })
         .width('100%')
 
@@ -363,6 +378,8 @@ export struct PluginHomeTabPage {
         headerHeight: PluginHomeTabPage.HEADER_HEIGHT,
         capsuleInset: PluginHomeTabPage.HEADER_CONTROL_SIZE + AppSpacing.LG + AppSpacing.MD,
         capsuleVisible: this.manifestCapsule(),
+        backgroundStyle: this.isTransparentPanel() ? 'transparent' : 'opaque',
+        hostBackdrop: this.showsThemeBackdrop(),
         navController: this.navController,
         onCloseRequest: this.onCloseRequest,
         onNavigationChange: (state: PluginPanelNavState): void => {
@@ -376,6 +393,10 @@ export struct PluginHomeTabPage {
 
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
+      if (this.showsThemeBackdrop()) {
+        HomeThemeBackdrop({ shelfLayout: this.bookshelfLayoutMode })
+          .position({ x: 0, y: 0 })
+      }
       Column() {
         if (!this.isCustomNav()) {
           this.hostHeader()

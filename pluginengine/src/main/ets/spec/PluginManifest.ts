@@ -243,6 +243,14 @@ export type PluginPanelNavigationStyle = 'default' | 'custom';
  */
 export type PluginPanelStatusBarStyle = 'auto' | 'light' | 'dark' | 'hidden';
 
+/**
+ * 面板容器底色：
+ * - opaque（默认）：面板铺页面底色（--qy-page-bg）；
+ * - transparent：面板与 html/body 透明，首页页签与全屏页下面垫一层与书架相同的主题背景图，
+ *   半屏 Sheet 透出 Sheet 自身的材质底。主题没有背景图时看到的仍是页面底色。
+ */
+export type PluginPanelBackgroundStyle = 'opaque' | 'transparent';
+
 export interface PluginHomeTabContribution {
   id: string;
   title: string;
@@ -257,6 +265,8 @@ export interface PluginHomeTabContribution {
   capsule?: boolean;
   /** 状态栏样式，默认 auto；仅 custom 时生效。 */
   statusBar?: PluginPanelStatusBarStyle;
+  /** 面板底色，默认 opaque；transparent 时透出宿主主题背景图。 */
+  backgroundStyle?: PluginPanelBackgroundStyle;
   /** bottomBar（默认）可进入底栏候选与轻应用；toolsOnly 仅进轻应用/工具入口，不参与底栏。 */
   slot?: PluginHomeTabSlot;
 }
@@ -1157,6 +1167,14 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         }
         statusBar = statusBarRaw;
       }
+      const backgroundRaw = asTrimmedString(item['backgroundStyle'], 16);
+      let backgroundStyle: PluginPanelBackgroundStyle | undefined;
+      if (backgroundRaw) {
+        if (backgroundRaw !== 'opaque' && backgroundRaw !== 'transparent') {
+          throw new Error(`contributes.homeTabs[${i}] 的 backgroundStyle "${backgroundRaw}" 无效（仅支持 opaque | transparent）`);
+        }
+        backgroundStyle = backgroundRaw;
+      }
       if ((capsule === false || (statusBar !== undefined && statusBar !== 'auto')) && navigationStyle !== 'custom') {
         throw new Error(`contributes.homeTabs[${i}] 的 capsule / statusBar 只在 navigationStyle 为 custom 时可用`);
       }
@@ -1181,6 +1199,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         navigationStyle,
         capsule,
         statusBar,
+        backgroundStyle,
         slot
       });
     }

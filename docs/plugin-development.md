@@ -506,6 +506,7 @@ def run_calc(payload):
 | `window.qingye.audio.player.*` | 后台主音频/播客队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setTimer` / `getState` / `setLevelSampling` / `onStateChange` / `onLevel`（需 `audio.playback`） |
 | `window.qingye.video.player.*` | 宿主原生全屏视频播放队列托管：`play` / `pause` / `resume` / `toggle` / `stop` / `seek` / `seekBy` / `next` / `previous` / `jumpTo` / `setQueue` / `setSpeed` / `setMuted` / `setSubtitles` / `updateTrackSource` / `getState` / `onStateChange`（需 `video.playback`；`play` 须在用户手势中调用） |
 | `window.qingye.ui.navigationStyle` | 当前顶栏模式：`"default"`（宿主画标题栏）或 `"custom"`（插件自绘顶栏） |
+| `window.qingye.ui.backgroundStyle` / `hasBackdrop` | 面板底色模式 `"opaque"` / `"transparent"`（清单 `backgroundStyle`），以及宿主是否在面板下面垫了主题背景图；`<html>` 上同时有 `data-qy-background` 与 `data-qy-backdrop="1|0"` 便于写 CSS |
 | `window.qingye.ui.setNavigation({ title?, canGoBack?, actions? })` | 上报导航状态，只合并传入的字段。`title`：宿主标题栏显示的标题（上限 32 字，空串恢复 `panelTitle`）；`canGoBack`：面板内有可返回的子页面时设为 `true`，宿主的返回按钮与系统返回手势会先触发 `onBack`，而不是直接关闭面板；`actions`：`[{ id, label, icon? }]`（最多 6 个，`label` 上限 12 字），显示在胶囊「更多」菜单顶部，`icon` 可选 `refresh` / `search` / `filter` / `sort` / `settings` / `share` / `add` / `edit` / `delete` / `download` / `star` / `bookmark` / `book` / `grid` / `discover` / `list` / `timer` / `info`。仅 `custom` 时还可传 `capsule`（`true` / `false`，显示或隐藏右上角胶囊，覆盖清单）与 `statusBar`（`auto` / `light` / `dark` / `hidden`，覆盖清单），见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) |
 | `window.qingye.ui.setTitle(title)` | `setNavigation({ title })` 的简写 |
 | `window.qingye.ui.onBack(fn)` | 在 `canGoBack: true` 时接收宿主返回事件，返回取消订阅函数（没声明 `canGoBack` 时返回规则见表下说明） |
@@ -1413,6 +1414,15 @@ playBtn.onclick = () => window.qingye.video.player.play({
   - `"hidden"`：隐藏状态栏，面板完全全屏（`--qy-safe-top` 仍是状态栏高度，刘海或挖孔屏上请自行决定是否避让）。
   - 独立页离开时、首页底栏切到其他页签时，宿主会恢复默认状态栏；半屏 Sheet 不改状态栏。
 - 两者都可以在运行时用 `window.qingye.ui.setNavigation({ capsule, statusBar })` 临时覆盖（例如进入全屏播放时隐藏胶囊和状态栏），面板整页重新加载后回到清单值。
+- `backgroundStyle`（可选，默认 `"opaque"`）：面板底色，`default` / `custom` 两种导航都可用。
+  - `"opaque"`：面板与 `body` 铺页面底色 `--qy-page-bg`（以前的行为）；
+  - `"transparent"`：WebView 与宿主注入的 `html, body` 底色都改为透明。首页底栏页签和独立页（`presentation: "page"`）会在面板下面垫一层与书架相同的主题背景图（按当前书架布局取图，向下淡成页面底色），`default` 导航的宿主标题栏也不再铺底色；主题没有背景图或用户关了首页背景时，透出的是页面底色，不会出现白块。半屏 Sheet 下面没有背景图，透出的是 Sheet 自身的材质底。
+  - 面板自己的样式要把铺满整页的容器也设为透明，否则会把背景图盖住；文字压在图上时可按 `qingye.ui.hasBackdrop` 或 `html[data-qy-backdrop="1"]` 自己加一层半透明遮罩。用户书架里另设的自定义背景只属于书架，不会出现在插件页里。
+
+  ```json
+  { "id": "discover_tab", "title": "榜单", "panel": "assets/index.html",
+    "presentation": "page", "navigationStyle": "custom", "backgroundStyle": "transparent" }
+  ```
 
   ```json
   { "id": "radio", "title": "电台", "panel": "assets/index.html",

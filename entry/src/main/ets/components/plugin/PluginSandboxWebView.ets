@@ -57,6 +57,10 @@ export struct PluginSandboxWebView {
   @Prop capsuleVisible: boolean = true;
   /** 容器是否允许面板关掉胶囊；半屏 sheet 始终保留关闭按钮，传 false。 */
   @Prop capsuleHideable: boolean = true;
+  /** opaque：Web 与 body 铺页面底色；transparent：都透明，透出容器垫的主题背景图（清单 backgroundStyle）。 */
+  @Prop backgroundStyle: string = 'opaque';
+  /** 容器在面板下面垫了主题背景图（transparent 且主题有背景时为 true），注入给面板决定要不要自己压暗。 */
+  @Prop hostBackdrop: boolean = false;
   navController: PluginPanelNavController = new PluginPanelNavController();
   onCloseRequest: () => void = (): void => {};
   onNavigationChange: (state: PluginPanelNavState) => void = (): void => {};
@@ -367,6 +371,15 @@ export struct PluginSandboxWebView {
     } catch (_) {}
   }
 
+  private isTransparent(): boolean {
+    return this.backgroundStyle === 'transparent';
+  }
+
+  /** Web 组件与加载遮罩的底色：透明面板两者都透明，加载过程中也不挡住下面的背景图。 */
+  private surfaceColor(): ResourceColor {
+    return this.isTransparent() ? Color.Transparent : ThemeRuntime.pageColor(this.darkMode);
+  }
+
   private buildInjectedPreamble(): string {
     const pageBg = ThemeRuntime.pageColor(this.darkMode);
     const cardBg = ThemeRuntime.cardColor(this.darkMode);
@@ -385,14 +398,21 @@ export struct PluginSandboxWebView {
     const capsuleHideable = customNav && this.capsuleHideable;
     const capsuleInset = this.capsuleVisible || !capsuleHideable ? hostCapsuleInset : 0;
     const navHeight = px(this.headerHeight);
+    const transparent = this.isTransparent();
+    // 透明时 color-scheme 不放在 :root：深色下 Chromium 会给根画布铺深色底，把主题背景图盖住。
+    const colorScheme = this.darkMode ? 'dark' : 'light';
+    const rootColorScheme = transparent ? '' : `\n  color-scheme: ${colorScheme};`;
+    const backgroundRule = transparent
+      ? `html, body {\n  background-color: transparent;\n}\nbody {\n  color-scheme: ${colorScheme};\n}\n`
+      : '';
+    const pageBackground = transparent ? 'transparent' : 'var(--qy-page-bg)';
     const safeBottomRule = safeBottom > 0
       ? `\nbody::after {\n  content: '';\n  display: block;\n  height: var(--qy-safe-bottom, 0px);\n  pointer-events: none;\n}`
       : '';
 
     return `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';">
 <style id="qingye-theme-tokens">
-:root {
-  color-scheme: ${this.darkMode ? 'dark' : 'light'};
+:root {${rootColorScheme}
   --qy-page-bg: ${pageBg};
   --qy-card-bg: ${cardBg};
   --qy-text: ${textPrimary};
@@ -408,8 +428,8 @@ export struct PluginSandboxWebView {
 html[data-qy-nav="host"] [data-qy-nav-hide] {
   display: none !important;
 }
-body {
-  background-color: var(--qy-page-bg);
+${backgroundRule}body {
+  background-color: ${pageBackground};
   color: var(--qy-text);
   font-family: system-ui, -apple-system, sans-serif;
   margin: 0;
@@ -452,6 +472,10 @@ body {
   window.__QINGYE_INIT__ = ${initJson};
   const navigationStyle = ${JSON.stringify(navStyle)};
   document.documentElement.setAttribute('data-qy-nav', navigationStyle === 'custom' ? 'custom' : 'host');
+  const backgroundStyle = ${JSON.stringify(transparent ? 'transparent' : 'opaque')};
+  const hasBackdrop = ${transparent && this.hostBackdrop ? 'true' : 'false'};
+  document.documentElement.setAttribute('data-qy-background', backgroundStyle);
+  document.documentElement.setAttribute('data-qy-backdrop', hasBackdrop ? '1' : '0');
   const backListeners = new Set();
   const refreshListeners = new Set();
   const actionListeners = new Set();
@@ -986,6 +1010,8 @@ body {
     }),
     ui: Object.freeze({
       navigationStyle: navigationStyle,
+      backgroundStyle: backgroundStyle,
+      hasBackdrop: hasBackdrop,
       setNavigation: setNavigation,
       setTitle: function(title) { return setNavigation({ title: String(title == null ? '' : title) }); },
       onBack: function(fn) { return addNavListener(backListeners, fn, null); },
@@ -1295,7 +1321,7 @@ body {
         })
           .width('100%')
           .height('100%')
-          .backgroundColor(ThemeRuntime.pageColor(this.darkMode))
+          .backgroundColor(this.surfaceColor())
           .darkMode(this.darkMode ? WebDarkMode.On : WebDarkMode.Off)
           .forceDarkAccess(false)
           .javaScriptAccess(true)
@@ -1421,7 +1447,7 @@ body {
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(ThemeRuntime.pageColor(this.darkMode))
+        .backgroundColor(this.surfaceColor())
       }
     }
     .width('100%')

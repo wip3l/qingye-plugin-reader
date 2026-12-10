@@ -43,6 +43,8 @@ export class ResolvedPluginHomeTab {
   capsule: boolean = true;
   /** 清单里的状态栏样式 auto | light | dark | hidden（仅 custom 生效）。 */
   statusBar: string = 'auto';
+  /** opaque（默认）：面板铺页面底色；transparent：面板透明，下面垫主题背景图。 */
+  backgroundStyle: string = 'opaque';
   /** bottomBar（默认）可进入底栏候选；toolsOnly 仅进轻应用与工具入口。 */
   slot: string = 'bottomBar';
 }
@@ -148,6 +150,7 @@ export class PluginHomeTabBridge {
       resolved.navigationStyle = item.contribution.navigationStyle === 'custom' ? 'custom' : 'default';
       resolved.capsule = item.contribution.capsule !== false;
       resolved.statusBar = normalizeStatusBarStyle(item.contribution.statusBar);
+      resolved.backgroundStyle = item.contribution.backgroundStyle === 'transparent' ? 'transparent' : 'opaque';
       resolved.slot = item.contribution.slot === 'toolsOnly' ? 'toolsOnly' : 'bottomBar';
       list.push(resolved);
       map.set(fullId, resolved);

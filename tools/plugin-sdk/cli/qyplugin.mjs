@@ -545,6 +545,11 @@ export function validatePluginDirectory(pluginDir) {
               errors.push(`contributes.homeTabs[${idx}].statusBar 无效（仅支持 auto | light | dark | hidden）: ${tab.statusBar}`);
             }
           }
+          if (tab.backgroundStyle !== undefined && tab.backgroundStyle !== '') {
+            if (tab.backgroundStyle !== 'opaque' && tab.backgroundStyle !== 'transparent') {
+              errors.push(`contributes.homeTabs[${idx}].backgroundStyle 无效（仅支持 opaque | transparent）: ${tab.backgroundStyle}`);
+            }
+          }
           if ((tab.capsule === false || (typeof tab.statusBar === 'string' && tab.statusBar !== '' && tab.statusBar !== 'auto')) &&
             tab.navigationStyle !== 'custom') {
             errors.push(`contributes.homeTabs[${idx}] 的 capsule / statusBar 只在 navigationStyle 为 custom 时可用`);

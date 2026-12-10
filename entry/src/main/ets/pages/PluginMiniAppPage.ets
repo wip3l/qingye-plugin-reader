@@ -15,6 +15,7 @@ import {
   STATUS_BAR_LIGHT
 } from '../core/plugin/PluginPanelNav';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
+import { HomeThemeBackdrop } from '../components/home/HomeThemeBackdrop';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -52,6 +53,8 @@ struct PluginMiniAppPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  @StorageProp('themeRevision') themeRevision: number = 0;
+  @StorageProp('bookshelfLayoutMode') bookshelfLayoutMode: string = 'companion';
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
@@ -158,6 +161,16 @@ struct PluginMiniAppPage {
   private isCustomNav(): boolean {
     const style = this.resolvedTab ? this.resolvedTab.navigationStyle : this.directNavigationStyle;
     return this.hasActivePanel() && normalizeNavigationStyle(style) === NAV_STYLE_CUSTOM;
+  }
+
+  /** 清单 backgroundStyle: transparent（仅页签模式有清单；ui.openPanel 直开的面板按默认不透明）。 */
+  private isTransparentPanel(): boolean {
+    return this.resolvedTab !== null && this.resolvedTab.backgroundStyle === 'transparent' && this.hasActivePanel();
+  }
+
+  private showsThemeBackdrop(): boolean {
+    return this.isTransparentPanel() && this.themeRevision >= 0 &&
+      ThemeRuntime.hasHomeBackdrop(this.appDarkMode, this.bookshelfLayoutMode);
   }
 
   private headerTitle(): string {
@@ -433,8 +446,9 @@ struct PluginMiniAppPage {
     .height(PAGE_HEADER_HEIGHT + this.statusBarHeight)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: this.statusBarHeight })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(ThemeRuntime.topBarColor(this.appDarkMode))
-    .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+    // 垫了主题背景图时标题栏不铺底色、不画分隔线，直接透出背景图。
+    .backgroundColor(this.showsThemeBackdrop() ? Color.Transparent : ThemeRuntime.topBarColor(this.appDarkMode))
+    .border({ width: { bottom: this.showsThemeBackdrop() ? 0 : 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
   }
 
   @Builder
@@ -477,6 +491,8 @@ struct PluginMiniAppPage {
         headerHeight: PAGE_HEADER_HEIGHT,
         capsuleInset: PAGE_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
         capsuleVisible: this.manifestCapsule(),
+        backgroundStyle: this.isTransparentPanel() ? 'transparent' : 'opaque',
+        hostBackdrop: this.showsThemeBackdrop(),
         navController: this.navController,
         onCloseRequest: (): void => {
           router.back();
@@ -492,6 +508,10 @@ struct PluginMiniAppPage {
 
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
+      if (this.showsThemeBackdrop()) {
+        HomeThemeBackdrop({ shelfLayout: this.bookshelfLayoutMode })
+          .position({ x: 0, y: 0 })
+      }
       Column() {
         if (!this.isCustomNav()) {
           this.hostHeader()

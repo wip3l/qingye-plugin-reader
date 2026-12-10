@@ -446,6 +446,7 @@ assert.throws(
           navigationStyle: 'custom',
           capsule: false,
           statusBar: 'light',
+          backgroundStyle: 'transparent',
           handler: 'shouldBeIgnoredForHtml'
         }
       ]
@@ -459,6 +460,7 @@ assert.throws(
   assert.equal(htmlTab.contributes.homeTabs[0].navigationStyle, 'custom');
   assert.equal(htmlTab.contributes.homeTabs[0].capsule, false);
   assert.equal(htmlTab.contributes.homeTabs[0].statusBar, 'light');
+  assert.equal(htmlTab.contributes.homeTabs[0].backgroundStyle, 'transparent');
 
   const immersiveTab = (extra) => () =>
     validatePluginManifest({
@@ -475,6 +477,10 @@ assert.throws(
   assert.throws(immersiveTab({ capsule: false }), /custom/, 'hiding the capsule needs a custom navigation bar');
   assert.throws(immersiveTab({ navigationStyle: 'default', statusBar: 'hidden' }), /custom/);
   assert.equal(immersiveTab({ statusBar: 'auto', capsule: true })().contributes.homeTabs[0].statusBar, 'auto');
+  assert.throws(immersiveTab({ backgroundStyle: 'blur' }), /backgroundStyle/);
+  assert.equal(immersiveTab({ backgroundStyle: 'transparent' })().contributes.homeTabs[0].backgroundStyle, 'transparent',
+    'backgroundStyle works with the default navigation bar too');
+  assert.equal(immersiveTab({})().contributes.homeTabs[0].backgroundStyle, undefined);
   assert.equal(htmlTab.contributes.homeTabs[0].handler, undefined);
 
   assert.throws(

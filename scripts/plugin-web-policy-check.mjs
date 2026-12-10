@@ -155,7 +155,34 @@ assert.match(
   const preambleEnd = webViewSource.indexOf('</script>`;', preambleStart);
   assert.ok(preambleEnd > preambleStart, 'buildInjectedPreamble must terminate with </script>`');
   const templateExpr = webViewSource.slice(preambleStart + 'return '.length, preambleEnd + '</script>`'.length);
+  // backgroundStyle 相关的局部变量：先按默认不透明渲染，下面再单独渲染一次透明面板。
+  const renderBackground = (transparent, hostBackdrop) => new Function(
+    'rootColorScheme', 'backgroundRule', 'pageBackground', 'transparent',
+    'pageBg', 'cardBg', 'textPrimary', 'textSub', 'accent', 'divider', 'safeBottom', 'safeBottomRule', 'initJson',
+    'proxyBase', 'navStyle', 'safeTop', 'navHeight', 'capsuleInset', 'hostCapsuleInset', 'capsuleHideable',
+    `return ${templateExpr.replace(/this\.darkMode/g, 'true').replace(/this\.hostBackdrop/g, String(hostBackdrop))};`
+  )(
+    transparent ? '' : '\n  color-scheme: dark;',
+    transparent ? 'html, body {\n  background-color: transparent;\n}\nbody {\n  color-scheme: dark;\n}\n' : '',
+    transparent ? 'transparent' : 'var(--qy-page-bg)',
+    transparent,
+    '#111111', '#222222', '#EEEEEE', '#999999', '#0A59F7', '#333333', 0, '', '{}',
+    'https://plugin.qingye.local/io.demo/__proxy_image', 'default', 0, 52, 0, 0, false
+  );
+  {
+    const opaque = renderBackground(false, false);
+    assert.match(opaque, /:root \{\n  color-scheme: dark;/, 'opaque panels keep color-scheme on :root');
+    assert.match(opaque, /body \{\n  background-color: var\(--qy-page-bg\);/, 'opaque panels paint --qy-page-bg');
+    assert.ok(opaque.includes('const backgroundStyle = "opaque";') && opaque.includes('const hasBackdrop = false;'));
+    const clear = renderBackground(true, true);
+    assert.ok(!/:root \{\n  color-scheme/.test(clear), 'transparent panels must not set color-scheme on :root');
+    assert.match(clear, /html, body \{\n  background-color: transparent;/, 'transparent panels clear html/body');
+    assert.match(clear, /body \{\n  background-color: transparent;/, 'transparent panels do not paint --qy-page-bg');
+    assert.ok(clear.includes('const backgroundStyle = "transparent";') && clear.includes('const hasBackdrop = true;'));
+    assert.ok(renderBackground(true, false).includes('const hasBackdrop = false;'));
+  }
   const renderedHtml = new Function(
+    'rootColorScheme', 'backgroundRule', 'pageBackground', 'transparent',
     'pageBg',
     'cardBg',
     'textPrimary',
@@ -172,8 +199,12 @@ assert.match(
     'capsuleInset',
     'hostCapsuleInset',
     'capsuleHideable',
-    `return ${templateExpr.replace(/this\.darkMode/g, 'false')};`
+    `return ${templateExpr.replace(/this\.darkMode/g, 'false').replace(/this\.hostBackdrop/g, 'false')};`
   )(
+    '\n  color-scheme: light;',
+    '',
+    'var(--qy-page-bg)',
+    false,
     '#FFFFFF',
     '#F5F5F5',
     '#111111',

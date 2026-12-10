@@ -1291,6 +1291,10 @@ export interface QingyeWebPanelBridge {
   };
   readonly ui: {
     readonly navigationStyle: 'default' | 'custom';
+    /** 清单 homeTabs[].backgroundStyle：opaque（默认）或 transparent。面板加载时注入。 */
+    readonly backgroundStyle: 'opaque' | 'transparent';
+    /** transparent 且宿主在面板下面垫了主题背景图时为 true；可据此决定要不要自己加压暗层。 */
+    readonly hasBackdrop: boolean;
     setNavigation(opts: {
       title?: string;
       canGoBack?: boolean;

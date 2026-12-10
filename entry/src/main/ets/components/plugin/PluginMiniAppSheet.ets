@@ -120,6 +120,10 @@ export struct PluginMiniAppSheet {
     }
   }
 
+  private isTransparentPanel(): boolean {
+    return this.resolvedTab !== null && this.resolvedTab.backgroundStyle === 'transparent';
+  }
+
   private onTargetChanged(): void {
     this.syncTab(false);
   }
@@ -452,6 +456,7 @@ export struct PluginMiniAppSheet {
         headerHeight: SHEET_HEADER_HEIGHT,
         capsuleInset: SHEET_CAPSULE_WIDTH + AppSpacing.LG + AppSpacing.MD,
         capsuleHideable: false,
+        backgroundStyle: this.isTransparentPanel() ? 'transparent' : 'opaque',
         navController: this.navController,
         onCloseRequest: this.onClose,
         onNavigationChange: (state: PluginPanelNavState): void => {
@@ -488,6 +493,7 @@ export struct PluginMiniAppSheet {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
+    // 透明面板在半屏里透出 Sheet 自身的材质底（Sheet 下面没有主题背景图）。
+    .backgroundColor(this.isTransparentPanel() ? Color.Transparent : ThemeRuntime.pageColor(this.appDarkMode))
   }
 }
