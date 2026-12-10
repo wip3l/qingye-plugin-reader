@@ -785,6 +785,11 @@ export class PluginRegistry {
     return this.ensureRuntime().dispatcher.getNetworkTraces(pluginId);
   }
 
+  /** 宿主替插件代发的请求（书源引擎、封面代理）记进该插件的网络轨迹，供调试台查看。 */
+  recordHostTraces(pluginId: string, traces: PluginNetworkTrace[]): void {
+    this.ensureRuntime().dispatcher.recordHostTraces(pluginId, traces);
+  }
+
   getMetrics(pluginId: string): PluginRuntimeMetrics {
     return this.ensureRuntime().pool.getMetrics(pluginId);
   }

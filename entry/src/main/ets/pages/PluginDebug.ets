@@ -35,6 +35,7 @@ struct PluginDebugPage {
   @State metrics: PluginRuntimeMetrics | null = null;
   @State logs: PluginLogEntry[] = [];
   @State traces: PluginNetworkTrace[] = [];
+  @State expandedTrace: number = -1;
 
   aboutToAppear(): void {
     this.syncBars();
@@ -82,12 +83,45 @@ struct PluginDebugPage {
     this.refreshDiagnostics();
   }
 
+  /** 「[来源] 方法 地址 → 结果 (耗时)」；插件自己的 qingye.http 不标来源。 */
+  private traceTitle(t: PluginNetworkTrace): string {
+    const via = t.via ? `[${t.via}] ` : '';
+    const hop = t.hop ? `↪${t.hop} ` : '';
+    let outcome: string;
+    if (t.error) {
+      outcome = t.status > 0 ? `HTTP ${t.status} · ${t.error}` : t.error;
+    } else if (t.status > 0) {
+      outcome = `HTTP ${t.status}`;
+    } else {
+      outcome = t.transport === 'WebView' ? 'WebView 完成（无状态码）' : '无状态码';
+    }
+    return `${via}${hop}${t.method} ${t.url} → ${outcome} (${t.durationMs}ms)`;
+  }
+
+  /** 书源名 / 传输方式、重定向目标、最终地址；没有就返回空串。 */
+  private traceDetail(t: PluginNetworkTrace): string {
+    const parts: string[] = [];
+    const tags: string[] = [];
+    if (t.note) tags.push(t.note);
+    if (t.transport && t.transport !== 'HTTP') tags.push(t.transport);
+    if (tags.length > 0) parts.push(tags.join(' · '));
+    if (t.location) parts.push(`重定向到 ${t.location}`);
+    if (t.finalUrl) parts.push(`最终地址 ${t.finalUrl}`);
+    return parts.join('\n');
+  }
+
+  private traceHeaderText(t: PluginNetworkTrace): string {
+    if (!t.responseHeaders) return '没有记录到响应头（WebView 请求或请求未完成）';
+    return Object.keys(t.responseHeaders).map((key: string): string => `${key}: ${t.responseHeaders![key]}`).join('\n');
+  }
+
   private refreshDiagnostics(): void {
     if (!this.selectedPluginId) return;
     const reg = PluginRegistry.getInstance();
     this.metrics = reg.getMetrics(this.selectedPluginId);
     this.logs = reg.getLogs(this.selectedPluginId);
     this.traces = reg.getNetworkTraces(this.selectedPluginId);
+    this.expandedTrace = -1;
   }
 
   private async runHandlerTest(): Promise<void> {
@@ -191,7 +225,12 @@ struct PluginDebugPage {
     lines.push('');
     lines.push(`## 网络请求轨迹 (${this.traces.length})`);
     for (const t of this.traces) {
-      lines.push(`[${new Date(t.timestamp).toISOString()}] ${t.method} ${t.url} -> ${t.error ? t.error : `HTTP ${t.status}`} (${t.durationMs}ms)`);
+      lines.push(`[${new Date(t.timestamp).toISOString()}] ${this.traceTitle(t)}`);
+      const detail = this.traceDetail(t);
+      if (detail) lines.push(`    ${detail.split('\n').join('\n    ')}`);
+      if (t.responseHeaders) {
+        for (const key of Object.keys(t.responseHeaders)) lines.push(`    < ${key}: ${t.responseHeaders[key]}`);
+      }
     }
     const content = lines.join('\n') + '\n';
     const fileName = sanitizeExportFileName(`plugin_debug_${this.selectedPluginId}_${Date.now()}.log`, 'plugin_debug.log');
@@ -385,11 +424,37 @@ struct PluginDebugPage {
           Text(`网络请求轨迹 (${this.traces.length})`)
             .fontSize(AppFontSize.CAPTION)
             .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          Text('[source.*] 为宿主替插件代发的书源请求；点一条展开响应头')
+            .fontSize(11)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
           ForEach(this.traces, (t: PluginNetworkTrace, idx: number) => {
-            Text(`${t.method} ${t.url} → ${t.error ? t.error : `HTTP ${t.status}`} (${t.durationMs}ms)`)
-              .fontSize(12)
-              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-          }, (_t: PluginNetworkTrace, idx: number) => `tr_${idx}`)
+            Column({ space: 2 }) {
+              Text(this.traceTitle(t))
+                .fontSize(12)
+                .fontColor(t.error || t.status >= 400 ? ThemeRuntime.dangerColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode))
+                .wordBreak(WordBreak.BREAK_ALL)
+              if (this.traceDetail(t)) {
+                Text(this.traceDetail(t))
+                  .fontSize(11)
+                  .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                  .wordBreak(WordBreak.BREAK_ALL)
+              }
+              if (this.expandedTrace === idx) {
+                Text(this.traceHeaderText(t))
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .copyOption(CopyOptions.LocalDevice)
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ top: 4, bottom: 4 })
+            .onClick(() => {
+              this.expandedTrace = this.expandedTrace === idx ? -1 : idx;
+            })
+          }, (t: PluginNetworkTrace, idx: number) => `tr_${idx}_${t.timestamp}_${this.expandedTrace === idx ? 1 : 0}`)
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

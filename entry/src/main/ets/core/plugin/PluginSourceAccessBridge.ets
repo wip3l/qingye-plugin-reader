@@ -2,12 +2,20 @@ import { Context } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
-import { BookSource, BookTypeSupport, SearchBook } from '@legado/sourceengine';
+import {
+  BookSource,
+  BookSourceDebugContext,
+  BookSourceDebugNetworkTrace,
+  BookSourceDebugStep,
+  BookTypeSupport,
+  SearchBook
+} from '@legado/sourceengine';
 import {
   parsePluginShadowSourceUrl,
   PluginRegistry,
   PluginSourceExploreFilter,
   PluginSourceExploreMenu,
+  PluginNetworkTrace,
   PluginSourceExploreOptions,
   PluginSourceInfo,
   PluginSourceItem,
@@ -382,8 +390,21 @@ export class PluginSourceAccessBridge {
     }
     const exploreTarget: ExploreEntry = target;
     const pageInfo = new ExplorePageInfo();
-    const books = await PluginSourceAccessBridge.withExploreSlot(scope,
-      (): Promise<SearchBook[]> => scope.explore.explore(exploreTarget, page, MAX_EXPLORE_ITEMS, null, pageInfo));
+    const debug = new BookSourceDebugContext(source.bookSourceUrl || '', source.bookSourceName || '', 'explore');
+    debug.beginStep('explore', `source.explore ${exploreTarget.title || exploreTarget.url}`);
+    let books: SearchBook[] = [];
+    try {
+      books = await PluginSourceAccessBridge.withExploreSlot(scope,
+        (): Promise<SearchBook[]> => scope.explore.explore(exploreTarget, page, MAX_EXPLORE_ITEMS, debug, pageInfo));
+    } finally {
+      await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.explore', debug, [source]);
+    }
+    if (books.length === 0) {
+      const exploreNotice = scope.explore.getNoticeMessage();
+      PluginSourceAccessBridge.logSummary(pluginId,
+        `source.explore「${source.bookSourceName || sourceId}」第 ${Math.max(1, page)} 页没有条目` +
+          `${exploreNotice ? `：${exploreNotice}` : ''}`, true);
+    }
     const result: PluginSourceItemPage = {
       items: PluginSourceAccessBridge.toItems(pluginId, books.slice(0, MAX_EXPLORE_ITEMS)),
       notice: books.length === 0 ? scope.explore.getNoticeMessage() : '',
@@ -441,6 +462,8 @@ export class PluginSourceAccessBridge {
     const coordinator = new SearchCoordinator(SEARCH_CONCURRENCY);
     scope.search = coordinator;
     const serial = ++scope.searchSerial;
+    // 书源引擎替插件发的请求记进插件调试台：搜索为空时看得到实际请求了什么、返回了什么状态。
+    const debug = new BookSourceDebugContext('', 'source.search', 'search');
 
     let latest: SearchBook[] = [];
     let verificationNeeded = false;
@@ -453,7 +476,8 @@ export class PluginSourceAccessBridge {
       page: request.page,
       targetSources: targets.length > 0 ? targets : undefined,
       maxTotalResults: request.limit,
-      stopAfterResults: request.limit
+      stopAfterResults: request.limit,
+      debugContext: debug
     });
     let timer = -1;
     const deadline = new Promise<SearchBook[] | null>((resolve: (value: SearchBook[] | null) => void) => {
@@ -472,6 +496,7 @@ export class PluginSourceAccessBridge {
       finished = true;
     }
     if (scope.search === coordinator) scope.search = null;
+    const hostRequests = await PluginSourceAccessBridge.recordEngineTraces(context, pluginId, 'source.search', debug, targets);
     if (serial !== scope.searchSerial) {
       const superseded: PluginSourceItemPage = { items: [], notice: '搜索已被新的搜索取代', finished: false };
       return superseded;
@@ -492,6 +517,11 @@ export class PluginSourceAccessBridge {
       notice: notice,
       finished: finished
     };
+    PluginSourceAccessBridge.logSummary(pluginId,
+      `source.search「${request.keyword}」第 ${Math.max(1, request.page || 1)} 页：` +
+        `${targets.length > 0 ? `${targets.length} 个指定书源` : '全部可搜索书源'}，返回 ${result.items.length} 条，` +
+        `宿主请求 ${hostRequests} 次${finished ? '' : '（已超时，返回已到的部分）'}${notice ? `；${notice}` : ''}`,
+      result.items.length === 0);
     return result;
   }
 
@@ -614,15 +644,82 @@ export class PluginSourceAccessBridge {
     return '';
   }
 
+  /**
+   * 把书源引擎在这次调用里发出的请求（调试上下文收集的）转成插件网络轨迹，返回条数。
+   * 按主机对上书源名写进 note；正文预览、请求头等不带过去。
+   */
+  private static async recordEngineTraces(context: Context, pluginId: string, via: string,
+    debug: BookSourceDebugContext, knownSources: BookSource[]): Promise<number> {
+    const requests: BookSourceDebugNetworkTrace[] = [];
+    const steps: BookSourceDebugStep[] = debug.session.steps;
+    for (const step of steps) {
+      for (const req of step.requests) requests.push(req);
+    }
+    if (requests.length === 0) return 0;
+    let sources: BookSource[] = knownSources;
+    if (sources.length === 0) {
+      try {
+        sources = await PluginSourceAccessBridge.enabledSources(context);
+      } catch (_) {
+        sources = [];
+      }
+    }
+    const nameByHost: Map<string, string> = new Map<string, string>();
+    for (const source of sources) {
+      const host = PluginSourceAccessBridge.hostOf(source.bookSourceUrl || '');
+      if (host && !nameByHost.has(host)) nameByHost.set(host, source.bookSourceName || host);
+    }
+    const startedAt = debug.session.startedAt || Date.now();
+    const traces: PluginNetworkTrace[] = requests.map((req: BookSourceDebugNetworkTrace): PluginNetworkTrace => {
+      const trace: PluginNetworkTrace = {
+        timestamp: startedAt,
+        method: req.method || 'GET',
+        url: req.url || '',
+        status: req.statusCodeAvailable ? req.statusCode : 0,
+        durationMs: req.elapsedMs || 0,
+        via: via,
+        transport: req.transport || 'HTTP'
+      };
+      if (req.error) trace.error = req.errorStage ? `${req.error}（${req.errorStage}）` : req.error;
+      if (req.finalUrl && req.finalUrl !== req.url) trace.finalUrl = req.finalUrl;
+      if (req.headersAvailable) trace.responseHeaders = req.responseHeaders;
+      const name = nameByHost.get(PluginSourceAccessBridge.hostOf(req.url || ''));
+      if (name) trace.note = name;
+      return trace;
+    });
+    PluginRegistry.getInstance().recordHostTraces(pluginId, traces);
+    return traces.length;
+  }
+
+  private static hostOf(url: string): string {
+    const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]+)/i.exec((url || '').trim());
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  private static logSummary(pluginId: string, message: string, warn: boolean): void {
+    try {
+      PluginRegistry.getInstance().appendLog(pluginId, warn ? 'warn' : 'info', message);
+    } catch (_) {}
+  }
+
   /** 按书源规则下载（必要时解密）封面并读出字节；条目不属于该插件、没有封面或下载失败时返回 null。 */
   static async loadCoverBytes(context: Context, pluginId: string, itemId: string): Promise<Uint8Array | null> {
     if (!WebParseSettingsStore.enabled()) return null;
     const record = PluginSourceAccessBridge.lookupItem(pluginId, itemId);
     if (!record || !record.book.coverUrl) return null;
+    const t0 = Date.now();
     const path = await BookCoverCache.prepareCoverFile(context, record.book.coverUrl);
-    if (!path) return null;
+    // 只记失败：封面多，成功的都记会把轨迹挤满；破图时要看得到是哪个地址没拿到。
+    if (!path) {
+      PluginSourceAccessBridge.recordCoverFailure(pluginId, record, t0, '封面下载失败（书源规则、网络或图片格式问题）');
+      return null;
+    }
     const stat = await fs.stat(path);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_BYTES) return null;
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_BYTES) {
+      PluginSourceAccessBridge.recordCoverFailure(pluginId, record, t0,
+        stat.size > MAX_COVER_BYTES ? `封面超过 ${Math.round(MAX_COVER_BYTES / 1024 / 1024)} MiB 上限` : '封面文件为空');
+      return null;
+    }
     const file = await fs.open(path, fs.OpenMode.READ_ONLY);
     try {
       const buf = new ArrayBuffer(stat.size);
@@ -631,5 +728,24 @@ export class PluginSourceAccessBridge {
     } finally {
       await fs.close(file);
     }
+  }
+
+  private static recordCoverFailure(pluginId: string, record: SourceItemRecord, startedAt: number, error: string): void {
+    const coverUrl = record.book.coverUrl || '';
+    // 封面地址可能带 ,{"headers":…} / @js: 等书源规则后缀，只留地址部分。
+    const plainUrl = coverUrl.split(/,\s*\{/)[0].split('@js:')[0];
+    const trace: PluginNetworkTrace = {
+      timestamp: startedAt,
+      method: 'GET',
+      url: plainUrl,
+      status: 0,
+      durationMs: Date.now() - startedAt,
+      via: 'source.cover',
+      error: error
+    };
+    if (record.sourceName) trace.note = record.sourceName;
+    try {
+      PluginRegistry.getInstance().recordHostTraces(pluginId, [trace]);
+    } catch (_) {}
   }
 }

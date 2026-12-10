@@ -61,6 +61,20 @@ export interface PluginNetworkTrace {
   status: number;
   durationMs: number;
   error?: string;
+  /** 谁发的：缺省为插件自己的 qingye.http；source.search / source.explore / source.cover 为宿主替插件代发。 */
+  via?: string;
+  /** 宿主代发时的书源名等补充说明。 */
+  note?: string;
+  /** 重定向链中的第几跳（0 起）；只有一跳时省略。 */
+  hop?: number;
+  /** 3xx 的 Location（已脱敏）。 */
+  location?: string;
+  /** 与请求地址不同的最终地址（已脱敏）。 */
+  finalUrl?: string;
+  /** 响应头（已脱敏：Cookie / 授权类整值隐去，单值截断，最多 40 个）。 */
+  responseHeaders?: Record<string, string>;
+  /** HTTP / WebView（宿主代发时）。 */
+  transport?: string;
 }
 
 export interface HostCallResult {
@@ -1092,6 +1106,15 @@ function removeDotSegments(path: string): string {
 }
 
 /** 把 Location 头按请求地址解析成绝对地址；协议与主机是否允许由调用方再核对。 */
+/** 轨迹用：解析失败时原样返回 Location，不抛错（真正的跳转仍由 resolveRedirectLocation 判定）。 */
+function resolveRedirectLocationSafe(baseUrl: string, location: string): string {
+  try {
+    return resolveRedirectLocation(baseUrl, location);
+  } catch (_) {
+    return location;
+  }
+}
+
 export function resolveRedirectLocation(baseUrl: string, location: string): string {
   const loc = location.trim();
   if (!loc) throw new Error('重定向缺少目标地址');
@@ -1123,10 +1146,60 @@ export function assertPluginUrlPermitted(manifest: PluginManifest, rawUrl: strin
   }
 }
 
+/** 查询参数名像凭据的（token、sign、password……）：轨迹里只留参数名。搜索词等普通参数保留，便于排查。 */
+const TRACE_SECRET_PARAM: RegExp =
+  /^(?:access_?token|refresh_?token|token|api_?key|app_?key|access_?key|secret|client_?secret|password|passwd|pwd|sign|signature|sig|auth|authorization|session|session_?id|sid|ticket|cookie|credential|otp|code)$/i;
+const TRACE_SECRET_HEADER: RegExp = /cookie|authorization|token|secret|password|passwd|api[-_]?key|signature|session/i;
+const MAX_TRACE_URL_CHARS: number = 1024;
+const MAX_TRACE_HEADERS: number = 40;
+const MAX_TRACE_HEADER_VALUE: number = 256;
+
+/**
+ * 网络轨迹里的地址：去掉内嵌账号密码与片段，凭据类查询参数的值换成 [REDACTED]，其余参数保留（搜索为空时要看得出实际发了什么词）。
+ */
 export function sanitizeUrlForTrace(rawUrl: string): string {
-  const qIdx = rawUrl.indexOf('?');
-  if (qIdx < 0) return rawUrl;
-  return `${rawUrl.slice(0, qIdx)}?[REDACTED_QUERY]`;
+  let text = String(rawUrl || '');
+  const hashIdx = text.indexOf('#');
+  if (hashIdx >= 0) text = text.slice(0, hashIdx);
+  text = text.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i, '$1');
+  const qIdx = text.indexOf('?');
+  if (qIdx >= 0) {
+    const query = text.slice(qIdx + 1).split('&').map((pair: string): string => {
+      const eq = pair.indexOf('=');
+      if (eq < 0) return pair;
+      let name = pair.slice(0, eq);
+      try {
+        name = decodeURIComponent(name);
+      } catch (_) {}
+      return TRACE_SECRET_PARAM.test(name.trim()) ? `${pair.slice(0, eq)}=[REDACTED]` : pair;
+    }).join('&');
+    text = `${text.slice(0, qIdx)}?${query}`;
+  }
+  return text.length > MAX_TRACE_URL_CHARS ? `${text.slice(0, MAX_TRACE_URL_CHARS)}…` : text;
+}
+
+/** 轨迹里的响应头：凭据类整值隐去（Set-Cookie 只留名字），单值截断，最多 40 个。 */
+export function sanitizeHeadersForTrace(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const key of Object.keys(headers)) {
+    if (count >= MAX_TRACE_HEADERS) break;
+    const raw: unknown = headers[key];
+    const value = Array.isArray(raw) ? raw.map((v: unknown): string => String(v)).join(', ') :
+      (raw === undefined || raw === null ? '' : String(raw));
+    let shown: string;
+    if (key.toLowerCase() === 'set-cookie') {
+      shown = value.split(/,(?=\s*[^;,=\s]+=)/).map((c: string): string => `${c.trim().split('=')[0]}=[REDACTED]`).join(', ');
+    } else if (TRACE_SECRET_HEADER.test(key)) {
+      shown = '[REDACTED]';
+    } else {
+      shown = key.toLowerCase() === 'location' ? sanitizeUrlForTrace(value) : value;
+    }
+    out[key] = shown.length > MAX_TRACE_HEADER_VALUE ? `${shown.slice(0, MAX_TRACE_HEADER_VALUE)}…` : shown;
+    count++;
+  }
+  return count > 0 ? out : undefined;
 }
 
 export function assertPluginCallPermitted(
@@ -1524,12 +1597,59 @@ export class PluginHostDispatcher {
     return (this.traces.get(pluginId) || []).slice();
   }
 
+  /**
+   * 宿主替插件代发的请求（source.search / source.explore 走书源引擎、封面代理等）也记进该插件的网络轨迹。
+   * 地址与响应头在这里统一脱敏，调用方不必自己处理。
+   */
+  recordHostTraces(pluginId: string, traces: PluginNetworkTrace[]): void {
+    if (!pluginId || !traces || traces.length === 0) return;
+    for (const trace of traces.slice(-PluginHostDispatcher.MAX_TRACES_PER_PLUGIN)) {
+      const clean: PluginNetworkTrace = {
+        timestamp: Number(trace.timestamp) || Date.now(),
+        method: String(trace.method || 'GET').slice(0, 16),
+        url: sanitizeUrlForTrace(trace.url),
+        status: Number(trace.status) || 0,
+        durationMs: Math.max(0, Number(trace.durationMs) || 0),
+        via: String(trace.via || 'host').slice(0, 32)
+      };
+      if (trace.error) clean.error = String(trace.error).slice(0, 500);
+      if (trace.note) clean.note = String(trace.note).slice(0, 120);
+      if (trace.finalUrl && trace.finalUrl !== trace.url) clean.finalUrl = sanitizeUrlForTrace(trace.finalUrl);
+      if (trace.location) clean.location = sanitizeUrlForTrace(trace.location);
+      if (trace.transport) clean.transport = String(trace.transport).slice(0, 16);
+      const headers = sanitizeHeadersForTrace(trace.responseHeaders);
+      if (headers) clean.responseHeaders = headers;
+      this.appendTrace(pluginId, clean);
+    }
+  }
+
   appendLog(pluginId: string, level: 'info' | 'warn' | 'error', message: string): void {
     const list = this.logs.get(pluginId) || [];
     const redacted = message.replace(/(bearer\s+|token=|password=|apikey=|secret=)[^\s&"']+/gi, '$1[REDACTED]');
     list.push({ timestamp: Date.now(), level, message: redacted.slice(0, 2000) });
     while (list.length > PluginHostDispatcher.MAX_LOGS_PER_PLUGIN) list.shift();
     this.logs.set(pluginId, list);
+  }
+
+  /** qingye.http 的一跳：状态、耗时、重定向目标、最终地址与（脱敏后的）响应头。 */
+  private appendHttpTrace(pluginId: string, req: PluginHttpRequest, hop: number, startedAt: number, status: number,
+    resp?: PluginHttpResponse, err?: unknown, location?: string): void {
+    const trace: PluginNetworkTrace = {
+      timestamp: startedAt,
+      method: req.method || 'GET',
+      url: sanitizeUrlForTrace(req.url),
+      status: status,
+      durationMs: Date.now() - startedAt
+    };
+    if (hop > 0) trace.hop = hop;
+    if (err !== undefined) trace.error = err instanceof Error ? err.message : String(err);
+    if (location) trace.location = sanitizeUrlForTrace(location);
+    if (resp) {
+      if (resp.finalUrl && resp.finalUrl !== req.url) trace.finalUrl = sanitizeUrlForTrace(resp.finalUrl);
+      const headers = sanitizeHeadersForTrace(resp.headers);
+      if (headers) trace.responseHeaders = headers;
+    }
+    this.appendTrace(pluginId, trace);
   }
 
   private appendTrace(pluginId: string, trace: PluginNetworkTrace): void {
@@ -1625,8 +1745,14 @@ export class PluginHostDispatcher {
     let req: PluginHttpRequest = initial;
     const visited: Set<string> = new Set();
     for (let hop = 0; ; hop++) {
-      if (hop > 0) assertPluginUrlPermitted(manifest, req.url);
-      await this.assertResolvedHostPermitted(manifest, req.url);
+      try {
+        if (hop > 0) assertPluginUrlPermitted(manifest, req.url);
+        await this.assertResolvedHostPermitted(manifest, req.url);
+      } catch (err) {
+        // 重定向到白名单外 / 解析到内网：请求没有发出，但调试时要看得到是哪一跳被拦下。
+        if (hop > 0) this.appendHttpTrace(manifest.id, req, hop, Date.now(), 0, undefined, err);
+        throw err;
+      }
       visited.add(req.url);
 
       const t0 = Date.now();
@@ -1634,25 +1760,13 @@ export class PluginHostDispatcher {
       try {
         resp = await this.port.httpRequest(manifest.id, req);
       } catch (err) {
-        this.appendTrace(manifest.id, {
-          timestamp: t0,
-          method: req.method || 'GET',
-          url: sanitizeUrlForTrace(req.url),
-          status: 0,
-          durationMs: Date.now() - t0,
-          error: err instanceof Error ? err.message : String(err)
-        });
+        this.appendHttpTrace(manifest.id, req, hop, t0, 0, undefined, err);
         throw err;
       }
-      this.appendTrace(manifest.id, {
-        timestamp: t0,
-        method: req.method || 'GET',
-        url: sanitizeUrlForTrace(req.url),
-        status: resp.status,
-        durationMs: Date.now() - t0
-      });
 
       const location = REDIRECT_STATUSES.has(resp.status) ? headerValue(resp.headers, 'location') : '';
+      this.appendHttpTrace(manifest.id, req, hop, t0, resp.status, resp, undefined,
+        location ? resolveRedirectLocationSafe(req.url, location) : '');
       if (!location) {
         if (resp.finalUrl && resp.finalUrl !== req.url) {
           try {

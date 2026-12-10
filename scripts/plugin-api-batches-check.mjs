@@ -39,7 +39,8 @@ vm.runInContext(
     '\nglobalThis.api = {' +
     ' validatePluginManifest, assertPluginCallPermitted, PluginHostDispatcher,' +
     ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS,' +
-    ' normalizeHttpMinInterval, normalizePluginSleepMs, normalizeGrantableDomain, MAX_PLUGIN_DOMAIN_GRANTS' +
+    ' normalizeHttpMinInterval, normalizePluginSleepMs, normalizeGrantableDomain, MAX_PLUGIN_DOMAIN_GRANTS,' +
+    ' sanitizeUrlForTrace, sanitizeHeadersForTrace' +
     '};',
   ctx
 );
@@ -54,7 +55,9 @@ const {
   normalizeHttpMinInterval,
   normalizePluginSleepMs,
   normalizeGrantableDomain,
-  MAX_PLUGIN_DOMAIN_GRANTS
+  MAX_PLUGIN_DOMAIN_GRANTS,
+  sanitizeUrlForTrace,
+  sanitizeHeadersForTrace
 } = ctx.api;
 
 // ==================== 0. Permissions & Manifest Validation ====================
@@ -898,6 +901,97 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   const qjsSrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
   const pySrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
   assert.ok(qjsSrc2.includes("call('network.requestDomain', meta)") && pySrc2.includes('"http", "network", "parser"'));
+}
+
+// ==================== Issue 17：网络轨迹（重定向逐跳、响应头、宿主代发请求） ====================
+{
+  // 脱敏：凭据类参数去值，普通参数（搜索词）保留；去掉内嵌账号与片段
+  assert.equal(sanitizeUrlForTrace('https://user:pw@api.example.com/s?q=%E6%96%97&token=abc&page=2#frag'),
+    'https://api.example.com/s?q=%E6%96%97&token=[REDACTED]&page=2');
+  assert.equal(sanitizeUrlForTrace('https://a.example.com/?Sign=1&access_token=x&key=word'),
+    'https://a.example.com/?Sign=[REDACTED]&access_token=[REDACTED]&key=word');
+  assert.ok(sanitizeUrlForTrace(`https://a.example.com/?q=${'x'.repeat(3000)}`).length <= 1025);
+  const hdr = sanitizeHeadersForTrace({
+    'Content-Type': 'text/html', 'Set-Cookie': 'sid=abc; Path=/, theme=dark; Path=/',
+    'Authorization': 'Bearer x', 'Location': 'https://b.example.com/x?token=t&q=1', 'X-Long': 'v'.repeat(600)
+  });
+  assert.equal(hdr['Content-Type'], 'text/html');
+  assert.equal(hdr['Set-Cookie'], 'sid=[REDACTED], theme=[REDACTED]');
+  assert.equal(hdr['Authorization'], '[REDACTED]');
+  assert.equal(hdr['Location'], 'https://b.example.com/x?token=[REDACTED]&q=1');
+  assert.ok(hdr['X-Long'].length <= 257);
+
+  const traceManifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.trace', name: 'Trace', version: '1.0.0',
+    runtime: 'js', main: 'src/index.js', permissions: ['network'], domains: ['a.example.com', 'b.example.com']
+  });
+  const routes = {
+    'https://a.example.com/start': { status: 302, headers: { Location: '/next?token=t1', 'Set-Cookie': 'k=v' } },
+    'https://a.example.com/next?token=t1': { status: 301, headers: { location: 'https://b.example.com/final' } },
+    'https://b.example.com/final': { status: 200, headers: { 'content-type': 'application/json' } },
+    'https://a.example.com/escape': { status: 302, headers: { Location: 'https://evil.example.net/x' } }
+  };
+  const tracePort = {
+    isWebParseEnabled: () => false,
+    pluginsRootDir: () => '/sandbox/plugins',
+    resolveHostAddresses: async () => ['93.184.216.34'],
+    httpRequest: async (_pid, req) => {
+      const route = routes[req.url];
+      if (!route) throw new Error('connect ECONNREFUSED');
+      return { status: route.status, headers: route.headers, text: '', finalUrl: req.url };
+    }
+  };
+  const td = new PluginHostDispatcher(tracePort, () => ({}), async () => {});
+  const tcall = (meta) => td.dispatch(traceManifest, '/sandbox/plugins/io.qingye.test.trace', 'http.request', JSON.stringify(meta), undefined, { interactive: true });
+  await tcall({ url: 'https://a.example.com/start' });
+  let traces = td.getNetworkTraces('io.qingye.test.trace');
+  assert.equal(traces.length, 3, 'one trace per redirect hop');
+  assert.equal(traces[0].hop, undefined);
+  assert.equal(traces[0].location, 'https://a.example.com/next?token=[REDACTED]');
+  assert.equal(traces[0].responseHeaders['Set-Cookie'], 'k=[REDACTED]');
+  assert.equal(traces[1].hop, 1);
+  assert.equal(traces[1].url, 'https://a.example.com/next?token=[REDACTED]');
+  assert.equal(traces[2].hop, 2);
+  assert.equal(traces[2].status, 200);
+  assert.equal(traces[2].responseHeaders['content-type'], 'application/json');
+
+  await assert.rejects(tcall({ url: 'https://a.example.com/escape' }), /白名单/);
+  traces = td.getNetworkTraces('io.qingye.test.trace');
+  assert.equal(traces.at(-1).url, 'https://evil.example.net/x');
+  assert.equal(traces.at(-1).hop, 1);
+  assert.match(traces.at(-1).error, /白名单/, 'the blocked redirect hop is visible in the trace');
+
+  await assert.rejects(tcall({ url: 'https://a.example.com/down' }), /ECONNREFUSED/);
+  assert.match(td.getNetworkTraces('io.qingye.test.trace').at(-1).error, /ECONNREFUSED/);
+
+  // 宿主代发：统一脱敏、标来源
+  td.recordHostTraces('io.qingye.test.trace', [{
+    timestamp: 1, method: 'GET', url: 'https://book.example.org/search?wd=斗破&sign=zzz', status: 200, durationMs: 12,
+    via: 'source.search', note: '某书源', transport: 'HTTP', finalUrl: 'https://m.book.example.org/s?wd=斗破',
+    responseHeaders: { 'Set-Cookie': 'PHPSESSID=1', 'Content-Type': 'text/html' }
+  }, {
+    timestamp: 2, method: 'GET', url: 'https://book.example.org/s2', status: 0, durationMs: 5000, via: 'source.search', transport: 'WebView', error: '超时'
+  }]);
+  traces = td.getNetworkTraces('io.qingye.test.trace');
+  const hostTrace = traces.at(-2);
+  assert.equal(hostTrace.via, 'source.search');
+  assert.equal(hostTrace.url, 'https://book.example.org/search?wd=斗破&sign=[REDACTED]');
+  assert.equal(hostTrace.finalUrl, 'https://m.book.example.org/s?wd=斗破');
+  assert.equal(hostTrace.responseHeaders['Set-Cookie'], 'PHPSESSID=[REDACTED]');
+  assert.equal(traces.at(-1).transport, 'WebView');
+  assert.equal(traces.at(-1).error, '超时');
+
+  const bridgeSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginSourceAccessBridge.ets'), 'utf8');
+  assert.ok(bridgeSrc.includes('debugContext: debug') &&
+    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.search', debug, targets)") &&
+    bridgeSrc.includes("recordEngineTraces(context, pluginId, 'source.explore', debug, [source])"),
+    'source.search / source.explore hand engine requests to the plugin trace');
+  assert.ok(bridgeSrc.includes("via: 'source.cover'"), 'failed cover proxies are traced');
+  assert.match(bridgeSrc, /logSummary\(pluginId,\s+`source\.search「/, 'source.search logs a summary line');
+  const debugSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/PluginDebug.ets'), 'utf8');
+  assert.ok(debugSrc.includes('this.traceHeaderText(t)') && debugSrc.includes('lines.push(`    < ${key}: ${t.responseHeaders[key]}`)'),
+    'debug console shows and exports response headers');
+  assert.ok(!/join\('\r?\n/.test(debugSrc) && !/split\('\r?\n/.test(debugSrc), 'no raw newlines inside string literals');
 }
 
 console.log('plugin-api-batches-check passed');

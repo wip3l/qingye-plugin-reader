@@ -1682,7 +1682,10 @@ node tools/plugin-sdk/cli/qyplugin.mjs fingerprint ~/.qyplugin-keys/qyplugin-sig
 3. **实时诊断指标**：
    - **运行指标**：会话常驻状态、累计调用次数、CPU 耗时、宿主 I/O 等待耗时、堆内存占用。
    - **控制台日志**：实时查看 `qingye.log.*`、JS `console.*` 与 Python `print()` 输出（自动脱敏常见凭据字段），并支持一键**导出日志**（经系统保存面板导出为 `plugin_debug_<id>_<ts>.log`）与**清空日志**。
-   - **网络请求轨迹**：列出最近 80 次宿主代发的 HTTP 请求方法、脱敏 URL（查询参数显示为 `?[REDACTED_QUERY]`）、状态码与耗时。
+   - **网络请求轨迹**：列出最近 80 次请求的方法、地址、状态码与耗时，点一条展开响应头；导出日志时一并导出。
+     - **`qingye.http.*`**：重定向逐跳一行（`↪1`、`↪2`…），3xx 标出「重定向到」的地址；被白名单或内网检查拦下的那一跳也会记下错误；系统自己跟随了重定向时显示「最终地址」。
+     - **宿主代发**（标 `[source.search]` / `[source.explore]` / `[source.cover]`）：`qingye.source.search / explore` 让书源引擎实际发出的请求——书源名、HTTP 或 WebView、状态码、错误阶段与响应头；封面代理只记失败的（地址与原因）。`source.search` 结束后控制台日志还有一行汇总：搜了哪些书源、返回几条、宿主请求几次、是否超时与 `notice`。搜索返回空时先看这里。
+     - **脱敏**：地址去掉内嵌账号密码与 `#` 片段，`token`、`sign`、`password`、`session` 等凭据类查询参数只留参数名（值为 `[REDACTED]`），搜索词等普通参数保留；响应头里 Cookie / 授权类整值隐去，`Set-Cookie` 只留 Cookie 名。
 
 > [!WARNING]
 > **联调签名一致性**：如果手机上已安装过带签名的插件包，再用未签名的 `qyplugin serve` 热重载会被信任策略拒绝；开发期请统一使用无签名，或统一给 `serve` 传入同一把 `--sign` 私钥。
