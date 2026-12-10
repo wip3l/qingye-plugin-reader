@@ -472,6 +472,34 @@ export interface QingyeVerifyWebSpec {
   callbackUrlPrefix?: string;
 }
 
+/** ui.loginWeb：至少给 cookieNames 或 storageKeys 之一（各至多 20 个），只取回点名的值。 */
+export interface QingyeLoginWebSpec {
+  /** 登录页地址，须在 domains 白名单内。 */
+  url: string;
+  /** 窗口标题（至多 30 字）；缺省为「登录 · 插件名」。 */
+  title?: string;
+  /** 要取回的 Cookie 名。 */
+  cookieNames?: string[];
+  /** 读 Cookie 用的地址（须在白名单内），缺省为 url；登录页与 API 不同域时填 API 地址。 */
+  cookieUrl?: string;
+  /** 要从结束页 localStorage（没有再找 sessionStorage）取回的键。 */
+  storageKeys?: string[];
+  /** 页面跳到以此开头的地址时视为登录完成（OAuth 回调）。 */
+  callbackUrlPrefix?: string;
+}
+
+export interface QingyeLoginWebResult {
+  /** 用户点了「完成」或命中回调前缀；直接关掉窗口为 false（仍会带上已取到的 Cookie）。 */
+  completed: boolean;
+  /** 取到的 Cookie（只含 cookieNames 里有值的）。 */
+  cookies: Record<string, string>;
+  /** 取到的存储值；结束页不在白名单内时为空。 */
+  storage: Record<string, string>;
+  /** 结束页地址（在白名单内时才有）。 */
+  url?: string;
+  error?: string;
+}
+
 export interface QingyeSearchBookItem {
   name: string;
   author?: string;
@@ -1136,6 +1164,8 @@ export interface QingyeHostNamespace {
     postPanelMessage(data: unknown): boolean;
     emitSearch(items: QingyeSearchBookItem[]): boolean;
     verifyWeb(spec: QingyeVerifyWebSpec): string;
+    /** 需 `webview.verify`，仅限前台交互。打开登录窗口，结束后返回点名的 Cookie / 页面存储值。 */
+    loginWeb(spec: QingyeLoginWebSpec): QingyeLoginWebResult;
     /** 仅限前台交互调用（需 file.import）。弹出系统文件选择器让用户选一个文件，取消返回 null */
     pickFile(spec?: QingyePickFileSpec): QingyePickedFile | null;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
@@ -1362,6 +1392,8 @@ export interface QingyeWebPanelBridge {
       statusBar?: 'auto' | 'light' | 'dark' | 'hidden';
     }): Promise<boolean>;
     setTitle(title: string): Promise<boolean>;
+    /** 需 `webview.verify`，须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次）。 */
+    loginWeb(spec: QingyeLoginWebSpec): Promise<QingyeLoginWebResult>;
     onBack(listener: () => void): () => void;
     onRefresh(listener: () => void): () => void;
     onAction(listener: (actionId: string) => void): () => void;

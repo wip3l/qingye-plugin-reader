@@ -40,7 +40,7 @@ vm.runInContext(
     ' validatePluginManifest, assertPluginCallPermitted, PluginHostDispatcher,' +
     ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS,' +
     ' normalizeHttpMinInterval, normalizePluginSleepMs, normalizeGrantableDomain, MAX_PLUGIN_DOMAIN_GRANTS,' +
-    ' sanitizeUrlForTrace, sanitizeHeadersForTrace' +
+    ' sanitizeUrlForTrace, sanitizeHeadersForTrace, normalizeLoginWebRequest' +
     '};',
   ctx
 );
@@ -57,7 +57,8 @@ const {
   normalizeGrantableDomain,
   MAX_PLUGIN_DOMAIN_GRANTS,
   sanitizeUrlForTrace,
-  sanitizeHeadersForTrace
+  sanitizeHeadersForTrace,
+  normalizeLoginWebRequest
 } = ctx.api;
 
 // ==================== 0. Permissions & Manifest Validation ====================
@@ -992,6 +993,89 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.ok(debugSrc.includes('this.traceHeaderText(t)') && debugSrc.includes('lines.push(`    < ${key}: ${t.responseHeaders[key]}`)'),
     'debug console shows and exports response headers');
   assert.ok(!/join\('\r?\n/.test(debugSrc) && !/split\('\r?\n/.test(debugSrc), 'no raw newlines inside string literals');
+}
+
+// ==================== Issue 15：ui.loginWeb 取回点名的 Cookie / 存储值 ====================
+{
+  const loginManifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.login', name: 'Login', version: '1.0.0',
+    runtime: 'js', main: 'src/index.js', permissions: ['network', 'webview.verify'],
+    domains: ['passport.example.com', 'api.example.com']
+  });
+  // 参数校验
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/login' }), /cookieNames 或 storageKeys/);
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://evil.example.net/', cookieNames: ['a'] }), /白名单/);
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/', cookieUrl: 'https://evil.example.net/', cookieNames: ['a'] }), /白名单/);
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/', cookieNames: ['a b'] }), /无效名称/);
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/', cookieNames: Array.from({ length: 21 }, (_, i) => `c${i}`) }), /最多 20/);
+  assert.throws(() => normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/', storageKeys: ['k'], callbackUrlPrefix: 'javascript:alert(1)' }), /callbackUrlPrefix/);
+  const norm = normalizeLoginWebRequest(loginManifest, { url: 'https://passport.example.com/login', cookieNames: 'SESSDATA', storageKeys: ['token', 'token'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(norm)), {
+    url: 'https://passport.example.com/login', cookieUrl: 'https://passport.example.com/login',
+    cookieNames: ['SESSDATA'], storageKeys: ['token'], callbackUrlPrefix: ''
+  });
+  assert.throws(() => assertPluginCallPermitted(validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.nologin', name: 'N', version: '1.0.0', runtime: 'js', main: 'src/index.js',
+    permissions: ['network'], domains: ['passport.example.com']
+  }), 'ui.loginWeb', { url: 'https://passport.example.com/', cookieNames: ['a'] }, true, { interactive: true }), /webview\.verify/);
+  assert.throws(() => assertPluginCallPermitted(loginManifest, 'ui.loginWeb',
+    { url: 'https://passport.example.com/', cookieNames: ['a'] }, true, { interactive: false }), /前台交互/);
+
+  let hostResult = null;
+  const specs = [];
+  const loginPort = {
+    isWebParseEnabled: () => true,
+    pluginsRootDir: () => '/sandbox/plugins',
+    openVerifyWeb: async () => '',
+    openLoginWeb: async (_pid, spec) => { specs.push(spec); return hostResult; }
+  };
+  const ld = new PluginHostDispatcher(loginPort, () => ({}), async () => {});
+  const lcall = (meta) => ld.dispatch(loginManifest, '/sandbox/plugins/io.qingye.test.login', 'ui.loginWeb', JSON.stringify(meta), undefined, { interactive: true });
+
+  // 宿主多给的 Cookie / 存储值一律丢掉，只留点名的
+  hostResult = {
+    completed: true, finalUrl: 'https://passport.example.com/home',
+    cookies: { SESSDATA: 's1', other_session: 'x', bili_jct: 'csrf' },
+    storage: { access_token: 'tok', unrelated: 'y' }, storageUrl: 'https://passport.example.com/home'
+  };
+  let out = JSON.parse((await lcall({ url: 'https://passport.example.com/login', title: '登录\n某站', cookieNames: ['SESSDATA', 'missing'], storageKeys: ['access_token'] })).metaJson);
+  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's1' }, storage: { access_token: 'tok' }, url: 'https://passport.example.com/home' });
+  assert.equal(specs[0].title, '登录 某站');
+  assert.equal(specs[0].pluginName, 'Login');
+  assert.deepEqual(JSON.parse(JSON.stringify(specs[0].cookieNames)), ['SESSDATA', 'missing']);
+  const loginLog = ld.getLogs('io.qingye.test.login').at(-1).message;
+  assert.equal(loginLog, 'ui.loginWeb 完成：取回 Cookie SESSDATA；存储 access_token', 'log names, never values');
+
+  // 结束页跑出白名单：存储值不给、url 不给；Cookie 仍按 cookieUrl（白名单内）给
+  hostResult = {
+    completed: true, finalUrl: 'https://evil.example.net/', cookies: { SESSDATA: 's2' },
+    storage: { access_token: 'leak' }, storageUrl: 'https://evil.example.net/'
+  };
+  out = JSON.parse((await lcall({ url: 'https://passport.example.com/login', cookieNames: ['SESSDATA'], storageKeys: ['access_token'] })).metaJson);
+  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's2' }, storage: {} });
+  assert.equal(specs.at(-1).title, '登录 · Login', 'host-composed default title');
+
+  // 用户关窗口：completed false，带上错误与已有 Cookie；超长值截断
+  hostResult = { completed: false, finalUrl: '', cookies: { SESSDATA: 'v'.repeat(9000) }, storage: {}, storageUrl: '', error: '网页操作已取消' };
+  out = JSON.parse((await lcall({ url: 'https://passport.example.com/login', cookieNames: ['SESSDATA'], cookieUrl: 'https://api.example.com/' })).metaJson);
+  assert.equal(out.completed, false);
+  assert.equal(out.error, '网页操作已取消');
+  assert.equal(out.cookies.SESSDATA.length, 8192);
+  assert.equal(specs.at(-1).cookieUrl, 'https://api.example.com/');
+
+  const verifySrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/VerifyWeb.ets'), 'utf8');
+  assert.ok(verifySrc.includes('await this.captureLoginStorage();') && verifySrc.includes('this.captureLoginStorage().finally('),
+    'storage is captured both on 完成 and on the OAuth callback');
+  assert.ok(verifySrc.includes("AppStorage.setOrCreate('pendingPluginLoginStorageKeys', '');"), 'login keys are one-shot');
+  const hostSrc3 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/AppPluginHost.ets'), 'utf8');
+  assert.ok(hostSrc3.includes('async openLoginWeb(pluginId: string, spec: PluginLoginWebSpec)') &&
+    hostSrc3.includes('PluginCookieJars.forPlugin(pluginId).getCookie(spec.cookieUrl || spec.url)'));
+  const webSrc3 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+  assert.ok(webSrc3.includes("if (!takeGesture('ui.loginWeb')) {"));
+  assert.equal((webSrc3.match(/'ui\.loginWeb': 1/g) || []).length, 2);
+  const qjsSrc3 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
+  const pySrc3 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
+  assert.ok(qjsSrc3.includes("loginWeb: (spec) => call('ui.loginWeb', spec || {})") && pySrc3.includes("return _raw_call('ui.loginWeb', meta)"));
 }
 
 console.log('plugin-api-batches-check passed');

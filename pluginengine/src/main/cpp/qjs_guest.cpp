@@ -499,6 +499,7 @@ const char* kJsPrelude = R"JS(
       postPanelMessage: (data) => call('ui.postPanelMessage', { data }),
       emitSearch: (items) => call('ui.emitSearch', { items: Array.isArray(items) ? items : [] }),
       verifyWeb: (spec) => call('ui.verifyWeb', spec || {}),
+      loginWeb: (spec) => call('ui.loginWeb', spec || {}),
       pickFile: (spec) => call('ui.pickFile', spec || {}),
       saveFile: (spec, bytes) => call('ui.saveFile', spec || {}, bytes),
       share: (spec, bytes) => call('ui.share', spec || {}, bytes),

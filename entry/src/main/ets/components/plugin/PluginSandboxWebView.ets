@@ -497,7 +497,8 @@ ${backgroundRule}body {
     'plugin.openRoute': 1,
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
-    'network.requestDomain': 1
+    'network.requestDomain': 1,
+    'ui.loginWeb': 1
   };
   // 手势检查并消耗：当下处在交互里直接放行；否则看最近一次真实点击是否还在宽限期内。放行后宽限作废，一次点击只换一次打开。
   function takeGesture(method) {
@@ -713,7 +714,8 @@ ${backgroundRule}body {
     'plugin.install': 1,
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
-    'network.requestDomain': 1
+    'network.requestDomain': 1,
+    'ui.loginWeb': 1
   };
   var audioLevelSubs = new Map();
   function syncAudioLevelSampling() {
@@ -1096,6 +1098,13 @@ ${backgroundRule}body {
       hasBackdrop: hasBackdrop,
       setNavigation: setNavigation,
       setTitle: function(title) { return setNavigation({ title: String(title == null ? '' : title) }); },
+      // 打开站点登录窗口，用户点「完成」后取回点名的 Cookie / 页面存储值（需 webview.verify，须由用户点击触发）。
+      loginWeb: function(spec) {
+        if (!takeGesture('ui.loginWeb')) {
+          return Promise.reject(new Error('ui.loginWeb 必须在用户点击等交互中调用'));
+        }
+        return invoke('ui.loginWeb', spec && typeof spec === 'object' ? spec : {});
+      },
       onBack: function(fn) { return addNavListener(backListeners, fn, null); },
       onRefresh: function(fn) { return addNavListener(refreshListeners, fn, syncRefreshHandling); },
       onAction: function(fn) { return addNavListener(actionListeners, fn, null); },

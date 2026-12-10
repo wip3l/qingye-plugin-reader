@@ -155,6 +155,8 @@ struct VerifyWebPage {
   private browserAwaitToken: string = '';
   private browserAwaitCompleted: boolean = false;
   private oauthCallbackPrefix: string = '';
+  /** 插件 ui.loginWeb：结束时要从页面存储取回的键；null 表示不是插件登录窗口。 */
+  private loginStorageKeys: string[] | null = null;
   private browserPayloadToken: string = '';
   private browserPayloadHtml: string = '';
   private browserPayloadBaseUrl: string = '';
@@ -210,6 +212,17 @@ struct VerifyWebPage {
         AppStorage.get<string>('pendingVerificationCallbackPrefix') || '').trim();
       if (this.oauthCallbackPrefix) {
         AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
+      }
+      const loginKeysRaw = AppStorage.get<string>('pendingPluginLoginStorageKeys') || '';
+      if (loginKeysRaw) {
+        AppStorage.setOrCreate('pendingPluginLoginStorageKeys', '');
+        try {
+          const parsed = JSON.parse(loginKeysRaw) as Object;
+          this.loginStorageKeys = Array.isArray(parsed) ?
+            (parsed as Object[]).filter((k: Object): boolean => typeof k === 'string').map((k: Object): string => k as string) : [];
+        } catch (_) {
+          this.loginStorageKeys = [];
+        }
       }
       this.url = initialUrl;
       this.currentUrl = initialUrl;
@@ -476,8 +489,11 @@ struct VerifyWebPage {
     if (this.browserAwaitToken && this.oauthCallbackPrefix && requestUrl.startsWith(this.oauthCallbackPrefix)) {
       if (!this.browserAwaitCompleted) {
         this.browserAwaitCompleted = true;
-        this.publishBrowserAwaitResult(requestUrl, '');
-        this.backSafely();
+        // 插件登录窗口：回调页还没加载，当前仍是登录站点，先取存储值再收尾。
+        this.captureLoginStorage().finally((): void => {
+          this.publishBrowserAwaitResult(requestUrl, '');
+          this.backSafely();
+        });
       }
       return true;
     }
@@ -591,6 +607,7 @@ struct VerifyWebPage {
       }
       this.syncBookSourceLoginCookies();
       AppCookies.saveSync();
+      await this.captureLoginStorage();
       const raw = await this.controller.runJavaScript(this.browserAwaitResultScript());
       const body = this.normalizeBrowserScriptResult(raw);
       if (body.length > 2 * 1024 * 1024) {
@@ -639,6 +656,28 @@ struct VerifyWebPage {
       `}catch(e){}` +
       `return document.documentElement?document.documentElement.outerHTML:` +
       `(document.body?document.body.innerHTML:'');})()`;
+  }
+
+  /**
+   * 插件 ui.loginWeb 要的 localStorage / sessionStorage 值与当前页面地址，写到 AppStorage 交给宿主；
+   * 宿主再按插件白名单决定给不给。不是插件登录窗口时什么都不做。
+   */
+  async captureLoginStorage(): Promise<void> {
+    if (this.loginStorageKeys === null) return;
+    const keys = this.loginStorageKeys.slice(0, 20);
+    const script = `(function(){var keys=${JSON.stringify(keys)};var out={};` +
+      `for(var i=0;i<keys.length;i++){var k=keys[i];var v=null;` +
+      `try{v=window.localStorage.getItem(k);}catch(e){}` +
+      `if(v===null){try{v=window.sessionStorage.getItem(k);}catch(e){}}` +
+      `if(v!==null)out[k]=String(v).slice(0,8192);}` +
+      `return JSON.stringify({url:String(location.href),values:out});})()`;
+    try {
+      const raw = await this.controller.runJavaScript(script);
+      const text = this.normalizeBrowserScriptResult(raw);
+      AppStorage.setOrCreate('pluginLoginWebStorage', text.length <= 256 * 1024 ? text : '');
+    } catch (_) {
+      AppStorage.setOrCreate('pluginLoginWebStorage', '');
+    }
   }
 
   publishBrowserAwaitResult(body: string, error: string): void {

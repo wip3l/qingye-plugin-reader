@@ -90,6 +90,8 @@ import {
   PluginSyncRunResult,
   PluginSyncSummary,
   PluginVerifyWebSpec,
+  PluginLoginWebResult,
+  PluginLoginWebSpec,
   PluginVideoPlaySpec,
   PluginVideoPlayerState,
   PluginVideoTrackResolved,
@@ -976,6 +978,73 @@ ${spec.host}${reasonLine}
       // Cookie 记到插件名下，否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
       AppPluginHost.importVerifyCookies(pluginId, spec.url);
     }
+  }
+
+  /**
+   * ui.loginWeb：与 verifyWeb 同一个登录窗口，结束后把窗口里的 Cookie 导入插件 Cookie 库（只导白名单主机），
+   * 再从插件库里读出 cookieUrl 可见的 Cookie；页面存储值由窗口在结束时读好放在 AppStorage。
+   * 只按插件点名的键过滤、核对结束页白名单由引擎守卫做。
+   */
+  async openLoginWeb(pluginId: string, spec: PluginLoginWebSpec): Promise<PluginLoginWebResult> {
+    const handler = NativeSourceInteraction.handler();
+    if (!handler) {
+      throw new Error('当前环境无法打开登录窗口');
+    }
+    AppStorage.setOrCreate('pendingVerificationCallbackPrefix', spec.callbackUrlPrefix || '');
+    AppStorage.setOrCreate('pendingPluginLoginStorageKeys', JSON.stringify(spec.storageKeys));
+    AppStorage.setOrCreate('pluginLoginWebStorage', '');
+    let completed = false;
+    let error = '';
+    try {
+      const res = await handler.openBrowser({
+        sourceUrl: AppPluginHost.shadowBookSourceUrl(pluginId),
+        sourceName: spec.pluginName || pluginId,
+        url: spec.url,
+        title: spec.title
+      }, true);
+      completed = !res.error;
+      error = res.error || '';
+    } finally {
+      AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
+      AppStorage.setOrCreate('pendingPluginLoginStorageKeys', '');
+    }
+    let storageUrl = '';
+    const storage: Record<string, string> = {};
+    const rawStorage = AppStorage.get<string>('pluginLoginWebStorage') || '';
+    AppStorage.setOrCreate('pluginLoginWebStorage', '');
+    if (rawStorage) {
+      try {
+        const parsed = JSON.parse(rawStorage) as Record<string, Object>;
+        storageUrl = typeof parsed['url'] === 'string' ? parsed['url'] as string : '';
+        const values = parsed['values'];
+        if (values && typeof values === 'object') {
+          const record = values as Record<string, Object>;
+          for (const key of Object.keys(record)) {
+            if (typeof record[key] === 'string') storage[key] = record[key] as string;
+          }
+        }
+      } catch (_) {}
+    }
+    AppPluginHost.importVerifyCookies(pluginId, spec.url);
+    if (storageUrl && /^https?:\/\//i.test(storageUrl)) AppPluginHost.importVerifyCookies(pluginId, storageUrl);
+    if (spec.cookieUrl && spec.cookieUrl !== spec.url) AppPluginHost.importVerifyCookies(pluginId, spec.cookieUrl);
+    const cookies: Record<string, string> = {};
+    const header = PluginCookieJars.forPlugin(pluginId).getCookie(spec.cookieUrl || spec.url);
+    for (const item of header.split(';')) {
+      const index = item.indexOf('=');
+      if (index <= 0) continue;
+      const name = item.substring(0, index).trim();
+      if (name && cookies[name] === undefined) cookies[name] = item.substring(index + 1).trim();
+    }
+    const result: PluginLoginWebResult = {
+      completed: completed,
+      finalUrl: /^https?:\/\//i.test(storageUrl) ? storageUrl : '',
+      cookies: cookies,
+      storage: storage,
+      storageUrl: /^https?:\/\//i.test(storageUrl) ? storageUrl : ''
+    };
+    if (error) result.error = error;
+    return result;
   }
 
   /**

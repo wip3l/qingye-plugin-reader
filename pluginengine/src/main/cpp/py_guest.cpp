@@ -609,6 +609,15 @@ class _UiNamespace:
     def verify_web(self, spec):
         return _raw_call('ui.verifyWeb', spec or {})
     verifyWeb = verify_web
+    def login_web(self, spec=None, **kwargs):
+        meta = dict(spec or {})
+        meta.update(kwargs)
+        for snake, camel in (('cookie_names', 'cookieNames'), ('storage_keys', 'storageKeys'),
+                             ('cookie_url', 'cookieUrl'), ('callback_url_prefix', 'callbackUrlPrefix')):
+            if snake in meta and camel not in meta:
+                meta[camel] = meta.pop(snake)
+        return _raw_call('ui.loginWeb', meta)
+    loginWeb = login_web
     def pick_file(self, spec=None):
         return _raw_call('ui.pickFile', spec or {})
     pickFile = pick_file

@@ -91,6 +91,34 @@ export interface PluginVerifyWebSpec {
   callbackUrlPrefix?: string;
 }
 
+/** ui.loginWeb：打开登录窗口，结束后取回指定的 Cookie / 网页存储值。 */
+export interface PluginLoginWebSpec {
+  url: string;
+  title: string;
+  pluginName: string;
+  callbackUrlPrefix?: string;
+  /** 要取回的 Cookie 名（已校验，至多 20 个）。 */
+  cookieNames: string[];
+  /** 读 Cookie 用的地址（已过白名单），缺省为 url。 */
+  cookieUrl: string;
+  /** 要从登录页 localStorage / sessionStorage 取回的键（已校验，至多 20 个）。 */
+  storageKeys: string[];
+}
+
+export interface PluginLoginWebResult {
+  /** 用户点了「完成」（或命中回调前缀）；关掉窗口为 false。 */
+  completed: boolean;
+  /** 窗口结束时所在页面（宿主未取到时为空）。 */
+  finalUrl: string;
+  /** 结束时插件 Cookie 库里该地址可见的全部 Cookie（宿主侧不过滤，守卫按 cookieNames 过滤）。 */
+  cookies: Record<string, string>;
+  /** 登录页存储里取到的值；页面不在白名单内时宿主给空。 */
+  storage: Record<string, string>;
+  /** storage 取自哪个页面（守卫再核对一次白名单）。 */
+  storageUrl: string;
+  error?: string;
+}
+
 export type PluginSourceRouteTarget =
   | 'BookSource'
   | 'SearchExploreSettings'
@@ -733,6 +761,8 @@ export interface PluginEngineHostPort {
   emitSearchBatch(pluginId: string, items: Record<string, Object | null>[]): void;
   registerSearchEmitSink?(pluginId: string, fn: (pluginId: string, items: Record<string, Object | null>[]) => void): () => void;
   openVerifyWeb(pluginId: string, spec: PluginVerifyWebSpec): Promise<string>;
+  /** ui.loginWeb；不支持的宿主不实现。 */
+  openLoginWeb?(pluginId: string, spec: PluginLoginWebSpec): Promise<PluginLoginWebResult>;
 
   // Shadow book source lifecycle sync for contentSource plugins
   /** 返回书源库是否有改动；旧实现不返回值时按可能有改动处理。 */

@@ -525,10 +525,10 @@ def run_calc(payload):
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `http.request`、`parser.css`、`crypto.hash` 等） |
 
 > [!IMPORTANT]
-> **HTML 面板用户手势门禁**：以下 12 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
-> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`。
+> **HTML 面板用户手势门禁**：以下 13 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须在用户点击/触摸等交互事件回调内同步触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
+> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`。
 >
-> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
+> 其中**打开类**接口——`source.openBook`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`——允许「点击后先做一段异步再打开」：用户真实点击或触摸（键盘为 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点击即作废，下一次打开需要新的点击。典型写法：
 >
 > ```js
 > card.onclick = async () => {
@@ -666,6 +666,26 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 **返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, queuedMs?: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
 
+**网页登录取 token（`qingye.ui.loginWeb`）**：站点登录要 token / Cookie 时，不必自建登录表单、编码密码：
+
+```js
+// 需 permissions: ["network", "webview.verify", "secrets"]，domains 含登录站点
+const r = await qingye.ui.loginWeb({
+  url: 'https://passport.example.com/login',
+  cookieNames: ['SESSDATA'],            // 要哪些 Cookie
+  cookieUrl: 'https://api.example.com/', // 可选：读 Cookie 的地址，缺省为登录地址
+  storageKeys: ['access_token']          // 可选：登录页 localStorage 里的 token
+});
+if (r.cookies.SESSDATA || r.storage.access_token) {
+  await qingye.secrets.set('token', r.storage.access_token || r.cookies.SESSDATA);
+}
+```
+
+- 窗口与 `ui.verifyWeb` 相同。用户登录后点「完成」（或页面跳到 `callbackUrlPrefix`）即结束；窗口里的 Cookie 照常导入本插件 Cookie 库，之后 `qingye.http` 请求同站点会自动带上，多数情况插件**不需要**自己拼 Cookie 头。只有要把 token 放进 `Authorization` 等请求头时才需要取回值。
+- **只给点名的值**：`cookieNames` / `storageKeys` 至少给一个，各至多 20 个，不支持「全部」。Cookie 只读白名单内的 `cookieUrl`；存储值只在结束页仍在白名单内时返回（用户点到别的站点则为空）。
+- 用户直接关掉窗口时 `completed` 为 `false`，已取到的 Cookie 仍会返回，由插件判断是否登录成功。
+- HTML 面板里须由用户点击触发；JS / Python 运行时在前台交互中调用。取回的值请存进 `qingye.secrets`，不要写进 KV 或日志。调试台日志只记录取回了哪些名字，不记录值。
+
 **运行时授权域名（用户自定义镜像 / 线路）**：插件让用户填自己的镜像站时，不必为此把 `domains` 写成 `"*"`（那会触发《在线内容扩展使用须知》）。`domains` 照常写精确域名，用户填入新地址后调用：
 
 ```js
@@ -782,6 +802,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串；窗口里得到的 Cookie 会导入本插件的 Cookie 库（见 3.5「Cookie 隔离」） |
+| `qingye.ui.loginWeb(spec)` | `webview.verify`（`url`、`cookieUrl` 须在白名单内），仅限前台交互 | 打开站点登录窗口，用户登录后点「完成」，返回 `{ completed, cookies, storage, url? }`：`cookies` 只含 `cookieNames` 点名且有值的 Cookie，`storage` 只含 `storageKeys` 点名的结束页 `localStorage`（没有再找 `sessionStorage`）值（单值上限 8192 字）。详见下文「网页登录取 token」 |
 | `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/...", source?: "file" \| "image" \| "camera" }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。`accept` 也可写图片 MIME（`image/*` 等同 `.png .jpg .jpeg .webp .gif .bmp`，或 `image/png`、`image/jpeg` 等）。`source` 选来源：`"file"` 系统文件选择器、`"image"` 系统图库、`"camera"` 系统相机现拍（照片不进图库）；省略时 `accept` 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则直接用文件选择器（`as: "text"` 总是文件选择器）。图库 / 拍照得到的 HEIC 等不在 `accept` 内的格式、或超过大小上限的照片，宿主按 EXIF 摆正、必要时缩小后转成 `accept` 允许的格式（JPEG / WebP / PNG），返回的 `name` 扩展名随之改变。所选文件扩展名不在 `accept` 内时报错；用户取消返回 `null` |
 | `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
 | `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |

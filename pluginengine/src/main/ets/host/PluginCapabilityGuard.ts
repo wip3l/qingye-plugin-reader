@@ -26,6 +26,8 @@ import {
   PluginCastRouteTarget,
   PluginDomainGrantRequest,
   PluginEngineHostPort,
+  PluginLoginWebResult,
+  PluginLoginWebSpec,
   PluginEyeTurnRouteTarget,
   PluginHttpRequest,
   PluginHttpResponse,
@@ -113,6 +115,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['reader.getBookmarks', 'annotations.read'],
   ['reader.addBookmark', 'annotations.write'],
   ['ui.verifyWeb', 'webview.verify'],
+  ['ui.loginWeb', 'webview.verify'],
   ['ui.pickFile', 'file.import'],
   ['ui.saveFile', 'file.export'],
   ['ui.share', 'file.export'],
@@ -258,6 +261,68 @@ const MAX_HTTP_MIN_INTERVAL_MS: number = 30000;
 const MAX_HTTP_THROTTLE_WAIT_MS: number = 120000;
 /** qingye.sleep 单次上限；只计墙钟（宿主调用期间不计 CPU 预算），总时长仍受 handler 的墙钟超时约束。 */
 const MAX_PLUGIN_SLEEP_MS: number = 10000;
+
+const MAX_LOGIN_WEB_NAMES: number = 20;
+const MAX_LOGIN_WEB_VALUE_CHARS: number = 8192;
+
+export interface NormalizedLoginWebRequest {
+  url: string;
+  cookieUrl: string;
+  cookieNames: string[];
+  storageKeys: string[];
+  callbackUrlPrefix: string;
+}
+
+function normalizeLoginWebNames(raw: unknown, label: string, pattern: RegExp): string[] {
+  if (raw === undefined || raw === null) return [];
+  const list: unknown[] = Array.isArray(raw) ? raw : [raw];
+  if (list.length > MAX_LOGIN_WEB_NAMES) {
+    throw new Error(`ui.loginWeb 的 ${label} 最多 ${MAX_LOGIN_WEB_NAMES} 个`);
+  }
+  const out: string[] = [];
+  for (const item of list) {
+    const name = typeof item === 'string' ? item.trim() : '';
+    if (!name || !pattern.test(name)) {
+      throw new Error(`ui.loginWeb 的 ${label} 含无效名称：${String(item).slice(0, 40)}`);
+    }
+    if (out.indexOf(name) < 0) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * ui.loginWeb 的参数：登录地址与取 Cookie 的地址都要过白名单；必须点名要哪些 Cookie / 存储键（不支持「全部」），
+ * 这样插件只拿到它说明过的凭据。
+ */
+export function normalizeLoginWebRequest(manifest: PluginManifest, meta: Record<string, unknown>): NormalizedLoginWebRequest {
+  const url = String(meta['url'] || '').trim();
+  assertPluginUrlPermitted(manifest, url);
+  const cookieUrlRaw = typeof meta['cookieUrl'] === 'string' ? meta['cookieUrl'].trim() : '';
+  if (cookieUrlRaw) assertPluginUrlPermitted(manifest, cookieUrlRaw);
+  const cookieNames = normalizeLoginWebNames(meta['cookieNames'], 'cookieNames', /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/);
+  const storageKeys = normalizeLoginWebNames(meta['storageKeys'], 'storageKeys', /^[^\u0000-\u001f\u007f]{1,128}$/);
+  if (cookieNames.length === 0 && storageKeys.length === 0) {
+    throw new Error('ui.loginWeb 需要 cookieNames 或 storageKeys，写明要取回哪些登录凭据');
+  }
+  const prefix = typeof meta['callbackUrlPrefix'] === 'string' ? meta['callbackUrlPrefix'].trim() : '';
+  if (prefix && (!/^[a-z][a-z0-9+.-]*:\/\//i.test(prefix) || /^(javascript|data|file|vbscript):/i.test(prefix))) {
+    throw new Error('ui.loginWeb 的 callbackUrlPrefix 必须是合法且安全的 URL 前缀');
+  }
+  return { url, cookieUrl: cookieUrlRaw || url, cookieNames, storageKeys, callbackUrlPrefix: prefix };
+}
+
+/** 只留点名要的键，值截断；宿主多给的一概丢掉。 */
+function pickLoginWebValues(source: Record<string, string> | undefined, names: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!source) return out;
+  for (const name of names) {
+    if (!Object.prototype.hasOwnProperty.call(source, name)) continue;
+    const value = source[name];
+    if (typeof value !== 'string') continue;
+    out[name] = value.length > MAX_LOGIN_WEB_VALUE_CHARS ? value.slice(0, MAX_LOGIN_WEB_VALUE_CHARS) : value;
+  }
+  return out;
+}
 
 /** 清单的副本，domains 追加若干条（运行时授权的域名）；没有可追加的就原样返回。 */
 export function manifestWithDomains(manifest: PluginManifest, extraDomains: string[]): PluginManifest {
@@ -1243,6 +1308,13 @@ export function assertPluginCallPermitted(
     if (!fromRel.startsWith('data/') || fromRel === 'data' || !toRel.startsWith('data/') || toRel === 'data') {
       throw new Error('fs.rename 的源路径和目标路径都必须位于私有 data/ 目录下');
     }
+  }
+
+  if (method === 'ui.loginWeb') {
+    if (options && options.interactive === false) {
+      throw new Error('ui.loginWeb 仅允许在用户前台交互中调用');
+    }
+    normalizeLoginWebRequest(manifest, meta);
   }
 
   if (method === 'http.request' || method === 'ui.verifyWeb') {
@@ -2501,6 +2573,60 @@ export class PluginHostDispatcher {
           callbackUrlPrefix: rawPrefix || undefined
         });
         return { metaJson: JSON.stringify(body) };
+      }
+
+      case 'ui.loginWeb': {
+        if (!this.port.openLoginWeb) {
+          throw new Error('当前环境不支持网页登录');
+        }
+        if (this.interactiveDialogActive) {
+          throw new Error('已有正在进行的系统交互弹窗，请等待完成后重试');
+        }
+        const login = normalizeLoginWebRequest(manifest, meta);
+        const title = sanitizeUiPromptNote(meta['title'], 30);
+        const spec: PluginLoginWebSpec = {
+          url: login.url,
+          title: title || `登录 · ${manifest.name}`,
+          pluginName: manifest.name,
+          callbackUrlPrefix: login.callbackUrlPrefix || undefined,
+          cookieNames: login.cookieNames,
+          cookieUrl: login.cookieUrl,
+          storageKeys: login.storageKeys
+        };
+        this.interactiveDialogActive = true;
+        let result: PluginLoginWebResult;
+        try {
+          result = await this.port.openLoginWeb(manifest.id, spec);
+        } finally {
+          this.interactiveDialogActive = false;
+        }
+        // 结束页面不在白名单内（用户点到了别的站）：存储值不交给插件。
+        let storageAllowed = false;
+        if (result.storageUrl) {
+          try {
+            assertPluginUrlPermitted(manifest, result.storageUrl);
+            storageAllowed = true;
+          } catch (_) {
+            storageAllowed = false;
+          }
+        }
+        const out: Record<string, unknown> = {
+          completed: result.completed === true,
+          cookies: pickLoginWebValues(result.cookies, login.cookieNames),
+          storage: storageAllowed ? pickLoginWebValues(result.storage, login.storageKeys) : {}
+        };
+        if (result.finalUrl) {
+          try {
+            assertPluginUrlPermitted(manifest, result.finalUrl);
+            out['url'] = result.finalUrl;
+          } catch (_) {}
+        }
+        if (result.error) out['error'] = String(result.error).slice(0, 200);
+        this.appendLog(manifest.id, 'info',
+          `ui.loginWeb ${result.completed ? '完成' : '未完成'}：取回 Cookie ` +
+          `${Object.keys(out['cookies'] as Record<string, string>).join(', ') || '无'}；存储 ` +
+          `${Object.keys(out['storage'] as Record<string, string>).join(', ') || '无'}`);
+        return { metaJson: JSON.stringify(out) };
       }
 
       case 'ui.pickFile': {
