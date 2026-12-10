@@ -4,7 +4,7 @@ import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { ReaderCacheBudget } from './ReaderCacheBudget';
-import { BookSource, HttpClient, NativeSourceCrypto, SourceImageDecoder, NativeSourceSpec, NativeImageScriptRunner, digestHashHex } from '@legado/sourceengine';
+import { BookSource, HttpClient, NativeSourceCrypto, SourceImageDecoder, NativeSourceSpec, NativeImageScriptRunner, NativeImageTransform, digestHashHex } from '@legado/sourceengine';
 
 export class ComicImageSpec {
   url: string = '';
@@ -19,6 +19,11 @@ export class ComicImageSpec {
   decodeParams: Object = {};
   processPlainImages: boolean = false;
   decodeError: string = '';
+  /**
+   * 条带重排参数（已校验并规范化的 JSON，交给 NativeImageTransform.reorderStrips）；空串表示不重排。
+   * 用于「文件本身是合法图片、只是像素被等分横条打乱」的源，例如插件 contentSources 图片条目的 reorder。
+   */
+  reorderJson: string = '';
   /** 原生书源给每张图标的本章原始序号；-1 表示没有，用调用方给的序号。 */
   imageIndex: number = -1;
 }
@@ -30,6 +35,8 @@ export class ComicImageTiming {
   /** 图片脚本耗时，包含排队等待全局脚本会话的时间。 */
   scriptMs: number = 0;
   decryptMs: number = 0;
+  /** 条带重排耗时，包含排队等待重排名额的时间。 */
+  reorderMs: number = 0;
 }
 
 /**
@@ -39,6 +46,10 @@ export class ComicImageTiming {
  */
 export class ComicImagePipeline {
   private static readonly MAX_IMAGE_BYTES: number = 20 * 1024 * 1024;
+  /** 同时解码重排的图片数：一张 4 Mi 像素的图解成 RGBA 要两份约 16 MiB 的缓冲区，整章并发加载时限住峰值内存。 */
+  private static readonly MAX_REORDER_ACTIVE: number = 2;
+  private static reorderActive: number = 0;
+  private static reorderWaiters: Array<() => void> = [];
 
   static parse(raw: string): ComicImageSpec {
     const spec = new ComicImageSpec();
@@ -86,6 +97,25 @@ export class ComicImagePipeline {
           }
         }
       }
+      const reorder = options['reorder'];
+      if (reorder !== undefined && reorder !== null) {
+        if (typeof reorder !== 'object' || Array.isArray(reorder)) {
+          spec.decodeError = '图片条带重排参数 reorder 必须是对象';
+        } else {
+          try {
+            const normalized = NativeImageTransform.options(JSON.stringify(reorder));
+            // count 为 1 等于不处理：不重新编码，也不改变缓存身份。
+            if (normalized.count > 1) {
+              spec.reorderJson = JSON.stringify({
+                count: normalized.count, order: normalized.order, remainder: normalized.remainder,
+                format: normalized.format, quality: normalized.quality
+              });
+            }
+          } catch (e) {
+            spec.decodeError = `图片条带重排参数无效：${(e as Error)?.message || String(e)}`;
+          }
+        }
+      }
       spec.hasOptions = true;
     } catch (_) {
     }
@@ -128,7 +158,9 @@ export class ComicImagePipeline {
     if (!embedded && !forceLocal && !spec.hasOptions && !decodeRule && !hasPluginDecode) return spec.url;
     const cacheDir = AppStorage.get<string>('appFilesDir') || '';
     if (!cacheDir) {
-      if (spec.decodeAlgorithm || spec.decodeScript || hasPluginDecode) throw new Error('正文图片解密失败：图片缓存目录不可用');
+      if (spec.decodeAlgorithm || spec.decodeScript || spec.reorderJson || hasPluginDecode) {
+        throw new Error('正文图片处理失败：图片缓存目录不可用');
+      }
       return spec.url;
     }
     const dir = ReaderImageCache.directory();
@@ -137,7 +169,9 @@ export class ComicImagePipeline {
     const urlIdentity = embedded ? `data:${digestHashHex('SHA256', spec.url)}` : spec.url;
     const cacheIdentity = `${source.bookSourceUrl}\n${urlIdentity}\n${decodeRule}${hasPluginDecode ? ':qy_plugin' : ''}` +
       `\n${spec.decodeAlgorithm}\n${spec.decodeKey}\n${spec.decodeIv}\n${spec.decodeIvPrefixBytes || 0}` +
-      `\n${JSON.stringify(spec.headers)}`;
+      `\n${JSON.stringify(spec.headers)}` +
+      // 只在需要重排时追加：没有 reorder 的图片缓存键保持不变，已有缓存继续命中。
+      (spec.reorderJson ? `\nreorder:${spec.reorderJson}` : '');
     const cacheKey = spec.decodeScript ? digestHashHex('SHA256', JSON.stringify({
       version: 1, identity: cacheIdentity, js: scriptCode, config: scriptConfig, fn: spec.decodeScript,
       params: spec.decodeParams, plain: spec.processPlainImages, index: imageIndex
@@ -173,7 +207,10 @@ export class ComicImagePipeline {
       if (timing) timing.downloadMs = Date.now() - downloadStarted;
       if (cancelled()) throw new Error(HttpClient.CANCELLED_ERROR);
       if (!response.success || response.data.length === 0) {
-        if (spec.decodeAlgorithm || spec.decodeScript) throw new Error(`正文图片下载失败（HTTP ${response.statusCode}）`);
+        // 需要处理的图片不能回退成原地址：那样阅读器会直接显示密文或乱序原图。
+        if (spec.decodeAlgorithm || spec.decodeScript || spec.reorderJson) {
+          throw new Error(`正文图片下载失败（HTTP ${response.statusCode}）`);
+        }
         if (Object.keys(spec.headers).some((name: string): boolean =>
           !/^(?:referer|origin|user-agent|accept|accept-language|authorization|cookie|range)$/i.test(name))) {
           throw new Error(response.error || `正文图片下载失败（HTTP ${response.statusCode}）`);
@@ -219,6 +256,21 @@ export class ComicImagePipeline {
       if (decoded.length > 0) bytes = decoded;
     }
     if (timing) timing.decryptMs = Date.now() - decryptStarted;
+    if (spec.reorderJson) {
+      if (!this.looksLikeImage(bytes)) throw new Error('正文图片条带重排失败：图片不是支持的格式');
+      if (cancelled()) throw new Error(HttpClient.CANCELLED_ERROR);
+      const reorderStarted = Date.now();
+      try {
+        bytes = await this.reorderStrips(bytes, spec.reorderJson, cancelled);
+        if (!this.looksLikeImage(bytes)) throw new Error('重排结果不是支持的图片格式');
+      } catch (e) {
+        const message = (e as Error)?.message || String(e);
+        if (message === HttpClient.CANCELLED_ERROR) throw e as Error;
+        throw new Error(`正文图片条带重排失败：${message}`);
+      } finally {
+        if (timing) timing.reorderMs = Date.now() - reorderStarted;
+      }
+    }
     if (!this.looksLikeImage(bytes)) return spec.url;
     if (cancelled()) throw new Error(HttpClient.CANCELLED_ERROR);
     const path = `${basePath}${this.imageExtension(bytes, spec.url)}`;
@@ -226,6 +278,31 @@ export class ComicImagePipeline {
     ReaderCacheBudget.noteComicWrite(path);
     return path;
 
+  }
+
+  /** 限制同时重排的张数；排队中被取消时把名额让给下一个等待者。 */
+  private static async reorderStrips(bytes: Uint8Array, json: string, cancelled: () => boolean): Promise<Uint8Array> {
+    while (this.reorderActive >= this.MAX_REORDER_ACTIVE) {
+      await new Promise<void>((resolve: () => void): void => {
+        this.reorderWaiters.push(resolve);
+      });
+      if (cancelled()) {
+        this.wakeReorderWaiter();
+        throw new Error(HttpClient.CANCELLED_ERROR);
+      }
+    }
+    this.reorderActive++;
+    try {
+      return await NativeImageTransform.reorderStrips(bytes, json);
+    } finally {
+      this.reorderActive--;
+      this.wakeReorderWaiter();
+    }
+  }
+
+  private static wakeReorderWaiter(): void {
+    const next = this.reorderWaiters.shift();
+    if (next) next();
   }
 
   private static async decodeImage(input: Uint8Array, rule: string): Promise<Uint8Array> {

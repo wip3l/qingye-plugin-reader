@@ -495,7 +495,7 @@ def run_calc(payload):
 | `window.qingye.initData` | 打开面板时由宿主或前置 `handler` 传入的初始 JSON 数据（同 `window.__QINGYE_INIT__`） |
 | `window.qingye.callPlugin(handler, payload?)` | 调用同插件的 JS / Python 后台导出函数（`runtime: "html"` 不可用） |
 | `window.qingye.onMessage(listener)` | 监听宿主或后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
-| `window.qingye.env.info()` | 获取宿主平台、主题深浅色与插件版本信息 |
+| `window.qingye.env.info()` | 获取宿主平台、主题深浅色、插件版本信息与宿主能力标记 `capabilities` |
 | `window.qingye.config.get(key?)` / `set(key, value)` | 读写插件设置项 |
 | `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询（注：面板版 `kv.get(key)` 不接收 `fallback` 第二参数，未命中或过期返回 `null`） |
 | `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes`（支持 `Uint8Array`/`ArrayBuffer`）/ `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
@@ -611,7 +611,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 | API | 必需权限 | 参数与返回值 |
 | --- | --- | --- |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale, capabilities }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -1286,7 +1286,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 | `explore` | 要在发现页展示（`hasExplore: true`）或让面板用 `source.explore` 浏览时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`；这是 handler 返回给宿主的格式，HTML 面板 `qingye.source.explore` 拿到的是 `{ items, notice, finished, hasMore, total?, pageCount? }`，见 6.10.2）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
 | `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 `12` 项，键 ≤ `24` 字、值 ≤ `80` 字，详情页统一渲染；`coverHeaders` 最多 `8` 项，在搜索/发现/详情封面加载均生效，自动走插件域名与 Cookie 隔离） | `4s` / `30s` |
 | `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `Chapter[]`，或 `{ chapters: Chapter[] }`，或分组线路 `{ groups: [{ id?, name, chapters: Chapter[] }] }`；单章支持 `{ title, url, isVip?, variable?, lineId?, lineName?, coverUrl?, durationMs?, label?, description? }`（`label` ≤ `32` 字、`description` ≤ `200` 字） | `8s` / `60s` |
-| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, lineId?, lineName? }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url (或 src), headers? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
+| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, lineId?, lineName? }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url (或 src), headers?, reorder? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头；`reorder` 见下方说明）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
 | `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的漫画正文图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
 | `decodeCover` | 否 | `handler({ url, sourceId, mediaType }, rawBytes)` | 解密后的封面图片二进制 `Uint8Array` / `bytes`；声明后宿主封面缓存自动带 `coverHeaders` 经 `domains`/SSRF 守卫下载、调用 `decodeCover` 并落盘缓存 | `4s` / `15s` |
 
@@ -1295,6 +1295,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 > - **CENC 异步解密**：视频源返回 `drm: { algorithm: "cenc", keyHex }` 时，宿主在原生 C++ 后台线程完成 MP4 CENC 解密，播放加密视频不阻塞 UI 主线程。
 > - **`videoPage` 语义说明**：仅作为视频原生播放失败（如系统播放器返回编码不支持 `5400106`）或用户点击「网页播放」时的**普通联网 WebView 兜底播放页**。仅接受 `http://` / `https://` 地址，不允许 `plugin://` 或 `data:`，且出于隔离原则**不会**将媒体 `headers`（如 `Cookie`/`Authorization`）转发给该网页。
 > - **图片请求头白名单规则**：漫画正文 `images[].headers`/`imageHeaders` 与 `coverHeaders` 均允许常规防盗链及鉴权头（如 `Referer`、`Origin`、`User-Agent`、`Accept`、`Accept-Language`、`Cookie`、`Authorization` 及自定义 `X-*` 头），并统一禁止传输控制与原型污染头（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Upgrade`、`TE`、`Trailer`、`Proxy-*`、`Sec-*`、`__proto__`、`constructor`、`prototype`）。
+> - **图片条带重排 `reorder`**：正文图是合法图片、只是像素被「等分横条」打乱时，在图片条目上声明 `reorder: { count, order?, remainder?, format?, quality? }`，宿主下载（及 `decodeImage` 解密）后用原生实现还原再缓存，插件不用解码图片，也不必再导入原生书源。`count` 为 `1..256` 的整数，`1` 表示不处理；`order` 是输出顺序对应的输入条带序号（自上而下从 `0` 编号），须为 `0..count-1` 的完整排列，省略时整条倒序；`remainder` 为 `"last"`（默认，除不尽的余数像素归最后一条输入条带）或 `"first"`；`format` 为重新编码格式 `"image/png"`（默认，无损）/ `"image/jpeg"` / `"image/webp"`；`quality` 为 `0..100` 整数（默认 `95`，仅对有损格式有意义）。字符串条目可写成 `url,{"headers":{...},"reorder":{"count":10}}`。单张图须为静态图，宽高各不超过 `16384`、总像素不超过 `4 Mi`；参数无效、下载失败或重排失败时这一张图显示失败原因，不会回退显示乱序原图。重排参数参与图片缓存身份，改动后不会命中旧缓存。旧宿主不认识 `reorder` 会显示乱序原图，请先检查 `qingye.env.info().capabilities?.pluginImageReorder`，为 `true` 才返回 `reorder`。
 > - **结构化错误约定**：任意 `contentSource` handler 均可返回 `{ error: { code, message, retryAfterMs? } }`（推荐 `code`：`not_found` / `auth_required` / `rate_limited` / `network` / `parse` / `unsupported`），宿主会将错误原因与建议重试时长透传至界面提示与插件调试台。
 
 ### 6.9 `sourceManager`（书源管理与在线阅读模块）

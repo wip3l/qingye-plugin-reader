@@ -9,6 +9,11 @@ export interface QingyeEnvInfo {
   platform: 'harmonyos' | 'node';
   darkMode: boolean;
   locale: string;
+  /** 宿主能力标记；旧宿主没有此字段，按「不支持」处理。 */
+  capabilities?: {
+    /** contentSources 漫画图片条目支持 `reorder`（原生条带重排）。 */
+    pluginImageReorder?: boolean;
+  };
 }
 
 export interface QingyeHttpRequestOptions {

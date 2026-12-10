@@ -329,15 +329,19 @@ export class PluginContentSourceBridge {
   ): string {
     let url = '';
     let itemHeaders: Record<string, string> | null = null;
+    // 条带重排参数原样交给 ComicImagePipeline.parse 校验；格式不对时那一张图显示失败原因，不会静默显示乱序图。
+    let reorder: unknown = undefined;
     if (typeof item === 'string') {
       url = item.trim();
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
       const obj = item as Record<string, unknown>;
       url = String(obj['url'] || obj['src'] || '').trim();
       itemHeaders = PluginContentSourceBridge.sanitizeCoverHeaders(obj['headers']);
+      if (obj['reorder'] !== undefined && obj['reorder'] !== null) reorder = obj['reorder'];
     }
     if (!url) return '';
-    if (!defaultHeaders && !itemHeaders) return url;
+    // 插件自己拼好的「地址,{选项}」原样保留（可带 headers / reorder）。
+    if (/,\s*\{[\s\S]*\}\s*$/.test(url)) return url;
     const merged: Record<string, string> = {};
     if (defaultHeaders) {
       for (const k of Object.keys(defaultHeaders)) merged[k] = defaultHeaders[k];
@@ -345,9 +349,11 @@ export class PluginContentSourceBridge {
     if (itemHeaders) {
       for (const k of Object.keys(itemHeaders)) merged[k] = itemHeaders[k];
     }
-    if (Object.keys(merged).length === 0) return url;
-    if (/,\s*\{[\s\S]*\}\s*$/.test(url)) return url;
-    return `${url},${JSON.stringify({ headers: merged })}`;
+    const option: Record<string, unknown> = {};
+    if (Object.keys(merged).length > 0) option['headers'] = merged;
+    if (reorder !== undefined) option['reorder'] = reorder;
+    if (Object.keys(option).length === 0) return url;
+    return `${url},${JSON.stringify(option)}`;
   }
 
   static parseBookExtra(variableJson: string): PluginBookExtraEntry[] {

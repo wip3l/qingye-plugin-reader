@@ -2014,7 +2014,12 @@ export class PluginHostDispatcher {
             version: manifest.version,
             platform: this.port.platformName(),
             darkMode: this.port.isDarkMode(),
-            locale: 'zh-CN'
+            locale: 'zh-CN',
+            // 宿主能力标记：插件据此决定是否返回依赖新宿主的字段，旧宿主上没有对应键。
+            capabilities: {
+              // contentSources 漫画图片条目支持 reorder（原生条带重排）
+              pluginImageReorder: true
+            }
           })
         };
 

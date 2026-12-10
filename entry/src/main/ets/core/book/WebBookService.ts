@@ -1840,6 +1840,7 @@ export class WebBookService {
     let downloadMs = 0;
     let scriptMs = 0;
     let decryptMs = 0;
+    let reorderMs = 0;
     // 一张图下载或解密失败只影响这一张：原因写进它的标记由阅读器显示，其余图片照常显示。
     const processImage = async (value: string, index: number, stop: () => boolean): Promise<string> => {
       if (stop()) throw new Error(HttpClient.CANCELLED_ERROR);
@@ -1860,12 +1861,13 @@ export class WebBookService {
       downloadMs += timing.downloadMs;
       scriptMs += timing.scriptMs;
       decryptMs += timing.decryptMs;
+      reorderMs += timing.reorderMs;
       return result;
     };
     const report = (mode: string): void => {
       console.info(`[ReaderImageTiming] 本章 ${values.length} 张（${mode}，开始时为${startedAs}）：` +
         `首张完成 ${firstDoneMs}ms，全部完成 ${Date.now() - started}ms，缓存命中 ${cacheHits} 张，失败 ${failed} 张；` +
-        `累计 下载 ${downloadMs}ms 脚本(含排队) ${scriptMs}ms 解密 ${decryptMs}ms`);
+        `累计 下载 ${downloadMs}ms 脚本(含排队) ${scriptMs}ms 解密 ${decryptMs}ms 重排(含排队) ${reorderMs}ms`);
       if (failed > 0) console.warn(`[ReaderImage] 本章 ${values.length} 张图片中 ${failed} 张未能显示`);
     };
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { readEtsModule } from './lib/ets-module-staging.mjs';
 import { loadNativeSourceModules } from '../harmony-book-source-engine/scripts/lib/load-native-source-modules.mjs';
@@ -12,7 +13,26 @@ try {
   let decrypts = 0;
   const budget = { touched: 0, writes: 0 };
   const scriptRuntime = imageScriptTestRuntime();
+  // 真实的参数校验 + 可控的重排结果：ImageKit 编解码在设备上验证，这里只验证管线如何调用它。
+  const reorderCalls = [];
+  let reorderOutput = null, reorderFailure = '', reorderGate = null;
+  const transformSandbox = vm.createContext({ image: {}, Uint8Array, ArrayBuffer, console });
+  vm.runInContext(stripTypeScriptTypes(readFileSync(new URL(
+    '../harmony-book-source-engine/sourceengine/src/main/ets/core/nativesource/NativeImageTransform.ts', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), { mode: 'strip' }), transformSandbox);
+  const realTransform = vm.runInContext('NativeImageTransform', transformSandbox);
+  const NativeImageTransform = {
+    options: json => realTransform.options(json),
+    async reorderStrips(input, json) {
+      realTransform.options(json);
+      reorderCalls.push({ input: Buffer.from(input), options: JSON.parse(json) });
+      if (reorderGate) await reorderGate.wait();
+      if (reorderFailure) throw new Error(reorderFailure);
+      return reorderOutput || input;
+    }
+  };
   const sandbox = vm.createContext({
+    NativeImageTransform,
     console, Uint8Array, ArrayBuffer,
     util: { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
       Base64Helper: class { decodeSync(text) {
@@ -210,7 +230,70 @@ ${failed}
   definition.content.imageDecode.processPlainImages=false; scripted.jsLib=mods.NativeSourceSpec.pack(definition);
   await assert.rejects(pipeline.materialize(cancelHttp,scripted,raw('cancel',decodeScript),true,()=>stop),/已取消/);
   assert.equal(files.size,fileCount);
+
+  // 条带重排：合法图片按 reorder 还原后再缓存。
+  response=png;
+  const reorderUrl=(name,reorder,headers={})=>`https://example.com/${name}.webp,${JSON.stringify({headers,reorder})}`;
+  // 没有 reorder（或 count 为 1）的图片缓存键与改动前一致，已有缓存继续命中。
+  const legacyKey=crypto.createHash('sha256').update(`${source.bookSourceUrl}\nhttps://example.com/r-plain.webp\n\n\n\n\n0\n{}`).digest('hex');
+  const plainPath=await pipeline.materialize(http,source,'https://example.com/r-plain.webp,{"headers":{}}',true);
+  assert.equal(plainPath,`/files/reader_images/${legacyKey}.png`);
+  let calls=reorderCalls.length;
+  assert.equal(await pipeline.materialize(http,source,reorderUrl('r-plain',{count:1}),true),plainPath,'count 1 is a no-op');
+  assert.equal(reorderCalls.length,calls);
+  const restored=Buffer.concat([png,Buffer.from('restored')]);
+  reorderOutput=restored;
+  const tenPath=await pipeline.materialize(http,source,reorderUrl('r-ten',{count:10},{Referer:'https://jm.example/'}),true);
+  assert.deepEqual(files.get(tenPath),restored);
+  assert.equal(requests.at(-1).request.headers.Referer,'https://jm.example/');
+  assert.deepEqual(reorderCalls.at(-1).options,{count:10,order:[9,8,7,6,5,4,3,2,1,0],remainder:'last',format:'image/png',quality:95});
+  assert.deepEqual(reorderCalls.at(-1).input,png);
+  calls=reorderCalls.length; let before=downloads;
+  assert.equal(await pipeline.materialize(http,source,reorderUrl('r-ten',{count:10},{Referer:'https://jm.example/'}),true),tenPath);
+  assert.equal(reorderCalls.length,calls,'cache hit skips reorder'); assert.equal(downloads,before);
+  // 等价写法规范化后命中同一缓存；参数变化不命中旧缓存。
+  assert.equal(await pipeline.materialize(http,source,reorderUrl('r-ten',{quality:95,remainder:'last',count:10},{Referer:'https://jm.example/'}),true),tenPath);
+  for(const changed of [{count:8},{count:10,remainder:'first'},{count:10,format:'image/webp'},{count:10,quality:90},
+    {count:10,order:[0,1,2,3,4,5,6,7,8,9]}]) {
+    assert.notEqual(await pipeline.materialize(http,source,reorderUrl('r-ten',changed,{Referer:'https://jm.example/'}),true),tenPath);
+  }
+  assert.deepEqual(reorderCalls.at(-1).options.order,[0,1,2,3,4,5,6,7,8,9]);
+  // data: 内嵌图片同样适用。
+  assert.deepEqual(files.get(await pipeline.materialize(http,source,`data:image/png;base64,${png.toString('base64')},${JSON.stringify({reorder:{count:2}})}`,true)),restored);
+  // 参数无效、下载失败、内容不是图片、重排失败都让这一张图失败，绝不回退成原地址（那样会显示乱序原图）。
+  for(const bad of [{count:0},{count:257},{count:2.5},{count:2,order:[0,0]},{count:2,order:[0]},{count:2,remainder:'middle'},
+    {count:2,format:'image/gif'},{count:2,quality:101}]) {
+    await assert.rejects(pipeline.materialize(http,source,reorderUrl('r-bad',bad),true),/条带重排参数无效/);
+  }
+  for(const bad of ['10',[10],5]) await assert.rejects(pipeline.materialize(http,source,reorderUrl('r-bad',bad),true),/必须是对象/);
+  await assert.rejects(pipeline.materialize({executeBinary:async()=>({success:false,statusCode:404,data:new Uint8Array()})},
+    source,reorderUrl('r-404',{count:2}),true),/HTTP 404/);
+  response=Buffer.from('not an image at all');
+  await assert.rejects(pipeline.materialize(http,source,reorderUrl('r-text',{count:2}),true),/条带重排失败：图片不是支持的格式/);
+  response=png; reorderFailure='reorderStrips 图片超过 4 Mi 像素或尺寸限制';
+  await assert.rejects(pipeline.materialize(http,source,reorderUrl('r-large',{count:2}),true),/条带重排失败：reorderStrips 图片超过 4 Mi/);
+  reorderFailure=''; reorderOutput=Buffer.from('garbage');
+  await assert.rejects(pipeline.materialize(http,source,reorderUrl('r-garbage',{count:2}),true),/重排结果不是支持的图片格式/);
+  reorderOutput=restored;
+  // 同时最多两张在重排；排队中被取消的那张让出名额，不影响后面的。
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  let openGate; const gate=new Promise(resolve=>{openGate=resolve;});
+  reorderGate={wait:()=>gate};
+  calls=reorderCalls.length;
+  let cancelQueued=false;
+  const running=[pipeline.materialize(http,source,reorderUrl('r-c1',{count:2}),true),
+    pipeline.materialize(http,source,reorderUrl('r-c2',{count:2}),true)];
+  for(let i=0;i<20&&reorderCalls.length<calls+2;i++) await tick();
+  const queuedCancel=pipeline.materialize(http,source,reorderUrl('r-c3',{count:2}),true,()=>cancelQueued);
+  const queued=pipeline.materialize(http,source,reorderUrl('r-c4',{count:2}),true);
+  for(let i=0;i<20;i++) await tick();
+  assert.equal(reorderCalls.length,calls+2,'only two reorders run at once');
+  cancelQueued=true; reorderGate=null; openGate();
+  await Promise.all(running);
+  await assert.rejects(queuedCancel,/已取消/);
+  assert.deepEqual(files.get(await queued),restored);
+  assert.equal(reorderCalls.length,calls+3);
   assert.ok(budget.writes > 0, 'new cache files must notify the comic cache budget');
   assert.ok(budget.touched > 0, 'cache hits must refresh the file usage time');
-  console.log('comic-image-pipeline-check: per-image IVs, AES 128/192/256, fixed IV/CTR/3DES, plaintext/HEIF, data: images, cache identity, failure markers and failures passed');
+  console.log('comic-image-pipeline-check: per-image IVs, AES 128/192/256, fixed IV/CTR/3DES, plaintext/HEIF, data: images, cache identity, failure markers, strip reorder and failures passed');
 } finally { mods.cleanup(); }

@@ -279,7 +279,10 @@ assert.ok(bookSourcePage.includes('PluginOnlineReadingBridge.preprocessSourceImp
                 imageHeaders: { Referer: 'https://example.com/ch/1', Host: 'bad.local' },
                 images: [
                   'https://cdn.example.com/1.webp',
-                  { url: 'https://cdn.example.com/2.webp', headers: { 'X-Token': 'abc' } }
+                  { url: 'https://cdn.example.com/2.webp', headers: { 'X-Token': 'abc' } },
+                  { url: 'https://cdn.example.com/3.webp', reorder: { count: 10, remainder: 'last' } },
+                  'https://cdn.example.com/4.webp,{"reorder":{"count":2}}',
+                  { url: 'https://cdn.example.com/5.webp', reorder: null }
                 ]
               }
             };
@@ -358,9 +361,14 @@ assert.ok(bookSourcePage.includes('PluginOnlineReadingBridge.preprocessSourceImp
   assert.equal(lastContentArgs.lineId, 'L1');
   assert.equal(lastContentArgs.lineName, '国线1');
   assert.equal(comicContent.kind, 'images');
-  assert.equal(comicContent.images.length, 2);
+  assert.equal(comicContent.images.length, 5);
   assert.equal(comicContent.images[0], 'https://cdn.example.com/1.webp,{"headers":{"Referer":"https://example.com/ch/1"}}');
   assert.equal(comicContent.images[1], 'https://cdn.example.com/2.webp,{"headers":{"Referer":"https://example.com/ch/1","X-Token":"abc"}}');
+  // reorder is carried into the image options next to the merged headers; ComicImagePipeline validates it.
+  assert.equal(comicContent.images[2], 'https://cdn.example.com/3.webp,{"headers":{"Referer":"https://example.com/ch/1"},"reorder":{"count":10,"remainder":"last"}}');
+  // a plugin-built "url,{options}" string is kept verbatim
+  assert.equal(comicContent.images[3], 'https://cdn.example.com/4.webp,{"reorder":{"count":2}}');
+  assert.equal(comicContent.images[4], 'https://cdn.example.com/5.webp,{"headers":{"Referer":"https://example.com/ch/1"}}');
 }
 
 // 6. Verify CLI qyplugin.mjs executes properly under non-ASCII (Chinese) directory path
