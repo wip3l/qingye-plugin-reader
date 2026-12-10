@@ -62,9 +62,15 @@ def _raw_call(method, meta=None, data_bytes=None):
         return res_bytes
     return parsed
 
+def _qy_sleep(ms):
+    # 宿主侧等待：只计墙钟、不计 CPU 预算，单次 0-10000 毫秒；用 time.sleep 会白白耗掉 CPU 预算。
+    _raw_call('env.sleep', {'ms': ms})
+
 class _EnvNamespace:
     def info(self):
         return _raw_call('env.info', {})
+    def sleep(self, ms):
+        _qy_sleep(ms)
 
 class _ConfigNamespace:
     def get(self, key=''):
@@ -149,6 +155,8 @@ class _HttpNamespace:
             opts['responseType'] = opts.pop('response_type')
         if 'timeout_ms' in opts and 'timeoutMs' not in opts:
             opts['timeoutMs'] = opts.pop('timeout_ms')
+        if 'min_interval_ms' in opts and 'minIntervalMs' not in opts:
+            opts['minIntervalMs'] = opts.pop('min_interval_ms')
         return opts
     def request(self, options=None, body_bytes=None):
         return _raw_call('http.request', self._normalize_opts(options), body_bytes)
@@ -171,10 +179,14 @@ class _HttpNamespace:
             if isinstance(item, str):
                 norm.append({'url': item, 'method': 'GET'})
             elif isinstance(item, dict):
-                norm.append(dict(item))
+                norm.append(self._normalize_opts(item))
         meta = {'requests': norm}
         if isinstance(options, dict) and 'concurrency' in options:
             meta['concurrency'] = options['concurrency']
+        if isinstance(options, dict):
+            interval = options.get('minIntervalMs', options.get('min_interval_ms'))
+            if interval is not None:
+                meta['minIntervalMs'] = interval
         results = _raw_call('http.batch', meta) or []
         for entry in results:
             if isinstance(entry, dict) and entry.get('bytesBase64'):
@@ -623,6 +635,8 @@ class _LogNamespace:
 
 class _QingyeModule:
     raw_call = staticmethod(_raw_call)
+    def sleep(self, ms):
+        _qy_sleep(ms)
     env = _EnvNamespace()
     config = _ConfigNamespace()
     secrets = _SecretsNamespace()
@@ -731,7 +745,7 @@ public:
             pkpy::PyVar clsObj = vm_->_main->attr().try_get("_QingyeModule");
             pkpy::PyVar inst = vm_->call(clsObj);
             for (const char* attrName : {
-                     "raw_call", "env", "config", "secrets", "kv", "fs",
+                     "raw_call", "sleep", "env", "config", "secrets", "kv", "fs",
                      "http", "parser", "crypto", "reader", "source", "plugin", "sync",
                      "account", "mimo", "cast",
                      "aiSuperRes", "ai_super_res",

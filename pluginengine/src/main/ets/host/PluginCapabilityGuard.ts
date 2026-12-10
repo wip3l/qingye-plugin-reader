@@ -234,6 +234,39 @@ interface NormalizedHttpSliceOptions {
   returnPartialOnTimeout: boolean;
 }
 
+/** 同一插件对同一主机的请求最小间隔上限：超过 30 秒的节流应由插件自己排期。 */
+const MAX_HTTP_MIN_INTERVAL_MS: number = 30000;
+/** 节流排队最长等多久；再往后排说明请求堆得太多，直接报错让插件降速，免得调用方卡死。 */
+const MAX_HTTP_THROTTLE_WAIT_MS: number = 120000;
+/** qingye.sleep 单次上限；只计墙钟（宿主调用期间不计 CPU 预算），总时长仍受 handler 的墙钟超时约束。 */
+const MAX_PLUGIN_SLEEP_MS: number = 10000;
+
+/** http.request / http.batch 的 minIntervalMs：0（默认，不节流）到 30000 毫秒。 */
+export function normalizeHttpMinInterval(raw: unknown, label: string): number {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const value = Number(raw);
+  if (typeof raw === 'boolean' || !Number.isFinite(value) || value < 0 || value > MAX_HTTP_MIN_INTERVAL_MS) {
+    throw new Error(`${label} 必须是 0-${MAX_HTTP_MIN_INTERVAL_MS} 的毫秒数`);
+  }
+  return Math.floor(value);
+}
+
+/** qingye.sleep(ms)：0-10000 毫秒。 */
+export function normalizePluginSleepMs(raw: unknown): number {
+  const value = Number(raw);
+  if (raw === undefined || raw === null || typeof raw === 'boolean' || !Number.isFinite(value) ||
+    value < 0 || value > MAX_PLUGIN_SLEEP_MS) {
+    throw new Error(`sleep 的时长必须是 0-${MAX_PLUGIN_SLEEP_MS} 毫秒`);
+  }
+  return Math.floor(value);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 function normalizeHttpSliceOptions(meta: Record<string, unknown>): NormalizedHttpSliceOptions {
   const truncateOnLimit = meta['truncateOnLimit'] === true;
   const returnPartialOnTimeout = meta['returnPartialOnTimeout'] === true;
@@ -1093,7 +1126,12 @@ export function assertPluginCallPermitted(
     assertPluginUrlPermitted(manifest, String(meta['url'] || ''));
     if (method === 'http.request') {
       normalizeHttpSliceOptions(meta);
+      normalizeHttpMinInterval(meta['minIntervalMs'], 'http.request 的 minIntervalMs');
     }
+  }
+
+  if (method === 'env.sleep') {
+    normalizePluginSleepMs(meta['ms']);
   }
 
   if (method === 'http.batch') {
@@ -1110,7 +1148,10 @@ export function assertPluginCallPermitted(
         throw new Error(`http.batch.requests[${i}] 必须是请求对象`);
       }
       assertPluginUrlPermitted(manifest, String((item as Record<string, unknown>)['url'] || ''));
+      normalizeHttpMinInterval((item as Record<string, unknown>)['minIntervalMs'],
+        `http.batch.requests[${i}] 的 minIntervalMs`);
     }
+    normalizeHttpMinInterval(meta['minIntervalMs'], 'http.batch 的 minIntervalMs');
   }
 
   if (method === 'ui.pickFile') {
@@ -1385,11 +1426,14 @@ export class PluginHostDispatcher {
   private readonly logs: Map<string, PluginLogEntry[]> = new Map();
   private readonly traces: Map<string, PluginNetworkTrace[]> = new Map();
   private readonly dnsVerdicts: Map<string, DnsVerdict> = new Map();
+  /** 插件 id + 主机 → 该主机最近一个请求（含已排队的）的发出时刻，minIntervalMs 节流用。 */
+  private readonly hostSlots: Map<string, number> = new Map();
   private interactiveDialogActive: boolean = false;
 
   private static readonly MAX_REDIRECTS: number = 5;
   private static readonly DNS_VERDICT_TTL_MS: number = 60000;
   private static readonly MAX_DNS_VERDICTS: number = 256;
+  private static readonly MAX_HOST_SLOTS: number = 256;
   private static readonly MAX_LOGS_PER_PLUGIN: number = 200;
   private static readonly MAX_TRACES_PER_PLUGIN: number = 80;
   private static readonly MAX_KV_JSON_BYTES: number = 8 * 1024 * 1024;
@@ -1604,6 +1648,38 @@ export class PluginHostDispatcher {
    * 任何一个地址落在本机或局域网就拦截。结果缓存一分钟；解析失败交给真正的请求去报错。
    * 解析与连接之间仍有时间差（DNS 重绑定），这里挡的是静态配置与大多数重绑定尝试。
    */
+  /**
+   * 按插件 + 主机排队：本次请求要与该主机上一个请求的发出时刻至少隔 minIntervalMs。
+   * 不带 minIntervalMs 的请求不等待，但也记下发出时刻，后面带间隔的请求照样与它隔开。
+   * 面板与后台脚本共用同一份记录（同一插件）。返回排队等了多少毫秒。
+   */
+  private async waitHostSlot(pluginId: string, rawUrl: string, minIntervalMs: number): Promise<number> {
+    let host = '';
+    try {
+      host = splitHostPort(parseUrlHost(rawUrl).hostPort).host.toLowerCase();
+    } catch (_) {
+      return 0;
+    }
+    if (!host) return 0;
+    const key = `${pluginId}\n${host}`;
+    const now = Date.now();
+    const prev = this.hostSlots.get(key);
+    const at = minIntervalMs > 0 && prev !== undefined ? Math.max(now, prev + minIntervalMs) : Math.max(now, prev ?? 0);
+    const wait = minIntervalMs > 0 ? at - now : 0;
+    if (wait > MAX_HTTP_THROTTLE_WAIT_MS) {
+      throw new Error(`对 ${host} 的请求节流排队已超过 ${MAX_HTTP_THROTTLE_WAIT_MS / 1000} 秒，请减少并发请求或缩短 minIntervalMs`);
+    }
+    this.hostSlots.set(key, minIntervalMs > 0 ? at : Math.max(now, prev ?? 0));
+    if (this.hostSlots.size > PluginHostDispatcher.MAX_HOST_SLOTS) {
+      const cutoff = now - MAX_HTTP_MIN_INTERVAL_MS;
+      this.hostSlots.forEach((slot: number, slotKey: string) => {
+        if (slot < cutoff) this.hostSlots.delete(slotKey);
+      });
+    }
+    if (wait > 0) await delayMs(wait);
+    return wait;
+  }
+
   private async assertResolvedHostPermitted(manifest: PluginManifest, rawUrl: string): Promise<void> {
     if (manifest.permissions.includes('network.lan') || !this.port.resolveHostAddresses) return;
     const host = splitHostPort(parseUrlHost(rawUrl).hostPort).host;
@@ -1682,6 +1758,12 @@ export class PluginHostDispatcher {
     assertPluginCallPermitted(manifest, method, meta, this.port.isWebParseEnabled(), options);
 
     switch (method) {
+      case 'env.sleep': {
+        const ms = normalizePluginSleepMs(meta['ms']);
+        if (ms > 0) await delayMs(ms);
+        return { metaJson: 'true' };
+      }
+
       case 'env.info':
         return {
           metaJson: JSON.stringify({
@@ -1910,6 +1992,8 @@ export class PluginHostDispatcher {
           truncateOnLimit: sliceOpts.truncateOnLimit || undefined,
           returnPartialOnTimeout: sliceOpts.returnPartialOnTimeout || undefined
         };
+        const minIntervalMs = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.request 的 minIntervalMs');
+        const queuedMs = await this.waitHostSlot(manifest.id, req.url, minIntervalMs);
         const startedAt = Date.now();
         const resp = await this.performHttpRequest(manifest, req);
         const outMeta: Record<string, unknown> = {
@@ -1920,6 +2004,7 @@ export class PluginHostDispatcher {
           // 含逐跳重定向的总耗时（毫秒），插件测速 / 选线路用。
           durationMs: Date.now() - startedAt
         };
+        if (queuedMs > 0) outMeta['queuedMs'] = queuedMs;
         if (resp.truncated !== undefined) outMeta['truncated'] = resp.truncated;
         if (resp.bytesRead !== undefined) outMeta['bytesRead'] = resp.bytesRead;
         if (resp.timedOut !== undefined) outMeta['timedOut'] = resp.timedOut;
@@ -1936,6 +2021,8 @@ export class PluginHostDispatcher {
           ? Math.floor(meta['concurrency'])
           : 4;
         const concurrency = Math.min(Math.max(rawConc, 1), PluginHostDispatcher.MAX_BATCH_CONCURRENCY);
+        // 批量级 minIntervalMs 作为每项的默认值，单项可自己覆盖；同一主机的项按间隔依次发出。
+        const batchInterval = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.batch 的 minIntervalMs');
         const results: Record<string, unknown>[] = new Array(total);
         let nextIndex = 0;
         let totalBinaryBytes = 0;
@@ -1957,8 +2044,13 @@ export class PluginHostDispatcher {
               timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
               followRedirects: false
             };
-            const startedAt = Date.now();
+            const itemInterval = item['minIntervalMs'] === undefined || item['minIntervalMs'] === null ?
+              batchInterval : normalizeHttpMinInterval(item['minIntervalMs'], `http.batch.requests[${idx}] 的 minIntervalMs`);
+            let queuedMs = 0;
+            let startedAt = Date.now();
             try {
+              queuedMs = await this.waitHostSlot(manifest.id, req.url, itemInterval);
+              startedAt = Date.now();
               const resp = await this.performHttpRequest(manifest, req);
               const entry: Record<string, unknown> = {
                 ok: true,
@@ -1968,6 +2060,7 @@ export class PluginHostDispatcher {
                 finalUrl: resp.finalUrl,
                 durationMs: Date.now() - startedAt
               };
+              if (queuedMs > 0) entry['queuedMs'] = queuedMs;
               if (responseType === 'bytes' && resp.bytes) {
                 totalBinaryBytes += resp.bytes.byteLength;
                 if (totalBinaryBytes > PluginHostDispatcher.MAX_BATCH_TOTAL_BYTES) {

@@ -28,6 +28,11 @@ export interface QingyeHttpRequestOptions {
   truncateOnLimit?: boolean;
   /** 是否开启流式有界切片并在超时且已收到响应头/部分字节时按部分响应返回（默认 false） */
   returnPartialOnTimeout?: boolean;
+  /**
+   * 与本插件上一个发往同一主机的请求至少间隔多少毫秒才发出（0-30000，默认 0 不节流）。
+   * 按「插件 + 主机」排队，面板与后台脚本共用；排队超过 120 秒直接报错。
+   */
+  minIntervalMs?: number;
 }
 
 export interface QingyeHttpResponse {
@@ -35,8 +40,10 @@ export interface QingyeHttpResponse {
   headers: Record<string, string>;
   text: string;
   finalUrl: string;
-  /** 本次请求总耗时（毫秒，含宿主逐跳跟随的重定向）；可用于线路测速。http.batch 失败项也带此字段。 */
+  /** 本次请求总耗时（毫秒，含宿主逐跳跟随的重定向，不含节流排队）；可用于线路测速。http.batch 失败项也带此字段。 */
   durationMs?: number;
+  /** 因 minIntervalMs 节流排队等了多少毫秒；没排队时省略。 */
+  queuedMs?: number;
   bytes?: Uint8Array;
   /** 是否因达到 maxBytes 或流式超时而截断返回 */
   truncated?: boolean;
@@ -49,6 +56,8 @@ export interface QingyeHttpResponse {
 export interface QingyeHttpBatchOptions {
   /** 宿主侧最大并发请求数（1..6，默认 4） */
   concurrency?: number;
+  /** 各项的默认 minIntervalMs（单项可自己覆盖）；同一主机的项按间隔依次发出。 */
+  minIntervalMs?: number;
 }
 
 export interface QingyeHttpBatchItemResult extends QingyeHttpResponse {
@@ -919,8 +928,11 @@ export interface QingyeEyeTurnSummary {
 
 export interface QingyeHostNamespace {
   rawCall(method: string, meta?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): unknown;
+  /** 宿主侧等待 0-10000 毫秒：只计墙钟、不计 CPU 预算（QuickJS 没有 setTimeout）。总时长仍受 handler 墙钟超时约束。 */
+  sleep(ms: number): void;
   readonly env: {
     info(): QingyeEnvInfo;
+    sleep(ms: number): void;
   };
   readonly config: {
     get<T = unknown>(key?: string): T;
@@ -1143,6 +1155,8 @@ export interface QingyeWebPanelBridge {
   onMessage(listener: (payload: unknown) => void): () => void;
   close(): Promise<boolean>;
   readonly env: { info(): Promise<QingyeEnvInfo> };
+  /** 等待 0-10000 毫秒（面板内用浏览器计时器实现，与后台脚本同名）。 */
+  sleep(ms: number): Promise<true>;
   readonly config: {
     get<T = unknown>(key?: string): Promise<T>;
     set(key: string, value: unknown): Promise<boolean>;

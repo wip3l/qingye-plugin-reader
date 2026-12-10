@@ -646,8 +646,8 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 - `qingye.http.post(url, body?, options?)`（`body` 可为 `string`、普通对象（自动序列化 JSON 并补 `Content-Type: application/json; charset=utf-8`）或二进制 `Uint8Array` / `bytes`）
 - `qingye.http.batch(requests, options?)` / `qingye.http.all(requests, options?)`：由宿主侧并发执行多个请求并按原序返回数组。
   - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。
-  - `options`：`{ concurrency?: number }`（并发数自动钳位至 `1–6`，默认 `4`）。
-  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
+  - `options`：`{ concurrency?: number, minIntervalMs?: number }`（并发数自动钳位至 `1–6`，默认 `4`；`minIntervalMs` 是各项的默认节流间隔，单项可自己覆盖）。
+  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, queuedMs?, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，不含节流排队，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
 
 **请求参数 `options`**：
 
@@ -661,9 +661,29 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `timeoutMs` | `number` | `20000` | 单次请求超时（毫秒，宿主自动钳位至 `1000–60000`） |
 | `maxBytes` | `number` | 常规二进制 `20 MiB`；流式切片 `262144`（`256 KiB`） | 响应体字节上限（整数，范围 `1–16777216`，即最高 `16 MiB`）。**与 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true` 配合时**作为有界流式切片上限；两者均为 `false`/省略时仍走常规完整接收通道，超出 `maxBytes` 时抛错 |
 | `truncateOnLimit` | `boolean` | `false` | 设为 `true` 时启用系统流式通道 `requestInStream`（未传 `maxBytes` 则默认 `256 KiB`），读满上限立即中止连接并按截断成功返回（`truncated: true`）；适合探测无 `Content-Length` 的直播流（ICY / MPEG-TS / FLV）或截取文件头 |
+| `minIntervalMs` | `number` | `0` | 节流：与本插件上一个发往**同一主机**的请求至少间隔多少毫秒才发出（`0–30000`）。见下方「频控与节流」 |
 | `returnPartialOnTimeout` | `boolean` | `false` | 设为 `true` 时同样启用系统流式切片通道 `requestInStream`：当长连接在 `timeoutMs` 内未结束但已收到响应头/部分字节时，直接返回已读切片并标记 `timedOut: true`、`truncated: true`，而不是按超时失败抛错（适合短窗口 SSE 快照） |
 
-**返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
+**返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, queuedMs?: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
+
+**频控与节流**：站点有频控（如「请求过于频繁，请 1 小时后再试」）时，不必自己数时间：
+
+- 请求带 `minIntervalMs`：宿主按「插件 + 主机」排队，本次请求要与该主机上一个请求的**发出时刻**至少隔这么久。面板与后台脚本共用同一份排队记录；不带 `minIntervalMs` 的请求不等待，但会被记为「上一个请求」。`http.batch` 里同一主机的项会按间隔依次发出，并发数照样生效于不同主机。排队超过 120 秒直接抛错，提示降低并发；返回值的 `queuedMs` 是实际排队毫秒数，`durationMs` 不含排队。
+- `qingye.sleep(ms)`（`0–10000` 毫秒）：在请求之间、重试退避时等待。后台 JS（QuickJS 没有 `setTimeout`）与 Python 插件里同步返回，由宿主计时，**只计墙钟、不计 CPU 预算**（Python 别用 `time.sleep`，那会耗掉 CPU 预算）；总时长仍受 handler 墙钟超时约束。HTML 面板里同名方法返回 `Promise`。
+
+```js
+// 每秒最多一个请求打到 api.example.com
+const pages = [];
+for (let p = 1; p <= 5; p++) {
+  pages.push(qingye.http.get(`https://api.example.com/list?page=${p}`, { minIntervalMs: 1000 }));
+}
+// 遇到 429 时退避后重试
+let resp = qingye.http.get(url, { minIntervalMs: 1000 });
+for (let i = 0; resp.status === 429 && i < 3; i++) {
+  qingye.sleep(2000 * (i + 1));
+  resp = qingye.http.get(url, { minIntervalMs: 1000 });
+}
+```
 
 **流式切片探测示例**（截取直播电台流头 / ICY 元数据或短窗口 SSE 快照，不会等到流断开或超时）：
 

@@ -183,10 +183,14 @@ const char* kJsPrelude = R"JS(
     return parsed;
   }
 
+  // 宿主侧等待：只计墙钟、不计 CPU 预算（QuickJS 没有 setTimeout，节流或重试退避用它）。单次 0-10000 毫秒。
+  const sleep = (ms) => { call('env.sleep', { ms: Number(ms) }); };
   const qingye = {
     rawCall: call,
+    sleep,
     env: Object.freeze({
-      info: () => call('env.info', {})
+      info: () => call('env.info', {}),
+      sleep
     }),
     config: Object.freeze({
       get: (key) => call('config.get', { key: key ?? '' }),
@@ -246,6 +250,9 @@ const char* kJsPrelude = R"JS(
         const meta = { requests: list };
         if (options && typeof options === 'object' && typeof options.concurrency === 'number') {
           meta.concurrency = options.concurrency;
+        }
+        if (options && typeof options === 'object' && options.minIntervalMs !== undefined && options.minIntervalMs !== null) {
+          meta.minIntervalMs = options.minIntervalMs;
         }
         const results = call('http.batch', meta);
         if (!Array.isArray(results)) return [];

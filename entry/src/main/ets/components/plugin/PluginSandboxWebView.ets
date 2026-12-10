@@ -738,6 +738,12 @@ ${backgroundRule}body {
     onMessage: function(fn) { listeners.add(fn); return function() { listeners.delete(fn); }; },
     close: function() { return invoke('ui.closePanel', {}); },
     env: Object.freeze({ info: function() { return invoke('env.info', {}); } }),
+    // 与后台脚本同名：面板里直接用浏览器计时器，不占宿主调用名额。
+    sleep: function(ms) {
+      var n = Number(ms);
+      if (!(n >= 0 && n <= 10000)) return Promise.reject(new Error('sleep 的时长必须是 0-10000 毫秒'));
+      return new Promise(function(resolve) { setTimeout(function() { resolve(true); }, n); });
+    },
     config: Object.freeze({
       get: function(key) { return invoke('config.get', { key: key || '' }); },
       set: function(key, value) { return invoke('config.set', { key: key, value: value }); }
@@ -772,6 +778,9 @@ ${backgroundRule}body {
         var list = Array.isArray(requests) ? requests.map(function(r) { return typeof r === 'string' ? { url: r, method: 'GET' } : (r || {}); }) : [];
         var meta = { requests: list };
         if (opts && typeof opts === 'object' && typeof opts.concurrency === 'number') meta.concurrency = opts.concurrency;
+        if (opts && typeof opts === 'object' && opts.minIntervalMs !== undefined && opts.minIntervalMs !== null) {
+          meta.minIntervalMs = opts.minIntervalMs;
+        }
         return invoke('http.batch', meta).then(function(items) {
           if (!Array.isArray(items)) return [];
           // 宿主把各项二进制拼成一块随回复发来（items.bytes），各项记偏移与长度。

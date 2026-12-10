@@ -23,7 +23,13 @@ const compile = (src) =>
   );
 
 // Stage pluginengine modules into a shared VM
-const ctx = vm.createContext({ console, TextEncoder, TextDecoder, URL });
+// 节流测试会故意排出几十秒的等待：长计时器 unref，免得脚本跑完后还要干等它们到点。
+const checkSetTimeout = (fn, ms, ...args) => {
+  const timer = setTimeout(fn, ms, ...args);
+  if (ms > 1000 && timer && typeof timer.unref === 'function') timer.unref();
+  return timer;
+};
+const ctx = vm.createContext({ console, TextEncoder, TextDecoder, URL, setTimeout: checkSetTimeout });
 vm.runInContext(
   compile(readEtsModule('spec/PluginManifest.ts')) +
     '\n' +
@@ -32,7 +38,8 @@ vm.runInContext(
     compile(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = {' +
     ' validatePluginManifest, assertPluginCallPermitted, PluginHostDispatcher,' +
-    ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS' +
+    ' classifyPluginInstallError, validateAndParseVideoSource, KNOWN_PLUGIN_PERMISSIONS,' +
+    ' normalizeHttpMinInterval, normalizePluginSleepMs' +
     '};',
   ctx
 );
@@ -43,7 +50,9 @@ const {
   PluginHostDispatcher,
   classifyPluginInstallError,
   validateAndParseVideoSource,
-  KNOWN_PLUGIN_PERMISSIONS
+  KNOWN_PLUGIN_PERMISSIONS,
+  normalizeHttpMinInterval,
+  normalizePluginSleepMs
 } = ctx.api;
 
 // ==================== 0. Permissions & Manifest Validation ====================
@@ -691,6 +700,107 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
     'http.request / http.batch results must carry durationMs');
   assert.ok(dts.includes('durationMs?: number') && dts.includes('hasMore?: boolean') && dts.includes('openPanel(spec: QingyePanelOpenSpec): Promise<boolean>'),
     'qingye.d.ts must document durationMs / hasMore / panel openPanel');
+}
+
+// ==================== Issue 16：按主机节流 minIntervalMs 与 qingye.sleep ====================
+{
+  const throttleManifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.throttle', name: 'Throttle', version: '1.0.0',
+    runtime: 'js', main: 'src/index.js', permissions: ['network'], domains: ['api.example.com', 'cdn.example.com']
+  });
+  const sentAt = [];
+  const throttlePort = {
+    isWebParseEnabled: () => true,
+    pluginsRootDir: () => '/sandbox/plugins',
+    resolveHostAddresses: async () => ['93.184.216.34'],
+    base64Encode: () => '',
+    httpRequest: async (_pid, req) => {
+      sentAt.push({ url: req.url, at: Date.now() });
+      return { status: 200, headers: {}, text: 'ok', finalUrl: req.url };
+    }
+  };
+  const dispatcher = new PluginHostDispatcher(throttlePort, () => ({}), async () => {});
+  const call = (method, meta) => dispatcher.dispatch(throttleManifest, '/sandbox/plugins', method, JSON.stringify(meta));
+
+  // 参数校验
+  assert.equal(normalizeHttpMinInterval(undefined, 'x'), 0);
+  assert.equal(normalizeHttpMinInterval(250.7, 'x'), 250);
+  for (const bad of [-1, 30001, 'abc', true, Infinity]) {
+    assert.throws(() => normalizeHttpMinInterval(bad, 'http.request 的 minIntervalMs'), /0-30000/, String(bad));
+  }
+  assert.equal(normalizePluginSleepMs(0), 0);
+  for (const bad of [undefined, -5, 10001, 'x', false]) {
+    assert.throws(() => normalizePluginSleepMs(bad), /0-10000/, String(bad));
+  }
+  assert.throws(() => assertPluginCallPermitted(throttleManifest, 'http.request',
+    { url: 'https://api.example.com/a', minIntervalMs: 60000 }, true), /minIntervalMs/);
+  assert.throws(() => assertPluginCallPermitted(throttleManifest, 'http.batch',
+    { requests: [{ url: 'https://api.example.com/a', minIntervalMs: -1 }] }, true), /requests\[0\] 的 minIntervalMs/);
+  assert.throws(() => assertPluginCallPermitted(throttleManifest, 'env.sleep', { ms: 20000 }, true), /0-10000/);
+
+  // 同一主机的请求按发出时刻至少隔 minIntervalMs；不同主机互不影响
+  const INTERVAL = 80;
+  const results = await Promise.all([
+    call('http.request', { url: 'https://api.example.com/1', minIntervalMs: INTERVAL }),
+    call('http.request', { url: 'https://api.example.com/2', minIntervalMs: INTERVAL }),
+    call('http.request', { url: 'https://API.example.com/3', minIntervalMs: INTERVAL }),
+    call('http.request', { url: 'https://cdn.example.com/x', minIntervalMs: INTERVAL })
+  ]);
+  const apiTimes = sentAt.filter((s) => /api\.example\.com/i.test(s.url)).map((s) => s.at);
+  assert.equal(apiTimes.length, 3);
+  for (let i = 1; i < apiTimes.length; i++) {
+    assert.ok(apiTimes[i] - apiTimes[i - 1] >= INTERVAL - 5, `same-host requests must be spaced (${apiTimes[i] - apiTimes[i - 1]}ms)`);
+  }
+  const cdn = sentAt.find((s) => s.url.includes('cdn.example.com'));
+  assert.ok(cdn.at - apiTimes[0] < INTERVAL, 'a different host is not held back');
+  const metas = results.map((r) => JSON.parse(r.metaJson));
+  assert.equal(metas[0].queuedMs, undefined, 'the first request does not queue');
+  assert.ok(metas[2].queuedMs >= INTERVAL, 'queuedMs reports the throttle wait');
+
+  // 不带间隔的请求不等，但会记为「上一个请求」
+  sentAt.length = 0;
+  await call('http.request', { url: 'https://cdn.example.com/free' });
+  await call('http.request', { url: 'https://cdn.example.com/after', minIntervalMs: INTERVAL });
+  assert.ok(sentAt[1].at - sentAt[0].at >= INTERVAL - 5, 'unthrottled requests still count as the previous request');
+
+  // http.batch：批量级默认间隔，单项可覆盖为 0
+  sentAt.length = 0;
+  const batchRes = await call('http.batch', {
+    concurrency: 4, minIntervalMs: INTERVAL,
+    requests: [{ url: 'https://api.example.com/b1' }, { url: 'https://api.example.com/b2' }, { url: 'https://api.example.com/b3' }]
+  });
+  const bt = sentAt.map((s) => s.at);
+  assert.ok(bt[1] - bt[0] >= INTERVAL - 5 && bt[2] - bt[1] >= INTERVAL - 5, 'batch items to one host go out one interval apart');
+  const batchItems = JSON.parse(batchRes.metaJson);
+  assert.ok(batchItems.every((it) => it.ok), 'throttled batch items succeed');
+  assert.ok(batchItems[2].queuedMs > 0);
+
+  // 排队过长直接报错，而不是卡住调用方
+  const flood = [];
+  for (let i = 0; i < 6; i++) {
+    flood.push(call('http.request', { url: 'https://api.example.com/flood' + i, minIntervalMs: 30000 }).then(() => 'ok', (e) => e.message));
+  }
+  const floodOutcome = await Promise.race([
+    Promise.all(flood.slice(5)),
+    new Promise((resolve) => setTimeout(() => resolve(['timeout']), 1000))
+  ]);
+  assert.match(floodOutcome[0], /排队已超过 120 秒/, 'an over-long queue must fail fast');
+
+  // qingye.sleep：宿主侧等待
+  const t0 = Date.now();
+  const sleepRes = await call('env.sleep', { ms: 60 });
+  assert.equal(sleepRes.metaJson, 'true');
+  assert.ok(Date.now() - t0 >= 55, 'env.sleep waits on the host');
+
+  const qjsSrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
+  const pySrc = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
+  const webSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/components/plugin/PluginSandboxWebView.ets'), 'utf8');
+  assert.ok(qjsSrc.includes("const sleep = (ms) => { call('env.sleep', { ms: Number(ms) }); };") && qjsSrc.includes('meta.minIntervalMs = options.minIntervalMs;'));
+  assert.ok(pySrc.includes("_raw_call('env.sleep', {'ms': ms})") && pySrc.includes('"raw_call", "sleep", "env"') &&
+    pySrc.includes("opts['minIntervalMs'] = opts.pop('min_interval_ms')"));
+  assert.ok(webSrc.includes('sleep: function(ms) {') && webSrc.includes('meta.minIntervalMs = opts.minIntervalMs;'));
+  const dts2 = fs.readFileSync(path.join(projectRoot, 'tools/plugin-sdk/types/qingye.d.ts'), 'utf8');
+  assert.ok(dts2.includes('minIntervalMs?: number;') && dts2.includes('sleep(ms: number): void;') && dts2.includes('queuedMs?: number;'));
 }
 
 console.log('plugin-api-batches-check passed');
