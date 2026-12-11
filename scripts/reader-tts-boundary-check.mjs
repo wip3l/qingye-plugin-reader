@@ -12,6 +12,7 @@ const names = [
   'isSpeechSentenceEndAt', 'pushSpeechSentence', 'appendBalancedSpeechPieces', 'resplitRemainingForDirectPlay',
   'coalescePunctuationOnlyChunks', 'isSpeechOnlyPunctuation', 'isSpeechPunctuationCode',
   'buildSystemFocusCues', 'appendSystemFocusCue', 'frameAtSpeechOffset', 'speechWeightAt',
+  'pageStartsWithin', 'pagePartsOf', 'pageTurnCues',
   'findPcmQuietRuns', 'alignAnchorsToQuietRuns', 'stripFootnoteMarkers',
   'splitSystemChunksAtPageBreaks', 'appendAbsoluteTextChunk',
   'findLastCloudBreak', 'findFirstCloudBreak', 'isCloudBreakAt', 'isEllipsisInsideSentence',
@@ -122,6 +123,35 @@ assert.equal(reader.normalizeChunkForSpeech('*时间不早，该吃晚饭了。'
 assert.equal(reader.normalizeChunkForSpeech('他**真的**来了，※注：★重点'), '他真的来了，注：重点');
 assert.equal(reader.normalizeChunkForSpeech('3*4与5＊6'), '3乘以4与5乘以6');
 assert.equal(reader.normalizeChunkForSpeech('3 * 4'), '3乘以4');
+
+// A sentence that runs onto the next page turns the page partway through it instead of waiting for
+// the next sentence: whole-chunk voices (custom, local, MiMo) get a cue at the estimated share of the
+// chunk's audio.
+{
+  const crossing = '备注：狮心骑士团作为东罗马帝国的王牌精锐。下一句。';
+  const pageStart = crossing.indexOf('国的');
+  reader.sourceText = crossing;
+  reader.optionFocusBreakOffsets = [pageStart];
+  const sentenceEnd = crossing.indexOf('下一句');
+  reader.readGeneration = 1;
+  reader.active = true;
+  const reached = [];
+  reader.onChunkStart = (chunk, index) => reached.push([chunk.text, index]);
+
+  const ratioCues = reader.pageTurnCues(1, { text: crossing, start: 0, end: crossing.length }, 7);
+  assert.equal(ratioCues.length, 1, 'whole chunk: one cue for the next page');
+  assert.ok(ratioCues[0].ratio > 0.45 && ratioCues[0].ratio < 0.8, `whole chunk: cue near the page start (${ratioCues[0].ratio})`);
+  ratioCues[0].callback();
+  assert.deepEqual(reached, [['国的王牌精锐。下一句。', 7]], 'whole chunk: next-page part keeps the chunk index');
+  reader.readGeneration = 2;
+  ratioCues[0].callback();
+  assert.equal(reached.length, 1, 'whole chunk: a cue from a stopped read is dropped');
+  reader.readGeneration = 1;
+  assert.equal(reader.pageTurnCues(1, { text: '下一句。', start: sentenceEnd, end: crossing.length }, 8).length, 0,
+    'whole chunk: no cue when the chunk stays on one page');
+  reader.optionFocusBreakOffsets = [];
+  reader.sourceText = undefined;
+}
 
 // Sentence first: a short sentence is never glued onto the next one only to be cut at a comma,
 // custom voices never merge paragraphs, and an over-long sentence is cut near its middle.
