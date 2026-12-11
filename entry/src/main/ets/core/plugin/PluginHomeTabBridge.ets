@@ -16,6 +16,7 @@ import { fileUri } from '../../platform/FileUri';
 import { normalizeStatusBarStyle } from './PluginPanelNav';
 import { HomeTabBarSettingsStore, HomeTabBarSlotEntry } from '../../utils/HomeTabBarSettingsStore';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
+import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 
 export type PluginBottomBarPanelPoster = (pluginId: string, data: Object | null) => void;
 
@@ -62,6 +63,8 @@ export class PluginHomeTabBridge {
   private static postPanelMessage: PluginBottomBarPanelPoster | null = null;
   private static appContext: Context | null = null;
   private static cacheRevision: number = -1;
+  /** 汇总缓存时的须知确认状态：它决定带在线能力的插件算不算启用，变了要重算。 */
+  private static cacheNoticeAccepted: boolean = false;
   private static cachedList: ResolvedPluginHomeTab[] = [];
   private static cachedMap: Map<string, ResolvedPluginHomeTab> = new Map();
 
@@ -126,7 +129,8 @@ export class PluginHomeTabBridge {
   private static ensureCache(): void {
     const reg = PluginRegistry.getInstance();
     const rev = reg.getRevision();
-    if (rev === PluginHomeTabBridge.cacheRevision) return;
+    const noticeAccepted = WebParseSettingsStore.isNoticeAccepted();
+    if (rev === PluginHomeTabBridge.cacheRevision && noticeAccepted === PluginHomeTabBridge.cacheNoticeAccepted) return;
 
     const list: ResolvedPluginHomeTab[] = [];
     const map: Map<string, ResolvedPluginHomeTab> = new Map();
@@ -160,6 +164,7 @@ export class PluginHomeTabBridge {
     PluginHomeTabBridge.cachedMap = map;
     // 插件清单还没从持久化读完时不记版本号，下次取时重新汇总，避免冷启动把空列表留在缓存里。
     PluginHomeTabBridge.cacheRevision = reg.isInitialized() ? rev : -1;
+    PluginHomeTabBridge.cacheNoticeAccepted = noticeAccepted;
   }
 
   static listTabs(): ResolvedPluginHomeTab[] {

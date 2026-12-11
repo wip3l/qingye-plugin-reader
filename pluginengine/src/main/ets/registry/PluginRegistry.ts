@@ -138,6 +138,15 @@ export class PluginRegistry {
     };
   }
 
+  /**
+   * 宿主侧的启用门槛变了（如在线内容须知的确认状态）：listEnabled() 的结果随之变化，
+   * 按插件清单变化通知订阅方，底栏插件页签等按版本号缓存的结果才会重算。清单还没读完时不通知，读完会通知一次。
+   */
+  notifyEnabledGateChanged(): void {
+    if (!this.initialized) return;
+    this.bumpRevision();
+  }
+
   private bumpRevision(): void {
     this.revision++;
     for (const fn of this.listeners) {

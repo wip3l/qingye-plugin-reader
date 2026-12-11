@@ -113,12 +113,19 @@ export class WebParseSettingsStore {
       hasGated
     );
     const prevWeb = AppStorage.get<boolean>(WebParseSettingsStore.KEY) === true;
+    const prevAccepted = AppStorage.get<boolean>(WebParseSettingsStore.KEY_NOTICE_ACCEPTED) === true;
     AppStorage.setOrCreate(WebParseSettingsStore.KEY, state.webParseEnabled);
     AppStorage.setOrCreate(WebParseSettingsStore.KEY_SOURCE_MANAGER, state.sourceManagerEnabled);
     AppStorage.setOrCreate(WebParseSettingsStore.KEY_NOTICE_PENDING, state.noticePending);
     AppStorage.setOrCreate(WebParseSettingsStore.KEY_NOTICE_ACCEPTED, WebParseSettingsStore.noticeAcceptedCached);
     if (prevWeb !== state.webParseEnabled) {
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    }
+    // 须知确认状态决定带在线能力的插件算不算启用（listEnabled）。冷启动时插件清单常常先于须知读完，
+    // 那时算出的底栏插件页签、轻应用列表不含这些插件；这里补发一次清单变化，让它们按新状态重算。
+    // 放在写完 AppStorage 之后：订阅方回调里再进来时状态已一致，不会重复通知。
+    if (prevAccepted !== WebParseSettingsStore.noticeAcceptedCached) {
+      registry.notifyEnabledGateChanged();
     }
     return state;
   }
@@ -127,11 +134,13 @@ export class WebParseSettingsStore {
     const revision = WebParseSettingsStore.revision;
     const store = await preferences.getPreferences(context, WebParseSettingsStore.STORE_NAME);
     const noticeVersion = Number(await store.get(WebParseSettingsStore.KEY_NOTICE_VERSION, 0)) || 0;
+    if (revision !== WebParseSettingsStore.revision) return;
+    // 读到就先记下：插件清单若在下面等待期间读完，按清单汇总的结果（底栏插件页签等）从一开始就用对的须知状态。
+    WebParseSettingsStore.noticeAcceptedCached = noticeVersion >= WebParseSettingsStore.NOTICE_VERSION;
     try {
       await PluginRegistry.getInstance().ensureInitialized();
     } catch (_) {}
     if (revision !== WebParseSettingsStore.revision) return;
-    WebParseSettingsStore.noticeAcceptedCached = noticeVersion >= WebParseSettingsStore.NOTICE_VERSION;
     WebParseSettingsStore.syncFromPlugins();
   }
 

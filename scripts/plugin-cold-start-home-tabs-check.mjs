@@ -117,6 +117,34 @@ try {
   await reg.reloadFromPersistence();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(revisions.length, 1, '影子书源无改动时只通知一次');
+
+  // 1.1.2 复现：插件清单先读完、须知确认状态后读到。带在线能力的插件（此处为书源插件的
+  // contentSources 页签）在须知未确认时不算启用；须知状态读到后必须补发一次清单变化，否则底栏缓存一直是空的。
+  const gatedDir = `${pluginsRoot}/com.test.podcast`;
+  fs.mkdirSync(`${gatedDir}/assets`, { recursive: true });
+  persisted.plugins.push({
+    manifest: {
+      format: 'qyplugin', formatVersion: 1, id: 'com.test.podcast', name: '播客', version: '1.0.0',
+      runtime: 'html', permissions: ['storage', 'source.read'],
+      contributes: { homeTabs: [{ id: 'pod', title: '播客', panel: 'assets/index.html' }] }
+    },
+    installDir: gatedDir, enabled: true, installedAt: now, updatedAt: now, settings: {}, signer: ''
+  });
+  let noticeAccepted = false;
+  mockPort.isWebParseEnabled = () => noticeAccepted;
+  PluginRegistry.resetForTests();
+  const reg2 = PluginRegistry.getInstance();
+  const revs2 = [];
+  reg2.subscribe((rev) => revs2.push(rev));
+  reg2.notifyEnabledGateChanged();
+  assert.equal(revs2.length, 0, '清单没读完时不通知，读完会自己通知');
+  await reg2.ensureInitialized();
+  assert.deepEqual(Array.from(reg2.getHomeTabs(), (t) => t.contribution.id), ['main'], '须知未确认时门槛插件不算启用');
+  const beforeGate = reg2.getRevision();
+  noticeAccepted = true;
+  reg2.notifyEnabledGateChanged();
+  assert.ok(reg2.getRevision() > beforeGate, '须知状态变化后必须 bump revision，底栏缓存才会重算');
+  assert.deepEqual(Array.from(reg2.getHomeTabs(), (t) => t.contribution.id).sort(), ['main', 'pod']);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
@@ -124,6 +152,28 @@ try {
 // PluginHomeTabBridge：清单未读完时不把空结果记进缓存。
 const bridgeSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/PluginHomeTabBridge.ets'), 'utf8');
 assert.match(bridgeSrc, /cacheRevision = reg\.isInitialized\(\) \? rev : -1/);
+// 缓存键要带上须知确认状态：它变了，门槛插件的页签要出现或撤掉。
+assert.match(bridgeSrc, /noticeAccepted === PluginHomeTabBridge\.cacheNoticeAccepted/);
+assert.match(bridgeSrc, /cacheNoticeAccepted = noticeAccepted/);
+
+// WebParseSettingsStore：须知确认状态一变就通知插件清单订阅方；load 读到须知后先记下再等插件清单。
+const webParseSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/utils/WebParseSettingsStore.ets'), 'utf8');
+assert.match(webParseSrc, /prevAccepted !== WebParseSettingsStore\.noticeAcceptedCached\) \{\s*registry\.notifyEnabledGateChanged\(\)/);
+const loadAt = webParseSrc.indexOf('static async load(');
+const loadBody = webParseSrc.slice(loadAt, webParseSrc.indexOf('\n  }', loadAt));
+assert.ok(loadBody.indexOf('noticeAcceptedCached =') < loadBody.indexOf('ensureInitialized()'),
+  'load 要在等插件清单之前记下须知状态');
+
+// 首页伴生条：外层不能是 Transparent，否则点伴生条时触摸会漏给下面的插件页签（Web 直接吃原始触摸）。
+const indexSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/pages/Index.ets'), 'utf8');
+const accAt = indexSrc.indexOf('  globalTtsAccessory() {');
+const accBody = indexSrc.slice(accAt, indexSrc.indexOf('\n  }', accAt));
+assert.ok(accAt >= 0);
+assert.doesNotMatch(accBody, /HitTestMode\.Transparent/, '伴生条外层不能透传触摸');
+assert.match(accBody, /\.responseRegion\(\{[\s\S]*?y: this\.globalTtsAccessoryDropOffset\(\)[\s\S]*?height: this\.globalTtsAccessoryHeight\(\)/);
+const compatAt = indexSrc.indexOf('  globalTtsCompatAccessory() {');
+const compatBody = indexSrc.slice(compatAt, indexSrc.indexOf('\n  }', compatAt));
+assert.doesNotMatch(compatBody, /HitTestMode\.Transparent/, '平铺底栏的伴生条不能再包全屏透传容器');
 
 // 点击区域：没有菜单格时把正中间放回菜单。
 const storeSrc = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/utils/ReaderSettingsStore.ets'), 'utf8');

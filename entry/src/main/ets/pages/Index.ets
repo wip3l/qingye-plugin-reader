@@ -1446,7 +1446,15 @@ struct Index {
     .width(this.globalTtsAccessoryWidth())
     .height(this.globalTtsAccessorySpanHeight())
     .position({ x: this.globalTtsAccessoryLeft(), y: this.globalTtsAccessorySlotTop() })
-    .hitTestBehavior(HitTestMode.Transparent)
+    // 只有伴生条本身接触摸，并且挡住下面的页签：外层不能用 Transparent，否则点伴生条时触摸还会派给
+    // 下面的页签。原生页签靠手势竞争只响应一方，插件页签的 Web 直接吃原始触摸，会跟着“点”一下。
+    // 外层从上方位置一直盖到底栏那一行，响应区收到伴生条当前所在的那一段，其余部分照常透给底栏和页签。
+    .responseRegion({
+      x: 0,
+      y: this.globalTtsAccessoryDropOffset(),
+      width: '100%',
+      height: this.globalTtsAccessoryHeight()
+    })
     .opacity(this.globalTtsMotion.sourceFade)
     .visibility(this.globalTtsMotion.resting ? Visibility.Hidden : Visibility.Visible)
   }
@@ -1454,12 +1462,8 @@ struct Index {
   /** 平铺底栏：贴在底栏正上方、左右与底栏对齐；底栏滑动收起时伴生条落到导航条上方。 */
   @Builder
   globalTtsCompatAccessory() {
-    Stack() {
-      this.globalTtsAccessory()
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    // 直接挂在根 Stack 上（坐标系相同）：再包一层全屏 Transparent 容器，点伴生条时触摸会漏到下面的页签。
+    this.globalTtsAccessory()
   }
 
   compatTabBarHeight(): number {
