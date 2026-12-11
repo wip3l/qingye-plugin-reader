@@ -25,6 +25,7 @@ import {
 } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { BookCoverCache } from '../../utils/BookCoverCache';
+import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { ExploreCoordinator, ExploreEntry, ExploreFilterGroup, ExplorePageInfo } from '../book/ExploreCoordinator';
 import { SearchCoordinator, SearchProgress } from '../book/SearchCoordinator';
@@ -70,6 +71,8 @@ const MAX_CONCURRENT_EXPLORES: number = 4;
 const MAX_EXPLORE_ITEMS: number = 200;
 const MAX_COVER_BYTES: number = 16 * 1024 * 1024;
 const SEARCH_CONCURRENCY: number = 8;
+/** source.invalidate 通知发现页、搜索页重新加载的最短间隔；窗口内的调用合并成窗口结束时的一次。 */
+const INVALIDATE_MIN_INTERVAL_MS: number = 1000;
 
 /**
  * source.read 的宿主实现：插件借用户已启用的书源列出书源、读取发现菜单、浏览发现、搜索，并凭条目 id 打开书籍详情。
@@ -346,6 +349,55 @@ export class PluginSourceAccessBridge {
       if (entry.sourceUrl === sourceUrl) stale.push(id);
     });
     for (const id of stale) scope.menus.delete(id);
+  }
+
+  // ---------- 内容源失效（source.invalidate） ----------
+
+  private static invalidateLastAt: Map<string, number> = new Map<string, number>();
+  private static invalidatePending: Map<string, string[]> = new Map<string, string[]>();
+
+  /**
+   * 内容源插件登录、退出或切换机构后调用：这些影子书源的发现菜单与发现结果都不再可信。
+   * 内存里的菜单缓存与菜单 id 每次都立即丢掉（所有插件作用域，别的插件也可能在浏览这些源）；
+   * 持久化的发现结果清理与发现页 / 搜索页的重新加载同一插件 1 秒内只做一次，窗口内的后续调用合并到窗口结束时。
+   */
+  static async invalidateContentSources(context: Context, pluginId: string, sourceUrls: string[]): Promise<void> {
+    PluginSourceAccessBridge.dropMenuCaches(sourceUrls);
+    const now = Date.now();
+    const last = PluginSourceAccessBridge.invalidateLastAt.get(pluginId) || 0;
+    const wait = INVALIDATE_MIN_INTERVAL_MS - (now - last);
+    if (wait <= 0) {
+      PluginSourceAccessBridge.invalidateLastAt.set(pluginId, now);
+      await ExploreResultCache.invalidateSources(context, sourceUrls);
+      return;
+    }
+    const pending = PluginSourceAccessBridge.invalidatePending.get(pluginId);
+    if (pending) {
+      for (const url of sourceUrls) {
+        if (pending.indexOf(url) < 0) pending.push(url);
+      }
+      return;
+    }
+    PluginSourceAccessBridge.invalidatePending.set(pluginId, sourceUrls.slice());
+    setTimeout(() => {
+      const urls = PluginSourceAccessBridge.invalidatePending.get(pluginId) || [];
+      PluginSourceAccessBridge.invalidatePending.delete(pluginId);
+      PluginSourceAccessBridge.invalidateLastAt.set(pluginId, Date.now());
+      // 窗口内可能有页面按旧状态重新填了菜单缓存，这里再丢一次。
+      PluginSourceAccessBridge.dropMenuCaches(urls);
+      ExploreResultCache.invalidateSources(context, urls).catch((e: Error) => {
+        console.warn('[PluginSourceAccessBridge] invalidate failed:', e?.message || e);
+      });
+    }, wait);
+  }
+
+  private static dropMenuCaches(sourceUrls: string[]): void {
+    PluginSourceAccessBridge.scopes.forEach((scope: PluginSourceScope) => {
+      scope.explore.clearExploreMenuCache();
+      for (const url of sourceUrls) {
+        PluginSourceAccessBridge.forgetMenus(scope, url);
+      }
+    });
   }
 
   /** 这个书源是调用方插件自己声明的内容源（影子书源地址里的插件 id 与调用方一致）。 */

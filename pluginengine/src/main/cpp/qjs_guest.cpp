@@ -334,6 +334,8 @@ const char* kJsPrelude = R"JS(
       getSummary: () => call('source.getSummary', {}),
       openRoute: (target) => call('source.openRoute', { target: String(target ?? '') }),
       openSearch: (keyword) => call('source.openSearch', { keyword: String(keyword ?? '') }),
+      invalidate: (sourceId) => call('source.invalidate',
+        sourceId === undefined || sourceId === null || sourceId === '' ? {} : { sourceId: String(sourceId) }),
       list: () => call('source.list', {}),
       exploreMenus: (sourceId) => call('source.exploreMenus', { sourceId: String(sourceId ?? '') }),
       exploreFilters: (sourceId) => call('source.exploreFilters', { sourceId: String(sourceId ?? '') }),

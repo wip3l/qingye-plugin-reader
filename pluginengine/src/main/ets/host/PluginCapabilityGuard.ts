@@ -1,4 +1,5 @@
 import {
+  getManifestShadowSourceEntries,
   isIpLiteralHost,
   isPrivateIpAddress,
   isPrivateOrLoopbackHost,
@@ -644,6 +645,29 @@ export function normalizePluginSourceExploreOptions(meta: Record<string, unknown
   }
   if (count > 0) out.filters = filters;
   return out;
+}
+
+/**
+ * source.invalidate 要刷新的影子书源地址：只能是调用方清单自己声明的内容源。
+ * sourceId 与宿主注入 handler 的 sourceId 相同（contentSources 每项的 id，省略时为 mediaType）；省略则刷新全部。
+ */
+export function resolvePluginContentSourceInvalidateTargets(manifest: PluginManifest, rawSourceId: unknown): string[] {
+  const entries = getManifestShadowSourceEntries(manifest);
+  if (entries.length === 0) {
+    throw new Error('source.invalidate 只能刷新本插件 contentSource / contentSources 声明的内容源，当前清单没有声明');
+  }
+  if (rawSourceId === undefined || rawSourceId === null || rawSourceId === '') {
+    return entries.map((entry) => entry.shadowUrl);
+  }
+  if (typeof rawSourceId !== 'string') {
+    throw new Error('source.invalidate 的 sourceId 必须是字符串');
+  }
+  const id = rawSourceId.trim();
+  const hit = entries.find((entry) => entry.sourceId === id);
+  if (!hit) {
+    throw new Error(`本插件没有 id 为「${id.slice(0, 32)}」的内容源`);
+  }
+  return [hit.shadowUrl];
 }
 
 const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
@@ -1418,6 +1442,11 @@ export function assertPluginCallPermitted(
       throw new Error(`${method} 仅允许在用户前台交互中调用`);
     }
     normalizePluginSearchKeyword(meta['keyword']);
+  }
+
+  if (method === 'source.invalidate') {
+    // 只动本插件自己内容源的宿主缓存，不读任何书源数据，因此不要求权限，后台脚本也可调用。
+    resolvePluginContentSourceInvalidateTargets(manifest, meta['sourceId']);
   }
 
   if (PLUGIN_SOURCE_READ_METHODS.has(method)) {
@@ -2883,6 +2912,15 @@ export class PluginHostDispatcher {
         }
         const ok = await this.port.openGlobalSearch(keyword);
         return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'source.invalidate': {
+        const sourceUrls = resolvePluginContentSourceInvalidateTargets(manifest, meta['sourceId']);
+        if (!this.port.invalidatePluginContentSources) {
+          return { metaJson: 'false' };
+        }
+        await this.port.invalidatePluginContentSources(manifest.id, sourceUrls);
+        return { metaJson: 'true' };
       }
 
       case 'source.list': {

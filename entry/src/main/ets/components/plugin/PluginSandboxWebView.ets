@@ -916,6 +916,10 @@ ${backgroundRule}body {
         }
         return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
       },
+      // 本插件内容源的登录 / 机构状态变了：让宿主丢掉这些源的发现缓存。sourceId 省略时刷新全部内容源。
+      invalidate: function(sourceId) {
+        return invoke('source.invalidate', sourceId == null || sourceId === '' ? {} : { sourceId: String(sourceId) });
+      },
       list: function() { return invoke('source.list', {}); },
       exploreMenus: function(sourceId) { return invoke('source.exploreMenus', { sourceId: String(sourceId || '') }); },
       exploreFilters: function(sourceId) { return invoke('source.exploreFilters', { sourceId: String(sourceId || '') }); },

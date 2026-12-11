@@ -786,6 +786,11 @@ export interface PluginEngineHostPort {
   requestPluginInstall?(req: PluginInstallRequest): Promise<PluginInstallResult>;
   /** 用关键词打开宿主全网搜索（关键词已由 normalizePluginSearchKeyword 清洗）。 */
   openGlobalSearch?(keyword: string): Promise<boolean>;
+  /**
+   * 内容源插件的登录 / 机构等状态变了：丢掉宿主为这些影子书源缓存的发现菜单与发现结果，并通知发现页重新加载。
+   * sourceUrls 已由能力守卫限定为调用方清单自己声明的影子书源地址。
+   */
+  invalidatePluginContentSources?(pluginId: string, sourceUrls: string[]): Promise<void>;
   // source.read：插件借用户已启用的书源搜索、浏览发现；参数已由能力守卫校验
   listPluginSources?(pluginId: string): Promise<PluginSourceInfo[]>;
   getPluginSourceExploreMenus?(pluginId: string, sourceId: string): Promise<PluginSourceExploreMenu[]>;

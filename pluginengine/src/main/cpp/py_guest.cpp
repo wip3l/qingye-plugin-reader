@@ -297,6 +297,10 @@ class _SourceNamespace:
     def open_search(self, keyword):
         return _raw_call('source.openSearch', {'keyword': '' if keyword is None else str(keyword)})
     openSearch = open_search
+    def invalidate(self, source_id=None):
+        if source_id is None or source_id == '':
+            return _raw_call('source.invalidate', {})
+        return _raw_call('source.invalidate', {'sourceId': str(source_id)})
     def list(self):
         return _raw_call('source.list', {})
     def explore_menus(self, source_id):

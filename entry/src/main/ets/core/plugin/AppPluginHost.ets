@@ -1283,6 +1283,10 @@ ${spec.host}${reasonLine}
     return PluginOnlineReadingBridge.openGlobalSearch(keyword);
   }
 
+  async invalidatePluginContentSources(pluginId: string, sourceUrls: string[]): Promise<void> {
+    await PluginSourceAccessBridge.invalidateContentSources(this.context, pluginId, sourceUrls);
+  }
+
   async getPluginSummary(): Promise<PluginSummary> {
     return PluginManagerBridge.getSummary();
   }

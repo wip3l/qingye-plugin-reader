@@ -830,6 +830,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.source.search(keyword, options?)` | `source.read` | 用已启用书源搜索，`options`: `{ sourceIds?, page?, limit?, timeoutMs? }`，返回 `{ items, notice, finished }`；也接受 `search(sourceId, keyword, page?)` |
 | `qingye.source.openBook(itemId)` | `source.read` | 推入宿主书籍详情页（`itemId` 取自 `items[].id`），返回 `boolean` |
 | `qingye.source.openSearch(keyword)` | 无 | 收起插件面板，带关键词打开宿主全网搜索（使用用户已启用的书源，结果不回传给插件），返回 `boolean`。关键词会合并空白，须为 1-100 字符；仅限用户前台交互：HTML 面板须在点击等手势中调用，`contentProcessor` / `readerEvents` 等后台管道调用会被拦截；未启用在线阅读时抛错 |
+| `qingye.source.invalidate(sourceId?)` | 无（清单须声明 `contentSource` / `contentSources`） | 本插件内容源的登录、退出、切换机构等状态变了时调用：宿主丢掉这些源缓存的发现菜单与发现结果（发现页的结果缓存最长保留 24 小时），通知发现页与搜索页重新加载，`exploreMenus` 给过的旧菜单 `id` 作废。`sourceId` 与宿主注入 handler 的 `sourceId` 相同（`contentSources` 每项的 `id`，省略时为 `mediaType`），省略则刷新本插件全部内容源；只能刷新本插件自己的源。不要求点击，后台脚本也可调用；同一插件 1 秒内的多次调用合并为一次重新加载。返回 `true`，宿主不支持时为 `false`。见 [6.8](#68-contentsource--contentsources在线内容源) 的「登录态与缓存」 |
 | `qingye.ui.toast(message)` | 无 | 显示带插件名前缀的宿主 Toast 提示 |
 | `qingye.ui.openPanel(spec)` | 无 | 主动打开包内 HTML 面板：`{ panel, title?, data?, handler? }`。有 `handler` 时宿主先调用它（入参为 `data`），返回对象作为面板初始数据；当前页面接不了面板时（如首页插件页签）以全屏页打开；后台管道（内容源 handler 等非前台交互）里调用时只交给已打开的接收页面，不会推新页。同一插件同一时刻只处理一个打开请求，`handler` 里再调用 `ui.openPanel` 会被忽略 |
 | `qingye.ui.postPanelMessage(data)` | 无 | 向当前已打开的本插件 HTML 面板推送消息（由页面 `window.qingye.onMessage` 接收） |
@@ -1334,6 +1335,20 @@ playBtn.onclick = () => window.qingye.video.player.play({
 > **同一内容源里混有不同形态的书**（例如图书源里既有 EPUB 文字书，又有纯图片的扫描版）时不必拆源：搜索 / 发现条目和 `detail` 返回值里的 `mediaType` 会**按书**覆盖内容源声明的形态（取值 `text` / `comic` / `audio` / `video`，`novel`、`image`、`manga` 也认），宿主据此设定这本书的类型。标成 `"comic"` 的书进漫画阅读器（双击缩放、翻页、预加载），在书架上仍是同一书源下的同一本书；它的 `content` 返回 `{ images }` 或 `string[]` 即可。`detail` 的值最后生效，会覆盖搜索条目上的值。
 >
 > 注意：`qingye.ui.emitSearch` 增量吐出的条目如果带了 `mediaType`，且与当前内容源声明的 `mediaType` 字面不同，会被丢弃（这个字段在 `emitSearch` 里用于多形态插件分流）。混排的书在 `emitSearch` 里请省略 `mediaType`，交给 `search` 返回值或 `detail` 声明。
+
+> **登录态与缓存**：需要账号的内容源，把登录得到的 token 存进 `qingye.secrets`，在各 handler 里用一个公共函数拼请求头即可（后台脚本里 `secrets.get` 是同步的），宿主不经手 token。宿主会缓存内容源的发现菜单与发现结果（结果最长 24 小时），登录、退出或切换机构后这些缓存就过时了，请调用一次 `qingye.source.invalidate()`：
+>
+> ```js
+> function authHeaders() {
+>   const token = qingye.secrets.get('token');
+>   return token ? { Authorization: `Bearer ${token}` } : {};
+> }
+> // 面板里登录成功、切换机构后：
+> await qingye.secrets.set('token', newToken);
+> await qingye.source.invalidate();   // 省略 sourceId 刷新本插件全部内容源
+> ```
+>
+> 未登录时 handler 可返回 `{ error: { code: 'auth_required', message: '请先在插件里登录' } }`。书架上已有书的详情与目录不会因 `invalidate` 自动重新拉取。
 
 > `hasExplore` 只决定这个内容源**是否出现在宿主发现页**，不影响发现能力本身：只要声明了 `explore` handler，`hasExplore: false` 的源虽然不进发现页，插件面板仍可通过 `qingye.source.exploreMenus` / `explore`（`source.read`）取到菜单和列表——适合「发现页保持干净、由自己的首页页签 / 轻应用展示榜单」的插件。`source.list()` 里它的 `canExplore` 为 `true`、`inDiscover` 为 `false`。
 

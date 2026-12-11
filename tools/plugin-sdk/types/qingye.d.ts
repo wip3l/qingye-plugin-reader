@@ -1054,6 +1054,11 @@ export interface QingyeHostNamespace {
     openRoute(target: QingyeSourceRouteTarget): boolean;
     /** 带关键词打开宿主全网搜索。无需权限；仅限用户前台交互（后台管道调用会被拦截），关键词 1-100 字符。 */
     openSearch(keyword: string): boolean;
+    /**
+     * 本插件内容源的登录 / 退出 / 切换机构等状态变了时调用：宿主丢掉这些源缓存的发现菜单与发现结果，发现页与搜索页随后重新加载，旧菜单 id 作废。
+     * 无需权限，后台脚本也可调用，只能刷新本插件 `contentSource(s)` 声明的源；`sourceId` 与宿主注入 handler 的 `sourceId` 相同，省略则刷新全部。
+     */
+    invalidate(sourceId?: string): boolean;
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): QingyeSourceInfo[];
     exploreMenus(sourceId: string): QingyeSourceExploreMenu[];
@@ -1255,6 +1260,11 @@ export interface QingyeWebPanelBridge {
     openRoute(target: QingyeSourceRouteTarget): Promise<boolean>;
     /** 带关键词打开宿主全网搜索。无需权限；须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次），关键词 1-100 字符。 */
     openSearch(keyword: string): Promise<boolean>;
+    /**
+     * 本插件内容源的登录 / 退出 / 切换机构等状态变了时调用：宿主丢掉这些源缓存的发现菜单与发现结果，发现页与搜索页随后重新加载，旧菜单 id 作废。
+     * 无需权限，不要求点击，只能刷新本插件 `contentSource(s)` 声明的源；`sourceId` 与宿主注入 handler 的 `sourceId` 相同，省略则刷新全部。
+     */
+    invalidate(sourceId?: string): Promise<boolean>;
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): Promise<QingyeSourceInfo[]>;
     exploreMenus(sourceId: string): Promise<QingyeSourceExploreMenu[]>;

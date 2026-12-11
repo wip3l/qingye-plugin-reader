@@ -133,6 +133,7 @@ try {
   let persistedRegistry = '';
   let lastOpenedRoute = '';
   let lastSearchKeyword = '';
+  const invalidateCalls = [];
 
   const mockPort = {
     pluginsRootDir: () => pluginsRoot,
@@ -182,6 +183,9 @@ try {
     openGlobalSearch: async (keyword) => {
       lastSearchKeyword = keyword;
       return true;
+    },
+    invalidatePluginContentSources: async (pluginId, sourceUrls) => {
+      invalidateCalls.push(JSON.parse(JSON.stringify([pluginId, sourceUrls])));
     },
     listPluginSources: async (pluginId) => {
       sourceCalls.push(['list', pluginId]);
@@ -324,6 +328,61 @@ try {
     /前台交互/
   );
   assert.equal(lastSearchKeyword, '');
+
+  // source.invalidate：无需权限、后台也可调用；只能刷新本插件清单声明的内容源，sourceId 与 handler 注入的一致
+  const csHandlers = { search: 's', explore: 'e', detail: 'd', toc: 't', content: 'c' };
+  const csManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.invalidate',
+    name: 'Invalidate',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    permissions: ['network', 'secrets'],
+    domains: ['api.example.com'],
+    contributes: {
+      contentSources: [
+        { id: 'book', name: '图书', mediaType: 'text', hasExplore: true, handlers: csHandlers },
+        { name: '听书', mediaType: 'audio', hasExplore: true, handlers: csHandlers }
+      ]
+    }
+  });
+  const bgCall = { interactive: false };
+  let invalidateRes = await dispatcher.dispatch(csManifest, pluginsRoot, 'source.invalidate', '{}', undefined, bgCall);
+  assert.equal(invalidateRes.metaJson, 'true');
+  assert.deepEqual(invalidateCalls.at(-1), ['io.qingye.test.invalidate',
+    ['plugin://io.qingye.test.invalidate/book', 'plugin://io.qingye.test.invalidate/audio']]);
+  invalidateRes = await dispatcher.dispatch(csManifest, pluginsRoot, 'source.invalidate',
+    JSON.stringify({ sourceId: ' audio ' }), undefined, bgCall);
+  assert.equal(invalidateRes.metaJson, 'true');
+  assert.deepEqual(invalidateCalls.at(-1), ['io.qingye.test.invalidate', ['plugin://io.qingye.test.invalidate/audio']]);
+  const invalidateCount = invalidateCalls.length;
+  await assert.rejects(
+    () => dispatcher.dispatch(csManifest, pluginsRoot, 'source.invalidate', JSON.stringify({ sourceId: 'comic' })),
+    /没有 id 为「comic」的内容源/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(csManifest, pluginsRoot, 'source.invalidate', JSON.stringify({ sourceId: 3 })),
+    /必须是字符串/
+  );
+  await assert.rejects(
+    () => dispatcher.dispatch(unprivileged, pluginsRoot, 'source.invalidate', '{}'),
+    /只能刷新本插件 contentSource/
+  );
+  assert.equal(invalidateCalls.length, invalidateCount, 'rejected invalidate calls must not reach the host');
+  const singleCsManifest = validatePluginManifest({
+    format: 'qyplugin',
+    formatVersion: 1,
+    id: 'io.qingye.test.invalidate_single',
+    name: 'InvalidateSingle',
+    version: '1.0.0',
+    runtime: 'js',
+    main: 'src/index.js',
+    contributes: { contentSource: { name: '单源', mediaType: 'text', handlers: csHandlers } }
+  });
+  await dispatcher.dispatch(singleCsManifest, pluginsRoot, 'source.invalidate', '{}');
+  assert.deepEqual(invalidateCalls.at(-1), ['io.qingye.test.invalidate_single', ['plugin://io.qingye.test.invalidate_single']]);
 
   // source.read：列书源 / 发现菜单 / 浏览 / 搜索 / 打开书籍，权限、参数校验与前台交互限制
   const readerManifest = validatePluginManifest({

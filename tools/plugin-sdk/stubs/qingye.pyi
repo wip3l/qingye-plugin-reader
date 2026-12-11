@@ -99,6 +99,9 @@ class _SourceNamespace:
         """带关键词打开宿主全网搜索（无需权限；仅限用户前台交互，1-100 字符）。"""
         ...
     def openSearch(self, keyword: str) -> bool: ...
+    def invalidate(self, source_id: Optional[str] = None) -> bool:
+        """本插件内容源登录 / 切换机构后调用：宿主丢掉这些源的发现缓存（无需权限；source_id 省略则刷新全部内容源）。"""
+        ...
     # 以下需 source.read 权限
     def list(self) -> List[Dict[str, Any]]:
         """已启用书源：[{ id, name, group, mediaType, canSearch, canExplore, isPlugin }]"""

@@ -363,6 +363,12 @@ assert.match(
       'overriding userActivation after the preamble must not pass the gesture check');
     q.invoke('env.info', {});
     assert.equal(gestureSent[gestureSent.length - 1], 'env.info', 'ungated methods must not need a gesture');
+    // source.invalidate 不要求点击：登录回调、定时刷新 token 后都要能通知宿主丢缓存。
+    q.source.invalidate();
+    assert.equal(gestureSent[gestureSent.length - 1], 'source.invalidate', 'source.invalidate must not need a gesture');
+    assert.equal(JSON.stringify(gesturePayloads[gesturePayloads.length - 1]), '{}');
+    q.source.invalidate('book');
+    assert.equal(JSON.stringify(gesturePayloads[gesturePayloads.length - 1]), '{"sourceId":"book"}');
     // 只有浏览器的瞬时激活、没有真实点按记录：不放行（插件不能靠别处残留的激活连续打开）。
     gestureActive = true;
     await assert.rejects(q.invoke('source.openBook', { itemId: 'x' }), /用户点击/, 'activation alone (no recorded tap) is not enough');
