@@ -207,6 +207,81 @@ function collectPluginFiles(rootDir) {
   return results;
 }
 
+// ==================== domains 静态扫描（只出警告，不阻塞打包） ====================
+
+const DOMAIN_SCAN_EXTS = new Set(['.js', '.mjs', '.cjs', '.py', '.html', '.htm']);
+const DOMAIN_SCAN_MAX_FILE_BYTES = 4 * 1024 * 1024;
+// 写死在代码里的 URL：http(s):// 开头，或紧跟在引号、反引号、左括号后的协议相对地址 //host。
+// 主机名里带 ${...} 等插值的地址拼不出完整主机，不在扫描范围内。
+const URL_IN_CODE_RE = /(?:\bhttps?:\/\/|(?<=['"`(])\/\/)([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::(\d{1,5}))?/gi;
+// 宿主虚拟源、XML 命名空间与文档示例域名：出现在代码里不代表会发请求。
+const DOMAIN_SCAN_IGNORE = [
+  /(?:^|\.)qingye\.local$/,
+  /^(?:www\.)?w3\.org$/,
+  /(?:^|\.)example\.(?:com|org|net)$/,
+  /^json-schema\.org$/
+];
+// 末段是这些扩展名的多半是文件名（如 '//a.min.js'），不是主机。
+const DOMAIN_SCAN_FILE_TLDS = new Set(['js', 'mjs', 'cjs', 'css', 'html', 'htm', 'json', 'png', 'jpg', 'jpeg', 'gif',
+  'webp', 'svg', 'txt', 'py', 'md', 'wasm', 'woff', 'woff2', 'ttf']);
+
+/** 与宿主 matchesDomainAllowlist 同一套规则：通配不含裸域，带端口的条目只放行该端口。 */
+function hostMatchesDomains(host, port, domains) {
+  const hostWithPort = port ? `${host}:${port}` : host;
+  for (const raw of domains) {
+    const pattern = String(raw || '').trim().toLowerCase();
+    if (!pattern) continue;
+    if (pattern === '*') return true;
+    if (pattern.startsWith('*.')) {
+      const suffix = pattern.slice(1);
+      if (host.endsWith(suffix) && host.length > suffix.length) return true;
+    } else if (pattern.includes(':')) {
+      if (hostWithPort === pattern) return true;
+    } else if (host === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isCommentLine(line) {
+  const t = line.trimStart();
+  return t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('#') || t.startsWith('<!--');
+}
+
+/**
+ * 扫描插件源码里写死的 URL，找出不在 domains 白名单内的主机。
+ * 返回 [{ host, hits: [{ file, line }] }]，按主机名排序。
+ */
+export function findUndeclaredDomains(domains, files) {
+  const found = new Map();
+  for (const f of files) {
+    if (f.relPath === 'manifest.json') continue;
+    if (!DOMAIN_SCAN_EXTS.has(path.extname(f.relPath).toLowerCase())) continue;
+    if (f.data.length > DOMAIN_SCAN_MAX_FILE_BYTES) continue;
+    const lines = f.data.toString('utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (isCommentLine(line)) return;
+      URL_IN_CODE_RE.lastIndex = 0;
+      let m;
+      while ((m = URL_IN_CODE_RE.exec(line)) !== null) {
+        const host = m[1].toLowerCase();
+        const port = m[2] || '';
+        const labels = host.split('.');
+        const tld = labels[labels.length - 1];
+        if (/^\d+$/.test(tld)) continue; // IP 字面量走 network.lan 规则，不在这里提示
+        if (!/^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(tld) || DOMAIN_SCAN_FILE_TLDS.has(tld)) continue;
+        if (DOMAIN_SCAN_IGNORE.some((re) => re.test(host))) continue;
+        if (hostMatchesDomains(host, port, domains)) continue;
+        const key = port ? `${host}:${port}` : host;
+        if (!found.has(key)) found.set(key, []);
+        found.get(key).push({ file: f.relPath, line: idx + 1 });
+      }
+    });
+  }
+  return [...found.keys()].sort().map((host) => ({ host, hits: found.get(host) }));
+}
+
 // ==================== Manifest & Directory Validator ====================
 
 export function validatePluginDirectory(pluginDir) {
@@ -835,7 +910,17 @@ export function validatePluginDirectory(pluginDir) {
     errors.push(`解压总大小 (${totalBytes} B) 超过上限 ${MAX_TOTAL_UNCOMPRESSED} B`);
   }
 
-  return { valid: errors.length === 0, errors, manifest, files };
+  const warnings = [];
+  const declaredDomains = rawDomains.filter((d) => typeof d === 'string');
+  if (perms.has('network') && !declaredDomains.some((d) => d.trim() === '*')) {
+    for (const { host, hits } of findUndeclaredDomains(declaredDomains, files)) {
+      const where = hits.slice(0, 3).map((h) => `${h.file}:${h.line}`).join('、');
+      const more = hits.length > 3 ? ` 等 ${hits.length} 处` : '';
+      warnings.push(`代码中出现但 domains 未声明: ${host}（${where}${more}）`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors, warnings, manifest, files };
 }
 
 // ==================== Package Signing (Ed25519) ====================
@@ -938,7 +1023,18 @@ export function packPluginDirectory(pluginDir, outPath, options = {}) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, zipBuf);
   const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
-  return { outPath: target, sizeBytes: zipBuf.length, sha256, manifest: check.manifest, signerFingerprint: fingerprint };
+  return {
+    outPath: target, sizeBytes: zipBuf.length, sha256, manifest: check.manifest, signerFingerprint: fingerprint,
+    warnings: check.warnings || []
+  };
+}
+
+function printValidationWarnings(warnings) {
+  if (!warnings || warnings.length === 0) return;
+  console.warn('警告（不影响打包）:');
+  for (const w of warnings) console.warn(`  - ${w}`);
+  console.warn('  未声明的主机在真机上会被拦截（「目标不在插件声明的 domains 白名单内」）。'
+    + '只用于 ui.openUrl 打开的网页、或只出现在文案里的地址可以忽略；用户自填的地址用 qingye.network.requestDomain 运行时授权。');
 }
 
 function scaffoldPlugin(targetDir, runtime = 'js', pluginId = 'io.example.myplugin') {
@@ -1121,6 +1217,7 @@ function getLanAddresses() {
 
 function servePlugin(pluginDir, port = 8765, signKey = '') {
   const absDir = path.resolve(pluginDir);
+  let lastWarnKey = '';
   const server = http.createServer((req, res) => {
     try {
       const check = validatePluginDirectory(absDir);
@@ -1128,6 +1225,11 @@ function servePlugin(pluginDir, port = 8765, signKey = '') {
         res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end(`Validation failed:\n${check.errors.join('\n')}`);
         return;
+      }
+      const warnKey = (check.warnings || []).join('\n');
+      if (warnKey !== lastWarnKey) {
+        lastWarnKey = warnKey;
+        printValidationWarnings(check.warnings);
       }
       const { zipBuf } = buildPackageBuffer(check, { signKey });
       const fileName = `${check.manifest.id}-${check.manifest.version}.qyplugin`;
@@ -1172,9 +1274,11 @@ if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(file
       if (!res.valid) {
         console.error('插件校验失败:');
         for (const err of res.errors) console.error(`  - ${err}`);
+        printValidationWarnings(res.warnings);
         process.exit(1);
       }
       console.log(`校验通过: ${res.manifest.name} (${res.manifest.id}@${res.manifest.version}, runtime=${res.manifest.runtime}, files=${res.files.length})`);
+      printValidationWarnings(res.warnings);
     } else if (cmd === 'pack') {
       const signIdx = rest.indexOf('--sign');
       const signKey = signIdx >= 0 ? rest[signIdx + 1] : '';
@@ -1187,6 +1291,7 @@ if (import.meta.url && path.resolve(process.argv[1] || '') === path.resolve(file
       console.log(`  体积: ${packed.sizeBytes} bytes`);
       console.log(`  SHA-256: ${packed.sha256}`);
       console.log(packed.signerFingerprint ? `  签名者指纹: ${packed.signerFingerprint}` : '  未签名（加 --sign <key.pem> 签名）');
+      printValidationWarnings(packed.warnings);
     } else if (cmd === 'serve') {
       const dir = rest[0] || '.';
       const portIdx = rest.indexOf('--port');

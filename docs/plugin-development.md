@@ -381,6 +381,7 @@ my-plugin.qyplugin (ZIP)
   - 精确域名（如 `api.example.com`）：忽略端口匹配该主机；若写成 `192.168.1.10:8080` 或 `localhost:8765` 则同时匹配端口。
   - 通配子域（如 `*.example.org`）：仅匹配子域名（如 `a.example.org`），不匹配裸域 `example.org`。
   - 全局通配（`"*"`）：匹配任意主机，会触发《在线内容扩展使用须知》并在安装预览高亮风险提示。
+  - **漏声明检查**：声明了 `network` 且 `domains` 不含 `"*"` 时，`qyplugin validate` / `pack` / `serve` 会扫描包内 `.js` / `.mjs` / `.cjs` / `.py` / `.html` 里写死的地址（`http(s)://主机`，以及写在引号里的 `//主机`），按上面的规则与 `domains` 比对，把未声明的主机连同文件和行号列成警告，不阻塞打包。整行注释、主机名里带 `${…}` 插值的地址、IP 字面量与 `*.qingye.local` 不参与扫描；只用 `ui.openUrl` 打开的网页地址（不需要声明）会出现在警告里，可以忽略。
 - **重定向安全校验**：宿主默认禁止底层静默跳转，由引擎逐跳跟随（最多 `5` 跳，检测循环重定向），每一跳都重新校验 `domains` 与局域网规则；跨域跳转时自动剥离 `Authorization`、`Cookie`、`Proxy-Authorization`；`303` 以及 `POST` 遇到 `301`/`302` 时改为 `GET` 并丢弃请求体和 `Content-Type`。
 - **局域网与 DNS 重绑定防护**：未声明 `network.lan` 时，同时拦截：
   - 私有/保留/回环 IPv4 与 IPv6（涵盖简写、十进制整数、八进制、十六进制与 IPv4 映射 IPv6，如 `127.1`、`2130706433`、`0x7f.0.0.1`、`[::ffff:127.0.0.1]`、`100.64.0.0/10`、`169.254.0.0/16` 等）；
@@ -488,6 +489,13 @@ def run_calc(payload):
     - 顶部导航相关（见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的 `navigationStyle`）：`--qy-safe-top`（状态栏避让，仅 `custom`）、`--qy-nav-height`（宿主胶囊所在导航行高度）、`--qy-capsule-inset`（右上角胶囊占用宽度，仅 `custom`；`default` 下均为 `0px`；胶囊被 `capsule: false` 或 `setNavigation({ capsule: false })` 隐藏时为 `0px`，运行时切换会实时更新）
     - 根节点属性 `<html data-qy-nav="host | custom">`：`host` 表示宿主已画标题栏。带 `data-qy-nav-hide` 属性的元素在 `host` 下自动隐藏，同一份页面因此能同时适配两种模式
     - 主题壁纸：`--qy-wallpaper-url`（当前首页主题背景图，形如 `url("https://theme.qingye.local/wallpaper?v=…")`；主题没有背景图、背景是纯色或用户关了首页背景时为 `none`）、`--qy-wallpaper-aspect`（宿主显示这张图用的宽高比 `1080 / 1350`）、`--qy-wallpaper-blur`（宿主已应用的模糊，恒为 `0px`）、`--qy-wallpaper-dim`（宿主已应用的整体压暗，恒为 `0`；宿主只把图的下半部渐隐成 `--qy-page-bg`）。`<html data-qy-wallpaper="1|0">` 表示有没有壁纸。见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的「自己画壁纸」
+- **面板样式避坑**：
+  - 底部避让（固定底栏、悬浮按钮、底部弹层）一律用 `var(--qy-safe-bottom, 0px)`，顶部用 `var(--qy-safe-top, 0px)`，不要用 `env(safe-area-inset-*)`：宿主底栏、导航条的遮挡高度只算进了注入变量，`env()` 的取值与它无关，不能用来避让。
+    ```css
+    .dock { position: fixed; left: 12px; right: 12px; bottom: calc(var(--qy-safe-bottom, 0px) + 8px); }
+    ```
+  - `position: fixed` 的元素只要有祖先设了 `transform`、`filter`、`backdrop-filter`、`perspective` 或 `will-change: transform`，就会改成相对那个祖先定位，表现为底栏「掉到页面末尾」。固定底栏请放在 `body` 的直接子级。
+  - 网格列宽写 `repeat(n, minmax(0, 1fr))`，卡片加 `min-width: 0`。只写 `1fr` 时，图片的原始宽度会把列撑开、整行横向溢出。封面比例可以放心用 `aspect-ratio`（参考 [sample-html-source-discover](../tools/plugin-sdk/examples/sample-html-source-discover) 的 `.cover`）。
 - **异步桥接 API（`window.qingye`）**：经由 `WebMessagePort` 通信（端口就绪前调用会自动排队），**全部方法返回 `Promise`**（`ui.proxyImageUrl` 与 `onMessage` / `onStateChange` 注册本身除外），与宿主执行同样受 `manifest.json` 的 `permissions` 与 `domains` 约束：
 
 | 方法 / 属性 | 说明 |
@@ -648,7 +656,14 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 - `qingye.http.get(url, options?)`
 - `qingye.http.post(url, body?, options?)`（`body` 可为 `string`、普通对象（自动序列化 JSON 并补 `Content-Type: application/json; charset=utf-8`）或二进制 `Uint8Array` / `bytes`）
 - `qingye.http.batch(requests, options?)` / `qingye.http.all(requests, options?)`：由宿主侧并发执行多个请求并按原序返回数组。
-  - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。
+  - `requests`：字符串 URL 或请求选项对象数组（单次最多 `16` 个，每项独立经过 `domains`/SSRF/重定向校验）。超过 16 个请分批循环调用；等待网络的时间不计 CPU 预算、只占墙钟，多批顺序执行不会触发 CPU 超时（例如 `toc` 里按年份拉取全部往期，注意总耗时别超过墙钟）：
+
+    ```js
+    const results = [];
+    for (let i = 0; i < reqs.length; i += 16) {
+      results.push(...qingye.http.batch(reqs.slice(i, i + 16), { concurrency: 6 })); // HTML 面板里加 await
+    }
+    ```
   - `options`：`{ concurrency?: number, minIntervalMs?: number }`（并发数自动钳位至 `1–6`，默认 `4`；`minIntervalMs` 是各项的默认节流间隔，单项可自己覆盖）。
   - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, queuedMs?, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，不含节流排队，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
   - **线路测速 / 镜像挑选**：宿主不做自动故障转移（哪些请求在各镜像间等价只有插件知道），用 `batch` 的单项 `durationMs` 几行即可，结果存进 `kv` 下次直接用：
@@ -1316,12 +1331,16 @@ playBtn.onclick = () => window.qingye.video.player.play({
 
 > 宿主调用**每一个**内容源 handler 时，都会自动在入参中注入 `{ sourceId, mediaType }`，便于多形态插件共用同一套处理函数。
 
+> **同一内容源里混有不同形态的书**（例如图书源里既有 EPUB 文字书，又有纯图片的扫描版）时不必拆源：搜索 / 发现条目和 `detail` 返回值里的 `mediaType` 会**按书**覆盖内容源声明的形态（取值 `text` / `comic` / `audio` / `video`，`novel`、`image`、`manga` 也认），宿主据此设定这本书的类型。标成 `"comic"` 的书进漫画阅读器（双击缩放、翻页、预加载），在书架上仍是同一书源下的同一本书；它的 `content` 返回 `{ images }` 或 `string[]` 即可。`detail` 的值最后生效，会覆盖搜索条目上的值。
+>
+> 注意：`qingye.ui.emitSearch` 增量吐出的条目如果带了 `mediaType`，且与当前内容源声明的 `mediaType` 字面不同，会被丢弃（这个字段在 `emitSearch` 里用于多形态插件分流）。混排的书在 `emitSearch` 里请省略 `mediaType`，交给 `search` 返回值或 `detail` 声明。
+
 > `hasExplore` 只决定这个内容源**是否出现在宿主发现页**，不影响发现能力本身：只要声明了 `explore` handler，`hasExplore: false` 的源虽然不进发现页，插件面板仍可通过 `qingye.source.exploreMenus` / `explore`（`source.read`）取到菜单和列表——适合「发现页保持干净、由自己的首页页签 / 轻应用展示榜单」的插件。`source.list()` 里它的 `canExplore` 为 `true`、`inDiscover` 为 `false`。
 
 | Handler | 必填 | 入参（已含 `sourceId`, `mediaType`） | 返回值约定 | 超时（CPU / 墙钟） |
 | --- | --- | --- | --- | --- |
 | `search` | 是 | `{ keyword, page }` | 书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（也可返回 `{ error: { code?, message?, retryAfterMs? } }`）；每项 `{ name, bookUrl, author?, coverUrl?, intro?, kind?, latestChapterTitle?, wordCount?, mediaType?, variables?, extra?, coverHeaders? }`。执行中可多次调用 `qingye.ui.emitSearch(batch)` 增量吐出结果（多形态插件建议在每项附带 `sourceId` 与 `mediaType`） | `5s` / `45s` |
-| `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题 | `3s` / `25s` |
+| `exploreMenus` | 否 | `{}` | 菜单数组 `[{ title, url?, target?, group? }]`；省略 `url`/`target` 的项作为后续条目的分组标题。用户点菜单时，宿主把该项的 `url` 交给 `explore` handler。HTML 面板经 `qingye.source.exploreMenus()` 拿到的 `id` 是宿主按「书源 + 分组 + 标题 + `url`」生成的哈希，**不等于** `url`，只能原样传回 `source.explore`；面板想直接按自己的 `url` 浏览本插件内容源，用 `source.explore(id, null, page, { url })`，见 [6.10.2](#6102-借用户书源做发现页sourceread) | `3s` / `25s` |
 | `explore` | 要在发现页展示（`hasExplore: true`）或让面板用 `source.explore` 浏览时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`；这是 handler 返回给宿主的格式，HTML 面板 `qingye.source.explore` 拿到的是 `{ items, notice, finished, hasMore, total?, pageCount? }`，见 6.10.2）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
 | `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 `12` 项，键 ≤ `24` 字、值 ≤ `80` 字，详情页统一渲染；`coverHeaders` 最多 `8` 项，在搜索/发现/详情封面加载均生效，自动走插件域名与 Cookie 隔离） | `4s` / `30s` |
 | `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `Chapter[]`，或 `{ chapters: Chapter[] }`，或分组线路 `{ groups: [{ id?, name, chapters: Chapter[] }] }`；单章支持 `{ title, url, isVip?, variable?, lineId?, lineName?, coverUrl?, durationMs?, label?, description? }`（`label` ≤ `32` 字、`description` ≤ `200` 字） | `8s` / `60s` |
@@ -1493,7 +1512,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 - `slot`（可选）：挂载槽位策略，支持 `"bottomBar"`（缺省，同时出现在轻应用与「外观 › 底栏设置」可添加列表中，可固定到首页底栏）与 `"toolsOnly"`（仅在轻应用与插件管理入口打开，不参与首页底栏固定）。
 - `navigationStyle`（可选）：顶部导航栏归谁画，避免宿主标题栏与面板自己的顶栏叠成两层。
   - `"default"`（缺省）：宿主画标题栏（返回 / 标题 / 右上角胶囊），**面板不要再画自己的标题与刷新按钮**。用 `qingye.ui.setTitle()` 更新子页面标题，用 `setNavigation({ canGoBack: true })` + `onBack()` 接管返回，用 `actions` + `onAction()` 把操作放进胶囊菜单，用 `onRefresh()` 接管刷新。
-  - `"custom"`：宿主不画标题栏，只在右上角悬浮胶囊（独立页、Sheet 为「更多 | 关闭」，首页底栏页为「更多」），面板自绘顶栏。顶栏需要用宿主注入的变量避让状态栏和胶囊：
+  - `"custom"`：宿主不画标题栏，只在右上角悬浮胶囊（独立页、Sheet 为「更多 | 关闭」，首页底栏页为「更多」），面板自绘顶栏。面板内有子页面时同样用 `setNavigation({ canGoBack: true })` + `onBack()` 接管系统返回（自绘的返回按钮直接调用同一个返回函数），回到首页后再设回 `false`，处理顺序见 4.3 的「返回键与系统侧滑返回」。顶栏需要用宿主注入的变量避让状态栏和胶囊：
 
     ```css
     .topbar {
