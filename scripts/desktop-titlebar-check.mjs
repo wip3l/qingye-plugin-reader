@@ -13,7 +13,7 @@ const context = vm.createContext({
   window: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 1, TYPE_SYSTEM_GESTURE: 2 } },
 });
 const source = readFileSync(new URL('../entry/src/main/ets/utils/SystemBars.ets', import.meta.url), 'utf8');
-vm.runInContext(stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')), context);
+vm.runInContext(stripTypeScriptTypes(source.replace(/^import [^;]*;\r?\n/gm, '').replace(/^export /gm, '')), context);
 
 function makeWindow() {
   const listeners = new Map();
