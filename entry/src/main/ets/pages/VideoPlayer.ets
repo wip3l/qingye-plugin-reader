@@ -991,7 +991,11 @@ struct VideoPlayerPage {
   }
 
   private prefetchExpired(prefetch: VideoEpisodePrefetch): boolean {
-    return prefetch.result !== null && Date.now() - prefetch.fetchedAt > PAUSE_REFRESH_MS;
+    const result = prefetch.result;
+    if (result === null) return false;
+    if (Date.now() - prefetch.fetchedAt > PAUSE_REFRESH_MS) return true;
+    // 书源给了签名地址的有效期（万象轻页的 expiresAt）：快到期的地址不再拿来用，切过去时现取。
+    return (result.expiresAt || 0) > 0 && Date.now() >= (result.expiresAt || 0) - 15000;
   }
 
   /** 播放进度推进时调用：到点就提前取下一集的地址，buffer 档再提前把开头缓冲好。 */
@@ -1011,8 +1015,9 @@ struct VideoPlayerPage {
       this.startPrefetch(next);
       return;
     }
+    // CENC 加密的集要整份下载解密后才能播，提前缓冲等于在后台下完整集（还可能挤掉当前这集的解密缓存），只预取地址。
     if (this.prefetchMode === 'buffer' && remaining <= PREFETCH_BUFFER_LEAD_SEC && prefetch.result &&
-      !prefetch.attempt && !prefetch.bufferTried && this.prefetchBufferAllowed()) {
+      !prefetch.result.drm && !prefetch.attempt && !prefetch.bufferTried && this.prefetchBufferAllowed()) {
       this.startWarmPlayer(prefetch);
     }
   }
