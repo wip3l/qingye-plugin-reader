@@ -758,7 +758,7 @@ struct VideoPlayerPage {
     pv.reportTrackChanged(target, track.durationMs);
     pv.reportState('buffering');
 
-    const attempt = new VideoNativeAttempt(++this.activeAttemptId, track.source.location);
+    const attempt = new VideoNativeAttempt(++this.activeAttemptId, track.source.location, ++this.attemptKeySeq);
     attempt.surface = new XComponentController();
     attempt.session = new VideoAvSession(
       track.source.location,
