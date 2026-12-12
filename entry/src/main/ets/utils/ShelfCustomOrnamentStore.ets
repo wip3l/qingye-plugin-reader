@@ -142,6 +142,56 @@ export class ShelfCustomOrnamentStore {
     await ShelfCustomOrnamentStore.setShown(context, id, false);
   }
 
+  /**
+   * 从备份的 shelf_ornaments 目录恢复：按 id 合并，同 id 的以备份为准，本机的照留；合并后最多 CUSTOM_MAX 件
+   * （load 也只读这么多），超出的备份摆件不恢复。不能整目录覆盖：那样名单里只剩备份里的几件，
+   * 本机多出来的从名单消失、图片留在目录里没人用。
+   * 最后删掉恢复前就在目录里、或这次拷进来的、名单里没用到的图；恢复期间别处新存的图不碰。
+   */
+  static async restoreFromBackup(context: Context, backupDir: string): Promise<void> {
+    await ShelfCustomOrnamentStore.load(context);
+    const dir = ShelfCustomOrnamentStore.dir(context);
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    const candidates: string[] = fs.listFileSync(dir).filter((name: string): boolean => name.endsWith('.png'));
+    const incoming: ShelfCustomOrnament[] = [];
+    try {
+      const path = `${backupDir}/${ShelfCustomOrnamentStore.INDEX_FILE}`;
+      if (fs.accessSync(path)) {
+        const parsed = JSON.parse(fs.readTextSync(path)) as StoredCustomOrnamentList;
+        const items: StoredCustomOrnament[] = Array.isArray(parsed?.items) ? parsed.items : [];
+        for (const raw of items) {
+          const item = ShelfCustomOrnamentStore.sanitize(raw);
+          if (!item || incoming.some((other: ShelfCustomOrnament): boolean => other.id === item.id)) continue;
+          if (!fs.accessSync(`${backupDir}/${item.file}`)) continue;
+          incoming.push(item);
+        }
+      }
+    } catch (e) {
+      console.warn('读取备份里的摆件名单失败:', e);
+    }
+    const list = ShelfOrnaments.customs().slice();
+    let changed = false;
+    for (const item of incoming) {
+      const index = list.findIndex((other: ShelfCustomOrnament): boolean => other.id === item.id);
+      if (index < 0 && list.length >= ShelfOrnaments.CUSTOM_MAX) continue;
+      fs.copyFileSync(`${backupDir}/${item.file}`, `${dir}/${item.file}`);
+      if (!candidates.includes(item.file)) candidates.push(item.file);
+      item.uri = fileUri.getUriFromPath(`${dir}/${item.file}`);
+      if (index >= 0) list[index] = item;
+      else list.push(item);
+      changed = true;
+    }
+    if (changed) {
+      await ShelfCustomOrnamentStore.save(context, list);
+      ShelfCustomOrnamentStore.apply(list);
+    }
+    for (const name of candidates) {
+      if (!list.some((item: ShelfCustomOrnament): boolean => item.file === name)) {
+        ShelfCustomOrnamentStore.removeFile(context, name);
+      }
+    }
+  }
+
   /** 摆出或收起一件（新加的一件默认摆出）。 */
   static async setShown(context: Context, id: string, on: boolean): Promise<void> {
     const settings = BookshelfDisplaySettingsStore.fromStorage();

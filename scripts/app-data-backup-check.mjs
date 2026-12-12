@@ -160,7 +160,8 @@ function harness(t, nestedTarget = false) {
         reloadFromPersistence: async () => { active.pluginRegistryReloads = (active.pluginRegistryReloads || 0) + 1; }
       })
     },
-    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', load: async () => [] },
+    // 合并恢复本身由 shelf-ornament-restore-check 覆盖；这里只记下被调用。
+    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', load: async () => [], restoreFromBackup: async () => {} },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
     LocalBookService: {
       TYPE_EPUB: 1,
