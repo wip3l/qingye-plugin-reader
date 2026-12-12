@@ -45,6 +45,8 @@ let now = 0, nextTimer = 0;
 const timers = new Map();
 const context = vm.createContext({
   Date: { now: () => now }, Math, Index: { TAB_SWITCH_DURATION: 320 },
+  // 万象轻页的插件底栏页签；这里不放插件页签。
+  isPluginHomeTabId: () => false, parsePluginHomeTabId: () => null,
   setTimeout: (callback, delay) => { timers.set(++nextTimer, { callback, due: now + delay }); return nextTimer; },
   clearTimeout: id => timers.delete(id)
 });
@@ -64,7 +66,7 @@ let hds = true;
 const changes = [];
 Object.assign(home, {
   currentIndex: 0, homeTransitionFrom: -1, homeTransitionTo: -1, homeTransitionTimer: -1,
-  homeTransitionStartedAt: 0, exploreTabMounted: false, syncHomeSystemBars() {},
+  homeTransitionStartedAt: 0, exploreTabMounted: false, syncHomeSystemBars() {}, currentTabStatusBarStyle: () => '',
   // Phone layout with discovery enabled: shelf 0, discovery 1, mine 2; floating (native HDS) tab bar style.
   carScreenOnCar: false, labCarLayoutPreview: false, webParseEnabled: true, extraTabId: () => '',
   homeTabBarStyle: 'floating', homeBarsSyncedDark: -1, appDarkMode: false,
@@ -116,9 +118,9 @@ const indexChangeStart = indexSource.indexOf('  onCurrentIndexChanged(');
 const indexChangeBody = indexSource.slice(indexChangeStart, indexSource.indexOf('\n  }', indexChangeStart) + 4);
 const indexChange = vm.runInContext(stripTypeScriptTypes(`({${indexChangeBody}})`), context);
 const collapse = [0.75, 0.5, 0.5];
-const collapseState = { currentIndex: 0, tabHeaderCollapseProgress: collapse, syncBottomBarCollapse() {},
-  shelfEnterTick: 0, mineSearchActive: false, webParseEnabled: true, extraTabId: () => '',
-  exploreTabIndex: home.exploreTabIndex, mineTabIndex: home.mineTabIndex };
+// 页签下标经 homeTabIds 等算（万象轻页还要看插件页签），沿用上面那份首页状态。
+const collapseState = Object.assign(Object.create(home), { currentIndex: 0, tabHeaderCollapseProgress: collapse,
+  syncBottomBarCollapse() {}, shelfEnterTick: 0, mineSearchActive: false, webParseEnabled: true, extraTabId: () => '' });
 indexChange.onCurrentIndexChanged.call(collapseState);
 assert.equal(collapse[0], 0.75, 'returning shelf keeps bottom-bar progress consistent with its retained header');
 collapseState.currentIndex = 2;

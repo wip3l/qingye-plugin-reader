@@ -166,6 +166,9 @@ Object.assign(bar, {
   globalTtsBarMerged: false,
   globalTtsActive: false,
   supportsImmersiveTabs: () => true,
+  // 万象轻页插件页签可自定状态栏样式；这里没有插件页签。
+  currentTabStatusBarStyle: () => '',
+  syncHomeSystemBars: () => {},
   useFloatingTabs: () => bar.supportsImmersiveTabs(),
   flatTabBarAutoHides: () => false,
   exploreTabIndex: () => 1,
