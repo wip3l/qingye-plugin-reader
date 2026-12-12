@@ -49,10 +49,17 @@ export class VideoAvSession {
   private pendingSubtitlePath: string = '';
   private live: boolean = false;
   private mediaSource: media.MediaSource | null = null;
+  private showFirstFrame: boolean;
+  // 放过才算占着“视频在播”：提前准备好又没轮到播的下一集释放时，不能把正在播的这一集也记成停了。
+  private started: boolean = false;
 
-  /** playlist 不为空时播放列表经本机代理取回处理（书源写了 content.playlist），见 VideoPlaylistProxy。 */
+  /**
+   * playlist 不为空时播放列表经本机代理取回处理（书源写了 content.playlist），见 VideoPlaylistProxy。
+   * showFirstFrame：准备好就把第一帧画到 Surface 上，用于提前准备的下一集，换上来时不是黑屏。
+   */
   constructor(url: string, headers: Record<string, string>, speed: number, listener: VideoAvSessionListener,
-    playlist: VideoPlaylistMode | null = null, drm: MediaDrmSpec | null = null, startMuted: boolean = false) {
+    playlist: VideoPlaylistMode | null = null, drm: MediaDrmSpec | null = null, startMuted: boolean = false,
+    showFirstFrame: boolean = false) {
     this.url = url;
     this.headers = headers;
     this.speed = speed;
@@ -60,6 +67,7 @@ export class VideoAvSession {
     this.listener = listener;
     this.playlist = playlist;
     this.drm = drm;
+    this.showFirstFrame = showFirstFrame;
   }
 
   /** 本机代理最近一次取播放列表失败的原因；没走代理或没失败时为空。 */
@@ -143,7 +151,12 @@ export class VideoAvSession {
         // 请求头交给播放器的每一次请求：发往本机代理的会被忽略，发往源站的分片、密钥照样带上。
         const source = media.createMediaSourceWithUrl(url, this.headers);
         this.mediaSource = source;
-        await player.setMediaSource(source);
+        if (this.showFirstFrame) {
+          const strategy: media.PlaybackStrategy = { showFirstFrameOnPrepare: true };
+          await player.setMediaSource(source, strategy);
+        } else {
+          await player.setMediaSource(source);
+        }
       }
       // setMediaSource 返回不代表已进入 initialized，提前 prepare 会被拒绝。
       await this.waitForState(player, 'initialized');
@@ -180,6 +193,7 @@ export class VideoAvSession {
     const state = player.state;
     if (state !== 'prepared' && state !== 'paused' && state !== 'completed') return;
     player.play().catch((error: Error): void => console.warn('[VideoAvSession] play failed:', error.message));
+    this.started = true;
     AmbientSound.setVideoPlaying(true);
   }
 
@@ -249,7 +263,7 @@ export class VideoAvSession {
   release(): void {
     if (this.released) return;
     this.released = true;
-    AmbientSound.setVideoPlaying(false);
+    if (this.started) AmbientSound.setVideoPlaying(false);
     const player = this.player;
     this.player = null;
     // 唤醒还在等 Surface 的 open()，它看到已释放会自己退出，不会一直挂着。
