@@ -715,6 +715,8 @@ ${'雨停的时候他把伞靠在门边问柜台后的老人这本账簿是谁�
   // 设置页预览这里只看标题排版，主题不带章首装饰。
   sandbox.ReaderChapterHead = { style: () => new sandbox.titleApi.ReaderV2ChapterHeadStyle() };
   if (sandbox.ThemeRuntime && !sandbox.ThemeRuntime.chapterHeadTokens) sandbox.ThemeRuntime.chapterHeadTokens = () => null;
+  // 预览正文按阅读页的办法加段首缩进（previewIndentedBody 用 ReaderTextNormalizer.indentLine）。
+  sandbox.ReaderTextNormalizer = modules.ReaderTextNormalizer;
   const renderSource = read('core/reader/ReaderV2RenderNode.ets');
   const previewSource = read('components/reader/ReaderTypographyPreview.ets');
   vm.runInContext(compile(read('core/reader/ReaderParagraphIndent.ts')) + '\n' +

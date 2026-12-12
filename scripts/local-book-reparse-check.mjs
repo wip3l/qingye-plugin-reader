@@ -124,7 +124,7 @@ class BookChapter {}
 class LocalBookService { static TYPE_TXT = 0; static TYPE_EPUB = 1; static parserRebuilds = new Map();
   static SUPPORTED_FORMATS = ['txt', 'epub', 'mobi', 'azw3', 'azw', 'fb2', 'fbz', 'pdf', 'cbz'];
 ${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'ensurePluginParserCurrent',
-  'rebuildEpubIndex', 'persistEpubChapters']
+  'rebuildEpubIndex', 'oldChapterList', 'persistEpubChapters']
     .map(n => method(serviceFile, n)).join('\n')}
 }; LocalBookService`, {
   appDb: globalThis.__appDb = {},
@@ -162,6 +162,7 @@ function makeEnv({ chapterCount = 3, replaceFails = false, parseDelay = 0 } = {}
     currentEpubChapterPath: async () => '',
     currentEpubChapterContent: async () => '',
     migrateEpubProgress: () => {},
+    relocateEpubMarks: async () => {},
     deleteLocalPath: (_, path) => { log.push(`delete:${path}`); },
     parsePackage: async () => {
       log.push('parse');
