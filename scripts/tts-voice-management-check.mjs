@@ -109,7 +109,8 @@ const manager = vm.runInContext(compile(`class Manager { ${[
   'pluginVoiceBlocked', 'toggleVoiceEnabled', 'toggleVoiceState', 'deleteVoice', 'isCurrentVoice', 'selectNativeVoice',
   'nativeSwipeActions', 'voiceSwipeActions', 'customSelectionKey', 'batchVoices', 'filteredVoices',
   'isVoiceSelected', 'setSelectionKey', 'toggleVoiceSelected', 'isAllSelected', 'toggleAllVoices',
-  'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete'
+  'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete',
+  'dissolveVoices', 'commitVoiceRemoval', 'batchLocalModels', 'batchLocalRemovalTargets', 'removeLocalModels'
 ].map(name => method(managerSource, name)).join('\n')} }; new Manager()`), context);
 Object.assign(manager, { ttsDisabledVoiceKeys: '', ttsCustomVoiceId: '', ttsLocalVoiceId: '',
   ttsPerson: 8, ttsOnline: 1, ttsLanguage: 'zh-CN', ttsStyle: '', searchText: '',
