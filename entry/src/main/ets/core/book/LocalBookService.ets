@@ -1062,7 +1062,9 @@ export class LocalBookService {
 
   /**
    * 解析版本过期、需要按原文件重建目录的本地书（不查库里目录是否丢失）。PDF、WebDAV 与云端占位的书不算：
-   * 它们的重建要联网或很重，留到打开时再做。后台提前整理（LocalParserUpgrader）按这个挑书。
+   * 它们的重建要联网或很重，留到打开时再做。插件导入的格式也不算：要跑插件代码重新解析，插件也可能没装或没加载完，
+   * 且 bookType 为 text 的插件书类型也是 TXT、存的是插件解析版本，按 TXT 版本比会每次启动都被挑中。
+   * 后台提前整理（LocalParserUpgrader）按这个挑书。
    */
   static needsParserUpgrade(book: Book): boolean {
     if (!LocalBookService.isLocalBook(book) || LocalBookService.isPdfBook(book) ||
@@ -1070,9 +1072,11 @@ export class LocalBookService {
       return false;
     }
     if (book.type !== LocalBookService.TYPE_TXT && book.type !== LocalBookService.TYPE_EPUB) return false;
+    const format = LocalBookService.formatOf(book);
+    if (!LocalBookService.SUPPORTED_FORMATS.includes(format)) return false;
     const version = book.getVariable('localParserVersion');
     const current = book.type === LocalBookService.TYPE_TXT ? LocalBookService.TXT_PARSER_VERSION :
-      LocalBookService.parserVersionFor(LocalBookService.formatOf(book));
+      LocalBookService.parserVersionFor(format);
     if (version === current) return false;
     const localPath = book.getVariable('localFilePath');
     return !!localPath && LocalBookService.exists(localPath);
@@ -1156,6 +1160,7 @@ export class LocalBookService {
       !await LocalBookService.lostChapters(context, book)) {
       return false;
     }
+    LocalParserProgressHub.begin(book.bookUrl);
     await appDb.initWithContext(context);
     book.putVariable('localParserVersion', 'importing');
     await appDb.updateBook(book);

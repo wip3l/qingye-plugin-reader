@@ -1250,6 +1250,8 @@ struct VideoPlayerPage {
         progress = Math.max(0, prefetch.fraction);
       } else if (prefetch && prefetch.attempt) {
         status = prefetch.preparedSec >= 0 ? '开头已缓冲好' : '正在缓冲开头';
+      } else if (prefetch && prefetch.result && prefetch.result.drm) {
+        status = '加密剧集只提前取地址，不缓冲';
       } else if (!(prefetch ? this.prefetchNetAllowed(prefetch) : this.prefetchBufferAllowed())) {
         status = '用流量时只取地址';
       } else if (mode === 'full' && prefetch && (prefetch.downloadFailed || (prefetch.result && prefetch.result.playlist))) {
