@@ -47,7 +47,6 @@ struct PyWasmState {
     pkpy::VM* vm = nullptr;
     std::shared_ptr<WasmEngine> engine;
     std::vector<std::weak_ptr<WasmInstance>> liveInstances;
-    std::unordered_map<const void*, std::weak_ptr<WasmInstance>> funcOwners;
     std::unordered_map<const WasmInstance*, std::weak_ptr<PyWasmCallbackBag>> instanceBags;
     pkpy::PyVar externRefsList = nullptr;
     pkpy::PyVar compileErrorCls = nullptr;
@@ -62,10 +61,6 @@ struct PyWasmState {
             std::remove_if(liveInstances.begin(), liveInstances.end(),
                 [](const std::weak_ptr<WasmInstance>& wp) { return wp.expired(); }),
             liveInstances.end());
-        for (auto it = funcOwners.begin(); it != funcOwners.end(); ) {
-            if (it->second.expired()) it = funcOwners.erase(it);
-            else ++it;
-        }
         for (auto it = instanceBags.begin(); it != instanceBags.end(); ) {
             if (it->second.expired()) it = instanceBags.erase(it);
             else ++it;
@@ -82,7 +77,6 @@ struct PyWasmState {
             }
         }
         liveInstances.clear();
-        funcOwners.clear();
         instanceBags.clear();
         pendingCppException = nullptr;
         vm = nullptr;
@@ -304,10 +298,11 @@ static pkpy::PyVar WasmValToPy(pkpy::VM* vm, PyWasmState* st, const qy_wasm_val_
             return pkpy::VAR(static_cast<pkpy::f64>(v.u.f64));
         case QY_WASM_FUNCREF: {
             if (!v.u.funcref) return vm->None;
-            std::shared_ptr<WasmInstance> owner;
-            auto it = st->funcOwners.find(v.u.funcref);
-            if (it != st->funcOwners.end()) {
-                owner = it->second.lock();
+            // 按函数实例反查所属实例（没导出的函数也查得到），句柄持有实例，实例不会先于它释放。
+            std::shared_ptr<WasmInstance> owner = st->engine->ownerOf(v.u.funcref);
+            if (!owner) {
+                vm->TypeError("funcref refers to a WebAssembly instance that is no longer available");
+                return vm->None;
             }
             std::shared_ptr<PyWasmCallbackBag> bag;
             if (owner) {
@@ -900,7 +895,6 @@ static pkpy::PyVar PyWasmInstantiate(pkpy::VM* vm, pkpy::ArgsView args)
             case QY_WASM_EXTERN_FUNC: {
                 auto fn = inst->getExportedFunction(ex.index);
                 if (fn) {
-                    st->funcOwners[fn->raw()] = inst;
                     itemObj = vm->new_user_object<PyWasmHandle>();
                     PyWasmHandle& fh = PyObjGet<PyWasmHandle>(itemObj);
                     fh.kind = PyWasmHandle::Kind::Function;

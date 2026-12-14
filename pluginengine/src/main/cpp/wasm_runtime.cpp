@@ -46,6 +46,71 @@ WasmEngine::WasmEngine(size_t memoryLimitBytes, InterruptChecker checker)
 {
 }
 
+std::shared_ptr<WasmInstance> WasmEngine::ownerOf(const void* funcinst) const
+{
+    if (!funcinst) return nullptr;
+    auto it = funcOwnerKeys_.find(qy_wasm_func_owner(funcinst));
+    if (it == funcOwnerKeys_.end() || !it->second) return nullptr;
+    return it->second->weak_from_this().lock();
+}
+
+void WasmEngine::registerInstance(WasmInstance* inst, const std::vector<const void*>& keys)
+{
+    instances_.insert(inst);
+    for (const void* k : keys) funcOwnerKeys_[k] = inst;
+}
+
+void WasmEngine::unregisterInstance(WasmInstance* inst, const std::vector<const void*>& keys)
+{
+    instances_.erase(inst);
+    for (const void* k : keys) {
+        auto it = funcOwnerKeys_.find(k);
+        if (it != funcOwnerKeys_.end() && it->second == inst) funcOwnerKeys_.erase(it);
+    }
+}
+
+void WasmEngine::scrubFuncrefs(const std::vector<const void*>& keys)
+{
+    if (keys.empty()) return;
+    const std::unordered_set<const void*> dying(keys.begin(), keys.end());
+    std::unordered_set<qy_wasm_table_t*> tables(ownedTables_.begin(), ownedTables_.end());
+    std::unordered_set<qy_wasm_global_t*> globals(ownedGlobals_.begin(), ownedGlobals_.end());
+    for (WasmInstance* inst : instances_) {
+        if (!inst || !inst->raw()) continue;
+        const uint32_t nt = qy_wasm_instance_table_count(inst->raw());
+        for (uint32_t i = 0; i < nt; ++i) {
+            if (auto* t = qy_wasm_instance_get_table(inst->raw(), i)) tables.insert(t);
+        }
+        const uint32_t ng = qy_wasm_instance_global_count(inst->raw());
+        for (uint32_t i = 0; i < ng; ++i) {
+            if (auto* g = qy_wasm_instance_get_global(inst->raw(), i)) globals.insert(g);
+        }
+    }
+    for (qy_wasm_table_t* t : tables) {
+        if (qy_wasm_table_elem_type(t) != QY_WASM_FUNCREF) continue;
+        const uint32_t n = qy_wasm_table_size(t);
+        for (uint32_t i = 0; i < n; ++i) {
+            qy_wasm_val_t v {};
+            if (qy_wasm_table_get(t, i, &v) != 0 || !v.u.funcref) continue;
+            if (dying.count(qy_wasm_func_owner(v.u.funcref)) == 0) continue;
+            qy_wasm_val_t nullRef {};
+            nullRef.type = QY_WASM_FUNCREF;
+            qy_wasm_table_set(t, i, &nullRef);
+        }
+    }
+    for (qy_wasm_global_t* g : globals) {
+        qy_wasm_valtype_t vt = QY_WASM_UNKNOWN;
+        bool mut = false;
+        qy_wasm_global_type(g, &vt, &mut);
+        if (vt != QY_WASM_FUNCREF) continue;
+        qy_wasm_val_t v {};
+        qy_wasm_global_get(g, &v);
+        if (v.u.funcref && dying.count(qy_wasm_func_owner(v.u.funcref)) != 0) {
+            qy_wasm_global_clear_funcref(g);
+        }
+    }
+}
+
 WasmEngine::~WasmEngine()
 {
     if (mc_) {
@@ -329,6 +394,7 @@ size_t WasmMemory::byteLength() const
 WasmTable::~WasmTable()
 {
     if (owned_ && raw_ && engine_) {
+        engine_->ownedTables_.erase(raw_);
         qy_wasm_table_destroy(engine_->memCtx(), raw_);
     }
     raw_ = nullptr;
@@ -362,6 +428,7 @@ std::shared_ptr<WasmTable> WasmTable::create(
     tbl->engine_ = engine;
     tbl->raw_ = raw;
     tbl->owned_ = true;
+    engine->ownedTables_.insert(raw);
     return tbl;
 }
 
@@ -409,6 +476,7 @@ bool WasmTable::grow(uint32_t delta, const qy_wasm_val_t* initVal, uint32_t& pre
 WasmGlobal::~WasmGlobal()
 {
     if (owned_ && raw_ && engine_) {
+        engine_->ownedGlobals_.erase(raw_);
         qy_wasm_global_destroy(engine_->memCtx(), raw_);
     }
     raw_ = nullptr;
@@ -436,6 +504,7 @@ std::shared_ptr<WasmGlobal> WasmGlobal::create(
     glob->engine_ = engine;
     glob->raw_ = raw;
     glob->owned_ = true;
+    engine->ownedGlobals_.insert(raw);
     return glob;
 }
 
@@ -563,8 +632,26 @@ qy_wasm_exec_status_t WasmFunction::call(
 
 /* ==================== WasmInstance ==================== */
 
+std::vector<const void*> WasmInstance::ownerKeys() const
+{
+    std::vector<const void*> keys;
+    if (raw_) keys.push_back(raw_);
+    for (const auto& hb : hostBindings_) {
+        if (hb && hb->raw) keys.push_back(hb->raw);
+    }
+    return keys;
+}
+
 WasmInstance::~WasmInstance()
 {
+    if (registered_ && engine_) {
+        // 先摘掉登记，再把别处 table / global 里指向本实例函数的 funcref 清成 null：
+        // 它们之后若被调用只会 trap，不会跑进已释放的函数实例。
+        const auto keys = ownerKeys();
+        engine_->unregisterInstance(this, keys);
+        engine_->scrubFuncrefs(keys);
+        registered_ = false;
+    }
     if (raw_) {
         qy_wasm_instance_destroy(raw_);
         raw_ = nullptr;
@@ -613,7 +700,10 @@ int WasmInstance::CHostAdapter(
     for (uint32_t i = 0; i < nresults; ++i) {
         outVec[i] = results[i];
     }
-    bool ok = hb->fn(inVec, outVec);
+    // 回调里的脚本可能触发 GC 让本实例的宿主回调被清掉（clearHostCallbacks），先拷一份再调用，
+    // 不在执行中的 std::function 上原地析构。
+    WasmHostFn fn = hb->fn;
+    bool ok = fn(inVec, outVec);
     if (!ok) {
         return 1;
     }
@@ -735,16 +825,26 @@ std::shared_ptr<WasmInstance> WasmInstance::instantiate(
     }
 
     char* err = nullptr;
-    statusOut = qy_wasm_instance_create(
+    statusOut = qy_wasm_instance_link(
         engine->memCtx(),
         module->raw(),
         cBindings.size(),
         cBindings.empty() ? nullptr : cBindings.data(),
-        &WasmEngine::CInterruptAdapter,
-        engine.get(),
         &inst->raw_,
         &err);
     if (statusOut != QY_WASM_OK || !inst->raw_) {
+        errorOut = TakeCError(err, "WebAssembly instantiation failed");
+        return nullptr;
+    }
+    qy_wasm_free_error(err);
+    err = nullptr;
+    // 先登记再跑元素段初始化与 start 函数：期间流出的 funcref 也能查到所属实例。
+    // start 失败时由析构统一摘登记、清理别处的 funcref 并销毁。
+    engine->registerInstance(inst.get(), inst->ownerKeys());
+    inst->registered_ = true;
+    statusOut = qy_wasm_instance_run_init(
+        engine->memCtx(), inst->raw_, &WasmEngine::CInterruptAdapter, engine.get(), &err);
+    if (statusOut != QY_WASM_OK) {
         if (statusOut != QY_WASM_ERR_HOST_EXCEPTION) {
             errorOut = TakeCError(err, "WebAssembly instantiation failed");
         } else {

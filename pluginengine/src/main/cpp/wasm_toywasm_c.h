@@ -231,6 +231,37 @@ qy_wasm_exec_status_t qy_wasm_instance_create(
     char** err_out);
 void qy_wasm_instance_destroy(qy_wasm_instance_t* inst);
 
+/*
+ * Two-step instantiation: link (resolve imports, allocate, materialize memories) without running
+ * element/data initialization or the start function, then run them. Lets the embedder register the
+ * instance before any of its code runs. On run_init failure the instance is NOT destroyed.
+ */
+qy_wasm_exec_status_t qy_wasm_instance_link(
+    qy_wasm_memctx_t* mc,
+    const qy_wasm_module_t* mod,
+    size_t nbindings,
+    const qy_wasm_import_binding_t* bindings,
+    qy_wasm_instance_t** out,
+    char** err_out);
+qy_wasm_exec_status_t qy_wasm_instance_run_init(
+    qy_wasm_memctx_t* mc,
+    qy_wasm_instance_t* inst,
+    qy_wasm_interrupt_cb_t intr_cb,
+    void* intr_userdata,
+    char** err_out);
+
+uint32_t qy_wasm_instance_table_count(const qy_wasm_instance_t* inst);
+uint32_t qy_wasm_instance_global_count(const qy_wasm_instance_t* inst);
+
+/*
+ * Identity of whatever owns a function instance: the toywasm instance for wasm functions, the
+ * qy_wasm_hostfunc_t for host functions. NULL for NULL.
+ */
+const void* qy_wasm_func_owner(const void* funcinst_ptr);
+
+/* Sets a funcref global to null regardless of mutability (used to drop dangling references). */
+void qy_wasm_global_clear_funcref(qy_wasm_global_t* glob);
+
 const void* qy_wasm_instance_get_func(qy_wasm_instance_t* inst, uint32_t funcidx);
 qy_wasm_mem_t* qy_wasm_instance_get_mem(qy_wasm_instance_t* inst, uint32_t memidx);
 qy_wasm_table_t* qy_wasm_instance_get_table(qy_wasm_instance_t* inst, uint32_t tableidx);

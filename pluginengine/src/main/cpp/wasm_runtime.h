@@ -12,6 +12,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace qyplugin {
@@ -100,9 +102,31 @@ public:
         if (callDepth_ > 0) --callDepth_;
     }
 
+    bool inCall() const { return callDepth_ > 0; }
+
     static int CInterruptAdapter(void* userdata);
 
+    /**
+     * The live instance a function reference belongs to (wasm or host function), or null when the
+     * owner is gone or still being destroyed. Covers functions that were never exported.
+     */
+    std::shared_ptr<WasmInstance> ownerOf(const void* funcinst) const;
+
 private:
+    friend class WasmInstance;
+    friend class WasmTable;
+    friend class WasmGlobal;
+
+    void registerInstance(WasmInstance* inst, const std::vector<const void*>& keys);
+    void unregisterInstance(WasmInstance* inst, const std::vector<const void*>& keys);
+    /** Nulls every funcref, in every live table and global, that points into one of `keys`. */
+    void scrubFuncrefs(const std::vector<const void*>& keys);
+
+    std::unordered_map<const void*, WasmInstance*> funcOwnerKeys_;
+    std::unordered_set<WasmInstance*> instances_;
+    std::unordered_set<qy_wasm_table_t*> ownedTables_;
+    std::unordered_set<qy_wasm_global_t*> ownedGlobals_;
+
     size_t memoryLimitBytes_ = 64 * 1024 * 1024;
     qy_wasm_memctx_t* mc_ = nullptr;
     std::atomic<size_t> extraBytes_ { 0 };
@@ -211,6 +235,8 @@ public:
 
     const std::shared_ptr<WasmEngine>& engine() const { return engine_; }
     qy_wasm_table_t* raw() const { return raw_; }
+    /** The instance a borrowed (exported) table belongs to; null for tables created from script. */
+    const std::shared_ptr<WasmInstance>& owner() const { return owner_; }
 
     uint32_t size() const;
     qy_wasm_valtype_t elemType() const;
@@ -248,6 +274,8 @@ public:
 
     const std::shared_ptr<WasmEngine>& engine() const { return engine_; }
     qy_wasm_global_t* raw() const { return raw_; }
+    /** The instance a borrowed (exported) global belongs to; null for globals created from script. */
+    const std::shared_ptr<WasmInstance>& owner() const { return owner_; }
 
     qy_wasm_valtype_t valType() const;
     bool isMutable() const;
@@ -325,6 +353,9 @@ public:
     void clearHostCallbacks();
 
 private:
+    /** Identities qy_wasm_func_owner() reports for this instance's functions (instance + host funcs). */
+    std::vector<const void*> ownerKeys() const;
+
     struct HostBinding {
         WasmEngine* engine = nullptr;
         qy_wasm_hostfunc_t* raw = nullptr;
@@ -348,6 +379,7 @@ private:
     std::vector<std::shared_ptr<WasmInstance>> retainedInstances_;
     std::vector<std::unique_ptr<HostBinding>> hostBindings_;
     qy_wasm_instance_t* raw_ = nullptr;
+    bool registered_ = false;
 };
 
 const char* WasmValTypeName(qy_wasm_valtype_t vt);

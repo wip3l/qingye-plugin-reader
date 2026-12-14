@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace qyplugin {
@@ -27,6 +28,7 @@ JSClassID g_memoryClassId = 0;
 JSClassID g_tableClassId = 0;
 JSClassID g_globalClassId = 0;
 JSClassID g_funcClassId = 0;
+JSClassID g_anchorClassId = 0;
 
 void EnsureClassIdsAllocated()
 {
@@ -38,11 +40,13 @@ void EnsureClassIdsAllocated()
         JS_NewClassID(&g_tableClassId);
         JS_NewClassID(&g_globalClassId);
         JS_NewClassID(&g_funcClassId);
+        JS_NewClassID(&g_anchorClassId);
     });
 }
 
 struct QjsMemoryWrapper;
 struct QjsInstanceWrapper;
+struct QjsInstanceAnchor;
 
 struct QjsWasmState {
     JSContext* ctx = nullptr;
@@ -62,7 +66,13 @@ struct QjsWasmState {
     std::vector<QjsMemoryWrapper*> liveMemories;
     std::vector<QjsInstanceWrapper*> liveInstanceWrappers;
     std::vector<std::weak_ptr<WasmInstance>> liveInstances;
-    std::unordered_map<const void*, std::weak_ptr<WasmInstance>> funcOwners;
+    /** Each live instance's anchor (non-owning; the anchor's finalizer removes its entry). */
+    std::unordered_map<const WasmInstance*, QjsInstanceAnchor*> anchors;
+    /** Function references that crossed into wasm with no instance to hold them; kept until shutdown. */
+    std::vector<JSValue> pinnedFuncs;
+    std::unordered_set<const void*> pinnedFuncPtrs;
+    /** Instances whose anchor died while wasm was running; released once the outermost call returns. */
+    std::vector<std::shared_ptr<WasmInstance>> deferredReleases;
     std::vector<JSValue> externRefs;
 
     bool shuttingDown = false;
@@ -79,6 +89,7 @@ struct QjsMemoryWrapper {
     JSValue cachedBuffer = JS_UNDEFINED;
     uint8_t* lastPtr = nullptr;
     uint32_t lastPages = 0;
+    JSValue importsAnchor = JS_UNDEFINED;
 };
 
 struct QjsTableWrapper {
@@ -92,6 +103,7 @@ struct QjsGlobalWrapper {
     QjsWasmState* state = nullptr;
     std::shared_ptr<WasmGlobal> global;
     JSValue funcRefVal = JS_UNDEFINED;
+    JSValue importsAnchor = JS_UNDEFINED;
 };
 
 struct QjsFuncWrapper {
@@ -105,6 +117,21 @@ struct QjsInstanceWrapper {
     std::shared_ptr<WasmInstance> inst;
     JSValue exportsObj = JS_UNDEFINED;
     JSValue importsAnchor = JS_UNDEFINED;
+};
+
+/**
+ * 每个实例一个 anchor（各包装里的 importsAnchor 字段指向它）：强持有 C++ 实例、它的 import 脚本值，
+ * 以及函数引用流进本实例的其他实例的 anchor。能执行到这个实例的脚本对象（Instance、各项导出、
+ * 由 funcref 生成的函数包装）都引用它，全是 GC 看得见的边，脚本里的环照常回收。
+ * 被回收时先清掉宿主回调：此后若只剩 C++ 侧还拿着这个实例，再调宿主 import 只会抛错，
+ * 不会调到已释放的脚本函数。
+ */
+struct QjsInstanceAnchor {
+    QjsWasmState* state = nullptr;
+    JSValue self = JS_UNDEFINED; // 不加引用：anchor 对象本身，供按实例查找
+    std::shared_ptr<WasmInstance> inst;
+    std::vector<JSValue> values;
+    std::unordered_set<const void*> retainedPtrs;
 };
 
 void MemoryArrayBufferFree(JSRuntime* /*rt*/, void* opaque, void* ptr)
@@ -166,8 +193,13 @@ JSValue ThrowExecError(QjsWasmState* state, qy_wasm_exec_status_t status, const 
 {
     JSContext* ctx = state->ctx;
     switch (status) {
-        case QY_WASM_ERR_HOST_EXCEPTION:
-            return JS_EXCEPTION;
+        case QY_WASM_ERR_HOST_EXCEPTION: {
+            JSValue pending = JS_GetException(ctx);
+            if (!JS_IsNull(pending) && !JS_IsUndefined(pending)) return JS_Throw(ctx, pending);
+            // 宿主回调已被清掉（实例的 anchor 已回收或会话在关闭），没有脚本异常可抛。
+            return ThrowWasmError(ctx, state->runtimeErrorCtor,
+                "WebAssembly host import is no longer available");
+        }
         case QY_WASM_ERR_TIMED_OUT:
         case QY_WASM_ERR_CANCELLED:
             return JS_ThrowInternalError(ctx, "%s", msg.empty() ? "interrupted" : msg.c_str());
@@ -344,6 +376,39 @@ JSValue LookupExternRef(QjsWasmState* state, void* token)
 
 JSValue CreateFuncJsObject(QjsWasmState* state, std::shared_ptr<WasmFunction> fn, JSValueConst importsAnchor = JS_UNDEFINED);
 
+/** inst 的 anchor（不加引用）；没有时为 JS_UNDEFINED。 */
+JSValue AnchorOf(QjsWasmState* state, const WasmInstance* inst)
+{
+    if (!state || !inst) return JS_UNDEFINED;
+    auto it = state->anchors.find(inst);
+    if (it == state->anchors.end() || !it->second) return JS_UNDEFINED;
+    return it->second->self;
+}
+
+/**
+ * 一个 WebAssembly 函数（funcVal）的引用要流进 sink 实例（作为调用参数、宿主 import 的返回值，
+ * 或写进 sink 导出的 table / global）：wasm 可能把它存起来以后再调，所以让 sink 的 anchor
+ * 持有该函数所属实例的 anchor（没有 anchor 时持有函数包装本身），sink 活多久它就活多久。
+ * sink 为空或没有 anchor（还在实例化中）时退回到会话级保留，直到会话关闭。
+ */
+void RetainFuncrefIn(QjsWasmState* state, const WasmInstance* sink, JSValueConst funcVal)
+{
+    if (!state || state->shuttingDown) return;
+    auto* fw = static_cast<QjsFuncWrapper*>(JS_GetOpaque(funcVal, g_funcClassId));
+    if (!fw || !fw->func) return;
+    const WasmInstance* src = fw->func->owner().get();
+    if (src && src == sink) return;
+    JSValueConst keep = JS_IsUndefined(fw->importsAnchor) ? funcVal : static_cast<JSValueConst>(fw->importsAnchor);
+    const void* key = JS_VALUE_GET_PTR(keep);
+    auto it = sink ? state->anchors.find(sink) : state->anchors.end();
+    if (it != state->anchors.end() && it->second) {
+        QjsInstanceAnchor* a = it->second;
+        if (a->retainedPtrs.insert(key).second) a->values.push_back(JS_DupValue(state->ctx, keep));
+        return;
+    }
+    if (state->pinnedFuncPtrs.insert(key).second) state->pinnedFuncs.push_back(JS_DupValue(state->ctx, keep));
+}
+
 bool JsToWasmVal(QjsWasmState* state, qy_wasm_valtype_t vt, JSValueConst jsVal, qy_wasm_val_t& out)
 {
     JSContext* ctx = state->ctx;
@@ -421,12 +486,15 @@ JSValue WasmValToJs(QjsWasmState* state, const qy_wasm_val_t& v)
             return JS_NewFloat64(ctx, v.u.f64);
         case QY_WASM_FUNCREF: {
             if (!v.u.funcref) return JS_NULL;
-            std::shared_ptr<WasmInstance> owner;
-            auto it = state->funcOwners.find(v.u.funcref);
-            if (it != state->funcOwners.end()) {
-                owner = it->second.lock();
+            // 按函数实例反查所属实例（没导出的函数也查得到），包装同时引用它的 anchor：
+            // 拿着这个函数就拿着实例和它的宿主 import。
+            std::shared_ptr<WasmInstance> owner = state->engine->ownerOf(v.u.funcref);
+            if (!owner) {
+                return JS_ThrowTypeError(ctx, "funcref refers to a WebAssembly instance that is no longer available");
             }
-            return CreateFuncJsObject(state, std::make_shared<WasmFunction>(state->engine, std::move(owner), v.u.funcref));
+            JSValue anchor = AnchorOf(state, owner.get());
+            return CreateFuncJsObject(
+                state, std::make_shared<WasmFunction>(state->engine, std::move(owner), v.u.funcref), anchor);
         }
         case QY_WASM_EXTERNREF:
             return LookupExternRef(state, v.u.externref);
@@ -452,6 +520,10 @@ void MemoryFinalizer(JSRuntime* rt, JSValue val)
         auto& vec = w->state->liveMemories;
         vec.erase(std::remove(vec.begin(), vec.end(), w), vec.end());
     }
+    if (!JS_IsUndefined(w->importsAnchor)) {
+        JS_FreeValueRT(rt, w->importsAnchor);
+        w->importsAnchor = JS_UNDEFINED;
+    }
     if (!JS_IsUndefined(w->cachedBuffer)) {
         // 脚本还拿着 memory.buffer 而 Memory 对象先被回收时，这块 ArrayBuffer 出了 liveMemories，
         // 之后扩容（导出函数仍持有实例与线性内存）SyncAllMemories 管不到它，会指向 realloc 前的旧内存。
@@ -471,6 +543,9 @@ void MemoryGcMark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* markFunc)
     auto* w = static_cast<QjsMemoryWrapper*>(JS_GetOpaque(val, g_memoryClassId));
     if (w && !JS_IsUndefined(w->cachedBuffer)) {
         JS_MarkValue(rt, w->cachedBuffer, markFunc);
+    }
+    if (w && !JS_IsUndefined(w->importsAnchor)) {
+        JS_MarkValue(rt, w->importsAnchor, markFunc);
     }
 }
 
@@ -509,6 +584,10 @@ void GlobalFinalizer(JSRuntime* rt, JSValue val)
         JS_FreeValueRT(rt, w->funcRefVal);
         w->funcRefVal = JS_UNDEFINED;
     }
+    if (!JS_IsUndefined(w->importsAnchor)) {
+        JS_FreeValueRT(rt, w->importsAnchor);
+        w->importsAnchor = JS_UNDEFINED;
+    }
     delete w;
 }
 
@@ -518,6 +597,35 @@ void GlobalGcMark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* markFunc)
     if (w && !JS_IsUndefined(w->funcRefVal)) {
         JS_MarkValue(rt, w->funcRefVal, markFunc);
     }
+    if (w && !JS_IsUndefined(w->importsAnchor)) {
+        JS_MarkValue(rt, w->importsAnchor, markFunc);
+    }
+}
+
+void AnchorFinalizer(JSRuntime* rt, JSValue val)
+{
+    auto* a = static_cast<QjsInstanceAnchor*>(JS_GetOpaque(val, g_anchorClassId));
+    if (!a) return;
+    if (a->state && a->inst) {
+        auto it = a->state->anchors.find(a->inst.get());
+        if (it != a->state->anchors.end() && it->second == a) a->state->anchors.erase(it);
+    }
+    if (a->inst) a->inst->clearHostCallbacks();
+    for (JSValue v : a->values) JS_FreeValueRT(rt, v);
+    a->values.clear();
+    if (a->inst && a->state && !a->state->shuttingDown && a->state->engine && a->state->engine->inCall()) {
+        // wasm 还在执行（GC 发生在宿主回调里）：实例可能正被调用，等最外层调用返回再释放。
+        a->state->deferredReleases.push_back(std::move(a->inst));
+    }
+    a->inst.reset();
+    delete a;
+}
+
+void AnchorGcMark(JSRuntime* rt, JSValueConst val, JS_MarkFunc* markFunc)
+{
+    auto* a = static_cast<QjsInstanceAnchor*>(JS_GetOpaque(val, g_anchorClassId));
+    if (!a) return;
+    for (JSValue v : a->values) JS_MarkValue(rt, v, markFunc);
 }
 
 void FuncFinalizer(JSRuntime* rt, JSValue val)
@@ -583,13 +691,16 @@ JSValue WrapModule(QjsWasmState* state, std::shared_ptr<WasmModule> mod)
     return obj;
 }
 
-JSValue WrapMemory(QjsWasmState* state, std::shared_ptr<WasmMemory> mem)
+JSValue WrapMemory(QjsWasmState* state, std::shared_ptr<WasmMemory> mem, JSValueConst importsAnchor = JS_UNDEFINED)
 {
     JSValue obj = JS_NewObjectProtoClass(state->ctx, state->memoryProto, g_memoryClassId);
     if (JS_IsException(obj)) return obj;
     auto* w = new QjsMemoryWrapper();
     w->state = state;
     w->mem = std::move(mem);
+    if (!JS_IsUndefined(importsAnchor)) {
+        w->importsAnchor = JS_DupValue(state->ctx, importsAnchor);
+    }
     state->liveMemories.push_back(w);
     JS_SetOpaque(obj, w);
     return obj;
@@ -609,7 +720,8 @@ JSValue WrapTable(QjsWasmState* state, std::shared_ptr<WasmTable> tbl, JSValueCo
     return obj;
 }
 
-JSValue WrapGlobal(QjsWasmState* state, std::shared_ptr<WasmGlobal> glob, JSValueConst funcRefVal = JS_UNDEFINED)
+JSValue WrapGlobal(QjsWasmState* state, std::shared_ptr<WasmGlobal> glob, JSValueConst funcRefVal = JS_UNDEFINED,
+    JSValueConst importsAnchor = JS_UNDEFINED)
 {
     JSValue obj = JS_NewObjectProtoClass(state->ctx, state->globalProto, g_globalClassId);
     if (JS_IsException(obj)) return obj;
@@ -618,6 +730,9 @@ JSValue WrapGlobal(QjsWasmState* state, std::shared_ptr<WasmGlobal> glob, JSValu
     w->global = std::move(glob);
     if (!JS_IsUndefined(funcRefVal)) {
         w->funcRefVal = JS_DupValue(state->ctx, funcRefVal);
+    }
+    if (!JS_IsUndefined(importsAnchor)) {
+        w->importsAnchor = JS_DupValue(state->ctx, importsAnchor);
     }
     JS_SetOpaque(obj, w);
     return obj;
@@ -646,6 +761,9 @@ JSValue WasmExportedFuncCall(
         JSValueConst arg = (static_cast<int>(i) < argc) ? argv[i] : JS_UNDEFINED;
         if (!JsToWasmVal(state, sig.paramTypes[i], arg, params[i])) {
             return JS_EXCEPTION;
+        }
+        if (sig.paramTypes[i] == QY_WASM_FUNCREF && params[i].u.funcref) {
+            RetainFuncrefIn(state, fw->func->owner().get(), arg);
         }
     }
 
@@ -997,6 +1115,8 @@ JSValue JsTableSet(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst*
             JS_FreeValue(ctx, it->second);
         }
         w->funcWrappers[v.u.funcref] = JS_DupValue(ctx, valArg);
+        // 导出的表在脚本丢掉表包装后仍随实例存活，引用要挂到所属实例上。
+        if (w->table->owner()) RetainFuncrefIn(w->state, w->table->owner().get(), valArg);
     }
     return JS_UNDEFINED;
 }
@@ -1030,6 +1150,7 @@ JSValue JsTableGrow(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst
             JS_FreeValue(ctx, it->second);
         }
         w->funcWrappers[initVal.u.funcref] = JS_DupValue(ctx, argv[1]);
+        if (w->table->owner()) RetainFuncrefIn(w->state, w->table->owner().get(), argv[1]);
     }
     return JS_NewUint32(ctx, prev);
 }
@@ -1109,6 +1230,7 @@ JSValue JsGlobalValueSetter(JSContext* ctx, JSValueConst thisVal, int argc, JSVa
         }
         if (v.u.funcref != nullptr && !JS_IsNull(valArg) && !JS_IsUndefined(valArg)) {
             w->funcRefVal = JS_DupValue(ctx, valArg);
+            if (w->global->owner()) RetainFuncrefIn(w->state, w->global->owner().get(), valArg);
         }
     }
     return JS_UNDEFINED;
@@ -1135,6 +1257,8 @@ JSValue InstantiateModuleInternal(
     std::vector<WasmImportValue> resolvedImports;
     resolvedImports.reserve(imps.size());
     std::vector<JSValue> retainedJs;
+    // 宿主 import 返回的 funcref 要挂到导入它的实例上；实例建好后才填（start 期间为空，走会话级保留）。
+    auto sinkSlot = std::make_shared<const WasmInstance*>(nullptr);
 
     auto cleanupRetained = [&]() {
         for (JSValue v : retainedJs) {
@@ -1179,7 +1303,7 @@ JSValue InstantiateModuleInternal(
                 retainedJs.push_back(val);
                 JSValue rawFn = val;
                 std::vector<qy_wasm_valtype_t> resTypes = imp.resultTypes;
-                binding.hostFn = [state, rawFn, resTypes](
+                binding.hostFn = [state, rawFn, resTypes, sinkSlot](
                     const std::vector<qy_wasm_val_t>& params,
                     std::vector<qy_wasm_val_t>& results) -> bool {
                     JSContext* c = state->ctx;
@@ -1193,12 +1317,16 @@ JSValue InstantiateModuleInternal(
                         }
                         jsArgs.push_back(jv);
                     }
+                    // rawFn 平时由实例的 anchor 持有；调用期间自己再持有一份，
+                    // 回调里触发 GC 回收了 anchor 也不会让正在执行的函数被释放。
+                    JSValue fnRef = JS_DupValue(c, rawFn);
                     JSValue ret = JS_Call(
                         c,
-                        rawFn,
+                        fnRef,
                         JS_UNDEFINED,
                         static_cast<int>(jsArgs.size()),
                         jsArgs.empty() ? nullptr : jsArgs.data());
+                    JS_FreeValue(c, fnRef);
                     for (JSValue a : jsArgs) JS_FreeValue(c, a);
                     if (JS_IsException(ret)) {
                         return false;
@@ -1209,6 +1337,9 @@ JSValue InstantiateModuleInternal(
                     }
                     if (resTypes.size() == 1) {
                         bool ok = JsToWasmVal(state, resTypes[0], ret, results[0]);
+                        if (ok && resTypes[0] == QY_WASM_FUNCREF && results[0].u.funcref) {
+                            RetainFuncrefIn(state, *sinkSlot, ret);
+                        }
                         JS_FreeValue(c, ret);
                         return ok;
                     }
@@ -1225,6 +1356,9 @@ JSValue InstantiateModuleInternal(
                             return false;
                         }
                         bool ok = JsToWasmVal(state, resTypes[ri], elem, results[ri]);
+                        if (ok && resTypes[ri] == QY_WASM_FUNCREF && results[ri].u.funcref) {
+                            RetainFuncrefIn(state, *sinkSlot, elem);
+                        }
                         JS_FreeValue(c, elem);
                         if (!ok) {
                             JS_FreeValue(c, ret);
@@ -1272,7 +1406,12 @@ JSValue InstantiateModuleInternal(
                     cleanupRetained();
                     return JS_EXCEPTION;
                 }
-                JS_FreeValue(ctx, val);
+                // funcref 初值：函数包装随实例的 anchor 一起保留，所属实例不会先于本实例释放。
+                if (imp.valType == QY_WASM_FUNCREF && gv.u.funcref) {
+                    retainedJs.push_back(val);
+                } else {
+                    JS_FreeValue(ctx, val);
+                }
                 std::string gerr;
                 binding.global = WasmGlobal::create(state->engine, imp.valType, false, gv, gerr);
                 if (!binding.global) {
@@ -1302,18 +1441,22 @@ JSValue InstantiateModuleInternal(
         return ThrowExecError(state, status, err);
     }
 
-    JSValue importsAnchor = JS_UNDEFINED;
-    if (!retainedJs.empty()) {
-        importsAnchor = JS_NewArray(ctx);
-        if (JS_IsException(importsAnchor)) {
-            inst->clearHostCallbacks();
-            cleanupRetained();
-            return JS_EXCEPTION;
-        }
-        for (size_t i = 0; i < retainedJs.size(); ++i) {
-            JS_SetPropertyUint32(ctx, importsAnchor, static_cast<uint32_t>(i), retainedJs[i]);
-        }
+    JSValue importsAnchor = JS_NewObjectClass(ctx, g_anchorClassId);
+    if (JS_IsException(importsAnchor)) {
+        inst->clearHostCallbacks();
+        cleanupRetained();
+        return JS_EXCEPTION;
+    }
+    {
+        auto* anchor = new QjsInstanceAnchor();
+        anchor->state = state;
+        anchor->self = importsAnchor;
+        anchor->inst = inst;
+        anchor->values = std::move(retainedJs);
         retainedJs.clear();
+        JS_SetOpaque(importsAnchor, anchor);
+        state->anchors[inst.get()] = anchor;
+        *sinkSlot = inst.get();
     }
 
     JSValue exportsObj = JS_NewObjectProto(ctx, JS_NULL);
@@ -1328,15 +1471,12 @@ JSValue InstantiateModuleInternal(
         switch (ex.kind) {
             case QY_WASM_EXTERN_FUNC: {
                 auto fn = inst->getExportedFunction(ex.index);
-                if (fn) {
-                    state->funcOwners[fn->raw()] = inst;
-                    exVal = CreateFuncJsObject(state, std::move(fn), importsAnchor);
-                }
+                if (fn) exVal = CreateFuncJsObject(state, std::move(fn), importsAnchor);
                 break;
             }
             case QY_WASM_EXTERN_MEMORY: {
                 auto mem = inst->getExportedMemory(ex.index);
-                if (mem) exVal = WrapMemory(state, std::move(mem));
+                if (mem) exVal = WrapMemory(state, std::move(mem), importsAnchor);
                 break;
             }
             case QY_WASM_EXTERN_TABLE: {
@@ -1346,7 +1486,7 @@ JSValue InstantiateModuleInternal(
             }
             case QY_WASM_EXTERN_GLOBAL: {
                 auto glob = inst->getExportedGlobal(ex.index);
-                if (glob) exVal = WrapGlobal(state, std::move(glob));
+                if (glob) exVal = WrapGlobal(state, std::move(glob), JS_UNDEFINED, importsAnchor);
                 break;
             }
             default:
@@ -1583,6 +1723,18 @@ public:
         }
         state.liveInstances.clear();
 
+        // anchor 之后由 JS_FreeContext 的 GC 回收：先断开它们与 state 的联系。
+        for (auto& kv : state.anchors) {
+            if (kv.second) kv.second->state = nullptr;
+        }
+        state.anchors.clear();
+        state.deferredReleases.clear();
+        if (ctx) {
+            for (JSValue v : state.pinnedFuncs) JS_FreeValue(ctx, v);
+        }
+        state.pinnedFuncs.clear();
+        state.pinnedFuncPtrs.clear();
+
         // 释放 exports / imports 可能连带回收还没轮到的其他 Instance 包装（finalizer 会 delete 它），
         // 所以先把要释放的值全部取出、包装断开 state，再统一释放，释放期间不再碰任何包装。
         std::vector<JSValue> instanceValues;
@@ -1660,6 +1812,7 @@ QjsWasmContextPtr InstallQuickJsWebAssembly(
     static const JSClassDef kTableDef = { "WebAssembly.Table", &TableFinalizer, &TableGcMark, nullptr, nullptr };
     static const JSClassDef kGlobalDef = { "WebAssembly.Global", &GlobalFinalizer, &GlobalGcMark, nullptr, nullptr };
     static const JSClassDef kFuncDef = { "WebAssembly.Function", &FuncFinalizer, &FuncGcMark, &WasmExportedFuncCall, nullptr };
+    static const JSClassDef kAnchorDef = { "WebAssembly.InstanceAnchor", &AnchorFinalizer, &AnchorGcMark, nullptr, nullptr };
 
     JS_NewClass(rt, g_stateClassId, &kStateDef);
     JS_NewClass(rt, g_moduleClassId, &kModuleDef);
@@ -1668,6 +1821,7 @@ QjsWasmContextPtr InstallQuickJsWebAssembly(
     JS_NewClass(rt, g_tableClassId, &kTableDef);
     JS_NewClass(rt, g_globalClassId, &kGlobalDef);
     JS_NewClass(rt, g_funcClassId, &kFuncDef);
+    JS_NewClass(rt, g_anchorClassId, &kAnchorDef);
 
     QjsWasmContextPtr holder(new QjsWasmContext());
     QjsWasmState* st = &holder->state;
@@ -1675,7 +1829,13 @@ QjsWasmContextPtr InstallQuickJsWebAssembly(
     st->engine = std::move(engine);
 
     st->engine->setBeforeHostCallHook([st]() { SyncAllMemories(st); });
-    st->engine->setAfterWasmExecHook([st]() { SyncAllMemories(st); });
+    st->engine->setAfterWasmExecHook([st]() {
+        SyncAllMemories(st);
+        if (!st->deferredReleases.empty() && !st->engine->inCall()) {
+            auto released = std::move(st->deferredReleases);
+            st->deferredReleases.clear();
+        }
+    });
 
     /* State carrier object passed via JS_NewCFunctionData. */
     holder->stateCarrier = JS_NewObjectClass(ctx, g_stateClassId);

@@ -15,6 +15,7 @@
 #include "type.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -856,13 +857,11 @@ const void* qy_wasm_hostfunc_ptr(const qy_wasm_hostfunc_t* hf)
 
 /* ==================== Instance ==================== */
 
-qy_wasm_exec_status_t qy_wasm_instance_create(
+qy_wasm_exec_status_t qy_wasm_instance_link(
     qy_wasm_memctx_t* mc,
     const qy_wasm_module_t* mod,
     size_t nbindings,
     const qy_wasm_import_binding_t* bindings,
-    qy_wasm_interrupt_cb_t intr_cb,
-    void* intr_userdata,
     qy_wasm_instance_t** out,
     char** err_out)
 {
@@ -957,6 +956,24 @@ qy_wasm_exec_status_t qy_wasm_instance_create(
         }
     }
 
+    report_clear(&rep);
+    *out = inst;
+    return QY_WASM_OK;
+}
+
+qy_wasm_exec_status_t qy_wasm_instance_run_init(
+    qy_wasm_memctx_t* mc,
+    qy_wasm_instance_t* inst,
+    qy_wasm_interrupt_cb_t intr_cb,
+    void* intr_userdata,
+    char** err_out)
+{
+    if (!mc || !inst) {
+        if (err_out) *err_out = DupString("invalid instance arguments");
+        return QY_WASM_ERR_LINK;
+    }
+    struct report rep;
+    report_init(&rep);
     struct exec_context ectx;
     exec_context_init(&ectx, inst, &mc->mctx);
     ectx.report = &rep;
@@ -970,14 +987,59 @@ qy_wasm_exec_status_t qy_wasm_instance_create(
     qy_wasm_exec_status_t status = RunWithInterruptLoop(&ectx, init_ret, intr_cb, intr_userdata, err_out);
     exec_context_clear(&ectx);
     report_clear(&rep);
+    return status;
+}
 
+qy_wasm_exec_status_t qy_wasm_instance_create(
+    qy_wasm_memctx_t* mc,
+    const qy_wasm_module_t* mod,
+    size_t nbindings,
+    const qy_wasm_import_binding_t* bindings,
+    qy_wasm_interrupt_cb_t intr_cb,
+    void* intr_userdata,
+    qy_wasm_instance_t** out,
+    char** err_out)
+{
+    qy_wasm_instance_t* inst = NULL;
+    qy_wasm_exec_status_t status = qy_wasm_instance_link(mc, mod, nbindings, bindings, &inst, err_out);
+    if (status != QY_WASM_OK) return status;
+    status = qy_wasm_instance_run_init(mc, inst, intr_cb, intr_userdata, err_out);
     if (status != QY_WASM_OK) {
         instance_destroy(inst);
         return status;
     }
-
     *out = inst;
     return QY_WASM_OK;
+}
+
+uint32_t qy_wasm_instance_table_count(const qy_wasm_instance_t* inst)
+{
+    return inst ? inst->tables.lsize : 0;
+}
+
+uint32_t qy_wasm_instance_global_count(const qy_wasm_instance_t* inst)
+{
+    return inst ? inst->globals.lsize : 0;
+}
+
+const void* qy_wasm_func_owner(const void* funcinst_ptr)
+{
+    if (!funcinst_ptr) return NULL;
+    const struct funcinst* fi = (const struct funcinst*)funcinst_ptr;
+    if (fi->is_host) {
+        /* Host functions are only created by qy_wasm_hostfunc_create: base is the first member. */
+        return (const void*)((const char*)fi->u.host.instance - offsetof(struct qy_wasm_hostfunc, base));
+    }
+    return fi->u.wasm.instance;
+}
+
+void qy_wasm_global_clear_funcref(qy_wasm_global_t* glob)
+{
+    if (!glob || glob->type->t != TYPE_funcref) return;
+    struct val v;
+    memset(&v, 0, sizeof(v));
+    v.u.funcref.func = NULL;
+    global_set(glob, &v);
 }
 
 void qy_wasm_instance_destroy(qy_wasm_instance_t* inst)
