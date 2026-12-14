@@ -107,8 +107,12 @@ struct QjsInstanceWrapper {
     JSValue importsAnchor = JS_UNDEFINED;
 };
 
-void MemoryArrayBufferFree(JSRuntime* /*rt*/, void* opaque, void* /*ptr*/)
+void MemoryArrayBufferFree(JSRuntime* /*rt*/, void* opaque, void* ptr)
 {
+    // QuickJS 会对同一个 ArrayBuffer 调两次 free_func：JS_DetachArrayBuffer 时传原 data，
+    // 之后 js_array_buffer_finalizer 不看 detached 标志，再传一次已被置空的 data。
+    // holder 只在第一次释放；这里的 ArrayBuffer 都是非空 data（零长走 JS_NewArrayBufferCopy）。
+    if (!ptr) return;
     auto* holder = static_cast<std::shared_ptr<WasmMemory>*>(opaque);
     delete holder;
 }
