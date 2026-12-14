@@ -247,6 +247,16 @@ bool ExtractWasmBytes(JSContext* ctx, JSValueConst val, std::vector<uint8_t>& ou
     if (JS_IsObject(val)) {
         JSValue bufProp = JS_GetPropertyStr(ctx, val, "buffer");
         if (!JS_IsException(bufProp) && JS_IsObject(bufProp)) {
+            // 先跑完 byteOffset / byteLength 的取值（可能是脚本 getter，里面能 memory.grow 让线性内存
+            // realloc），再取底层指针并立即拷贝，中间不再执行任何脚本。
+            JSValue offProp = JS_GetPropertyStr(ctx, val, "byteOffset");
+            JSValue lenProp = JS_GetPropertyStr(ctx, val, "byteLength");
+            int64_t offI64 = 0;
+            int64_t lenI64 = 0;
+            const bool okOff = !JS_IsException(offProp) && JS_IsNumber(offProp) && JS_ToInt64(ctx, &offI64, offProp) == 0;
+            const bool okLen = !JS_IsException(lenProp) && JS_IsNumber(lenProp) && JS_ToInt64(ctx, &lenI64, lenProp) == 0;
+            JS_FreeValue(ctx, offProp);
+            JS_FreeValue(ctx, lenProp);
             size_t bufSize = 0;
             uint8_t* bufPtr = JS_GetArrayBuffer(ctx, &bufSize, bufProp);
             bool isBuf = (bufPtr != nullptr);
@@ -255,30 +265,20 @@ bool ExtractWasmBytes(JSContext* ctx, JSValueConst val, std::vector<uint8_t>& ou
                 isBuf = (bufSize == 0) && (JS_IsNull(exc) || JS_IsUndefined(exc));
                 JS_FreeValue(ctx, exc);
             }
-            if (isBuf) {
-                JSValue offProp = JS_GetPropertyStr(ctx, val, "byteOffset");
-                JSValue lenProp = JS_GetPropertyStr(ctx, val, "byteLength");
-                int64_t offI64 = 0;
-                int64_t lenI64 = 0;
-                const bool okOff = !JS_IsException(offProp) && JS_IsNumber(offProp) && JS_ToInt64(ctx, &offI64, offProp) == 0;
-                const bool okLen = !JS_IsException(lenProp) && JS_IsNumber(lenProp) && JS_ToInt64(ctx, &lenI64, lenProp) == 0;
-                JS_FreeValue(ctx, offProp);
-                JS_FreeValue(ctx, lenProp);
-                if (okOff && okLen && offI64 >= 0 && lenI64 >= 0 &&
-                    static_cast<size_t>(offI64) <= bufSize &&
-                    static_cast<size_t>(lenI64) <= bufSize - static_cast<size_t>(offI64)) {
-                    if (static_cast<size_t>(lenI64) > MAX_WASM_MODULE_BYTES) {
-                        JS_FreeValue(ctx, bufProp);
-                        typeErrOut = "WebAssembly bytecode exceeds 32 MiB limit";
-                        return false;
-                    }
-                    out.clear();
-                    if (lenI64 > 0 && bufPtr) {
-                        out.assign(bufPtr + offI64, bufPtr + offI64 + lenI64);
-                    }
+            if (isBuf && okOff && okLen && offI64 >= 0 && lenI64 >= 0 &&
+                static_cast<size_t>(offI64) <= bufSize &&
+                static_cast<size_t>(lenI64) <= bufSize - static_cast<size_t>(offI64)) {
+                if (static_cast<size_t>(lenI64) > MAX_WASM_MODULE_BYTES) {
                     JS_FreeValue(ctx, bufProp);
-                    return true;
+                    typeErrOut = "WebAssembly bytecode exceeds 32 MiB limit";
+                    return false;
                 }
+                out.clear();
+                if (lenI64 > 0 && bufPtr) {
+                    out.assign(bufPtr + offI64, bufPtr + offI64 + lenI64);
+                }
+                JS_FreeValue(ctx, bufProp);
+                return true;
             }
         }
         JS_FreeValue(ctx, bufProp);
@@ -453,6 +453,13 @@ void MemoryFinalizer(JSRuntime* rt, JSValue val)
         vec.erase(std::remove(vec.begin(), vec.end(), w), vec.end());
     }
     if (!JS_IsUndefined(w->cachedBuffer)) {
+        // 脚本还拿着 memory.buffer 而 Memory 对象先被回收时，这块 ArrayBuffer 出了 liveMemories，
+        // 之后扩容（导出函数仍持有实例与线性内存）SyncAllMemories 管不到它，会指向 realloc 前的旧内存。
+        // 这里先 detach。state 非空说明 shutdown 还没跑、ctx 仍有效；同一轮 GC 里 buffer 已先被
+        // finalize 时其 class_id 已清零，detach 什么也不做。
+        if (w->state && w->state->ctx) {
+            JS_DetachArrayBuffer(w->state->ctx, w->cachedBuffer);
+        }
         JS_FreeValueRT(rt, w->cachedBuffer);
         w->cachedBuffer = JS_UNDEFINED;
     }
@@ -1576,21 +1583,21 @@ public:
         }
         state.liveInstances.clear();
 
+        // 释放 exports / imports 可能连带回收还没轮到的其他 Instance 包装（finalizer 会 delete 它），
+        // 所以先把要释放的值全部取出、包装断开 state，再统一释放，释放期间不再碰任何包装。
+        std::vector<JSValue> instanceValues;
         for (QjsInstanceWrapper* iw : state.liveInstanceWrappers) {
             if (!iw) continue;
-            if (ctx) {
-                if (!JS_IsUndefined(iw->exportsObj)) {
-                    JS_FreeValue(ctx, iw->exportsObj);
-                    iw->exportsObj = JS_UNDEFINED;
-                }
-                if (!JS_IsUndefined(iw->importsAnchor)) {
-                    JS_FreeValue(ctx, iw->importsAnchor);
-                    iw->importsAnchor = JS_UNDEFINED;
-                }
-            }
+            if (!JS_IsUndefined(iw->exportsObj)) instanceValues.push_back(iw->exportsObj);
+            if (!JS_IsUndefined(iw->importsAnchor)) instanceValues.push_back(iw->importsAnchor);
+            iw->exportsObj = JS_UNDEFINED;
+            iw->importsAnchor = JS_UNDEFINED;
             iw->state = nullptr;
         }
         state.liveInstanceWrappers.clear();
+        if (ctx) {
+            for (JSValue v : instanceValues) JS_FreeValue(ctx, v);
+        }
 
         for (QjsMemoryWrapper* mw : state.liveMemories) {
             if (!mw) continue;
