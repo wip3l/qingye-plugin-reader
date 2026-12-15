@@ -1593,6 +1593,8 @@ struct PluginManagerPage {
         } else {
           AdaptiveSwitch({
             isOn: rec.enabled,
+            // 每张卡片一个开关，挂沉浸材质时一屏六七块逐帧重算，滑动掉帧。
+            immersive: false,
             onChange: (isOn: boolean) => {
               PluginRegistry.getInstance().setPluginEnabled(rec.manifest.id, isOn).then(() => {
                 this.reloadList();

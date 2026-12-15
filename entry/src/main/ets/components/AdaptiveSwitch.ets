@@ -14,13 +14,18 @@ export struct AdaptiveSwitch {
   @Prop isOn: boolean = false;
   @Prop selectedColor?: ResourceColor;
   @Prop switchEnabled: boolean = true;
+  /**
+   * 是否挂系统沉浸材质。材质要逐帧采样背后的内容，滚动列表里每行一个开关时一屏要算好几块，
+   * 快速滑动会掉帧；这类列表传 false，用标准 Toggle 外观。
+   */
+  @Prop immersive: boolean = true;
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   accessibilityLabel: string = '';
   onChange: (isOn: boolean) => void = (_isOn: boolean) => {};
 
   build() {
-    if (ImmersiveMaterialRuntime.supportsHds()) {
+    if (this.immersive && ImmersiveMaterialRuntime.supportsHds()) {
       Toggle({ type: ToggleType.Switch, isOn: this.isOn })
         .selectedColor(this.checkedColor())
         .enabled(this.switchEnabled)
