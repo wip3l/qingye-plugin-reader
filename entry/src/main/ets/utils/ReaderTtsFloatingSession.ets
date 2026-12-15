@@ -398,6 +398,8 @@ export class ReaderTtsFloatingSession {
     ReaderTtsFloatingSession.catalogCurrentIndex = currentIndex;
     ReaderTtsFloatingSession.catalogSelectAction = selectAction;
     ReaderTtsFloatingSession.updateCatalogChapterAvailability(currentIndex);
+    // 听书页的“接下来”按目录和当前序号列几集：插件播放队列换了、或前后两集同名时标题不变，靠这个修订号重画。
+    ReaderTtsFloatingSession.bumpCatalogRevision();
   }
 
   static updateCatalogIndex(ownerId: string, currentIndex: number): void {
@@ -405,6 +407,7 @@ export class ReaderTtsFloatingSession {
     if (ReaderTtsFloatingSession.catalogCurrentIndex === currentIndex) return;
     ReaderTtsFloatingSession.catalogCurrentIndex = currentIndex;
     ReaderTtsFloatingSession.updateCatalogChapterAvailability(currentIndex);
+    ReaderTtsFloatingSession.bumpCatalogRevision();
   }
 
   static catalogTitles(): string[] {

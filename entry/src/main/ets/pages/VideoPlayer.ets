@@ -407,6 +407,8 @@ struct VideoPlayerPage {
       this.stopPlayback();
       this.syncKeepScreenOn();
       this.leaveImmersive();
+      // 进沉浸时避让区监听是在拿到窗口后才挂上的，可能晚于 onPageHide，退出插件视频页时也要摘掉。
+      this.unwatchAvoidArea();
       if (shouldKeepAlive) {
         PluginVideoSession.get().handOffToBackgroundAudio().then((ok: boolean): void => {
           if (delegate) PluginVideoSession.get().detachHost(delegate, ok);

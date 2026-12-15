@@ -2374,7 +2374,9 @@ export struct ReaderTtsPlayerPanel {
 
   upNextVisibleCount(): number {
     const title = this.hostChapterTitle || this.globalTtsChapterTitle;
-    if (title === undefined) return 0;
+    // 读一下目录修订号：插件换了播放队列但当前集标题没变时，“接下来”和“全部 N 集”也要跟着重画。
+    const revision = this.globalTtsCatalogRevision;
+    if (title === undefined || revision < 0) return 0;
     const total = ReaderTtsFloatingSession.catalogCount();
     const current = ReaderTtsFloatingSession.catalogIndex();
     if (total <= 0 || current < 0) return 0;

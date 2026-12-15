@@ -19332,8 +19332,13 @@ export struct BookshelfPage {
 
   /** “本地文件”下面的格式说明：装了格式导入插件的，把插件支持的扩展名也列上。 */
   shelfLocalImportFormatsLabel(): string {
-    const extra = PluginFormatImporterBridge.supportedExtensions().map((e: string) => e.toUpperCase());
-    return ['TXT', 'EPUB', 'MOBI', 'PDF'].concat(extra).concat(['ZIP']).join(' · ');
+    const labels: string[] = ['TXT', 'EPUB', 'MOBI', 'PDF'];
+    for (const ext of PluginFormatImporterBridge.supportedExtensions()) {
+      const label = ext.toUpperCase();
+      if (!labels.includes(label) && label !== 'ZIP') labels.push(label);
+    }
+    labels.push('ZIP');
+    return labels.join(' · ');
   }
 
   openShelfPluginCatalog(conn: BoundPluginContribution<PluginCatalogConnectorContribution>): void {
