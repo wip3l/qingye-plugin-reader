@@ -7,6 +7,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BackgroundPermit } from '../../utils/BackgroundPermit';
 import { LocalBookFile, LocalBookScanResult, LocalBookService } from '../book/LocalBookService';
 import { LocalArchiveImport } from '../book/LocalArchiveImport';
+import { PluginFormatImporterBridge } from '../plugin/PluginFormatImporterBridge';
 
 export type WlanTransferStatus = 'stopped' | 'starting' | 'running' | 'noNetwork' | 'failed';
 export type WlanTransferItemState = 'receiving' | 'importing' | 'imported' | 'duplicate' | 'failed';
@@ -428,7 +429,9 @@ export class WlanTransferServer {
     if (!this.authorized(request)) return this.json(401, this.pairDto(false, '', '需要配对'));
     if (request.method === 'GET' && request.path === '/api/session') {
       const dto = new WlanSessionDto();
-      dto.formats = LocalBookService.SUPPORTED_FORMATS.concat(LocalArchiveImport.FORMATS);
+      // 装了格式导入插件时网页也放行它们的扩展名，和书架上的本地导入一致。
+      dto.formats = LocalBookService.SUPPORTED_FORMATS.concat(LocalArchiveImport.FORMATS,
+        PluginFormatImporterBridge.supportedExtensions().map((ext: string): string => ext.replace(/^\./, '').toLowerCase()));
       dto.maxBytes = WlanTransferServer.MAX_UPLOAD_BYTES;
       return this.json(200, dto);
     }
