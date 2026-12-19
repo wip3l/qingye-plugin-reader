@@ -628,7 +628,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
 | `qingye.secrets.set(key, value)` | `secrets` | 写入加密密钥字符串，返回 `true` |
 | `qingye.kv.get(key, fallback?)` | `storage` | 读取 JSON 值，未命中、已过期或为 `null` 时返回 `fallback`（默认 `null` / `None`） |
-| `qingye.kv.set(key, value, options?)` | `storage` | 保存任意可 JSON 序列化值（单插件总量上限 `8 MiB`）；可选 `{ ttlMs }` 设置毫秒级过期时间，返回 `true` |
+| `qingye.kv.set(key, value, options?)` | `storage` | 保存任意可 JSON 序列化值（单插件总量上限 `8 MiB`）；可选 `{ ttlMs }` 设置毫秒级过期时间，返回 `true`。超过总量上限时抛错，本次写入整个不生效，已有内容不受影响 |
 | `qingye.kv.delete(key)` | `storage` | 删除指定键，返回 `true` |
 | `qingye.kv.deletePrefix(prefix?)` | `storage` | 删除所有以 `prefix` 开头的键（传空串清空全部），返回删除数量 `number` |
 | `qingye.kv.usage()` | `storage` | 返回当前存储用量 `{ bytes, limitBytes, keyCount }` |
@@ -811,7 +811,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 
 | API | 必需权限 | 说明 |
 | --- | --- | --- |
-| `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null` |
+| `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null`。`chapterIndex` / `chapterTitle` 是读者**当前正在读**的章节，不是 `contentProcessor` 正在处理的章节 |
 | `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt }[]` |
 | `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt? }`，返回 `boolean` |
 | `qingye.reader.deleteAnnotation(id)` | `annotations.write` | 删除当前书籍中指定 `id` 的划线/笔记，返回 `boolean` |
@@ -1152,12 +1152,13 @@ playBtn.onclick = () => window.qingye.video.player.play({
 - **必需权限**：`reader.content`（如需书名/作者/书籍地址另需 `bookshelf.read`）。
 - **入参**（CPU `4s` / 墙钟 `10s`）：
   ```json
-  { "text": "本章正文...", "content": "本章正文...", "bookUrl": "...", "bookName": "...", "author": "...", "chapterIndex": 0 }
+  { "text": "本章正文...", "content": "本章正文...", "bookUrl": "...", "bookName": "...", "author": "...", "chapterIndex": 0, "chapterTitle": "..." }
   ```
+  `chapterIndex` / `chapterTitle` 是**正在处理的这一章**，宿主会提前处理相邻章节，它不一定是读者眼前的章节；需要章节信息时请用入参，不要用 `qingye.reader.getBookContext()`（那是当前阅读章节）。
 - **返回值**：直接返回处理后的 `string`，或 `{ "content": "..." }` / `{ "text": "..." }`。
 - **重要提示**：
   - 宿主会在调用前将章节内的插图与互动标记（`[[LEGADO_EPUB_IMAGE:...]]`、`[[LEGADO_READER_ACTION...]]`）临时替换为私有区占位符 `\uE000QYM_<数字>_\uE001`，调用后再还原。请**不要**用正则清除 `\uE000`–`\uE001` 区间字符。
-  - 若处理器抛错或超时，宿主会自动回退保留原文，不中断阅读；修改插件设置后宿主会自动刷新正文缓存签名。
+  - 若处理器抛错或超时，宿主跳过这一步、显示处理前的正文，不中断阅读，并在插件日志里记一条。这样的正文**不会被缓存**：`15` 秒后再次进入该章会重新调用处理器。修改插件设置后宿主会自动刷新正文缓存签名。
 
 ### 6.4 `interaction`（段落互动气泡与面板）
 
@@ -1174,7 +1175,8 @@ playBtn.onclick = () => window.qingye.video.player.play({
 ```
 
 - **必需权限**：`reader.content`。
-- **`fetchHandler` 入参**（CPU `3s` / 墙钟 `20s`）：`{ sourceUrl, sourceName, bookId, chapterId }`。
+- **当前版本不会调用 `fetchHandler`**：字段仍是必填项（清单校验要求），但宿主没有任何流程执行它。正文里已有的 `plugin-interaction://` 互动点击仍会走下面的 `panelHandler` / `panel` 流程。
+- **`fetchHandler` 入参**（预留，CPU `3s` / 墙钟 `20s`）：`{ sourceUrl, sourceName, bookId, chapterId }`。
 - **`fetchHandler` 返回**：
   ```json
   {

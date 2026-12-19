@@ -113,6 +113,7 @@ import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { fileUri } from '../platform/FileUri';
 import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/EpubFixedLayout';
+import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 
 /** 本书的文件排版设置与位置（书籍变量）。 */
 const SCROLL_KEY = 'epubOriginalScroll';
@@ -496,6 +497,7 @@ struct EpubOriginalReadBookPage {
   private pendingBookmark: Bookmark | null = null;
   private book: Book | null = null;
   private bookUrl: string = '';
+  private releasePluginAnnotationSubscription: (() => void) | null = null;
   private extractRoot: string = '';
   /** OPF 里的多看扩展：全屏页与“~slim”图。 */
   private duokan: EpubDuokanPackage = new EpubDuokanPackage();
@@ -737,6 +739,8 @@ struct EpubOriginalReadBookPage {
     this.releaseThemeReveal();
     this.musicUnsubscribe?.();
     this.musicUnsubscribe = null;
+    this.releasePluginAnnotationSubscription?.();
+    this.releasePluginAnnotationSubscription = null;
     EpubAudioPlayer.stop(this.owner);
     this.loadSerial++;
     if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
@@ -921,6 +925,11 @@ struct EpubOriginalReadBookPage {
       await this.loadReaderSettings(context);
       await this.loadBookmarks();
       this.loadAnnotations();
+      this.releasePluginAnnotationSubscription?.();
+      this.releasePluginAnnotationSubscription =
+        PluginReaderSignals.subscribeAnnotationsChanged((bookUrl: string): void => {
+          if (this.alive && bookUrl === this.bookUrl) this.loadAnnotations();
+        });
       this.paged = book.getVariable(SCROLL_KEY) !== '1';
       const zoom = Number(book.getVariable(ZOOM_KEY));
       this.zoom = Number.isFinite(zoom) && zoom >= 50 && zoom <= 250 ? Math.round(zoom) : 100;

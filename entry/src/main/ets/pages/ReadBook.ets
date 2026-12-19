@@ -213,6 +213,7 @@ import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridg
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
 import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import { ReaderSmoothMotion } from '../core/reader/ReaderSmoothMotion';
 import {
@@ -644,6 +645,7 @@ struct ReadBookPage {
   // 阅读页插件面板的返回：返回键先交给面板内部页 / WebView 历史，退无可退才收起弹层（与小程序弹层一致）。
   private readerPluginPanelNav: PluginPanelNavController = new PluginPanelNavController();
   private releasePluginPanelSubscription: (() => void) | null = null;
+  private releasePluginAnnotationSubscription: (() => void) | null = null;
   private readerInlinePageSerial: number = 0;
   private readerCommentPanelHtml: string = '';
   private readerCommentPanelBaseUrl: string = '';
@@ -1912,6 +1914,10 @@ struct ReadBookPage {
     this.releasePluginPanelSubscription = AppPluginHost.subscribePanelOpen((spec: PluginPanelOpenSpec): void => {
       this.openReaderPluginPanel(spec);
     });
+    this.releasePluginAnnotationSubscription?.();
+    this.releasePluginAnnotationSubscription = PluginReaderSignals.subscribeAnnotationsChanged((bookUrl: string): void => {
+      if (bookUrl === (this.book?.bookUrl || this.bookUrl)) this.loadReaderAnnotations();
+    });
 
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
@@ -2166,6 +2172,8 @@ struct ReadBookPage {
     }
     this.releasePluginPanelSubscription?.();
     this.releasePluginPanelSubscription = null;
+    this.releasePluginAnnotationSubscription?.();
+    this.releasePluginAnnotationSubscription = null;
     this.clearLocalRebuildProgress();
     this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
@@ -2348,6 +2356,7 @@ struct ReadBookPage {
     }
     this.releaseReadingCache?.(); this.releaseReadingCache = null;
     this.releasePluginPanelSubscription?.(); this.releasePluginPanelSubscription = null;
+    this.releasePluginAnnotationSubscription?.(); this.releasePluginAnnotationSubscription = null;
     this.stopReaderHoldingHandTracking();
     this.releaseReaderKeyboard();
     this.pauseReaderAutoScroll('已暂停');
@@ -10478,9 +10487,12 @@ struct ReadBookPage {
     let replaced = ReaderActionMarker.limit(
       await ReaderContentPreprocessor.apply(content,
         ReaderReplaceRuleStore.rulesForBook(this.readerReplaceRules, this.book), this.book));
+    let complete = true;
     if (PluginContentBridge.hasActiveContentProcessors()) {
-      replaced = ReaderActionMarker.limit(
-        await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex));
+      const plugged = await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex,
+        this.chapters[chapterIndex]?.title || '');
+      replaced = ReaderActionMarker.limit(plugged.text);
+      complete = plugged.complete;
     }
     // 繁→简在替换净化之后：规则是按原文写的。转换前后等长，按原文记下的进度偏移照常可用。
     if (this.isReaderTextConvertActive()) {
@@ -10498,7 +10510,8 @@ struct ReadBookPage {
     if (elapsedMs >= CooperativeScheduler.DANGEROUS_OPERATION_MS) {
       console.info(`[ReaderPreprocessor] worker elapsed=${elapsedMs}ms input=${content.length}`);
     }
-    ReaderPreparedContentCache.set(key, processed);
+    // 插件失败时这里是没处理过的正文：不缓存，下次进这一章再试（重试间隔由桥接层控制）。
+    if (complete) ReaderPreparedContentCache.set(key, processed);
     // Do not begin native paragraph measurement in the same event-loop turn that publishes a
     // potentially large TaskPool result.
     await CooperativeScheduler.yieldToEventLoop();

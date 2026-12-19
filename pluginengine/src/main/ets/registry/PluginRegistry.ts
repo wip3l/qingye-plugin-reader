@@ -187,6 +187,7 @@ export class PluginRegistry {
         this.pool.releasePlugin(id);
       }
     }
+    if (this.dispatcher) this.dispatcher.forgetAllKv();
     this.initialized = false;
     await this.ensureInitialized();
   }
@@ -656,7 +657,6 @@ export class PluginRegistry {
     const port = PluginEngineHost.port();
     const { dispatcher, pool } = this.ensureRuntime();
     pool.releasePlugin(pluginId);
-    dispatcher.clearLogs(pluginId);
     this.records.delete(pluginId);
     await this.persist();
 
@@ -675,6 +675,7 @@ export class PluginRegistry {
     try {
       await port.savePluginKvJson(pluginId, '');
     } catch (_) {}
+    dispatcher.forgetPlugin(pluginId);
     const basePluginDir = `${port.pluginsRootDir()}/${pluginId}`;
     if (await port.exists(basePluginDir)) {
       await port.removePath(basePluginDir);

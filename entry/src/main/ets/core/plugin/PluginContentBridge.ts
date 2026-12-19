@@ -61,8 +61,19 @@ class CompositePluginInteractionProvider implements ReaderInteractionProvider {
   }
 }
 
+/** 一章正文跑完整条正文处理链的结果。 */
+export class PluginContentResult {
+  text: string = '';
+  /** 有插件失败、超时或还在冷却中时为 false：text 缺了那一步，不能当成最终结果缓存。 */
+  complete: boolean = true;
+}
+
 export class PluginContentBridge {
   private static installed: boolean = false;
+  /** 插件 + 书 + 章 → 失败后到什么时刻才再试。正文不缓存失败结果，没有这个冷却会在每次翻页时重新等一遍超时。 */
+  private static failedUntil: Map<string, number> = new Map<string, number>();
+  private static readonly FAILURE_COOLDOWN_MS: number = 15000;
+  private static readonly MAX_FAILURE_ENTRIES: number = 256;
 
   static install(): void {
     if (PluginContentBridge.installed) return;
@@ -117,53 +128,86 @@ export class PluginContentBridge {
     };
   }
 
+  private static failureKey(pluginId: string, bookUrl: string, chapterIndex: number): string {
+    return `${pluginId}|${bookUrl}|${chapterIndex}`;
+  }
+
+  private static markFailed(key: string): void {
+    PluginContentBridge.failedUntil.delete(key);
+    PluginContentBridge.failedUntil.set(key, Date.now() + PluginContentBridge.FAILURE_COOLDOWN_MS);
+    while (PluginContentBridge.failedUntil.size > PluginContentBridge.MAX_FAILURE_ENTRIES) {
+      const oldest = PluginContentBridge.failedUntil.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      PluginContentBridge.failedUntil.delete(oldest);
+    }
+  }
+
   static async applyContentProcessors(
     content: string,
     book: Book | null,
-    chapterIndex: number
-  ): Promise<string> {
-    if (!content) return '';
-    const processors = PluginRegistry.getInstance().getContentProcessors();
-    if (processors.length === 0) return content;
+    chapterIndex: number,
+    chapterTitle: string
+  ): Promise<PluginContentResult> {
+    const result = new PluginContentResult();
+    result.text = content || '';
+    if (!content) return result;
 
-    let current = content;
-    for (const bound of processors) {
-      // reader.content 只给正文；书名、作者与书籍地址另需 bookshelf.read。
+    for (const bound of PluginRegistry.getInstance().getContentProcessors()) {
+      const pluginId = bound.plugin.manifest.id;
+      const failureKey = PluginContentBridge.failureKey(pluginId, book?.bookUrl || '', chapterIndex);
+      if ((PluginContentBridge.failedUntil.get(failureKey) || 0) > Date.now()) {
+        result.complete = false;
+        continue;
+      }
+      // reader.content 只给正文；书名、作者、书籍地址与章名另需 bookshelf.read。
       const bookFields = pluginReaderContextFields(bound.plugin.manifest, {
         bookUrl: book?.bookUrl || '',
         bookName: book?.name || '',
         author: book?.author || '',
-        chapterTitle: ''
+        chapterTitle: chapterTitle || ''
       });
-      current = await PluginContentBridge.transformPreservingMarkers(
-        current,
-        async (plainText: string): Promise<string> => {
-          const res = await PluginRegistry.getInstance().invokePlugin<unknown>(
-            bound.plugin.manifest.id,
-            bound.contribution.handler,
-            {
-              text: plainText,
-              content: plainText,
-              bookUrl: bookFields['bookUrl'],
-              bookName: bookFields['bookName'],
-              author: bookFields['author'],
-              chapterIndex
-            },
-            { cpuTimeoutMs: 4000, wallTimeoutMs: 10000, interactive: false }
-          );
-          if (typeof res.data === 'string') return res.data;
-          if (res.data && typeof res.data === 'object') {
-            const r = res.data as Record<string, unknown>;
-            if (typeof r['content'] === 'string') return r['content'];
-            if (typeof r['text'] === 'string') return r['text'];
+      try {
+        result.text = await PluginContentBridge.transformPreservingMarkers(
+          result.text,
+          async (plainText: string): Promise<string> => {
+            const res = await PluginRegistry.getInstance().invokePlugin<unknown>(
+              pluginId,
+              bound.contribution.handler,
+              {
+                text: plainText,
+                content: plainText,
+                bookUrl: bookFields['bookUrl'],
+                bookName: bookFields['bookName'],
+                author: bookFields['author'],
+                chapterIndex,
+                chapterTitle: bookFields['chapterTitle']
+              },
+              { cpuTimeoutMs: 4000, wallTimeoutMs: 10000, interactive: false }
+            );
+            if (typeof res.data === 'string') return res.data;
+            if (res.data && typeof res.data === 'object') {
+              const r = res.data as Record<string, unknown>;
+              if (typeof r['content'] === 'string') return r['content'];
+              if (typeof r['text'] === 'string') return r['text'];
+            }
+            return plainText;
           }
-          return plainText;
-        }
-      );
+        );
+        PluginContentBridge.failedUntil.delete(failureKey);
+      } catch (err) {
+        // 这个插件的步骤跳过，用处理前的正文继续；结果标为不完整，冷却过后再进这一章会重试。
+        result.complete = false;
+        PluginContentBridge.markFailed(failureKey);
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn('[PluginContentBridge] 正文处理插件执行异常，保留原文:', message);
+        PluginRegistry.getInstance().appendLog(pluginId, 'warn',
+          `正文处理失败（第 ${chapterIndex + 1} 章），已显示处理前的正文：${message}`);
+      }
     }
-    return current;
+    return result;
   }
 
+  /** 宿主标记换成占位符后交给 transformSegment，结果里再换回来；transformSegment 抛错时原样抛出。 */
   static async transformPreservingMarkers(
     input: string,
     transformSegment: (segment: string) => Promise<string>
@@ -178,17 +222,11 @@ export class PluginContentBridge {
       return `${placeholderPrefix}${idx}${placeholderSuffix}`;
     });
 
-    try {
-      const transformed = await transformSegment(masked);
-      if (markers.length === 0) return transformed;
-      return transformed.replace(
-        /\uE000QYM_(\d+)_\uE001/g,
-        (_full: string, idxStr: string): string => markers[Number(idxStr)] || ''
-      );
-    } catch (err) {
-      console.warn('[PluginContentBridge] 正文处理插件执行异常，保留原文:',
-        err instanceof Error ? err.message : String(err));
-      return input;
-    }
+    const transformed = await transformSegment(masked);
+    if (markers.length === 0) return transformed;
+    return transformed.replace(
+      /\uE000QYM_(\d+)_\uE001/g,
+      (_full: string, idxStr: string): string => markers[Number(idxStr)] || ''
+    );
   }
 }

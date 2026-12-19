@@ -392,6 +392,12 @@ export function normalizePluginSleepMs(raw: unknown): number {
   return Math.floor(value);
 }
 
+/** kv.set 的 ttlMs → 到期时刻；缺省、非数字或 ≤ 0 表示不过期，返回 0。 */
+function kvExpiresAt(raw: unknown): number {
+  const ttlMs = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 0;
+  return ttlMs > 0 ? Date.now() + ttlMs : 0;
+}
+
 function delayMs(ms: number): Promise<void> {
   return new Promise<void>((resolve: () => void) => {
     setTimeout(resolve, ms);
@@ -1660,6 +1666,7 @@ export class PluginHostDispatcher {
   private readonly getConfigMap: (pluginId: string) => Record<string, PluginSettingValue>;
   private readonly setConfigValue: (pluginId: string, key: string, value: unknown) => Promise<void>;
   private readonly kvCache: Map<string, Record<string, unknown>> = new Map();
+  private readonly kvLoading: Map<string, Promise<void>> = new Map();
   private readonly logs: Map<string, PluginLogEntry[]> = new Map();
   private readonly traces: Map<string, PluginNetworkTrace[]> = new Map();
   private readonly dnsVerdicts: Map<string, DnsVerdict> = new Map();
@@ -1767,8 +1774,21 @@ export class PluginHostDispatcher {
   }
 
   private async ensureKv(pluginId: string): Promise<Record<string, unknown>> {
-    const existing = this.kvCache.get(pluginId);
-    if (existing) return existing;
+    if (!this.kvCache.has(pluginId)) {
+      // 并发的首次读取共用一次加载，否则后完成的那次会把前一次之后写入的内容盖掉。
+      let loading = this.kvLoading.get(pluginId);
+      if (!loading) {
+        loading = this.loadKv(pluginId).finally((): void => {
+          if (this.kvLoading.get(pluginId) === loading) this.kvLoading.delete(pluginId);
+        });
+        this.kvLoading.set(pluginId, loading);
+      }
+      await loading;
+    }
+    return this.currentKv(pluginId);
+  }
+
+  private async loadKv(pluginId: string): Promise<void> {
     const raw = await this.port.loadPluginKvJson(pluginId);
     let parsed: Record<string, unknown> = {};
     if (raw) {
@@ -1782,7 +1802,73 @@ export class PluginHostDispatcher {
       }
     }
     this.kvCache.set(pluginId, parsed);
-    return parsed;
+  }
+
+  private currentKv(pluginId: string): Record<string, unknown> {
+    let store = this.kvCache.get(pluginId);
+    if (!store) {
+      store = {};
+      this.kvCache.set(pluginId, store);
+    }
+    return store;
+  }
+
+  /**
+   * KV 写入的唯一入口：在副本上改，通过配额检查后才换成正式内容。超额的写入整个不生效，
+   * 内存里不留痕迹，后面的读写照常。从取当前内容到换上新内容之间没有 await，并发写入不会互相覆盖。
+   * change 返回 false 表示没有改动，不落盘（过期清理本身算改动）。
+   */
+  private async mutateKv(pluginId: string,
+    change: (store: Record<string, unknown>, ttlMap: Record<string, number>) => boolean): Promise<void> {
+    await this.ensureKv(pluginId);
+    const before = this.currentKv(pluginId);
+    const draft: Record<string, unknown> = { ...before };
+    const hadTtl = draft[PluginHostDispatcher.KV_TTL_META_KEY] !== undefined;
+    const ttlMap: Record<string, number> = { ...this.readKvTtlMap(before) };
+    if (hadTtl) draft[PluginHostDispatcher.KV_TTL_META_KEY] = ttlMap;
+    const pruned = this.pruneExpiredKv(draft);
+    if (!change(draft, ttlMap) && !pruned) return;
+    if (Object.keys(ttlMap).length > 0) {
+      draft[PluginHostDispatcher.KV_TTL_META_KEY] = ttlMap;
+    } else {
+      delete draft[PluginHostDispatcher.KV_TTL_META_KEY];
+    }
+    const serialized = JSON.stringify(draft);
+    // 只拦让内容变大的写入：已经超额（旧版本遗留）时，删除和改小必须还能做。
+    if (serialized.length > PluginHostDispatcher.MAX_KV_JSON_BYTES &&
+      serialized.length >= JSON.stringify(before).length) {
+      throw new Error('插件 KV 存储超过 8 MiB 配额上限');
+    }
+    this.kvCache.set(pluginId, draft);
+    await this.port.savePluginKvJson(pluginId, serialized);
+  }
+
+  /** 取当前内容并顺带清掉过期项；返回值只读。 */
+  private async readKv(pluginId: string): Promise<Record<string, unknown>> {
+    const store = await this.ensureKv(pluginId);
+    if (!this.hasExpiredKv(store)) return store;
+    await this.mutateKv(pluginId, (): boolean => false);
+    return this.currentKv(pluginId);
+  }
+
+  private hasExpiredKv(store: Record<string, unknown>): boolean {
+    if (store[PluginHostDispatcher.KV_TTL_META_KEY] === undefined) return false;
+    const ttlMap = this.readKvTtlMap(store);
+    const now = Date.now();
+    return Object.keys(ttlMap).some((key: string): boolean => !(Number(ttlMap[key]) > now));
+  }
+
+  /** 插件卸载：内存里的 KV 也要丢掉，重装后不能读到旧内容。 */
+  forgetPlugin(pluginId: string): void {
+    this.clearLogs(pluginId);
+    this.kvCache.delete(pluginId);
+    this.kvLoading.delete(pluginId);
+  }
+
+  /** 备份恢复后持久化内容整体换了，内存里的旧 KV 作废，否则下一次写入会把恢复的内容盖掉。 */
+  forgetAllKv(): void {
+    this.kvCache.clear();
+    this.kvLoading.clear();
   }
 
   private readKvTtlMap(store: Record<string, unknown>): Record<string, number> {
@@ -1834,14 +1920,6 @@ export class PluginHostDispatcher {
         out.push(rel);
       }
     }
-  }
-
-  private async flushKv(pluginId: string, store: Record<string, unknown>): Promise<void> {
-    const serialized = JSON.stringify(store);
-    if (serialized.length > PluginHostDispatcher.MAX_KV_JSON_BYTES) {
-      throw new Error('插件 KV 存储超过 8 MiB 配额上限');
-    }
-    await this.port.savePluginKvJson(pluginId, serialized);
   }
 
   /**
@@ -2156,10 +2234,7 @@ export class PluginHostDispatcher {
       }
 
       case 'kv.get': {
-        const store = await this.ensureKv(manifest.id);
-        if (this.pruneExpiredKv(store)) {
-          await this.flushKv(manifest.id, store);
-        }
+        const store = await this.readKv(manifest.id);
         const k = String(meta['key'] || '');
         if (k === PluginHostDispatcher.KV_TTL_META_KEY) {
           return { metaJson: 'null' };
@@ -2168,51 +2243,35 @@ export class PluginHostDispatcher {
       }
 
       case 'kv.set': {
-        const store = await this.ensureKv(manifest.id);
         const k = String(meta['key'] || '');
         if (!k || k === PluginHostDispatcher.KV_TTL_META_KEY) {
           throw new Error('kv.set 键名无效');
         }
-        this.pruneExpiredKv(store);
-        store[k] = meta['value'];
-        const ttlMsRaw = meta['ttlMs'];
-        const ttlMs = typeof ttlMsRaw === 'number' && Number.isFinite(ttlMsRaw) ? Math.floor(ttlMsRaw) : 0;
-        const ttlMap = this.readKvTtlMap(store);
-        if (ttlMs > 0) {
-          ttlMap[k] = Date.now() + ttlMs;
-          store[PluginHostDispatcher.KV_TTL_META_KEY] = ttlMap;
-        } else if (ttlMap[k] !== undefined) {
-          delete ttlMap[k];
-          if (Object.keys(ttlMap).length === 0) {
-            delete store[PluginHostDispatcher.KV_TTL_META_KEY];
-          }
-        }
-        await this.flushKv(manifest.id, store);
+        const expiresAt = kvExpiresAt(meta['ttlMs']);
+        await this.mutateKv(manifest.id, (store: Record<string, unknown>, ttlMap: Record<string, number>): boolean => {
+          store[k] = meta['value'];
+          if (expiresAt > 0) ttlMap[k] = expiresAt;
+          else delete ttlMap[k];
+          return true;
+        });
         return { metaJson: 'true' };
       }
 
       case 'kv.delete': {
-        const store = await this.ensureKv(manifest.id);
         const k = String(meta['key'] || '');
         if (k && k !== PluginHostDispatcher.KV_TTL_META_KEY) {
-          delete store[k];
-          const ttlMap = this.readKvTtlMap(store);
-          if (ttlMap[k] !== undefined) {
+          await this.mutateKv(manifest.id, (store: Record<string, unknown>, ttlMap: Record<string, number>): boolean => {
+            const existed = store[k] !== undefined;
+            delete store[k];
             delete ttlMap[k];
-            if (Object.keys(ttlMap).length === 0) {
-              delete store[PluginHostDispatcher.KV_TTL_META_KEY];
-            }
-          }
-          await this.flushKv(manifest.id, store);
+            return existed;
+          });
         }
         return { metaJson: 'true' };
       }
 
       case 'kv.keys': {
-        const store = await this.ensureKv(manifest.id);
-        if (this.pruneExpiredKv(store)) {
-          await this.flushKv(manifest.id, store);
-        }
+        const store = await this.readKv(manifest.id);
         return {
           metaJson: JSON.stringify(
             Object.keys(store).filter((k) => k !== PluginHostDispatcher.KV_TTL_META_KEY)
@@ -2221,33 +2280,24 @@ export class PluginHostDispatcher {
       }
 
       case 'kv.deletePrefix': {
-        const store = await this.ensureKv(manifest.id);
         const prefix = String(meta['prefix'] || '');
-        const pruned = this.pruneExpiredKv(store);
-        const ttlMap = this.readKvTtlMap(store);
         let removed = 0;
-        for (const k of Object.keys(store)) {
-          if (k === PluginHostDispatcher.KV_TTL_META_KEY) continue;
-          if (!prefix || k.startsWith(prefix)) {
-            delete store[k];
-            if (ttlMap[k] !== undefined) delete ttlMap[k];
-            removed++;
+        await this.mutateKv(manifest.id, (store: Record<string, unknown>, ttlMap: Record<string, number>): boolean => {
+          for (const k of Object.keys(store)) {
+            if (k === PluginHostDispatcher.KV_TTL_META_KEY) continue;
+            if (!prefix || k.startsWith(prefix)) {
+              delete store[k];
+              delete ttlMap[k];
+              removed++;
+            }
           }
-        }
-        if (Object.keys(ttlMap).length === 0) {
-          delete store[PluginHostDispatcher.KV_TTL_META_KEY];
-        }
-        if (removed > 0 || pruned) {
-          await this.flushKv(manifest.id, store);
-        }
+          return removed > 0;
+        });
         return { metaJson: JSON.stringify(removed) };
       }
 
       case 'kv.usage': {
-        const store = await this.ensureKv(manifest.id);
-        if (this.pruneExpiredKv(store)) {
-          await this.flushKv(manifest.id, store);
-        }
+        const store = await this.readKv(manifest.id);
         const serialized = JSON.stringify(store);
         const keyCount = Object.keys(store).filter((k) => k !== PluginHostDispatcher.KV_TTL_META_KEY).length;
         return {

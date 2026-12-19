@@ -105,6 +105,7 @@ import { HuksSecretStore } from '../../utils/HuksSecretStore';
 import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
+import { PluginReaderSignals } from './PluginReaderSignals';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
 import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
 import { PluginAudioBridge } from './PluginAudioBridge';
@@ -815,6 +816,7 @@ ${spec.host}${reasonLine}
     ann.updateTime = ann.createTime;
     if (!ann.quote) return false;
     await db.insertBookAnnotation(ann);
+    PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
     return true;
   }
 
@@ -830,6 +832,7 @@ ${spec.host}${reasonLine}
       return false;
     }
     await db.deleteBookAnnotationsById([numericId]);
+    PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
     return true;
   }
 
