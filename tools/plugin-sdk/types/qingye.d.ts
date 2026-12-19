@@ -13,6 +13,10 @@ export interface QingyeEnvInfo {
   capabilities?: {
     /** contentSources 漫画图片条目支持 `reorder`（原生条带重排）。 */
     pluginImageReorder?: boolean;
+    /** 支持 `reader.invalidateContent`。 */
+    readerInvalidateContent?: boolean;
+    /** `contentProcessor` 可返回 `{ text, deferred }`，先显示正文、后台补全。 */
+    contentProcessorDeferred?: boolean;
   };
 }
 
@@ -1035,6 +1039,11 @@ export interface QingyeHostNamespace {
   };
   readonly reader: {
     getBookContext(): QingyeBookContext | null;
+    /**
+     * 让当前书的某一章重新走一遍正文处理并就地重排（需 `reader.content`，且插件声明了 `contentProcessor`）。
+     * 省略 `chapterIndex` 指当前阅读章节；没有打开书、章节越界返回 false。每分钟最多 20 次，正文处理函数里不能调用。
+     */
+    invalidateContent(options?: { chapterIndex?: number } | number): boolean;
     getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
     addAnnotation(spec: QingyeAddAnnotationSpec): boolean;
     deleteAnnotation(id: string): boolean;
@@ -1196,6 +1205,28 @@ export interface QingyeHostNamespace {
   };
 }
 
+/** `contentProcessor` 的入参：`chapterIndex` / `chapterTitle` 是正在处理的章节，不一定是读者眼前的章节。 */
+export interface QingyeContentProcessorPayload {
+  text: string;
+  content: string;
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+}
+
+/** `contentProcessor` 的对象形返回值。 */
+export interface QingyeContentProcessorResult {
+  text?: string;
+  content?: string;
+  /**
+   * 先显示 `text`，`handler` 在后台运行（墙钟 45 秒）把数据写进插件自己的存储；成功后宿主重新处理这一章并就地重排。
+   * 重新处理时返回的 `deferred` 会被忽略。`handler` 返回 `false` 表示没有新内容，不重排。
+   */
+  deferred?: { handler: string; payload?: Record<string, unknown> };
+}
+
 /** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
 export interface QingyeWebPanelBridge {
   readonly initData: Record<string, unknown>;
@@ -1243,6 +1274,8 @@ export interface QingyeWebPanelBridge {
   };
   readonly reader: {
     getBookContext(): Promise<QingyeBookContext | null>;
+    /** 见后台版 `reader.invalidateContent`。 */
+    invalidateContent(options?: { chapterIndex?: number } | number): Promise<boolean>;
     getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
     addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
     deleteAnnotation(id: string): Promise<boolean>;

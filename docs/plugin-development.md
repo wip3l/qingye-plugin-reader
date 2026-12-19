@@ -508,7 +508,7 @@ def run_calc(payload):
 | `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询（注：面板版 `kv.get(key)` 不接收 `fallback` 第二参数，未命中或过期返回 `null`） |
 | `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes`（支持 `Uint8Array`/`ArrayBuffer`）/ `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
 | `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` / `batch(requests, opts?)` / `all(...)` | 经宿主权限与域名白名单代发单个或受控并发 HTTP(S) 请求（需 `network`；如需发送 `PUT` / `DELETE` / `HEAD` 或二进制 `POST` 请求体，请用 `window.qingye.invoke('http.request', opts, bytes)`） |
-| `window.qingye.reader.*` | `getBookContext()`、`getAnnotations(chapterIndex?)`、`addAnnotation(spec)`、`deleteAnnotation(id)`、`getBookmarks()`、`addBookmark(spec)`（需对应 `bookshelf.read` / `annotations.*`） |
+| `window.qingye.reader.*` | `getBookContext()`、`invalidateContent({ chapterIndex? })`、`getAnnotations(chapterIndex?)`、`addAnnotation(spec)`、`deleteAnnotation(id)`、`getBookmarks()`、`addBookmark(spec)`（需对应 `bookshelf.read` / `annotations.*`） |
 | `window.qingye.plugin.*` | 受控插件管理桥接：`getSummary()`、`openRoute(target, options?)`、`install(spec, bytes?)`、`onChange(fn)`（需 `plugin.manage`；`openRoute` 与 `install` 须在用户手势中调用） |
 | `window.qingye.source.*` / `sync.*` / `account.*` / `mimo.*` / `cast.*` / `aiSuperRes.*` / `aiColor.*` / `aiTranslate.*` / `aiSubtitle.*` / `eyeTurn.*` | 官方可选功能管理桥接（需对应 `*.manage` 权限） |
 | `window.qingye.audio.ambient.*` | 后台白噪音/听书伴音多轨托管：`play` / `setVolume` / `setMasterVolume` / `pause` / `resume` / `stop` / `setFollowPrimary` / `setTimer` / `getState` / `onStateChange`（需 `audio.ambient`） |
@@ -812,6 +812,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | API | 必需权限 | 说明 |
 | --- | --- | --- |
 | `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null`。`chapterIndex` / `chapterTitle` 是读者**当前正在读**的章节，不是 `contentProcessor` 正在处理的章节 |
+| `qingye.reader.invalidateContent({ chapterIndex? })` | `reader.content` | 让当前书的某一章（省略为当前阅读章节）重新走一遍正文处理并就地重排，返回是否受理（没有打开书、章节越界、插件没有 `contentProcessor` 时为 `false`）。每分钟最多 `20` 次；正文处理函数及其 `deferred` 函数里不能调用。能力标记 `capabilities.readerInvalidateContent` |
 | `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt }[]` |
 | `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt? }`，返回 `boolean` |
 | `qingye.reader.deleteAnnotation(id)` | `annotations.write` | 删除当前书籍中指定 `id` 的划线/笔记，返回 `boolean` |
@@ -1156,6 +1157,26 @@ playBtn.onclick = () => window.qingye.video.player.play({
   ```
   `chapterIndex` / `chapterTitle` 是**正在处理的这一章**，宿主会提前处理相邻章节，它不一定是读者眼前的章节；需要章节信息时请用入参，不要用 `qingye.reader.getBookContext()`（那是当前阅读章节）。
 - **返回值**：直接返回处理后的 `string`，或 `{ "content": "..." }` / `{ "text": "..." }`。
+- **需要联网时不要让正文等网络**：返回 `{ text, deferred: { handler, payload? } }`，宿主立即显示 `text`，再在后台调用 `handler`。`handler` 把拿到的数据写进插件自己的存储，完成后宿主重新处理这一章，并按读到的文字就地重排，不跳页。
+  ```js
+  export async function process({ text, chapterIndex, bookUrl }) {
+    const key = `notes:${bookUrl}:${chapterIndex}`;
+    const notes = qingye.kv.get(key);
+    if (!notes) return { text, deferred: { handler: 'fetchNotes', payload: { key } } };
+    return mergeNotes(text, notes);
+  }
+  export async function fetchNotes({ key, chapterIndex }) {
+    const res = qingye.http.get(`https://api.example.com/notes?chapter=${chapterIndex}`);
+    const notes = JSON.parse(res.text);
+    qingye.kv.set(key, notes, { ttlMs: 86400000 });
+    return notes.length > 0; // 返回 false：没有新内容，不重排
+  }
+  ```
+  - `handler` 的入参是 `payload` 加上宿主填写的 `bookUrl`、`bookName`、`author`、`chapterIndex`、`chapterTitle`（权限规则与处理器相同），CPU `4s` / 墙钟 `45s`，按后台调用处理（不能弹窗）。
+  - 重新处理时返回的 `deferred` 会被忽略，不会循环；`handler` 抛错则保留当前正文，`15` 秒后再次进入该章会重试。同一插件最多同时跑 `2` 个补全，其余排队。
+  - 翻页、滚动、选中文字、朗读、打开评论面板时不会重排，等停下来再换；相邻章节的预加载同样适用。
+  - 用 `(await qingye.env.info()).capabilities?.contentProcessorDeferred` 判断是否支持；旧版宿主会忽略 `deferred`，只显示 `text`。
+- 插件数据在别处变了（例如面板里改了选项），调用 `qingye.reader.invalidateContent({ chapterIndex? })` 让该章重新处理。
 - **重要提示**：
   - 宿主会在调用前将章节内的插图与互动标记（`[[LEGADO_EPUB_IMAGE:...]]`、`[[LEGADO_READER_ACTION...]]`）临时替换为私有区占位符 `\uE000QYM_<数字>_\uE001`，调用后再还原。请**不要**用正则清除 `\uE000`–`\uE001` 区间字符。
   - 若处理器抛错或超时，宿主跳过这一步、显示处理前的正文，不中断阅读，并在插件日志里记一条。这样的正文**不会被缓存**：`15` 秒后再次进入该章会重新调用处理器。修改插件设置后宿主会自动刷新正文缓存签名。

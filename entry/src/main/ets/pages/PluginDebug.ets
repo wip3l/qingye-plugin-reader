@@ -5,6 +5,7 @@ import { HttpClient } from '@legado/sourceengine';
 import {
   InstalledPluginRecord,
   PluginLogEntry,
+  PluginInvocationRecord,
   PluginNetworkTrace,
   PluginRegistry,
   PluginRuntimeMetrics,
@@ -36,6 +37,7 @@ struct PluginDebugPage {
   @State logs: PluginLogEntry[] = [];
   @State traces: PluginNetworkTrace[] = [];
   @State expandedTrace: number = -1;
+  @State invocations: PluginInvocationRecord[] = [];
 
   aboutToAppear(): void {
     this.syncBars();
@@ -122,6 +124,16 @@ struct PluginDebugPage {
     this.logs = reg.getLogs(this.selectedPluginId);
     this.traces = reg.getNetworkTraces(this.selectedPluginId);
     this.expandedTrace = -1;
+    this.invocations = reg.getInvocations(this.selectedPluginId).reverse();
+  }
+
+  /** 一次函数调用：函数名、耗时拆分、是否后台、失败原因。 */
+  private invocationText(item: PluginInvocationRecord): string {
+    const parts: string[] = [`CPU ${Math.round(item.cpuMs)}ms`, `宿主 ${Math.round(item.hostWaitMs)}ms/${item.hostCalls} 次`];
+    if (item.queuedMs >= 5) parts.push(`排队 ${item.queuedMs}ms`);
+    if (!item.interactive) parts.push('后台');
+    const state = item.timedOut ? '超时' : (item.error ? '失败' : '完成');
+    return `${item.handler} → ${state} ${item.durationMs}ms（${parts.join('，')}）${item.error ? `\n${item.error}` : ''}`;
   }
 
   private async runHandlerTest(): Promise<void> {
@@ -221,6 +233,11 @@ struct PluginDebugPage {
     lines.push(`## 控制台日志 (${this.logs.length})`);
     for (const entry of this.logs) {
       lines.push(`[${new Date(entry.timestamp).toISOString()}] [${entry.level.toUpperCase()}] ${entry.message}`);
+    }
+    lines.push('');
+    lines.push(`## 最近调用 (${this.invocations.length})`);
+    for (const item of this.invocations) {
+      lines.push(`[${new Date(item.timestamp).toISOString()}] ${this.invocationText(item).split('\n').join('\n    ')}`);
     }
     lines.push('');
     lines.push(`## 网络请求轨迹 (${this.traces.length})`);
@@ -418,6 +435,26 @@ struct PluginDebugPage {
       .padding(AppSpacing.LG)
       .borderRadius(ThemeRuntime.cardRadius())
       .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+
+      if (this.invocations.length > 0) {
+        Column({ space: 4 }) {
+          Text(`最近调用 (${this.invocations.length})`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          ForEach(this.invocations, (item: PluginInvocationRecord) => {
+            Text(this.invocationText(item))
+              .fontSize(12)
+              .fontColor(item.error ? ThemeRuntime.dangerColor(this.appDarkMode) :
+                ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .wordBreak(WordBreak.BREAK_ALL)
+          }, (item: PluginInvocationRecord, idx: number) => `inv_${idx}_${item.timestamp}_${item.handler}`)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
 
       if (this.traces.length > 0) {
         Column({ space: 4 }) {

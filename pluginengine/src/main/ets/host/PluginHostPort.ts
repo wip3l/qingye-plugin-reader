@@ -752,6 +752,8 @@ export interface PluginEngineHostPort {
 
   // Reader & UI hooks
   getActiveBookContext(): Promise<PluginBookContext | null>;
+  /** 让当前书的某一章重新走一遍正文处理；chapterIndex 为 -1 时指当前阅读章节。没有打开书或章节越界返回 false。 */
+  invalidateReaderContent?(chapterIndex: number): Promise<boolean>;
   getBookAnnotations(chapterIndex: number): Promise<PluginAnnotationItem[]>;
   addBookAnnotation(spec: Record<string, Object | null>): Promise<boolean>;
   deleteBookAnnotation?(id: string): Promise<boolean>;

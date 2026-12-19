@@ -84,7 +84,7 @@ function harness(options={}) {
     readerTypographyCacheIdentity:()=>'font',readerEffectivePageTurnMode:()=>2,
     isMirroringActiveTtsForCurrentBook:()=>!!options.mirror,
     ttsReader:{isSpeaking:()=>!!options.owner,isPaused:()=>!!options.owner},pauseReaderAutoScroll:()=>{},
-    prepareReaderContentRules:async b=>b,buildPagedSourceText:(_,b)=>b,
+    prepareReaderContentRules:async b=>b,schedulePluginContentRefresh(){},buildPagedSourceText:(_,b)=>b,
     buildReaderPaginationCacheKey:()=> 'target',getCachedReaderPagination:()=>options.cached||null,
     createIncrementalReaderPagination:(body,chapter,count,register)=>{
       assert.equal(register,false,'preflight must not overwrite visible V2 session');

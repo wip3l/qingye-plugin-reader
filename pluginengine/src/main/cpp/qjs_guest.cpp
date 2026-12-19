@@ -324,6 +324,8 @@ const char* kJsPrelude = R"JS(
     }),
     reader: Object.freeze({
       getBookContext: () => call('reader.getBookContext', {}),
+      invalidateContent: (options) => call('reader.invalidateContent',
+        typeof options === 'number' ? { chapterIndex: options } : (options || {})),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
       addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
       deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),

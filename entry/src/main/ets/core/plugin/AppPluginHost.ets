@@ -105,7 +105,9 @@ import { HuksSecretStore } from '../../utils/HuksSecretStore';
 import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
+import { PluginContentBridge } from './PluginContentBridge';
 import { PluginReaderSignals } from './PluginReaderSignals';
+import { ReaderPreparedContentCache } from '../reader/ReaderPreparedContentCache';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
 import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
 import { PluginAudioBridge } from './PluginAudioBridge';
@@ -183,6 +185,9 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginMimoReadingBridge.install();
     PluginCastReadingBridge.install();
     PluginAiFeaturesBridge.install();
+    PluginReaderSignals.setContentFallback((bookUrl: string, chapterIndex: number): void => {
+      ReaderPreparedContentCache.forgetChapter(bookUrl, chapterIndex);
+    });
     PluginHomeTabBridge.install(appCtx, (pluginId: string, data: Object | null): void => {
       host.postMessageToOpenPanel(pluginId, data);
     });
@@ -766,6 +771,15 @@ ${spec.host}${reasonLine}
       chapterIndex: idx,
       chapterTitle: ch ? ch.title : ''
     };
+  }
+
+  async invalidateReaderContent(chapterIndex: number): Promise<boolean> {
+    const engine = ReadBookEngine.get();
+    const book = engine.book;
+    const index = chapterIndex < 0 ? engine.curIdx : chapterIndex;
+    if (!book || index < 0 || index >= engine.chapters.length) return false;
+    PluginContentBridge.invalidateChapter(book.bookUrl, index);
+    return true;
   }
 
   async getBookAnnotations(chapterIndex: number): Promise<PluginAnnotationItem[]> {

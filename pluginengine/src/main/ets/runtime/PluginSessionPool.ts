@@ -60,6 +60,25 @@ export interface PluginInvokeOptions {
   bytes?: Uint8Array;
   /** 是否处于用户前台交互触发上下文；后台管道传 false 以禁用系统保存/分享弹窗。默认 true。 */
   interactive?: boolean;
+  /** 正文处理链里的调用（contentProcessor 及其补全函数）：里面不能再要求刷新正文，否则会自己触发自己。 */
+  contentPipeline?: boolean;
+}
+
+/** 一次插件函数调用的记录，供调试台查看。 */
+export interface PluginInvocationRecord {
+  timestamp: number;
+  handler: string;
+  /** 从发起到结束的总耗时，含排队等并发名额。 */
+  durationMs: number;
+  queuedMs: number;
+  cpuMs: number;
+  hostWaitMs: number;
+  hostCalls: number;
+  interactive: boolean;
+  /** 失败原因；成功为空。 */
+  error: string;
+  /** 因 CPU 或总时长超限被中止。 */
+  timedOut: boolean;
 }
 
 export interface PluginInvokeResult<T = unknown> {
@@ -80,6 +99,7 @@ interface ManagedSession {
   lastUsedAt: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
   currentInteractive: boolean;
+  currentContentPipeline: boolean;
 }
 
 interface SessionSlotWaiter {
@@ -93,6 +113,7 @@ export class PluginSessionPool {
   private static driver: PluginNativeDriver | null = null;
   private readonly sessions: Map<string, ManagedSession> = new Map();
   private readonly metrics: Map<string, PluginRuntimeMetrics> = new Map();
+  private readonly invocations: Map<string, PluginInvocationRecord[]> = new Map();
   private readonly dispatcher: PluginHostDispatcher;
   private readonly activePerPlugin: Map<string, number> = new Map();
   private activeGlobal: number = 0;
@@ -107,6 +128,7 @@ export class PluginSessionPool {
   private static readonly DEFAULT_CPU_TIMEOUT_MS: number = 3000;
   private static readonly DEFAULT_WALL_TIMEOUT_MS: number = 45000;
   private static readonly IDLE_TTL_MS: number = 90000;
+  private static readonly MAX_INVOCATION_RECORDS: number = 60;
   static readonly DEFAULT_MAX_CONCURRENT_PER_PLUGIN: number = 4;
   static readonly DEFAULT_MAX_CONCURRENT_GLOBAL: number = 12;
 
@@ -267,7 +289,8 @@ export class PluginSessionPool {
       entryLoaded: false,
       lastUsedAt: Date.now(),
       idleTimer: null,
-      currentInteractive: true
+      currentInteractive: true,
+      currentContentPipeline: false
     };
     sessionId = driver.sessionCreate(
       manifest.runtime,
@@ -278,7 +301,8 @@ export class PluginSessionPool {
       (callId: number, method: string, metaJson: string, bytes?: ArrayBuffer) => {
         const u8 = bytes ? new Uint8Array(bytes) : undefined;
         this.dispatcher.dispatch(manifest, pluginDir, method, metaJson, u8, {
-          interactive: managed.currentInteractive
+          interactive: managed.currentInteractive,
+          contentPipeline: managed.currentContentPipeline
         })
           .then((res) => {
             driver.sessionResolve(sessionId, callId, true, res.metaJson, res.bytes);
@@ -304,13 +328,37 @@ export class PluginSessionPool {
     const cpuTimeout = options.cpuTimeoutMs ?? PluginSessionPool.DEFAULT_CPU_TIMEOUT_MS;
     const wallTimeout = options.wallTimeoutMs ?? PluginSessionPool.DEFAULT_WALL_TIMEOUT_MS;
     const waitStartedAt = Date.now();
-    await this.acquireSlot(manifest.id, wallTimeout);
+    const record: PluginInvocationRecord = {
+      timestamp: waitStartedAt,
+      handler: handlerName,
+      durationMs: 0,
+      queuedMs: 0,
+      cpuMs: 0,
+      hostWaitMs: 0,
+      hostCalls: 0,
+      interactive: options.interactive !== false,
+      error: '',
+      timedOut: false
+    };
+    try {
+      await this.acquireSlot(manifest.id, wallTimeout);
+    } catch (err) {
+      record.queuedMs = Date.now() - waitStartedAt;
+      record.error = err instanceof Error ? err.message : String(err);
+      record.timedOut = true;
+      this.recordInvocation(manifest.id, record);
+      throw err;
+    }
+    record.queuedMs = Date.now() - waitStartedAt;
     const remainingWallTimeout = Math.max(1000, wallTimeout - (Date.now() - waitStartedAt));
 
     const key = this.sessionKey(manifest);
     let managed: ManagedSession | undefined;
     let ephemeral = false;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
+    let wallExpired = false;
+    const failure = (out: DriverSessionOutcome, fallback: string): string => wallExpired ?
+      `插件函数 ${handlerName} 超过 ${Math.round(wallTimeout / 1000)} 秒没有完成，已中止` : (out.error || fallback);
 
     try {
       managed = this.sessions.get(key);
@@ -329,9 +377,11 @@ export class PluginSessionPool {
       }
       managed.busy = true;
       managed.currentInteractive = options.interactive !== false;
+      managed.currentContentPipeline = options.contentPipeline === true;
       managed.lastUsedAt = Date.now();
 
       watchdog = setTimeout(() => {
+        wallExpired = true;
         try {
           if (managed) driver.sessionCancel(managed.sessionId);
         } catch (_) {}
@@ -340,9 +390,11 @@ export class PluginSessionPool {
       if (!managed.entryLoaded) {
         const loadOut = await driver.sessionLoadEntry(managed.sessionId, manifest.main, Math.max(cpuTimeout, 5000));
         if (!loadOut.success) {
-          this.recordMetrics(manifest.id, loadOut, loadOut.error || '加载插件入口失败');
+          const loadError = failure(loadOut, '加载插件入口失败');
+          this.recordMetrics(manifest.id, loadOut, loadError);
+          record.timedOut = loadOut.timedOut || wallExpired;
           if (!ephemeral) this.releaseSessionKey(key);
-          throw new Error(loadOut.error || '加载插件入口失败');
+          throw new Error(loadError);
         }
         managed.entryLoaded = true;
       }
@@ -356,12 +408,17 @@ export class PluginSessionPool {
         cpuTimeout
       );
 
-      this.recordMetrics(manifest.id, outcome, outcome.success ? '' : outcome.error);
+      record.cpuMs = outcome.cpuMs;
+      record.hostWaitMs = outcome.hostWaitMs;
+      record.hostCalls = outcome.hostCalls;
+      const invokeError = outcome.success ? '' : failure(outcome, `插件函数 ${handlerName} 执行失败`);
+      this.recordMetrics(manifest.id, outcome, invokeError);
       if (!outcome.success) {
+        record.timedOut = outcome.timedOut || wallExpired;
         if (outcome.timedOut && !ephemeral) {
           this.releaseSessionKey(key);
         }
-        throw new Error(outcome.error || `插件函数 ${handlerName} 执行失败`);
+        throw new Error(invokeError);
       }
 
       const parsed = outcome.metaJson ? (JSON.parse(outcome.metaJson) as T) : (null as unknown as T);
@@ -373,7 +430,12 @@ export class PluginSessionPool {
         hostWaitMs: outcome.hostWaitMs,
         memoryBytes: outcome.memoryBytes
       };
+    } catch (err) {
+      record.error = err instanceof Error ? err.message : String(err);
+      throw err;
     } finally {
+      record.durationMs = Date.now() - waitStartedAt;
+      this.recordInvocation(manifest.id, record);
       if (watchdog !== null) clearTimeout(watchdog);
       if (managed) {
         managed.busy = false;
@@ -388,6 +450,24 @@ export class PluginSessionPool {
       }
       this.releaseSlot(manifest.id);
     }
+  }
+
+  /** 最近的调用记录，旧的在前。 */
+  getInvocations(pluginId: string): PluginInvocationRecord[] {
+    return (this.invocations.get(pluginId) || []).slice();
+  }
+
+  clearInvocations(pluginId: string): void {
+    this.invocations.delete(pluginId);
+  }
+
+  private recordInvocation(pluginId: string, record: PluginInvocationRecord): void {
+    const list = this.invocations.get(pluginId) || [];
+    record.durationMs = record.durationMs || Date.now() - record.timestamp;
+    record.error = record.error.slice(0, 500);
+    list.push(record);
+    while (list.length > PluginSessionPool.MAX_INVOCATION_RECORDS) list.shift();
+    this.invocations.set(pluginId, list);
   }
 
   private recordMetrics(pluginId: string, out: DriverSessionOutcome, errorText: string): void {

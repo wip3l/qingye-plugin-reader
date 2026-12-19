@@ -87,7 +87,7 @@ const method = (name) => {
 };
 assert.ok(method('readerPreparedContentKey').includes('isReaderTextConvertActive()'), '准备缓存按转换模式区分');
 assert.ok(method('readerContentNeedsPreparation').includes('isReaderTextConvertActive()'), '开启后同步路径不能直接分页原文');
-const prepare = method('async prepareReaderContentRules');
+const prepare = method('async produceReaderPreparedContent');
 assert.ok(prepare.indexOf('ReaderContentPreprocessor.apply') < prepare.indexOf('ReaderTextConvertRuntime.convert'),
   '替换净化先于繁→简');
 assert.ok(method('getChapterTitle').includes('ReaderTextConvertRuntime.convertNow'), '章节名一起转换');

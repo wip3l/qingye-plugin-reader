@@ -88,6 +88,8 @@ export interface HostCallResult {
 export interface HostDispatchOptions {
   /** 是否处于用户前台交互上下文；后台管道传 false 时禁止弹出系统保存/分享框。 */
   interactive?: boolean;
+  /** 正在正文处理链里（contentProcessor 或它的补全函数）。 */
+  contentPipeline?: boolean;
 }
 
 const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Map<string, PluginPermission>([
@@ -110,6 +112,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['network.grantedDomains', 'network'],
   ['network.revokeDomain', 'network'],
   ['reader.getBookContext', 'bookshelf.read'],
+  ['reader.invalidateContent', 'reader.content'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
   ['reader.deleteAnnotation', 'annotations.write'],
@@ -1672,12 +1675,15 @@ export class PluginHostDispatcher {
   private readonly dnsVerdicts: Map<string, DnsVerdict> = new Map();
   /** 插件 id + 主机 → 该主机最近一个请求（含已排队的）的发出时刻，minIntervalMs 节流用。 */
   private readonly hostSlots: Map<string, number> = new Map();
+  /** 插件 id → 最近一分钟内每次刷新正文的时刻。 */
+  private readonly invalidateTimes: Map<string, number[]> = new Map();
   private interactiveDialogActive: boolean = false;
 
   private static readonly MAX_REDIRECTS: number = 5;
   private static readonly DNS_VERDICT_TTL_MS: number = 60000;
   private static readonly MAX_DNS_VERDICTS: number = 256;
   private static readonly MAX_HOST_SLOTS: number = 256;
+  private static readonly MAX_INVALIDATES_PER_MINUTE: number = 20;
   private static readonly MAX_LOGS_PER_PLUGIN: number = 200;
   private static readonly MAX_TRACES_PER_PLUGIN: number = 80;
   private static readonly MAX_KV_JSON_BYTES: number = 8 * 1024 * 1024;
@@ -2099,6 +2105,17 @@ export class PluginHostDispatcher {
     return out;
   }
 
+  /** 每次刷新都要重跑整条处理链并重新排版，限到每分钟 20 次。 */
+  private takeInvalidateQuota(pluginId: string): void {
+    const now = Date.now();
+    const recent = (this.invalidateTimes.get(pluginId) || []).filter((at: number): boolean => now - at < 60000);
+    if (recent.length >= PluginHostDispatcher.MAX_INVALIDATES_PER_MINUTE) {
+      throw new Error(`reader.invalidateContent 每分钟最多 ${PluginHostDispatcher.MAX_INVALIDATES_PER_MINUTE} 次`);
+    }
+    recent.push(now);
+    this.invalidateTimes.set(pluginId, recent);
+  }
+
   private resolvePluginPath(pluginDir: string, relRaw: string): string {
     const cleanRel = normalizeSafePluginRelPath(relRaw);
     return `${pluginDir}/${cleanRel}`;
@@ -2205,7 +2222,11 @@ export class PluginHostDispatcher {
             // 宿主能力标记：插件据此决定是否返回依赖新宿主的字段，旧宿主上没有对应键。
             capabilities: {
               // contentSources 漫画图片条目支持 reorder（原生条带重排）
-              pluginImageReorder: true
+              pluginImageReorder: true,
+              // reader.invalidateContent
+              readerInvalidateContent: true,
+              // contentProcessor 返回 { text, deferred: { handler, payload } }
+              contentProcessorDeferred: true
             }
           })
         };
@@ -2580,6 +2601,24 @@ export class PluginHostDispatcher {
       case 'reader.getBookContext': {
         const ctx = await this.port.getActiveBookContext();
         return { metaJson: JSON.stringify(ctx) };
+      }
+
+      case 'reader.invalidateContent': {
+        if (options?.contentPipeline === true) {
+          throw new Error('正文处理函数里不能调用 reader.invalidateContent；需要稍后补全正文请返回 deferred');
+        }
+        const raw = meta['chapterIndex'];
+        const chapterIndex = raw === undefined || raw === null ? -1 : Number(raw);
+        if (!Number.isInteger(chapterIndex) || chapterIndex < -1) {
+          throw new Error('reader.invalidateContent 的 chapterIndex 必须是非负整数');
+        }
+        // 没有正文处理器的插件刷新正文没有意义。
+        if (!manifest.contributes.contentProcessor || !this.port.invalidateReaderContent) {
+          return { metaJson: 'false' };
+        }
+        this.takeInvalidateQuota(manifest.id);
+        const accepted = await this.port.invalidateReaderContent(chapterIndex);
+        return { metaJson: JSON.stringify(Boolean(accepted)) };
       }
 
       case 'reader.getAnnotations': {

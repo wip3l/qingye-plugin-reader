@@ -731,6 +731,8 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   );
 }
 
+const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () => 'node', isDarkMode: () => false });
+
 // 11. PluginSessionPool concurrency cap & FIFO queueing
 {
   const poolCtx = vm.createContext({ console, setTimeout, clearTimeout });
@@ -762,6 +764,57 @@ assertPluginCallPermitted(wildcardManifest, 'http.request', { url: 'https://publ
   assert.equal(results.length, 5);
   assert.ok(maxActiveCalls <= 2, `Expected per-plugin concurrency <= 2, got ${maxActiveCalls}`);
   pool.releasePlugin(baseManifest.id);
+  // 调用记录：函数名、排队、失败与超时原因；旧记录按上限丢弃。
+  assert.equal(Array.from(pool.getInvocations(baseManifest.id), (item) => item.handler).join(), 'fn,fn,fn,fn,fn');
+  assert.ok(pool.getInvocations(baseManifest.id).some((item) => item.queuedMs > 0));
+  const seen = [];
+  let hostCall = null;
+  mockDriver.sessionCreate = (_kind, _dir, _mem, _stack, _timeout, onHostCall) => { hostCall = onHostCall; return nextSid++; };
+  mockDriver.sessionInvoke = async (_sid, name) => {
+    hostCall(1, 'reader.invalidateContent', '{}');
+    if (name === 'hang') await new Promise((resolve) => { mockDriver.sessionCancel = resolve; });
+    const ok = name === 'fine';
+    return { success: ok, metaJson: 'null', error: ok ? '' : 'plugin execution cancelled', timedOut: false, cancelled: !ok,
+      cpuMs: 1, wallMs: 1, hostWaitMs: 0, hostCalls: 1, memoryBytes: 1 };
+  };
+  const traced = new PluginSessionPool({
+    dispatch: async (_m, _d, method, _j, _b, options) => { seen.push(JSON.stringify([method, options.interactive, options.contentPipeline])); return { metaJson: 'null' }; }
+  });
+  await traced.invoke(baseManifest, '/tmp/p', 'fine', {}, { contentPipeline: true, interactive: false });
+  await traced.invoke(baseManifest, '/tmp/p', 'fine', {});
+  assert.deepEqual(seen, [
+    '["reader.invalidateContent",false,true]',
+    '["reader.invalidateContent",true,false]'
+  ]);
+  await assert.rejects(traced.invoke(baseManifest, '/tmp/p', 'hang', {}, { wallTimeoutMs: 1000 }), /hang 超过 1 秒没有完成/);
+  const last = traced.getInvocations(baseManifest.id).pop();
+  assert.equal(last.timedOut, true);
+  assert.match(last.error, /超过 1 秒/);
+  traced.clearInvocations(baseManifest.id);
+  assert.equal(traced.getInvocations(baseManifest.id).length, 0);
+  traced.releasePlugin(baseManifest.id);
+}
+
+// 12. reader.invalidateContent：权限、正文处理链内禁用、参数、限流
+{
+  const requested = [];
+  const port = { ...mockPortBase(), invalidateReaderContent: async (index) => { requested.push(index); return index < 10; } };
+  const dispatcher = new PluginHostDispatcher(port, () => ({}), async () => {});
+  const processorManifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.test.processor', name: 'P', version: '1.0.0', runtime: 'js', main: 'index.js',
+    permissions: ['reader.content'], domains: [], contributes: { contentProcessor: { id: 'p', title: 'P', handler: 'run' } }
+  });
+  const run = async (meta, options, manifest = processorManifest) => JSON.parse(
+    (await dispatcher.dispatch(manifest, '/tmp/p', 'reader.invalidateContent', JSON.stringify(meta), undefined, options)).metaJson);
+  assert.equal(await run({}), true);
+  assert.equal(await run({ chapterIndex: 3 }), true);
+  assert.equal(await run({ chapterIndex: 30 }), false);
+  assert.deepEqual(requested, [-1, 3, 30]);
+  await assert.rejects(run({}, { contentPipeline: true }), /deferred/);
+  await assert.rejects(run({ chapterIndex: 1.5 }), /非负整数/);
+  await assert.rejects(run({}, undefined, baseManifest), /reader\.content/);
+  for (let i = 0; i < 17; i++) await run({});
+  await assert.rejects(run({}), /每分钟最多 20 次/);
 }
 
 console.log('plugin-capability-guard-check passed');

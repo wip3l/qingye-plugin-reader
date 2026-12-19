@@ -179,7 +179,8 @@ import { ReaderV2RegexBubbleCapImages } from '../components/reader/ReaderV2Regex
 import { ReaderV2GestureRouter, ReaderV2TapResult } from '../core/reader/ReaderV2Interaction';
 import { ReaderOpenTrace } from '../utils/ReaderOpenTrace';
 import { ShelfCoverLocator } from '../utils/ShelfCoverLocator';
-import { ReaderPreparedContentCache } from '../core/reader/ReaderPreparedContentCache';
+import { ReaderPreparedContent, ReaderPreparedContentCache } from '../core/reader/ReaderPreparedContentCache';
+import { ReaderReflowAnchor } from '../core/reader/ReaderReflowAnchor';
 import { ReaderOpenSnapshotMeta, ReaderOpenSnapshotStore } from '../core/reader/ReaderOpenSnapshotStore';
 import lazy { ReaderEyeTurnCoordinator } from '../core/reader/ReaderEyeTurnCoordinator';
 import lazy { ReaderTypographyThemes } from '../utils/ReaderTypographyThemes';
@@ -646,6 +647,11 @@ struct ReadBookPage {
   private readerPluginPanelNav: PluginPanelNavController = new PluginPanelNavController();
   private releasePluginPanelSubscription: (() => void) | null = null;
   private releasePluginAnnotationSubscription: (() => void) | null = null;
+  private releasePluginContentSubscription: (() => void) | null = null;
+  /** 插件补全了数据、等着重新处理的章节；值为 false 表示新正文已经备好，只差一个不打扰阅读的时机换上。 */
+  private pluginStaleChapters: Map<number, boolean> = new Map<number, boolean>();
+  private pluginRefreshTimerId: number = -1;
+  private pluginRefreshRunning: boolean = false;
   private readerInlinePageSerial: number = 0;
   private readerCommentPanelHtml: string = '';
   private readerCommentPanelBaseUrl: string = '';
@@ -1918,12 +1924,17 @@ struct ReadBookPage {
     this.releasePluginAnnotationSubscription = PluginReaderSignals.subscribeAnnotationsChanged((bookUrl: string): void => {
       if (bookUrl === (this.book?.bookUrl || this.bookUrl)) this.loadReaderAnnotations();
     });
+    this.releasePluginContentSubscription?.();
+    this.releasePluginContentSubscription = PluginReaderSignals.subscribeContentInvalidated(
+      (bookUrl: string, chapterIndex: number, refresh: boolean): boolean =>
+        this.onPluginContentInvalidated(bookUrl, chapterIndex, refresh));
 
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
     this.readerPageVisible = true;
     // 页面盖住期间正文处理插件有变动时，回到阅读页补一次重排。
     this.onPluginRegistryChanged();
+    this.schedulePluginContentRefresh(400);
     this.syncWatchRemoteHost();
     this.readerBrightnessReady = false;
     this.readerBrightnessSession.activate(getContext(this), (value: number): void => {
@@ -2174,6 +2185,11 @@ struct ReadBookPage {
     this.releasePluginPanelSubscription = null;
     this.releasePluginAnnotationSubscription?.();
     this.releasePluginAnnotationSubscription = null;
+    this.releasePluginContentSubscription?.();
+    this.releasePluginContentSubscription = null;
+    this.pluginStaleChapters.clear();
+    if (this.pluginRefreshTimerId >= 0) clearTimeout(this.pluginRefreshTimerId);
+    this.pluginRefreshTimerId = -1;
     this.clearLocalRebuildProgress();
     this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
@@ -2710,6 +2726,7 @@ struct ReadBookPage {
           this.chapters[this.currentChapterIndex]?.title || ''
         );
         this.pluginOpenedBook = this.book;
+        this.pluginStaleChapters.clear();
       }
       const savedPosition = this.currentChapterIndex === savedChapterIndex ? Math.max(0, engine.curPos) : 0;
       const savedOffset = activeTtsChapterIndex < 0 ?
@@ -3012,6 +3029,7 @@ struct ReadBookPage {
           chapterIndex,
           this.chapters[chapterIndex]?.title || ''
         );
+        this.schedulePluginContentRefresh(400);
       }
       this.closeReaderCommentPanel();
       if (usableContent) {
@@ -10480,9 +10498,11 @@ struct ReadBookPage {
     if (chapterIndex === this.currentChapterIndex) {
       this.readerContentPluginSignature = PluginContentBridge.activeSignature();
     }
-    const key = this.readerPreparedContentKey(content, chapterIndex);
-    const cached = ReaderPreparedContentCache.get(key);
-    if (cached !== undefined) return cached;
+    return ReaderPreparedContentCache.prepare(this.readerPreparedContentKey(content, chapterIndex),
+      (): Promise<ReaderPreparedContent> => this.produceReaderPreparedContent(content, chapterIndex));
+  }
+
+  async produceReaderPreparedContent(content: string, chapterIndex: number): Promise<ReaderPreparedContent> {
     const startedAt = Date.now();
     let replaced = ReaderActionMarker.limit(
       await ReaderContentPreprocessor.apply(content,
@@ -10510,12 +10530,11 @@ struct ReadBookPage {
     if (elapsedMs >= CooperativeScheduler.DANGEROUS_OPERATION_MS) {
       console.info(`[ReaderPreprocessor] worker elapsed=${elapsedMs}ms input=${content.length}`);
     }
-    // 插件失败时这里是没处理过的正文：不缓存，下次进这一章再试（重试间隔由桥接层控制）。
-    if (complete) ReaderPreparedContentCache.set(key, processed);
     // Do not begin native paragraph measurement in the same event-loop turn that publishes a
     // potentially large TaskPool result.
     await CooperativeScheduler.yieldToEventLoop();
-    return processed;
+    // 插件失败时这里是没处理过的正文：不缓存，下次进这一章再试（重试间隔由桥接层控制）。
+    return new ReaderPreparedContent(processed, complete);
   }
 
   onReaderReplaceRulesChanged(): void {
@@ -15836,6 +15855,7 @@ struct ReadBookPage {
           targetChapter,
           this.chapters[targetChapter]?.title || ''
         );
+        this.schedulePluginContentRefresh(400);
       }
       this.currentPageIndex = page;
       this.pendingRestorePageIndex = -1;
@@ -23497,24 +23517,149 @@ ${leading}` : leading;
 
   /**
    * this.content 是按旧的一组插件处理过的正文，拿它重排还是旧结果：和替换规则变动一样，
-   * 清掉分页与准备缓存，从原文重新准备本章再分页，停在原来的页。
+   * 清掉分页与准备缓存，从原文重新准备本章再分页，停在原来读到的那句话。
    */
   async reloadReaderContentForPlugins(): Promise<void> {
-    this.readerPaginationCache.clear();
     ReaderPreparedContentCache.forgetBook(this.bookUrl);
+    this.pluginStaleChapters.clear();
+    await this.reflowReaderContentFromRaw();
+    // 前后章也要按新的一组插件重新准备；本章文字没变时上面不会触发预排。
+    this.adjacentPaginationPreloadSerial++;
+    this.previousPaginationPreloadSerial++;
+    this.preloadNextChapterPaginationLater();
+    this.preloadPreviousChapterPaginationLater();
+  }
+
+  /**
+   * 从原文重新准备本章并就地重排。处理前后正文长短不同，按页码恢复会跳到别处，所以按读到的文字换算新位置；
+   * 宿主标记（图片、段评角标）换成等长空白后不参与比对。准备期间换了章或又在翻页，这次作废并返回 false。
+   */
+  private async reflowReaderContentFromRaw(canApply: () => boolean = (): boolean => true): Promise<boolean> {
+    if (!this.book || this.chapters.length === 0) return true;
+    const chapterIndex = this.currentChapterIndex;
+    const raw = this.readerEngine().getCachedContent(chapterIndex);
+    if (!raw) return true;
+    const loadSerial = this.contentLoadSerial;
+    const processed = await this.prepareReaderContentRules(raw, chapterIndex);
+    if (chapterIndex !== this.currentChapterIndex || loadSerial !== this.contentLoadSerial || !canApply()) return false;
+    if (processed === this.content || !processed.trim()) return true;
+    this.readerPaginationCache.clear();
     this.adjacentPaginationPreloadSerial++;
     this.pageTurnPreviewKey = '';
     this.pageTurnPreviewLoadingKey = '';
-    if (!this.book || this.chapters.length === 0) return;
-    const chapterIndex = this.currentChapterIndex;
-    const raw = this.readerEngine().getCachedContent(chapterIndex);
-    if (!raw) return;
-    this.pendingRestorePageIndex = Math.max(this.pendingRestorePageIndex, this.currentPageIndex);
-    const processed = await this.prepareReaderContentRules(raw, chapterIndex);
-    if (chapterIndex !== this.currentChapterIndex) return;
+    if (this.isReaderComicModeActive()) {
+      this.pendingRestorePageIndex = Math.max(this.pendingRestorePageIndex, this.currentPageIndex);
+      this.content = processed;
+      this.paginateContent(processed, chapterIndex);
+      this.refreshReaderTextRender();
+      return true;
+    }
+    const visible = (source: string): string =>
+      ReaderActionMarker.strip(LocalBookService.stripEpubImageMarkers(source, true), true);
+    const previousSource = this.pagedContentText;
+    const previousOffset = previousSource ? this.getReaderStableReflowOffset() : -1;
+    const stayOnFront = this.currentPageIndex === 0 && previousOffset <= 0 &&
+      this.readerFrontPageCount(chapterIndex) > 0;
+    const restoreOffset = previousOffset < 0 ? -1 : ReaderReflowAnchor.map(visible(previousSource), previousOffset,
+      visible(this.buildPagedSourceText(chapterIndex, processed)));
+    if (restoreOffset >= 0) {
+      this.pendingRestorePageIndex = -1;
+      if (!stayOnFront) this.readerTypographyRestoreOffset = restoreOffset;
+    } else {
+      this.pendingRestorePageIndex = Math.max(this.pendingRestorePageIndex, this.currentPageIndex);
+    }
     this.content = processed;
-    this.paginateContent(processed, chapterIndex);
+    this.invalidateReaderTypographyLayout();
     this.refreshReaderTextRender();
+    this.paginateContent(processed, chapterIndex);
+    if (restoreOffset >= 0 && this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = stayOnFront ? 0 :
+        this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(restoreOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    this.preloadNextChapterPaginationLater();
+    this.preloadPreviousChapterPaginationLater();
+    this.saveReadingProgress();
+    return true;
+  }
+
+  /** 插件补全了某一章的数据，或要求重新处理它。返回 true 表示由本页负责清缓存与重排。 */
+  private onPluginContentInvalidated(bookUrl: string, chapterIndex: number, refresh: boolean): boolean {
+    if (!this.book || bookUrl !== this.book.bookUrl) return false;
+    if (refresh) {
+      this.pluginStaleChapters.set(chapterIndex, true);
+      this.schedulePluginContentRefresh(0);
+    } else {
+      ReaderPreparedContentCache.forgetChapter(bookUrl, chapterIndex);
+    }
+    return true;
+  }
+
+  schedulePluginContentRefresh(delayMs: number): void {
+    if (this.pluginStaleChapters.size === 0 || this.pluginRefreshTimerId >= 0 || this.pluginRefreshRunning) return;
+    this.pluginRefreshTimerId = setTimeout((): void => {
+      this.pluginRefreshTimerId = -1;
+      this.drainPluginStaleChapters().catch((error: Error): void => {
+        console.warn('插件补全正文后重排失败:', error);
+      });
+    }, delayMs);
+  }
+
+  /** 翻页、滑动、选字、朗读、看评论时不换正文：字会在手指下面动，朗读的位置也会错开。 */
+  private canReflowForPluginContent(): boolean {
+    return this.readerPageVisible && !this.readerEntryInitializing && !this.isLoading && !!this.content &&
+      this.readerInitialPageReady && this.pendingRestorePageIndex < 0 && this.readerTypographyRestoreOffset < 0 &&
+      !this.isTtsSpeaking && !this.isTtsPaused && !this.hasReaderTextSelection() &&
+      !this.isReaderPageMotionActive() && !this.isReaderPaginationInteractionBusy() &&
+      !this.isReaderContinuousScrollMoving();
+  }
+
+  private async drainPluginStaleChapters(): Promise<void> {
+    if (!this.readerEntryAlive || !this.book) return;
+    const bookUrl = this.book.bookUrl;
+    let neighborDropped = false;
+    for (const chapterIndex of Array.from(this.pluginStaleChapters.keys())) {
+      if (chapterIndex === this.currentChapterIndex) continue;
+      // 滚动阅读已经把这一章接在列表里：先不动它，读到它成为当前章时再就地重排，免得列表内容突然变长变短。
+      if (this.isReaderContinuousScrollSurfaceActive() && (this.readerComicPageDataSource.segment(chapterIndex) ||
+        this.readerNeighborLoaderInstance?.isLoading(chapterIndex))) continue;
+      this.pluginStaleChapters.delete(chapterIndex);
+      ReaderPreparedContentCache.forgetChapter(bookUrl, chapterIndex);
+      if (Math.abs(chapterIndex - this.currentChapterIndex) === 1) neighborDropped = true;
+    }
+    if (neighborDropped) {
+      if (!this.isReaderPageMotionActive()) {
+        this.pageTurnPreviewKey = '';
+        this.pageTurnPreviewLoadingKey = '';
+      }
+      this.adjacentPaginationPreloadSerial++;
+      this.previousPaginationPreloadSerial++;
+      this.preloadNextChapterPaginationLater();
+      this.preloadPreviousChapterPaginationLater();
+    }
+    const current = this.currentChapterIndex;
+    if (!this.pluginStaleChapters.has(current)) return;
+    if (!this.readerPageVisible) return;
+    if (!this.canReflowForPluginContent()) {
+      this.schedulePluginContentRefresh(this.isTtsSpeaking || this.isTtsPaused ? 2000 : 400);
+      return;
+    }
+    const reprocess = this.pluginStaleChapters.get(current) === true;
+    this.pluginStaleChapters.delete(current);
+    if (reprocess) ReaderPreparedContentCache.forgetChapter(bookUrl, current);
+    this.pluginRefreshRunning = true;
+    try {
+      const applied = await this.reflowReaderContentFromRaw((): boolean => this.canReflowForPluginContent());
+      // 准备期间读者又动了：等停下来再换。新正文已在准备缓存里，下一次不再调用插件。
+      if (!applied && bookUrl === this.book?.bookUrl && !this.pluginStaleChapters.has(current)) {
+        this.pluginStaleChapters.set(current, false);
+      }
+    } finally {
+      this.pluginRefreshRunning = false;
+    }
+    this.schedulePluginContentRefresh(400);
   }
 
   currentPluginBookType(): 'text' | 'epub' | 'comic' | 'pdf' {

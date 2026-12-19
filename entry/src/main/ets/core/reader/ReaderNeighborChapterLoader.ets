@@ -41,6 +41,11 @@ export class ReaderNeighborChapterLoader {
     this.failedAt.clear();
   }
 
+  /** 这一章正在取、还没接进列表。 */
+  isLoading(chapterIndex: number): boolean {
+    return this.loading.has(chapterIndex);
+  }
+
   private canStart(chapterIndex: number): boolean {
     if (chapterIndex < 0 || chapterIndex >= this.host.chapterCount() || this.loading.has(chapterIndex)) return false;
     return Date.now() - (this.failedAt.get(chapterIndex) || 0) >= ReaderNeighborChapterLoader.RETRY_COOLDOWN_MS;

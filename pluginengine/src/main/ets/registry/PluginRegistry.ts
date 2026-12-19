@@ -11,6 +11,7 @@ import {
 } from '../package/PluginPackageInstaller';
 import { evaluateInstallTrust, PluginInstallBaseline } from '../package/PluginTrustPolicy';
 import {
+  PluginInvocationRecord,
   PluginInvokeOptions,
   PluginInvokeResult,
   PluginRuntimeMetrics,
@@ -676,6 +677,7 @@ export class PluginRegistry {
       await port.savePluginKvJson(pluginId, '');
     } catch (_) {}
     dispatcher.forgetPlugin(pluginId);
+    pool.clearInvocations(pluginId);
     const basePluginDir = `${port.pluginsRootDir()}/${pluginId}`;
     if (await port.exists(basePluginDir)) {
       await port.removePath(basePluginDir);
@@ -790,7 +792,14 @@ export class PluginRegistry {
   }
 
   clearLogs(pluginId: string): void {
-    this.ensureRuntime().dispatcher.clearLogs(pluginId);
+    const { dispatcher, pool } = this.ensureRuntime();
+    dispatcher.clearLogs(pluginId);
+    pool.clearInvocations(pluginId);
+  }
+
+  /** 最近的函数调用（耗时、是否超时、失败原因），供调试台查看。 */
+  getInvocations(pluginId: string): PluginInvocationRecord[] {
+    return this.ensureRuntime().pool.getInvocations(pluginId);
   }
 
   getNetworkTraces(pluginId: string): PluginNetworkTrace[] {

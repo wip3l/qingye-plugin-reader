@@ -271,6 +271,11 @@ class _ReaderNamespace:
     def get_book_context(self):
         return _raw_call('reader.getBookContext', {})
     getBookContext = get_book_context
+    def invalidate_content(self, chapter_index=None):
+        if chapter_index is None:
+            return _raw_call('reader.invalidateContent', {})
+        return _raw_call('reader.invalidateContent', {'chapterIndex': int(chapter_index)})
+    invalidateContent = invalidate_content
     def get_annotations(self, chapter_index=-1):
         return _raw_call('reader.getAnnotations', {'chapterIndex': int(chapter_index)})
     getAnnotations = get_annotations

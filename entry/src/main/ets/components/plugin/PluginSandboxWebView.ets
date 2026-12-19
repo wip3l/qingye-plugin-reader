@@ -901,6 +901,9 @@ ${backgroundRule}body {
     }),
     reader: Object.freeze({
       getBookContext: function() { return invoke('reader.getBookContext', {}); },
+      invalidateContent: function(options) {
+        return invoke('reader.invalidateContent', typeof options === 'number' ? { chapterIndex: options } : (options || {}));
+      },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
       addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
       deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
