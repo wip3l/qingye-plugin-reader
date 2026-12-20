@@ -15,6 +15,7 @@ import { AppDatabase } from '../model/data/AppDatabase';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { WebBookService } from '../core/book/WebBookService';
 import { BookSourceDataUrlSupport } from '../core/book/BookSourceDataUrlSupport';
+import { PluginPlaybackReporter } from '../core/plugin/PluginPlaybackReporter';
 import { AudioUrlResolver } from '../core/book/AudioUrlResolver';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { MediaDrmRegistry } from '../core/book/MediaDrmRegistry';
@@ -956,6 +957,7 @@ struct AudioBookPage {
       if (serial !== this.loadingSerial) return;
       if (localPath) {
         timing.mark('offline-file');
+        this.reportPluginPlayback(book, chapter, chapterIndex, startPositionMs, true);
         await this.playback.play(book.bookUrl, chapterIndex, localPath, {}, startPositionMs, this.speed, timing);
       } else {
         const engine = await this.contentEngine(book);
@@ -971,6 +973,7 @@ struct AudioBookPage {
         if (!url) throw new Error(AudioUrlResolver.invalidAudioAddressMessage(content, engine.contentError(chapterIndex)));
         const headers = AudioUrlResolver.audioHeaders(url, this.source, content);
         const drm = MediaDrmRegistry.lookup(url);
+        this.reportPluginPlayback(book, chapter, chapterIndex, startPositionMs, false);
         await this.playback.play(book.bookUrl, chapterIndex, url, headers, startPositionMs, this.speed, timing, drm);
       }
       if (serial !== this.loadingSerial) return;
@@ -984,6 +987,20 @@ struct AudioBookPage {
       if (timedOut) this.playbackRetryCount = Math.max(this.playbackRetryCount, 1);
       this.onPlaybackError(this.errorMessage(error));
     }
+  }
+
+  /** 登记要播的章节；书来自插件内容源且声明了播放事件时，播放器的状态变化会报给它。 */
+  private reportPluginPlayback(book: Book, chapter: BookChapter, chapterIndex: number, startPositionMs: number,
+    offline: boolean): void {
+    PluginPlaybackReporter.begin({
+      origin: book.origin || '',
+      bookUrl: book.bookUrl,
+      chapterUrl: chapter.url,
+      chapterIndex,
+      chapterTitle: chapter.title || '',
+      variable: chapter.variable || '',
+      offline
+    }, startPositionMs);
   }
 
   private async withAudioResolveTimeout(task: Promise<string>, onTimeout: () => void): Promise<string> {

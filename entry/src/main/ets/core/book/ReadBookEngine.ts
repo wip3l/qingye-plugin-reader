@@ -8,6 +8,7 @@ import { AudioUrlResolver } from './AudioUrlResolver';
 import { MediaDrmRegistry, MediaDrmSpec } from './MediaDrmRegistry';
 import { appDb } from '../../model/data/AppDatabase';
 import { WebBookService } from './WebBookService';
+import { PluginContentIntent } from '../plugin/PluginContentSourceBridge';
 import { SearchCoordinator } from './SearchCoordinator';
 import { CoverUrlNormalizer } from '../../utils/CoverUrlNormalizer';
 import { LocalChapterContentLoader } from './LocalChapterContentLoader';
@@ -695,7 +696,7 @@ export class ReadBookEngine {
     if (idx < 0 || idx >= this.chapters.length || !this.book) return '';
 
     this.requireChapterPreload(idx);
-    return await this.fetchContent(idx);
+    return await this.fetchContent(idx, null, false, 'prefetch');
   }
 
   getCachedContent(idx: number): string {
@@ -711,7 +712,7 @@ export class ReadBookEngine {
     if (this.book.origin === 'local') {
       this.chapterCache.delete(idx);
       this.chapterLoading.delete(idx);
-      return await this.fetchContent(idx, shouldCancel);
+      return await this.fetchContent(idx, shouldCancel, false, 'refresh');
     }
     this.chapterCache.delete(idx);
     this.chapterLoading.delete(idx);
@@ -721,12 +722,12 @@ export class ReadBookEngine {
     if (chapter) {
       chapter.cacheDate = 0;
     }
-    return await this.fetchContent(idx, shouldCancel);
+    return await this.fetchContent(idx, shouldCancel, false, 'refresh');
   }
 
   /** background 为 true 时（缓存全文、手动缓存）本章图片始终排在阅读用的请求后面。 */
   private async fetchContent(idx: number, shouldCancel: (() => boolean) | null = null,
-    background: boolean = false): Promise<string> {
+    background: boolean = false, intent: PluginContentIntent = background ? 'download' : 'open'): Promise<string> {
     if (idx < 0 || idx >= this.chapters.length || !this.book) return '';
     if (shouldCancel && shouldCancel()) return '';
 
@@ -736,7 +737,7 @@ export class ReadBookEngine {
       // 否则一张永久失败的图会让这一章每次预加载、翻回都重新联网。
       if (!ReaderImageCache.filesPresent(memoryContent) || !ReaderImageResults.available(memoryContent)) {
         this.chapterCache.delete(idx);
-        return await this.fetchContent(idx, shouldCancel, background);
+        return await this.fetchContent(idx, shouldCancel, background, intent);
       }
       ReaderImageCache.touchText(memoryContent);
       this.chapterCache.delete(idx);
@@ -751,12 +752,12 @@ export class ReadBookEngine {
         const text = await pending;
         if (text || !pendingCancel || !pendingCancel() || (shouldCancel && shouldCancel())) return text;
         // 共用的任务被发起方中途取消而返回空串，本调用方仍需要这一章，重新发起。
-        return await this.fetchContent(idx, shouldCancel, background);
+        return await this.fetchContent(idx, shouldCancel, background, intent);
       }
     }
 
     const releaseBook = ReaderCacheCoordinator.retainBook(this.book.bookUrl);
-    const task = this.fetchContentUncached(idx, shouldCancel, background);
+    const task = this.fetchContentUncached(idx, shouldCancel, background, intent);
     this.chapterLoading.set(idx, task);
     this.chapterLoadingCancel.set(idx, shouldCancel);
     try {
@@ -771,7 +772,7 @@ export class ReadBookEngine {
   }
 
   private async fetchContentUncached(idx: number, shouldCancel: (() => boolean) | null = null,
-    background: boolean = false): Promise<string> {
+    background: boolean = false, intent: PluginContentIntent = background ? 'download' : 'open'): Promise<string> {
     if (idx < 0 || idx >= this.chapters.length || !this.book) return '';
     if (shouldCancel && shouldCancel()) return '';
     const generation = this.bookGeneration;
@@ -844,7 +845,7 @@ export class ReadBookEngine {
         // 预加载的邻章、缓存全文不弹验证网页，只有读者正停在这一章时才弹。
         text = await this.webBook.getContent(sessionSource, sessionBook, chapter, shouldCancel, null, imageRequest,
           nextChapterUrl, (): boolean => !background && this.foregroundReader && this.curIdx === idx &&
-            this.book === sessionBook);
+            this.book === sessionBook, intent);
       } catch (e) {
         if (this.isCurrentBookSession(generation, sessionBookUrl)) {
           this.contentErrors.set(idx, ((e as Error)?.message || '').trim());
@@ -1299,7 +1300,7 @@ export class ReadBookEngine {
     if (this.chapterLoading.has(idx) && (!loadingCancel || !loadingCancel())) return;
     const task = new ReaderChapterPreloadTask();
     this.chapterPreloads.set(idx, task);
-    this.fetchContent(idx, (): boolean => task.cancelled).then(async (): Promise<void> => {
+    this.fetchContent(idx, (): boolean => task.cancelled, false, 'prefetch').then(async (): Promise<void> => {
       const images = this.deferredChapterTexts.get(idx);
       if (images) await images;
     }).catch((err: Error) => {

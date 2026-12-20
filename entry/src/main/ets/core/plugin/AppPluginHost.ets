@@ -106,6 +106,7 @@ import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
 import { PluginContentBridge } from './PluginContentBridge';
+import { PluginPlaybackReporter } from './PluginPlaybackReporter';
 import { PluginReaderSignals } from './PluginReaderSignals';
 import { ReaderPreparedContentCache } from '../reader/ReaderPreparedContentCache';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
@@ -174,6 +175,7 @@ export class AppPluginHost implements PluginEngineHostPort {
       // 停用或卸载的插件，丢掉它手里的书源映射、进行中的搜索与结果令牌。
       PluginSourceAccessBridge.pruneDisabledPlugins();
     });
+    PluginPlaybackReporter.install(`${appCtx.filesDir}/plugin_events`);
     PluginOnlineReadingBridge.install();
     PluginAccountBridge.install();
     PluginRegistry.getInstance().subscribe(() => {

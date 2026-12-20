@@ -18,6 +18,9 @@ import {
 import { ExploreEntry } from '../book/ExploreCoordinator';
 import { MediaDrmRegistry, MediaDrmSpec } from '../book/MediaDrmRegistry';
 
+/** 为什么取这一章：正要看 / 听、提前取、用户要求重新获取、缓存或下载。只供插件参考。 */
+export type PluginContentIntent = 'open' | 'prefetch' | 'refresh' | 'download';
+
 export interface PluginContentResult {
   kind: 'text' | 'images' | 'audio' | 'video';
   text: string;
@@ -730,7 +733,8 @@ export class PluginContentSourceBridge {
   static async getContent(
     source: BookSource,
     book: Book,
-    chapter: BookChapter
+    chapter: BookChapter,
+    intent: PluginContentIntent = 'open'
   ): Promise<PluginContentResult> {
     const { record, cs, sourceId } = PluginContentSourceBridge.requireActiveSource(source);
     const lineId = chapter.variable ? BookUrlResolver.getVariableJson(chapter.variable, 'lineId') : '';
@@ -742,7 +746,8 @@ export class PluginContentSourceBridge {
       chapterTitle: chapter.title,
       variable: chapter.variable,
       sourceId,
-      mediaType: cs.mediaType
+      mediaType: cs.mediaType,
+      intent
     };
     if (lineId) contentPayload['lineId'] = lineId;
     if (lineName) contentPayload['lineName'] = lineName;

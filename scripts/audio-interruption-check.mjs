@@ -14,7 +14,11 @@ const audio = {
   AudioSamplingRate: { SAMPLE_RATE_16000: 16000 },
   AudioDataCallbackResult: { INVALID: -1, VALID: 0 },
 };
+/** 播放器报给插件播放事件的内容。 */
+const playbackReports = [];
 const sandbox = vm.createContext({
+  PluginPlaybackReporter: Object.fromEntries(['finish', 'onPlayerPlay', 'onState', 'onPosition', 'onError', 'onSeek', 'onReposition']
+    .map((name) => [name, (...args) => { playbackReports.push([name, ...args].join(':')); }])),
   audio, console: { info() {}, warn() {} }, deviceInfo: { sdkApiVersion: 26 },
   TtsAudioSession: { acquire: async () => {}, release() {}, addHintListener() {}, removeHintListener() {},
     addOutputLostListener() {}, removeOutputLostListener() {}, outputLostRecently: () => false,
@@ -78,6 +82,25 @@ function fixture(kind) {
 }
 
 let checks = 0;
+{
+  // 有声书的状态要报给播放事件；播放器借给听视频、插件播放器时不报，借走那一刻有声书的播放算结束。
+  const f = fixture('RemoteAudioPlayback');
+  playbackReports.length = 0;
+  f.player.seek(5000);
+  await f.player.pause();
+  assert.deepEqual(playbackReports, ['onSeek', 'onReposition:5000', 'onState:paused']);
+  playbackReports.length = 0;
+  const owner = { onStateChanged() {}, onPositionChanged() {}, onPlaybackCompleted() {}, onPlaybackError() {} };
+  f.player.claim(owner, false);
+  await f.player.resume();
+  f.player.seek(9000);
+  await f.player.pause();
+  assert.deepEqual(playbackReports, ['finish']);
+  f.player.release(owner);
+  await f.player.resume();
+  assert.deepEqual(playbackReports, ['finish', 'onState:playing']);
+  checks++;
+}
 for (const kind of ['RemoteAudioPlayback', 'TtsAvAudioPlayer', 'TtsPcmAudioPlayer']) {
   for (const force of ['SHARE', 'FORCE']) {
     const f = fixture(kind);

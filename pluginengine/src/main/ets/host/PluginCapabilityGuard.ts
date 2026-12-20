@@ -2304,7 +2304,10 @@ export class PluginHostDispatcher {
               httpCookieMode: true,
               httpErrorCode: true,
               // 划线带 style / own，addAnnotation 接受 style、prefix、suffix
-              annotationOwnership: true
+              annotationOwnership: true,
+              // 音频内容源的 handlers.playback 与 content 入参里的 intent
+              audioPlaybackEvents: true,
+              contentIntent: true
             }
           })
         };

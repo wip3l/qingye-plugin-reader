@@ -623,7 +623,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 | API | 必需权限 | 参数与返回值 |
 | --- | --- | --- |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale, capabilities }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership` |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale, capabilities }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -1409,9 +1409,38 @@ playBtn.onclick = () => window.qingye.video.player.play({
 | `explore` | 要在发现页展示（`hasExplore: true`）或让面板用 `source.explore` 浏览时必填 | `{ url, page, filters? }` | 与 `search` 统一：书籍数组或 `{ items \| books, total?, pageCount?, hasMore? }`（或 `{ error }`；这是 handler 返回给宿主的格式，HTML 面板 `qingye.source.explore` 拿到的是 `{ items, notice, finished, hasMore, total?, pageCount? }`，见 6.10.2）；返回类型不符时会向调试台报错并在发现页给出提示 | `5s` / `45s` |
 | `detail` | 是 | `{ bookUrl, name, author, variable }` | `{ name?, author?, coverUrl?, intro?, kind?, tocUrl?, latestChapterTitle?, wordCount?, mediaType?, extra?: Record<string, string>, coverHeaders?: Record<string, string> }`（`extra` 最多 `12` 项，键 ≤ `24` 字、值 ≤ `80` 字，详情页统一渲染；`coverHeaders` 最多 `8` 项，在搜索/发现/详情封面加载均生效，自动走插件域名与 Cookie 隔离） | `4s` / `30s` |
 | `toc` | 是 | `{ bookUrl, tocUrl, name, variable }` | 章节数组 `Chapter[]`，或 `{ chapters: Chapter[] }`，或分组线路 `{ groups: [{ id?, name, chapters: Chapter[] }] }`；单章支持 `{ title, url, isVip?, variable?, lineId?, lineName?, coverUrl?, durationMs?, label?, description? }`（`label` ≤ `32` 字、`description` ≤ `200` 字） | `8s` / `60s` |
-| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, lineId?, lineName? }` | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url (或 src), headers?, reorder? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头；`reorder` 见下方说明）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
+| `content` | 是 | `{ bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, intent, lineId?, lineName? }`（`intent`：`open` 正要看 / 听、`prefetch` 提前取、`refresh` 用户要求重新获取或地址失效重取、`download` 缓存或下载；只供参考，提前取过的章节正式打开时直接用缓存，**不会**再以 `open` 调用一次） | • 小说：`string` 或 `{ text }` / `{ html }`<br>• 漫画：`string[]`、`{ images: (string \| { url (或 src), headers?, reorder? })[], imageHeaders? }`（自动过滤危险头，透传 Referer/Origin/User-Agent/Cookie/Authorization 等防盗链请求头；`reorder` 见下方说明）<br>• 有声：`string` 或 `{ audioUrl (或 url), headers?, expiresAt? }`<br>• 视频：`string` 或 `{ videoUrl (或 url), videoPage?, headers?, drm?: { algorithm: "cenc", keyHex }, expiresAt? }`（`expiresAt` 支持秒/毫秒时间戳，到期前恢复播放自动刷新）<br>• 均支持返回 `{ error: { code?, message?, retryAfterMs? } }` | `6s` / `45s` |
 | `decodeImage` | 否 | `handler({ url, index, sourceId, mediaType }, rawBytes)` | 解密后的漫画正文图片二进制 `Uint8Array` / `bytes` | `4s` / `15s` |
 | `decodeCover` | 否 | `handler({ url, sourceId, mediaType }, rawBytes)` | 解密后的封面图片二进制 `Uint8Array` / `bytes`；声明后宿主封面缓存自动带 `coverHeaders` 经 `domains`/SSRF 守卫下载、调用 `decodeCover` 并落盘缓存 | `4s` / `15s` |
+| `playback` | 否（仅 `mediaType: "audio"`） | 见下方「播放事件」 | 忽略；抛错表示没收下，稍后重试 | `2s` / `20s` |
+
+#### 播放事件（音频内容源）
+
+向平台上报收听进度、统计时长时，在音频内容源里声明 `"playback": "onPlayback"`。不要靠 `content` 被调用来推断开始播放：章节会被提前取好、也会从缓存或下载文件播放，那时不会调用 `content`。
+
+| `event` | 时机 |
+| --- | --- |
+| `start` | 这一章第一次出声 |
+| `pause` / `resume` | 暂停（含被来电等打断）/ 再次出声 |
+| `seek` | 拖动或快进快退；连续几次合并成一条，带 `fromMs` |
+| `ended` | 播到章末 |
+| `stop` | 没播完就换章、停止或换成别的内容（跳过片尾也是 `stop`） |
+| `error` | 播放出错，带 `message`；宿主会自动换地址重试一次，成功后发 `resume` |
+
+```js
+export async function onPlayback(e) {
+  if (e.event !== 'ended' && e.event !== 'stop' && e.event !== 'pause') return;
+  qingye.http.post('https://api.example.com/report', {
+    id: e.eventId, track: e.chapterUrl, position: e.positionMs, listened: e.listenedMs
+  }); // 断网时抛错，宿主保留这条稍后重发
+}
+```
+
+- 入参：`{ event, eventId, sessionId, seq, sourceId, mediaType, bookUrl, chapterUrl, chapterIndex, chapterTitle, variable, positionMs, durationMs, listenedMs, speed, offline, timestamp, attempt }`，完整定义见类型文件的 `AudioPlaybackEventHandlerRequest`。
+- `listenedMs` 是这次播放**实际听了多久的累计值**（按真实时间，`2` 倍速听 `10` 分钟内容记 `5` 分钟），不含暂停、缓冲和拖动跳过的部分。一章从开始到播完或停止共用一个 `sessionId`，按它取最大值即可，不要把各条相加。
+- 事件先存盘再投递，同一插件按顺序逐条调用。`handler` 抛错时保留并重试（`30` 秒起，逐次加倍，最长 `10` 分钟），应用重启后接着投；每个插件最多留 `200` 条、`7` 天。**可能重复投递，请用 `eventId` 去重**。
+- 应用被系统结束时来不及发 `stop`，下次启动会按最近一次记录（约 `30` 秒一次）补一条，带 `recovered: true`。
+- 按后台调用处理，不能弹窗。用 `capabilities.audioPlaybackEvents` 判断是否支持，旧版宿主忽略这个声明。
 
 > [!NOTE]
 > - **搜索范围支持**：插件影子书源（`plugin://`）默认计入可搜索书源，可在搜索页选为“当前书源”、在“自选书源”面板勾选，也会在局域网阅读的书源列表中正常展示。

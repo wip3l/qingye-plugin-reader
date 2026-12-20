@@ -193,6 +193,8 @@ export interface PluginContentSourceHandlers {
   content: string;
   decodeImage?: string;
   decodeCover?: string;
+  /** 播放事件（仅 mediaType: audio）。 */
+  playback?: string;
 }
 
 export interface PluginContentSourceContribution {
@@ -1062,7 +1064,8 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
         toc,
         content,
         decodeImage: asTrimmedString(handlers['decodeImage'], 64) || undefined,
-        decodeCover: asTrimmedString(handlers['decodeCover'], 64) || undefined
+        decodeCover: asTrimmedString(handlers['decodeCover'], 64) || undefined,
+        playback: mediaType === 'audio' ? asTrimmedString(handlers['playback'], 64) || undefined : undefined
       }
     };
     if (id) {

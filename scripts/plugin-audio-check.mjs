@@ -391,6 +391,8 @@ const runtimeSandbox = vm.createContext({
   readStatsTracker: { setTtsActive() {} },
   PlaybackLoudnessGain: { AUDIO: 'audio', TTS: 'tts', trackAvPlayer() {}, untrackAvPlayer() {} },
   MediaCencCache: { async prepareFile(u) { return u; } },
+  PluginPlaybackReporter: Object.fromEntries(['finish', 'onPlayerPlay', 'onState', 'onPosition', 'onError', 'onSeek', 'onReposition']
+    .map((name) => [name, () => {}])),
   audio: {
     StreamUsage: {
       STREAM_USAGE_MUSIC: 1,

@@ -541,6 +541,13 @@ export function validatePluginDirectory(pluginDir) {
             errors.push(`${label}.handlers 缺少必填处理函数 ${reqKey}`);
           }
         }
+        if (h.playback !== undefined) {
+          if (typeof h.playback !== 'string' || !h.playback.trim()) {
+            errors.push(`${label}.handlers.playback 必须是处理函数名`);
+          } else if (cs.mediaType !== 'audio') {
+            errors.push(`${label}.handlers.playback 只用于 mediaType 为 audio 的内容源`);
+          }
+        }
       }
       const id = (typeof cs.id === 'string' ? cs.id.trim() : '') || (defaultIdToMedia ? String(cs.mediaType || '') : '');
       if (id && !/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(id)) {

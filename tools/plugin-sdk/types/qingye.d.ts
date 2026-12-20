@@ -27,6 +27,10 @@ export interface QingyeEnvInfo {
     httpErrorCode?: boolean;
     /** 划线带 `style` / `own`，`addAnnotation` 接受 `style` / `prefix` / `suffix`。 */
     annotationOwnership?: boolean;
+    /** 音频内容源的播放事件 `handlers.playback`。 */
+    audioPlaybackEvents?: boolean;
+    /** 内容源 `content` 入参里的 `intent`。 */
+    contentIntent?: boolean;
   };
 }
 
@@ -1724,6 +1728,42 @@ export interface ReaderEventHandlerRequest {
   chapterIndex: number;
   chapterTitle: string;
   timestamp: number;
+}
+
+/** 音频内容源 `handlers.playback` 的入参。可能重复投递，用 `eventId` 去重；抛错表示没收下，宿主稍后重试。 */
+export interface AudioPlaybackEventHandlerRequest {
+  event: 'start' | 'pause' | 'resume' | 'seek' | 'ended' | 'stop' | 'error';
+  eventId: string;
+  /** 一章从开始到播完或停止为一次，期间不变 */
+  sessionId: string;
+  /** 本次播放内的序号，从 0 开始 */
+  seq: number;
+  sourceId: string;
+  mediaType: 'audio';
+  bookUrl: string;
+  chapterUrl: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  /** 目录里这一章的 variable */
+  variable?: string;
+  positionMs: number;
+  /** 还不知道总长时为 0 */
+  durationMs: number;
+  /** 本次播放到此刻实际听了多久（毫秒，累计值；不含暂停、缓冲和拖动跳过的部分） */
+  listenedMs: number;
+  speed: number;
+  /** 播的是已下载的文件 */
+  offline: boolean;
+  /** 事件发生的时间（不是投递时间） */
+  timestamp: number;
+  /** 第几次投递，从 1 开始 */
+  attempt: number;
+  /** 仅 seek：拖动前的位置 */
+  fromMs?: number;
+  /** 仅 error */
+  message?: string;
+  /** 仅 stop：上次应用被系统结束，按最近一次记录补发 */
+  recovered?: boolean;
 }
 
 export interface SubtitleCueItem {

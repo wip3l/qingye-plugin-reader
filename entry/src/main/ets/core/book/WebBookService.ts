@@ -8,7 +8,7 @@ import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { ReaderImageMarker } from './ReaderImageMarker';
 import { ReaderImageDimensions } from './ReaderImageDimensions';
 import { MixedVideoChapter } from './MixedVideoChapter';
-import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
+import { PluginContentIntent, PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 import { ComicImagePipeline, ComicImageTiming } from './ComicImagePipeline';
 import { ReaderImageRequest, ReaderImageScheduler } from './ReaderImageScheduler';
 import { ReaderImageResults } from './ReaderImageResults';
@@ -817,11 +817,12 @@ export class WebBookService {
     shouldCancel: (() => boolean) | null = null,
     debugContext: BookSourceDebugContext | null = null,
     imageRequest: ReaderImageRequest = ReaderImageRequest.DEFAULT,
-    nextChapterUrl: string = '', sourceInteraction: (() => boolean) | null = null): Promise<string> {
+    nextChapterUrl: string = '', sourceInteraction: (() => boolean) | null = null,
+    intent: PluginContentIntent = 'open'): Promise<string> {
     if (PluginContentSourceBridge.isPluginSource(source)) {
       SourceEngineHost.setError(source, '');
       try {
-        const pResult = await PluginContentSourceBridge.getContent(source, book, chapter);
+        const pResult = await PluginContentSourceBridge.getContent(source, book, chapter, intent);
         if (this.contentRequestCanceled(shouldCancel)) return '';
         if (pResult.kind === 'audio' || pResult.kind === 'video') {
           const mediaUrl = pResult.text.trim();

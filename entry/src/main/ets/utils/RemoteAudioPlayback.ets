@@ -2,6 +2,7 @@ import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
 import fs from '@ohos.file.fs';
 import { MediaDrmSpec } from '../core/book/MediaDrmRegistry';
+import { PluginPlaybackReporter } from '../core/plugin/PluginPlaybackReporter';
 import { MediaCencCache } from './MediaCencCache';
 import { PlaybackLoudnessGain } from './PlaybackLoudnessGain';
 import { PlaybackSpeed } from './PlaybackSpeed';
@@ -101,6 +102,8 @@ export class RemoteAudioPlayback {
    * 否则视频播完会被听书页当成本章播完去切章。release 之后事件回到听书页。
    */
   claim(listener: RemoteAudioPlaybackListener, movie: boolean): void {
+    // 播放器交给别人用：有声书那边的播放到此为止。
+    if (!this.claimedListener) PluginPlaybackReporter.finish();
     this.claimedListener = listener;
     this.movieUsage = movie;
   }
@@ -168,6 +171,7 @@ export class RemoteAudioPlayback {
   async play(bookUrl: string, chapterIndex: number, url: string, headers: Record<string, string>,
     startPositionMs: number, speed: number, startTiming: AudioStartTiming | null = null,
     drm: MediaDrmSpec | null = null): Promise<void> {
+    if (!this.claimedListener) PluginPlaybackReporter.onPlayerPlay(bookUrl, chapterIndex);
     const generation = ++this.generation;
     this.loadingGeneration = generation;
     const timing = startTiming || new AudioStartTiming(chapterIndex);
@@ -219,6 +223,7 @@ export class RemoteAudioPlayback {
         }
       }
       this.positionMs = Math.max(0, position || 0);
+      if (!this.claimedListener) PluginPlaybackReporter.onPosition(this.positionMs, this.durationMs, this.speed);
       this.eventTarget()?.onPositionChanged(this.positionMs, this.durationMs);
     });
     player.on('durationUpdate', (duration: number): void => {
@@ -228,6 +233,7 @@ export class RemoteAudioPlayback {
     });
     player.on('error', (error: Error): void => {
       if (generation !== this.generation) return;
+      if (!this.claimedListener) PluginPlaybackReporter.onError(error.message || String(error));
       this.setState('error');
       this.eventTarget()?.onPlaybackError(error.message || String(error));
     });
@@ -318,6 +324,7 @@ export class RemoteAudioPlayback {
       if (generation !== this.generation) return;
       timing.finish('failed');
       const message = error instanceof Error ? error.message : String(error);
+      if (!this.claimedListener) PluginPlaybackReporter.onError(message);
       this.setState('error');
       throw new Error(message);
     } finally {
@@ -393,6 +400,7 @@ export class RemoteAudioPlayback {
     if (!player) return;
     const target = Math.max(0, this.durationMs > 0 ? Math.min(positionMs, this.durationMs) : positionMs);
     this.seekRetried = false;
+    if (!this.claimedListener) PluginPlaybackReporter.onSeek();
     this.beginSeek(player, this.generation, target);
   }
 
@@ -401,6 +409,7 @@ export class RemoteAudioPlayback {
     this.pendingSeekMs = target;
     this.verifySeekMs = -1;
     this.positionMs = target;
+    if (!this.claimedListener) PluginPlaybackReporter.onReposition(target);
     this.eventTarget()?.onPositionChanged(this.positionMs, this.durationMs);
     // seekDone 偶尔不回调（网络流缓冲失败等），超时后照常收 timeUpdate，并按定位完成核对一次。
     this.seekTimeoutId = setTimeout((): void => {
@@ -514,6 +523,7 @@ export class RemoteAudioPlayback {
     else this.clearCompletedRelease();
     if (state === 'error') TtsAudioSession.release(AUDIO_SESSION_OWNER);
     this.state = state || 'idle';
+    if (!this.claimedListener) PluginPlaybackReporter.onState(this.state);
     this.eventTarget()?.onStateChanged(this.state);
   }
 
