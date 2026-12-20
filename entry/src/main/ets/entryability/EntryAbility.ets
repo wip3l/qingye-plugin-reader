@@ -89,6 +89,7 @@ import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
 import { SourceFormProfile } from '../core/book/SourceFormProfile';
+import { BodyChapterTocService } from '../core/book/BodyChapterTocService';
 import { SourceErrorState } from '../core/book/SourceErrorState';
 import { PluginCookieJars } from '../core/plugin/PluginCookieJar';
 import { PluginCookiePreferences } from '../core/plugin/PluginCookiePreferences';
@@ -206,8 +207,9 @@ export default class EntryAbility extends UIAbility {
     });
     BookSourceRuntimeStore.install(AppDatabase.getInstance());
     const ticketContext = this.context.getApplicationContext();
-    // 删书前给票夹留封面和划线；票夹代码不在启动路径上，用到时再加载。
+    // 删书前给票夹留封面和划线；票夹代码不在启动路径上，用到时再加载。正文目录的扫描记录一并删掉。
     AppDatabase.beforeBookDelete = async (book: Book, reason: string): Promise<void> => {
+      BodyChapterTocService.forget(ticketContext, book.bookUrl);
       const loader = await import('../core/ticket/ReadingTicketLoader');
       await loader.ReadingTicketLoader.keepForDeletedBook(ticketContext, book, reason);
     };
