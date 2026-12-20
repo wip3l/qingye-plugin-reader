@@ -806,7 +806,7 @@ struct ReadBookPage {
   @State readerAutoScrollStatus: string = '';
   @State showReaderAutoScrollSpeed: boolean = false;
   /** 阅读菜单“本书插件”。 */
-  @State showReaderBookPlugins: boolean = false;
+  @State @Watch('restoreReaderKeyboardFocus') showReaderBookPlugins: boolean = false;
   @State readerBookPluginItems: PluginBookScopeItem[] = [];
   /** 自动翻页的方式（READER_AUTO_SCROLL_MODE_*），跟速度一起记住。 */
   @State readerAutoScrollMode: string = READER_AUTO_SCROLL_MODE_SCROLL;

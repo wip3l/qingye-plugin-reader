@@ -131,6 +131,10 @@ for (const [file, id] of [['ReadBook', 'READER_KEYBOARD_FOCUS_ID'], ['PdfReadBoo
     `${file} focuses the anchor, not the page container`);
 }
 
+// “本书插件”弹层会挡住键盘翻页，关掉后要把焦点还给正文。
+assert.match(source, /@Watch\('restoreReaderKeyboardFocus'\) showReaderBookPlugins\b/,
+  'closing the per-book plugin sheet returns focus to the reading surface');
+
 // Execute the real dialog event handling, without an ArkUI renderer.
 const dialogSource = readEtsModule('components/reader/ReaderKeyboardCaptureDialog.ets');
 const capture = dialogSource.slice(dialogSource.indexOf('  private handleKey('), dialogSource.indexOf('  private retry('));
