@@ -272,6 +272,7 @@ import {
   ReaderComicPanelColors
 } from '../components/reader/ReaderComicSettingsPanels';
 import { ReaderNavIndicatorSwitchRow, ReaderSettingActionRow, ReaderSettingLabel, ReaderSettingSelectRow, ReaderSettingSwitchRow } from '../components/reader/ReaderSettingRows';
+import { ReaderAirSwipeGuideRow, ReaderAirSwipeSupport } from '../components/reader/ReaderAirSwipeGuide';
 import { ScreenTimeoutStepper } from '../components/common/ScreenTimeoutStepper';
 import {
   ReaderComicBackground,
@@ -18237,6 +18238,15 @@ struct ReadBookPage {
         (checked: boolean) => {
           this.setReaderQuickBookmarkEnabled(checked);
         })
+
+      if (ReaderAirSwipeSupport.available()) {
+        ReaderAirSwipeGuideRow({
+          textColor: this.readerPanelTextColor(),
+          subTextColor: this.readerPanelSubTextColor(),
+          buttonColor: this.buttonColor(),
+          buttonTextColor: ThemeRuntime.onAccentColor()
+        })
+      }
 
       this.readerSwitchSettingItem('翻页震感', '翻页时轻震一下，翻到新章节时稍重，只改小说', this.readerPageTurnHapticsActive(),
         (checked: boolean) => {
