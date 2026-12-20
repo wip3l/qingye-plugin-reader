@@ -340,6 +340,8 @@ import { EpubConvertResult, EpubHeading } from '../core/book/EpubHtmlConverter';
 import { EpubNoteLink } from '../core/book/EpubNoteLink';
 import { LocalChapterContentLoader } from '../core/book/LocalChapterContentLoader';
 import { EpubLinkLocation, EpubLinkTarget } from '../core/book/EpubLinkTarget';
+import { ReaderBookPluginsPanel } from '../components/reader/ReaderBookPluginsPanel';
+import { PluginBookScope, PluginBookScopeItem } from '../core/plugin/PluginBookScope';
 import { ReaderNoteContent } from '../components/reader/ReaderNoteContent';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -798,6 +800,9 @@ struct ReadBookPage {
   @State readerAutoScrollSpeed: number = 20;
   @State readerAutoScrollStatus: string = '';
   @State showReaderAutoScrollSpeed: boolean = false;
+  /** 阅读菜单“本书插件”。 */
+  @State showReaderBookPlugins: boolean = false;
+  @State readerBookPluginItems: PluginBookScopeItem[] = [];
   /** 自动翻页的方式（READER_AUTO_SCROLL_MODE_*），跟速度一起记住。 */
   @State readerAutoScrollMode: string = READER_AUTO_SCROLL_MODE_SCROLL;
   /**
@@ -2048,6 +2053,10 @@ struct ReadBookPage {
     }
     if (this.showReaderAutoScrollSpeed) {
       this.showReaderAutoScrollSpeed = false;
+      return true;
+    }
+    if (this.showReaderBookPlugins) {
+      this.showReaderBookPlugins = false;
       return true;
     }
     if (this.readerAnnotationMode) {
@@ -5582,6 +5591,9 @@ struct ReadBookPage {
         .bindSheet($$this.showReaderAutoScrollSpeed, this.readerAutoScrollSpeedPanel(),
           this.readerAutoScrollSheetOptions())
 
+      Column().width(1).height(1).position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showReaderBookPlugins, this.readerBookPluginsPanel(), this.readerBookPluginsSheetOptions())
+
       // 量朗读面板所在层的尺寸：面板按整层排版再随外框缩放，用正文视口高度会让面板底部够不着屏幕底边。
       Column()
         .width('100%')
@@ -7068,9 +7080,17 @@ struct ReadBookPage {
           '替换净化配置',
           () => this.openCurrentReaderReplaceRules(),
           true,
+          PluginBookScope.hasItems() ||
           PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length > 0 ||
             PluginExporterBridge.listExporters().length > 0
         )
+        if (this.book !== null && this.pluginRegistryRevision >= 0 && PluginBookScope.hasItems()) {
+          this.readerActionMenuItem(
+            $r('sys.symbol.puzzle'),
+            '本书插件',
+            () => this.openReaderBookPlugins()
+          )
+        }
         ForEach(
           PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()),
           (bound: BoundPluginContribution<PluginReaderActionContribution>, idx: number) => {
@@ -8364,6 +8384,43 @@ struct ReadBookPage {
     })
   }
 
+  readerBookPluginsSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: (): void => { this.showReaderBookPlugins = false; }
+    }, this.isReaderThemeDark(), this.accentColor());
+  }
+
+  @Builder
+  readerBookPluginsPanel() {
+    ReaderBookPluginsPanel({
+      items: this.readerBookPluginItems,
+      textColor: this.readerPanelTextColor(), subTextColor: this.readerPanelSubTextColor(),
+      accentColor: this.accentColor(),
+      controlColor: ThemeRuntime.inputColor(this.isReaderThemeDark()),
+      onToggle: (pluginId: string, on: boolean) => this.setReaderBookPlugin(pluginId, on),
+      onClose: () => { this.showReaderBookPlugins = false; }
+    })
+  }
+
+  openReaderBookPlugins(): void {
+    this.readerBookPluginItems = PluginBookScope.list(this.book);
+    this.showReaderBookPlugins = true;
+  }
+
+  /** 本书单独开关一个插件：存到书里；会改正文的立即重排本章，停在原处。 */
+  setReaderBookPlugin(pluginId: string, on: boolean): void {
+    if (!this.book) return;
+    PluginBookScope.set(this.book, pluginId, on);
+    this.readerBookPluginItems = PluginBookScope.list(this.book);
+    AppDatabase.getInstance().updateBook(this.book, false).catch((error: Error) => {
+      console.warn('保存本书插件开关失败:', error);
+    });
+    this.onPluginRegistryChanged();
+  }
+
   readerAutoScrollSheetOptions(): SheetOptions {
     return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: this.isReaderComicModeActive() ? 520 :
@@ -9035,7 +9092,8 @@ struct ReadBookPage {
   shouldPauseReaderAutoScrollForPanel(): boolean {
     // 顶部/底部悬浮栏和胶囊不遮挡大段正文，展开这些控件时继续滚动。
     return this.showToc || this.showSettings || this.showLayoutElementSettings || !!this.readerAnnotationMode ||
-      this.showReaderCommentPanel || this.showReaderAutoScrollSpeed || this.showTapZoneSettings ||
+      this.showReaderCommentPanel || this.showReaderAutoScrollSpeed || this.showReaderBookPlugins ||
+      this.showTapZoneSettings ||
       this.showChangeSourceDialog || this.showTxtCharsetDialog || this.showTxtTocRuleDialog ||
       this.showReaderCacheDialog ||
       this.showReaderChapterCacheDialog || this.showTtsQuickPlayer || this.showGlobalTtsQuickPlayer ||
@@ -10476,7 +10534,7 @@ struct ReadBookPage {
   readerPreparedContentKey(content: string, chapterIndex: number): string {
     return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.readerContentHash(content),
       this.readerReplaceRules.length, this.readerReplaceRulesUpdateTime,
-      `${this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : ''}${PluginContentBridge.activeSignature()}`);
+      `${this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : ''}${PluginContentBridge.activeSignature(this.book)}`);
   }
 
   getPreparedReaderContent(content: string, chapterIndex: number): string {
@@ -10488,7 +10546,7 @@ struct ReadBookPage {
   readerContentNeedsPreparation(content: string): boolean {
     return ReaderContentPreprocessor.hasActiveContentRules(
       ReaderReplaceRuleStore.rulesForBook(this.readerReplaceRules, this.book)) ||
-      PluginContentBridge.hasActiveContentProcessors() ||
+      PluginContentBridge.hasActiveContentProcessors(this.book) ||
       this.isReaderTextConvertActive() ||
       (!this.isReaderComicModeActive() && ReaderImageSizeResolver.needsSizes(content));
   }
@@ -10496,7 +10554,7 @@ struct ReadBookPage {
   async prepareReaderContentRules(content: string, chapterIndex: number): Promise<string> {
     if (!content) return '';
     if (chapterIndex === this.currentChapterIndex) {
-      this.readerContentPluginSignature = PluginContentBridge.activeSignature();
+      this.readerContentPluginSignature = PluginContentBridge.activeSignature(this.book);
     }
     return ReaderPreparedContentCache.prepare(this.readerPreparedContentKey(content, chapterIndex),
       (): Promise<ReaderPreparedContent> => this.produceReaderPreparedContent(content, chapterIndex));
@@ -10508,7 +10566,7 @@ struct ReadBookPage {
       await ReaderContentPreprocessor.apply(content,
         ReaderReplaceRuleStore.rulesForBook(this.readerReplaceRules, this.book), this.book));
     let complete = true;
-    if (PluginContentBridge.hasActiveContentProcessors()) {
+    if (PluginContentBridge.hasActiveContentProcessors(this.book)) {
       const plugged = await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex,
         this.chapters[chapterIndex]?.title || '');
       replaced = ReaderActionMarker.limit(plugged.text);
@@ -23509,7 +23567,7 @@ ${leading}` : leading;
       return;
     }
     // 只有正文处理插件那一组变了（装、卸、启停、改设置）才要重排；别的插件变动不碰正文。
-    if (PluginContentBridge.activeSignature() === this.readerContentPluginSignature) return;
+    if (PluginContentBridge.activeSignature(this.book) === this.readerContentPluginSignature) return;
     this.reloadReaderContentForPlugins().catch((error: Error) => {
       console.warn('正文处理插件变动后重排本章失败:', error);
     });

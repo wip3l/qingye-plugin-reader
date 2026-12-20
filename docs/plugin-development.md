@@ -1202,6 +1202,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
   - 重新处理时返回的 `deferred` 会被忽略，不会循环；`handler` 抛错则保留当前正文，`15` 秒后再次进入该章会重试。同一插件最多同时跑 `2` 个补全，其余排队。
   - 翻页、滚动、选中文字、朗读、打开评论面板时不会重排，等停下来再换；相邻章节的预加载同样适用。
   - 用 `(await qingye.env.info()).capabilities?.contentProcessorDeferred` 判断是否支持；旧版宿主会忽略 `deferred`，只显示 `text`。
+- **用户可以按书关掉**：阅读菜单的「本书插件」能单独关掉某个插件对这本书的正文处理和阅读事件（默认全开），随备份保留。面板、菜单等用户主动点的功能不受影响，插件不需要自己再做按书开关。
 - 插件数据在别处变了（例如面板里改了选项），调用 `qingye.reader.invalidateContent({ chapterIndex? })` 让该章重新处理。
 - **重要提示**：
   - 宿主会在调用前将章节内的插图与互动标记（`[[LEGADO_EPUB_IMAGE:...]]`、`[[LEGADO_READER_ACTION...]]`）临时替换为私有区占位符 `\uE000QYM_<数字>_\uE001`，调用后再还原。请**不要**用正则清除 `\uE000`–`\uE001` 区间字符。
@@ -1724,7 +1725,7 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
 }
 ```
 
-- **必需权限**：`bookshelf.read`（CPU `1s` / 墙钟 `5s`，后台异步调用，禁止弹出保存/分享框）。
+- **必需权限**：`bookshelf.read`（CPU `1s` / 墙钟 `5s`，后台异步调用，禁止弹出保存/分享框）。用户在阅读菜单「本书插件」里关掉本插件后，这本书的事件不再发来。
 - **入参**：`{ event, bookUrl, bookName, author, chapterIndex, chapterTitle, timestamp }`。
 
 ### 6.14 `subtitle`（外挂字幕数据源）

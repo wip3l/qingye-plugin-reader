@@ -4,6 +4,7 @@ import {
   PluginRegistry,
   pluginReaderContextFields
 } from '@legado/pluginengine';
+import { PluginBookScope } from './PluginBookScope';
 
 export class PluginReaderEventBridge {
   private static chapterDebounceTimer: number = -1;
@@ -54,7 +55,9 @@ export class PluginReaderEventBridge {
     chapterTitle: string
   ): void {
     const reg = PluginRegistry.getInstance();
-    const listeners = reg.getReaderEventListeners(event);
+    const disabled = PluginBookScope.disabledIds(book);
+    const listeners = reg.getReaderEventListeners(event)
+      .filter((bound): boolean => !disabled.includes(bound.plugin.manifest.id));
     if (listeners.length === 0) return;
 
     const timestamp = Date.now();

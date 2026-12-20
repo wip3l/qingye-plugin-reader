@@ -1,5 +1,11 @@
 import { Book, BookSource } from '@legado/sourceengine';
-import { PluginPanelOpenSpec, PluginRegistry, pluginReaderContextFields } from '@legado/pluginengine';
+import {
+  BoundPluginContribution,
+  PluginContentProcessorContribution,
+  PluginPanelOpenSpec,
+  PluginRegistry,
+  pluginReaderContextFields
+} from '@legado/pluginengine';
 import {
   ReaderInteractionBundle,
   ReaderInteractionPanel,
@@ -7,6 +13,7 @@ import {
   ReaderInteractionProviderRegistry,
   ReaderParagraphInteraction
 } from '../book/ReaderInteractionProvider';
+import { PluginBookScope } from './PluginBookScope';
 import { PluginReaderSignals } from './PluginReaderSignals';
 
 const PROTECTED_MARKER_RE: RegExp = /\[\[(?:LEGADO_READER_ACTION[^\]]*|LEGADO_EPUB_IMAGE:[^\]]*)\]\]/g;
@@ -98,12 +105,21 @@ export class PluginContentBridge {
     ReaderInteractionProviderRegistry.register(new CompositePluginInteractionProvider());
   }
 
-  static hasActiveContentProcessors(): boolean {
-    return PluginRegistry.getInstance().getContentProcessors().length > 0;
+  /** 对这本书生效的正文处理插件；用户在“本书插件”里关掉的不算。 */
+  private static processorsFor(book: Book | null): BoundPluginContribution<PluginContentProcessorContribution>[] {
+    const processors = PluginRegistry.getInstance().getContentProcessors();
+    const disabled = PluginBookScope.disabledIds(book);
+    if (disabled.length === 0) return processors;
+    return processors.filter((bound: BoundPluginContribution<PluginContentProcessorContribution>): boolean =>
+      !disabled.includes(bound.plugin.manifest.id));
   }
 
-  static activeSignature(): string {
-    return PluginRegistry.getInstance().contentProcessorSignature();
+  static hasActiveContentProcessors(book: Book | null): boolean {
+    return PluginContentBridge.processorsFor(book).length > 0;
+  }
+
+  static activeSignature(book: Book | null): string {
+    return PluginRegistry.getInstance().contentProcessorSignature(PluginBookScope.disabledIds(book));
   }
 
   static isPluginInteractionUrl(url: string): boolean {
@@ -200,7 +216,7 @@ export class PluginContentBridge {
     if (!content) return result;
     const deferred: PluginDeferredTask[] = [];
 
-    for (const bound of PluginRegistry.getInstance().getContentProcessors()) {
+    for (const bound of PluginContentBridge.processorsFor(book)) {
       const pluginId = bound.plugin.manifest.id;
       const failureKey = PluginContentBridge.failureKey(pluginId, book?.bookUrl || '', chapterIndex);
       const settled = PluginContentBridge.deferredSettled.delete(failureKey);

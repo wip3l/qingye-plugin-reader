@@ -19,7 +19,9 @@ const registry = {
   getContentProcessors: () => processors,
   getInteractionProviders: () => [],
   getPlugin: (id) => processors.find((item) => item.plugin.manifest.id === id)?.plugin || null,
-  contentProcessorSignature: () => 'sig',
+  contentProcessorSignature: (excluded = []) => processors.map((item) => item.plugin.manifest.id)
+    .filter((id) => !excluded.includes(id)).join('|'),
+  listEnabled: () => processors.map((item) => item.plugin),
   appendLog: (id, level, message) => logs.push({ id, level, message }),
   invokePlugin: async (id, handler, payload, options) => {
     invocations.push({ id, handler, payload: { ...payload }, options });
@@ -35,12 +37,14 @@ vm.runInContext([
   compile(readEtsModule('spec/PluginManifest.ts')),
   'class ReaderInteractionBundle {} class ReaderParagraphInteraction {} class ReaderInteractionProviderRegistry { static register() {} }',
   compile(readEtsModule('core/plugin/PluginReaderSignals.ts')),
+  compile(readEtsModule('core/plugin/PluginBookScope.ts')),
   compile(readEtsModule('core/plugin/PluginContentBridge.ts')),
+  compile(readEtsModule('core/plugin/PluginReaderEventBridge.ts')),
   compile(readEtsModule('core/reader/ReaderReflowAnchor.ts')),
   compile(readEtsModule('core/reader/ReaderPreparedContentCache.ets')),
-  'globalThis.api = { PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent, ReaderPreparedContentCache };'
+  'globalThis.api = { PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent, ReaderPreparedContentCache };'
 ].join('\n'), context);
-const { PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent,
+const { PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent,
   ReaderPreparedContentCache } = context.api;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -49,7 +53,44 @@ const processor = (id, run, permissions = ['reader.content']) => ({
   contribution: { id: 'p', handler: 'process' },
   run
 });
-const book = { bookUrl: 'book://1', name: '书', author: '作者' };
+const makeBook = (bookUrl) => {
+  const variables = new Map();
+  return { bookUrl, name: '书', author: '作者',
+    getVariable: (key) => variables.get(key) || '', putVariable: (key, value) => variables.set(key, value) };
+};
+const book = makeBook('book://1');
+
+{
+  // 按书停用：默认全开；关掉后这本书不再调用它、签名随之变化，别的书不受影响，重新打开即恢复。
+  const other = makeBook('book://2');
+  processors.push(processor('io.test.a', ({ text }) => `${text}A`), processor('io.test.b', ({ text }) => `${text}B`));
+  processors[0].plugin.manifest.contributes = { contentProcessor: {}, readerEvents: {} };
+  processors[1].plugin.manifest.contributes = { contentProcessor: {} };
+  registry.getReaderEventListeners = () => [{ plugin: processors[0].plugin, contribution: { handler: 'onEvent' } }];
+  const both = PluginContentBridge.activeSignature(book);
+  PluginBookScope.set(book, 'io.test.a', false);
+  assert.equal((await PluginContentBridge.applyContentProcessors('x', book, 0, '')).text, 'xB');
+  assert.equal((await PluginContentBridge.applyContentProcessors('x', other, 0, '')).text, 'xAB');
+  assert.notEqual(PluginContentBridge.activeSignature(book), both);
+  assert.equal(PluginContentBridge.activeSignature(other), both);
+  assert.equal(PluginBookScope.list(book).map((item) => `${item.pluginId}=${item.on}`).join(), 'io.test.a=false,io.test.b=true');
+  invocations.length = 0;
+  PluginReaderEventBridge.emit('bookOpen', book, 0, '');
+  assert.equal(invocations.length, 0);
+  PluginReaderEventBridge.emit('bookOpen', other, 0, '');
+  assert.equal(invocations.length, 1);
+  PluginBookScope.set(book, 'io.test.b', false);
+  assert.equal(PluginContentBridge.hasActiveContentProcessors(book), false);
+  PluginBookScope.set(book, 'io.test.a', true);
+  PluginBookScope.set(book, 'io.test.b', true);
+  assert.equal(PluginContentBridge.activeSignature(book), both);
+  assert.equal(book.getVariable(PluginBookScope.VARIABLE), '');
+  book.putVariable(PluginBookScope.VARIABLE, '{坏的');
+  assert.equal(PluginBookScope.isOn(book, 'io.test.a'), true);
+  book.putVariable(PluginBookScope.VARIABLE, '');
+  processors.length = 0;
+  invocations.length = 0;
+}
 
 {
   // 章名只给声明了 bookshelf.read 的插件。

@@ -858,8 +858,10 @@ export class PluginRegistry {
       .sort((a, b) => (a.contribution.order ?? 100) - (b.contribution.order ?? 100));
   }
 
-  contentProcessorSignature(): string {
-    const processors = this.getContentProcessors();
+  /** excluded：本书关掉的插件，不计入。 */
+  contentProcessorSignature(excluded: string[] = []): string {
+    const processors = this.getContentProcessors()
+      .filter((p): boolean => !excluded.includes(p.plugin.manifest.id));
     if (processors.length === 0) return '';
     return processors
       .map((p) => `${p.plugin.manifest.id}@${p.plugin.manifest.version}:${JSON.stringify(p.plugin.settings)}`)
