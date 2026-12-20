@@ -12,7 +12,8 @@ async function drain() { for (let n = 0; n < 60; n++) await Promise.resolve(); }
 class Book {
   constructor() { Object.assign(this, { name: '测试书', author: '作者', origin: 'A', bookUrl: '/a',
     type: 0, variable: '', durChapterIndex: 3, durChapterPos: 2, readConfig: null }); }
-  putVariable() {}
+  getVariable(key) { return this.vars?.[key] || ''; }
+  putVariable(key, value) { this.vars = { ...this.vars, [key]: value }; }
 }
 class SearchBook {}
 function book(origin, extra = {}) { return Object.assign(new Book(), { origin, bookUrl: '/' + origin.toLowerCase() }, extra); }
@@ -89,6 +90,8 @@ function harness(disk = new Map()) {
     SearchChineseScriptRuntime: { forSearch: async () => null, saveHints: async () => {}, ready: () => null, enabled: () => true },
     HdsFeedback: { showToast: text => events.push(text) },
     MimoStore: { moveCast: (from, to) => { events.push('cast-move'); return from !== to; } },
+    PluginBookScope: { VARIABLE: 'pluginsOff' },
+    BodyChapterTocService: { forget: (_context, url) => { events.push('body-toc-forget:' + url); } },
     BookMarkService: { carryOverOnSourceSwitch: async (from, to) => { events.push('mark-carry'); return from !== to; } }
   });
   function load(path, name, component = false) {
@@ -170,6 +173,15 @@ function harness(disk = new Map()) {
   assert(labels.includes('正在加载新源目录：已读 1 页 · 2 章'), labels.join('|'));
   assert.equal(next.durChapterIndex, 0);
   assert.equal(next.durChapterTitle, '第一章');
+}
+
+// “本书插件”里关掉的插件是用户给这本书做的设置，换源后还关着；旧地址的正文目录扫描记录删掉。
+{
+  const h = harness();
+  h.old.putVariable('pluginsOff', '["a.b"]');
+  const next = await new h.Task(false).run({}, 'key', h.old, book('B'), null, () => {}, () => {});
+  assert.equal(next.getVariable('pluginsOff'), '["a.b"]');
+  assert(h.events.includes('body-toc-forget:/a'), h.events.join('|'));
 }
 
 // Batch switching prepares candidates without touching the shelf, then commits the chosen one from a fresh task.

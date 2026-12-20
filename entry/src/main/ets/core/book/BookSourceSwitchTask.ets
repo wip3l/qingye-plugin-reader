@@ -8,6 +8,8 @@ import { SourceSwitchOperation } from './SourceSwitchOperation';
 import { ChapterPositionMatcher } from './ChapterPositionMatcher';
 import { BookMarkService } from '../mark/BookMarkService';
 import { MimoStore } from '../../utils/mimo/MimoStore';
+import { PluginBookScope } from '../plugin/PluginBookScope';
+import { BodyChapterTocService } from './BodyChapterTocService';
 
 /** 一个候选准备好的换源结果：新源详情与目录已取到、阅读位置已对好，还没有写库。 */
 export class PreparedSourceSwitch {
@@ -155,6 +157,7 @@ export class BookSourceSwitchTask {
       try { MimoStore.moveCast(prepared.previousUrl, fullBook.bookUrl, fullBook.name); } catch (error) {
         console.warn('换源后挪人物档案失败:', error);
       }
+      if (prepared.previousUrl !== fullBook.bookUrl) BodyChapterTocService.forget(context, prepared.previousUrl);
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
     }
     BookSourceSwitchTask.revisions.set(prepared.previousVersion, ++BookSourceSwitchTask.revisionSerial);
@@ -241,6 +244,11 @@ export class BookSourceSwitchTask {
     target.syncTime = oldBook.syncTime;
     target.pendingAddToShelf = oldBook.pendingAddToShelf;
     target.isPrivate = oldBook.isPrivate;
+    // 变量里大多是书源自己的数据，跟着新源走；“本书插件”里关掉了哪些是用户给这本书做的设置，要留下。
+    const pluginsOff = oldBook.getVariable(PluginBookScope.VARIABLE) || '';
+    if (pluginsOff || target.getVariable(PluginBookScope.VARIABLE)) {
+      target.putVariable(PluginBookScope.VARIABLE, pluginsOff);
+    }
     if (this.markReadOnSwitch) {
       target.putVariable('readStarted', '1');
       target.putVariable('lastReadTime', `${Date.now()}`);
