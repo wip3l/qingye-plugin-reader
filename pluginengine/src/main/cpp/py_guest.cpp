@@ -66,6 +66,13 @@ def _qy_sleep(ms):
     # 宿主侧等待：只计墙钟、不计 CPU 预算，单次 0-10000 毫秒；用 time.sleep 会白白耗掉 CPU 预算。
     _raw_call('env.sleep', {'ms': ms})
 
+def _with_ttl(meta, options):
+    if isinstance(options, dict):
+        ttl = options.get('ttlMs', options.get('ttl_ms'))
+        if ttl is not None:
+            meta['ttlMs'] = ttl
+    return meta
+
 class _EnvNamespace:
     def info(self):
         return _raw_call('env.info', {})
@@ -104,6 +111,35 @@ class _KvNamespace:
         return _raw_call('kv.usage', {})
     def keys(self):
         return _raw_call('kv.keys', {})
+
+    def get_many(self, keys):
+        return _raw_call('kv.getMany', {'keys': [str(k) for k in (keys or [])]})
+    getMany = get_many
+    def set_many(self, entries, options=None):
+        return _raw_call('kv.setMany', _with_ttl({'entries': entries or {}}, options))
+    setMany = set_many
+    def delete_many(self, keys):
+        return _raw_call('kv.deleteMany', {'keys': [str(k) for k in (keys or [])]})
+    deleteMany = delete_many
+
+class _CacheNamespace:
+    def get(self, key, fallback=None):
+        val = _raw_call('cache.get', {'key': str(key)})
+        return fallback if val is None else val
+    def set(self, key, value, options=None):
+        return _raw_call('cache.set', _with_ttl({'key': str(key), 'value': value}, options))
+    def get_many(self, keys):
+        return _raw_call('cache.getMany', {'keys': [str(k) for k in (keys or [])]})
+    getMany = get_many
+    def set_many(self, entries, options=None):
+        return _raw_call('cache.setMany', _with_ttl({'entries': entries or {}}, options))
+    setMany = set_many
+    def delete(self, key):
+        return _raw_call('cache.delete', {'key': str(key)})
+    def clear(self, prefix=''):
+        return _raw_call('cache.clear', {'prefix': str(prefix or '')})
+    def usage(self):
+        return _raw_call('cache.usage', {})
 
 class _FsNamespace:
     def read_text(self, path):
@@ -174,6 +210,10 @@ class _HttpNamespace:
             opts['timeoutMs'] = opts.pop('timeout_ms')
         if 'min_interval_ms' in opts and 'minIntervalMs' not in opts:
             opts['minIntervalMs'] = opts.pop('min_interval_ms')
+        if 'cookie_mode' in opts and 'cookieMode' not in opts:
+            opts['cookieMode'] = opts.pop('cookie_mode')
+        if 'throw_on_error' in opts and 'throwOnError' not in opts:
+            opts['throwOnError'] = opts.pop('throw_on_error')
         return opts
     def request(self, options=None, body_bytes=None):
         return _raw_call('http.request', self._normalize_opts(options), body_bytes)
@@ -212,6 +252,9 @@ class _HttpNamespace:
                 del entry['bytesBase64']
         return results
     all = batch
+    def clear_cookies(self, url=None):
+        return _raw_call('http.clearCookies', {'url': str(url)} if url else {})
+    clearCookies = clear_cookies
 
 class _ParserNamespace:
     def css(self, html, rule):
@@ -676,6 +719,7 @@ class _QingyeModule:
     config = _ConfigNamespace()
     secrets = _SecretsNamespace()
     kv = _KvNamespace()
+    cache = _CacheNamespace()
     fs = _FsNamespace()
     http = _HttpNamespace()
     network = _NetworkNamespace()

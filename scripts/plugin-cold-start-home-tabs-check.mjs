@@ -22,6 +22,7 @@ vm.runInContext(
     'spec/PluginManifest.ts',
     'package/ZipArchivePrecheck.ts',
     'host/PluginHostPort.ts',
+    'host/PluginFileCache.ts',
     'package/PluginSignature.ts',
     'package/PluginTrustPolicy.ts',
     'package/PluginPackageInstaller.ts',

@@ -1,3 +1,4 @@
+import { AppDatabase } from '../model/data/AppDatabase';
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
@@ -1420,6 +1421,32 @@ struct PluginManagerPage {
     router.pushUrl({ url: 'pages/PluginDebug', params: { pluginId: pluginId } }).catch(() => {});
   }
 
+  /** 插件在书里留过划线时问一句要不要一起删；返回 null 表示用户关掉了弹窗，不卸载。 */
+  private async askRemovePluginAnnotations(rec: InstalledPluginRecord): Promise<boolean | null> {
+    let count = 0;
+    try {
+      const db = AppDatabase.getInstance();
+      await db.initWithContext(getContext(this));
+      count = await db.countPluginAnnotations(rec.manifest.id);
+    } catch (error) {
+      console.warn('统计插件划线失败:', String(error));
+    }
+    if (count === 0) return false;
+    try {
+      const res = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '删除它留下的划线？',
+        message: `「${rec.manifest.name}」在书里创建了 ${count} 条划线或笔记。保留的话，卸载后仍会显示在书里；已收进“我的摘录”的不受影响。`,
+        buttons: [
+          { text: '保留', color: ThemeRuntime.primaryTextColor(this.appDarkMode) },
+          { text: '一并删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }
+        ]
+      }, this.appDarkMode);
+      return res.index === 1;
+    } catch (_) {
+      return null;
+    }
+  }
+
   private async confirmUninstall(rec: InstalledPluginRecord): Promise<void> {
     const removesSources = getManifestContentSources(rec.manifest).length > 0;
     let index = -1;
@@ -1439,8 +1466,11 @@ struct PluginManagerPage {
       return;
     }
     if (index !== 1) return;
+    const removeAnnotations = await this.askRemovePluginAnnotations(rec);
+    if (removeAnnotations === null) return;
     try {
       await PluginRegistry.getInstance().uninstallPlugin(rec.manifest.id);
+      if (removeAnnotations) await AppDatabase.getInstance().deletePluginAnnotations(rec.manifest.id);
       this.reloadList();
       HdsFeedback.showToast(`已卸载 ${rec.manifest.name}`);
     } catch (e) {

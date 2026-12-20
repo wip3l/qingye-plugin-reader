@@ -20,6 +20,8 @@ export class BookAnnotation {
   note: string = '';
   /** 收进“我的摘录”。删书时摘录留着，书再加回书架还能跳回原文。 */
   excerpt: boolean = false;
+  /** 由哪个插件创建；用户自己划的为空。用户改了颜色、笔记后仍记着来源。 */
+  sourcePluginId: string = '';
   createTime: number = 0;
   updateTime: number = 0;
 
@@ -39,6 +41,7 @@ export class BookAnnotation {
     copy.style = this.style;
     copy.note = this.note;
     copy.excerpt = this.excerpt;
+    copy.sourcePluginId = this.sourcePluginId;
     copy.createTime = this.createTime;
     copy.updateTime = this.updateTime;
     return copy;

@@ -1897,6 +1897,27 @@ export function isPrivateIpAddress(address: string): boolean {
   return false;
 }
 
+/**
+ * 代理软件的 Fake-IP 网段 198.18.0.0/15：开着代理时，所有域名都解析成这里的占位地址，由代理接管连接。
+ * 这个网段保留给基准测试，不会是真实的局域网设备。
+ */
+export function isFakeIpAddress(address: string): boolean {
+  const v6 = parseIpv6Literal(address);
+  let v4 = parseIpv4Literal(address);
+  if (!v4 && v6 && v6.slice(0, 10).every((b: number): boolean => b === 0) && v6[10] === 0xff && v6[11] === 0xff) {
+    v4 = v6.slice(12, 16);
+  }
+  return v4 !== null && v4[0] === 198 && (v4[1] === 18 || v4[1] === 19);
+}
+
+/**
+ * 域名解析出来的地址是否该拦：本机、局域网与保留网段要拦，Fake-IP 占位地址放行。
+ * 只用于“域名解析结果”，直接写 198.18.x.x 的地址仍按 isPrivateIpAddress 拦截。
+ */
+export function isBlockedResolvedAddress(address: string): boolean {
+  return isPrivateIpAddress(address) && !isFakeIpAddress(address);
+}
+
 const PRIVATE_HOSTNAME_SUFFIXES: string[] = ['.localhost', '.local', '.internal', '.home.arpa'];
 
 /**

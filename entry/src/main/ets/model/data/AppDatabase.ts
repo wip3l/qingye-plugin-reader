@@ -202,7 +202,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 30;
+  private readonly SCHEMA_VERSION = 31;
 
   private constructor() {}
 
@@ -711,6 +711,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       // 目录显示的章节字数；-1 表示还没算，后台补算。
       { table: 'book_contents', column: 'contentChars', definition: 'contentChars INTEGER DEFAULT -1' },
       { table: 'book_annotations', column: 'excerpt', definition: 'excerpt INTEGER DEFAULT 0' },
+      { table: 'book_annotations', column: 'sourcePluginId', definition: "sourcePluginId TEXT DEFAULT ''" },
       { table: 'book_groups', column: 'pinned', definition: 'pinned INTEGER DEFAULT 0' }
     ];
 
@@ -1556,6 +1557,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.style = BookAnnotationStyles.normalizeStyle(String(source.style || ''));
     annotation.note = String(source.note || '');
     annotation.excerpt = source.excerpt === true || Number(source.excerpt) === 1;
+    annotation.sourcePluginId = String(source.sourcePluginId || '');
     annotation.createTime = Math.max(0, Math.floor(Number(source.createTime) || 0));
     annotation.updateTime = Math.max(annotation.createTime, Math.floor(Number(source.updateTime) || 0));
     const predicates = new relationalStore.RdbPredicates('book_annotations');
@@ -1589,6 +1591,30 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     predicates.in('id', validIds);
     await this.store.delete(predicates);
     CloudSyncChangeTracker.markDataChanged();
+  }
+
+  /** 某个插件创建的划线数（全部书籍）；收进摘录的不算，那是用户自己留下的。 */
+  async countPluginAnnotations(pluginId: string): Promise<number> {
+    if (!this.store || !pluginId) return 0;
+    const resultSet = await this.store.query(this.pluginAnnotationPredicates(pluginId), ['id']);
+    try {
+      return Math.max(0, resultSet.rowCount);
+    } finally {
+      resultSet.close();
+    }
+  }
+
+  async deletePluginAnnotations(pluginId: string): Promise<void> {
+    if (!this.store || !pluginId) return;
+    await this.store.delete(this.pluginAnnotationPredicates(pluginId));
+    CloudSyncChangeTracker.markDataChanged();
+  }
+
+  private pluginAnnotationPredicates(pluginId: string): relationalStore.RdbPredicates {
+    const predicates = new relationalStore.RdbPredicates('book_annotations');
+    predicates.equalTo('sourcePluginId', pluginId);
+    predicates.notEqualTo('excerpt', 1);
+    return predicates;
   }
 
   /** 删书时调用：摘录留着（我的摘录里还能看、复制），其余划线随书删掉。 */
@@ -1634,6 +1660,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       style: annotation.style,
       note: annotation.note,
       excerpt: annotation.excerpt ? 1 : 0,
+      sourcePluginId: annotation.sourcePluginId,
       createTime: annotation.createTime,
       updateTime: annotation.updateTime
     };
@@ -1657,6 +1684,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     // 列由 migrateTables 补上；万一没补上（版本号没升）也别让整个划线列表读不出来。
     const excerptIndex = this.columnIndex(resultSet, 'excerpt');
     annotation.excerpt = excerptIndex >= 0 && resultSet.getLong(excerptIndex) === 1;
+    const sourceIndex = this.columnIndex(resultSet, 'sourcePluginId');
+    annotation.sourcePluginId = sourceIndex >= 0 ? resultSet.getString(sourceIndex) || '' : '';
     annotation.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
     annotation.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
     return annotation;

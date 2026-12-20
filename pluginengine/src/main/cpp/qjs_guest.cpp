@@ -185,6 +185,10 @@ const char* kJsPrelude = R"JS(
 
   // 宿主侧等待：只计墙钟、不计 CPU 预算（QuickJS 没有 setTimeout，节流或重试退避用它）。单次 0-10000 毫秒。
   const sleep = (ms) => { call('env.sleep', { ms: Number(ms) }); };
+  const withTtl = (meta, options) => {
+    if (options && typeof options === 'object' && typeof options.ttlMs === 'number') meta.ttlMs = options.ttlMs;
+    return meta;
+  };
   const qingye = {
     rawCall: call,
     sleep,
@@ -212,10 +216,25 @@ const char* kJsPrelude = R"JS(
         }
         return call('kv.set', meta);
       },
+      getMany: (keys) => call('kv.getMany', { keys: Array.from(keys || [], String) }),
+      setMany: (entries, options) => call('kv.setMany', withTtl({ entries: entries || {} }, options)),
+      deleteMany: (keys) => call('kv.deleteMany', { keys: Array.from(keys || [], String) }),
       delete: (key) => call('kv.delete', { key: String(key) }),
       deletePrefix: (prefix = '') => call('kv.deletePrefix', { prefix: String(prefix ?? '') }),
       usage: () => call('kv.usage', {}),
       keys: () => call('kv.keys', {})
+    }),
+    cache: Object.freeze({
+      get: (key, fallback = null) => {
+        const val = call('cache.get', { key: String(key) });
+        return val === undefined || val === null ? fallback : val;
+      },
+      set: (key, value, options) => call('cache.set', withTtl({ key: String(key), value }, options)),
+      getMany: (keys) => call('cache.getMany', { keys: Array.from(keys || [], String) }),
+      setMany: (entries, options) => call('cache.setMany', withTtl({ entries: entries || {} }, options)),
+      delete: (key) => call('cache.delete', { key: String(key) }),
+      clear: (prefix = '') => call('cache.clear', { prefix: String(prefix ?? '') }),
+      usage: () => call('cache.usage', {})
     }),
     fs: Object.freeze({
       readText: (path) => call('fs.readText', { path: String(path) }),
@@ -274,7 +293,8 @@ const char* kJsPrelude = R"JS(
           return entry;
         });
       },
-      all: (requests, options = {}) => qingye.http.batch(requests, options)
+      all: (requests, options = {}) => qingye.http.batch(requests, options),
+      clearCookies: (url) => call('http.clearCookies', url ? { url: String(url) } : {})
     }),
     parser: Object.freeze({
       css: (html, rule) => call('parser.css', { html: String(html ?? ''), rule: String(rule) }),

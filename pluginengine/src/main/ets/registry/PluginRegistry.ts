@@ -677,6 +677,9 @@ export class PluginRegistry {
       await port.savePluginKvJson(pluginId, '');
     } catch (_) {}
     dispatcher.forgetPlugin(pluginId);
+    try {
+      await dispatcher.removePluginCache(pluginId);
+    } catch (_) {}
     pool.clearInvocations(pluginId);
     const basePluginDir = `${port.pluginsRootDir()}/${pluginId}`;
     if (await port.exists(basePluginDir)) {
@@ -728,7 +731,10 @@ export class PluginRegistry {
         rec.manifest.permissions.includes('webview.verify') ||
         rec.manifest.permissions.includes('file.export') ||
         rec.manifest.permissions.includes('file.import');
-      const wallTimeoutMs = needsInteractiveTimeout ? 300000 : undefined;
+      // 面板可自己给 timeoutMs（1 秒到 5 分钟）；不给时沿用默认。
+      const requested = Number(parsed['timeoutMs']);
+      const wallTimeoutMs = Number.isFinite(requested) && requested > 0 ?
+        Math.min(300000, Math.max(1000, Math.floor(requested))) : (needsInteractiveTimeout ? 300000 : undefined);
       // 面板只在最近有真实点按时标 interactive；页面加载时调的 handler 按后台处理（不能弹授权 / 登录 / 保存等窗口）。
       const interactive = parsed['interactive'] !== false;
       const res = await this.invokePlugin(pluginId, handler, payload, { bytes, wallTimeoutMs, interactive });

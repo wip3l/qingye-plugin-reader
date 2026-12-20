@@ -5,7 +5,7 @@ import {
   assertPluginUrlPermitted,
   BoundPluginContribution,
   isIpLiteralHost,
-  isPrivateIpAddress,
+  isBlockedResolvedAddress,
   manifestWithDomains,
   normalizeSafePluginRelPath,
   PluginCatalogConnectorContribution,
@@ -103,7 +103,7 @@ export class PluginCatalogBridge {
         if (host && !isIpLiteralHost(host)) {
           try {
             const addrs = await resolver(host);
-            const blocked = addrs.find((a: string) => isPrivateIpAddress(a));
+            const blocked = addrs.find((a: string) => isBlockedResolvedAddress(a));
             if (blocked) {
               throw new Error(`目标主机 "${host}" 解析到内网地址 ${blocked}（需声明 network.lan 权限）`);
             }

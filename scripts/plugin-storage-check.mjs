@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 插件存储：KV 写入要么整个生效要么不留痕迹；卸载、恢复备份后不读到旧内容。
+// 插件存储与网络选项：KV 写入要么整个生效要么不留痕迹；卸载、恢复备份后不读到旧内容；批量接口；
+// 文件缓存的淘汰、过期与重启恢复；http 的 Cookie 模式、错误码与 Fake-IP。
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
@@ -12,15 +13,17 @@ const compile = (source) => stripTypeScriptTypes(source
 
 const context = vm.createContext({ console, setTimeout, clearTimeout, TextEncoder, TextDecoder });
 vm.runInContext([
-  ...['spec/PluginManifest.ts', 'host/PluginHostPort.ts', 'host/PluginCapabilityGuard.ts']
+  ...['spec/PluginManifest.ts', 'host/PluginHostPort.ts', 'host/PluginFileCache.ts', 'host/PluginCapabilityGuard.ts']
     .map((file) => compile(readEtsModule(file))),
-  'globalThis.api = { validatePluginManifest, PluginHostDispatcher };'
+  'globalThis.api = { validatePluginManifest, PluginHostDispatcher, PluginFileCache, pluginHttpErrorCode, isBlockedResolvedAddress, isPrivateIpAddress };'
 ].join('\n'), context);
-const { validatePluginManifest, PluginHostDispatcher } = context.api;
+const { validatePluginManifest, PluginHostDispatcher, pluginHttpErrorCode, isBlockedResolvedAddress,
+  isPrivateIpAddress } = context.api;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const manifest = validatePluginManifest({
   format: 'qyplugin', formatVersion: 1, id: 'io.test.storage', name: '存储测试', version: '1.0.0',
-  runtime: 'js', main: 'index.js', permissions: ['storage'], domains: [],
+  runtime: 'js', main: 'index.js', permissions: ['storage', 'network'], domains: ['api.example.com', 'cdn.example.com'],
   contributes: { translation: { id: 't', name: 'T', handler: 'tr', languagePairs: [{ from: 'en', to: 'zh' }] } }
 });
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -114,6 +117,136 @@ const MIB = 1024 * 1024;
   port.saved = JSON.stringify({ restored: true });
   dispatcher.forgetAllKv();
   assert.equal(await call('kv.get', { key: 'restored' }), true);
+}
+
+{
+  // 批量 KV：只写一次盘，超额整批不生效。
+  const port = memoryPort();
+  const { call } = client(port);
+  await call('kv.setMany', { entries: { a: 1, b: { x: 2 }, c: 3 }, ttlMs: 60000 });
+  assert.equal(port.saves, 1);
+  assert.deepEqual(await call('kv.getMany', { keys: ['a', 'b', 'zzz', '__qy_ttl_v1__'] }), { a: 1, b: { x: 2 } });
+  await assert.rejects(call('kv.setMany', { entries: { a: 9, big: 'x'.repeat(9 * MIB) } }), /8 MiB/);
+  assert.equal(await call('kv.get', { key: 'a' }), 1);
+  assert.equal(await call('kv.deleteMany', { keys: ['a', 'b', 'none'] }), 2);
+  assert.equal(port.saves, 2);
+  assert.deepEqual(await call('kv.keys'), ['c']);
+  await assert.rejects(call('kv.getMany', { keys: Array.from({ length: 501 }, (_, i) => `k${i}`) }), /500/);
+  await assert.rejects(call('kv.setMany', { entries: { '': 1 } }), /键名无效/);
+}
+
+function filePort() {
+  const files = new Map();
+  return Object.assign(memoryPort(), {
+    files,
+    pluginCacheDir: (id) => `/cache/${id}`,
+    mkdirs: async () => {},
+    listDir: async (dir) => [...files.keys()].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
+    exists: async (path) => [...files.keys()].some((p) => p === path || p.startsWith(`${path}/`)),
+    readFileText: async (path) => { if (!files.has(path)) throw new Error('ENOENT'); return files.get(path); },
+    writeFileText: async (path, text) => { files.set(path, text); },
+    removePath: async (path) => { for (const p of [...files.keys()]) if (p === path || p.startsWith(`${path}/`)) files.delete(p); }
+  });
+}
+{
+  // 文件缓存：读写、过期、前缀清理、重启后从索引恢复、孤儿文件清理、文件被系统删掉。
+  const port = filePort();
+  const first = client(port);
+  assert.equal(await first.call('cache.get', { key: 'a' }), null);
+  await first.call('cache.set', { key: 'a', value: { n: 1 } });
+  await first.call('cache.set', { key: 'a', value: { n: 2 } });
+  await first.call('cache.setMany', { entries: { 'p:1': '一', 'p:2': '二', gone: 1 } });
+  await first.call('cache.set', { key: 'ttl', value: 1, ttlMs: 10 });
+  assert.deepEqual(await first.call('cache.getMany', { keys: ['a', 'p:1', 'no'] }), { a: { n: 2 }, 'p:1': '一' });
+  assert.equal(port.files.size, 5, '改写后旧文件已删');
+  await sleep(20);
+  assert.equal(await first.call('cache.get', { key: 'ttl' }), null);
+  await sleep(850);
+  port.files.set('/cache/io.test.storage/orphan.json', '1');
+  const second = client(port);
+  assert.deepEqual(await second.call('cache.get', { key: 'a' }), { n: 2 });
+  assert.equal(port.files.has('/cache/io.test.storage/orphan.json'), false);
+  assert.equal(await second.call('cache.clear', { prefix: 'p:' }), 2);
+  assert.equal(await second.call('cache.delete', { key: 'gone' }), true);
+  assert.equal(await second.call('cache.delete', { key: 'gone' }), false);
+  assert.equal((await second.call('cache.usage')).keyCount, 1);
+  port.files.clear();
+  assert.equal(await second.call('cache.get', { key: 'a' }), null, '文件被系统清掉按未命中处理');
+  await second.call('cache.set', { key: 'a', value: 3 });
+  await second.dispatcher.removePluginCache(manifest.id);
+  await sleep(850);
+  assert.equal(port.files.size, 0, '卸载后不再写回索引');
+  assert.equal(await second.call('cache.get', { key: 'a' }), null);
+  await assert.rejects(second.call('cache.set', { key: '', value: 1 }), /键名/);
+}
+{
+  // 超出总量时淘汰最久没用的，刚读过的留下。
+  const port = filePort();
+  const { call } = client(port);
+  const value = 'x'.repeat(7 * MIB);
+  for (let i = 0; i < 9; i++) await call('cache.set', { key: `k${i}`, value });
+  await call('cache.get', { key: 'k0' });
+  await call('cache.set', { key: 'k9', value });
+  assert.equal(await call('cache.get', { key: 'k1' }), null);
+  assert.equal((await call('cache.get', { key: 'k0' })).length, value.length);
+  const usage = await call('cache.usage');
+  assert.ok(usage.bytes <= usage.limitBytes);
+  assert.equal(usage.keyCount, 9);
+  await assert.rejects(call('cache.set', { key: 'big', value: '字'.repeat(3 * MIB) }), /8 MiB/);
+}
+{
+  // http：Cookie 模式、失败不抛、错误码、清 Cookie。
+  const seen = [];
+  const cleared = [];
+  let addresses = ['93.184.216.34'];
+  const port = Object.assign(memoryPort(), {
+    resolveHostAddresses: async () => addresses,
+    clearPluginCookies: async () => { cleared.push('*'); },
+    clearPluginCookiesForUrl: async (_id, url) => { cleared.push(url); },
+    httpRequest: async (_id, req) => {
+      seen.push(req.useCookieJar);
+      if (req.url.endsWith('/slow')) throw new Error('Operation timeout (2300028)');
+      if (req.url.endsWith('/away')) return { status: 302, headers: { location: 'https://evil.test/' }, text: '', finalUrl: req.url };
+      return { status: 503, headers: {}, text: 'busy', finalUrl: req.url };
+    }
+  });
+  const { call } = client(port);
+  const get = (path, extra = {}) => call('http.request', { url: `https://api.example.com${path}`, ...extra });
+  assert.equal((await get('/a')).ok, undefined);
+  await get('/a', { cookieMode: 'manual' });
+  assert.deepEqual(seen, [undefined, false]);
+  await assert.rejects(get('/a', { cookieMode: 'none' }), /cookieMode/);
+  assert.equal((await get('/a', { throwOnError: false })).ok, true);
+  await assert.rejects(get('/slow'), /2300028/);
+  const slow = await get('/slow', { throwOnError: false });
+  assert.deepEqual([slow.ok, slow.status, slow.errorCode], [false, 0, 'TIMEOUT']);
+  assert.equal((await get('/away', { throwOnError: false })).errorCode, 'BLOCKED');
+  await assert.rejects(call('http.request', { url: 'https://evil.test/', throwOnError: false }), /evil\.test|白名单|domains/);
+  const batch = await call('http.batch', { requests: [{ url: 'https://api.example.com/slow' }, { url: 'https://api.example.com/a' }] });
+  assert.deepEqual(batch.map((item) => [item.ok, item.errorCode]), [[false, 'TIMEOUT'], [true, undefined]]);
+  await call('http.clearCookies');
+  await call('http.clearCookies', { url: 'https://api.example.com/x' });
+  assert.deepEqual(cleared, ['*', 'https://api.example.com/x']);
+  await assert.rejects(call('http.clearCookies', { url: 'https://evil.test/' }));
+
+  for (const [message, code] of [['Could not resolve host (2300006)', 'DNS'], ['Failed to connect (2300007)', 'CONNECT'],
+    ['证书校验失败（证书主机：a）：SSL (2300060)', 'TLS'], ['请求总等待超时 (2300028)', 'TIMEOUT'], ['whatever', 'NETWORK']]) {
+    assert.equal(pluginHttpErrorCode(new Error(message)), code, message);
+  }
+
+  // 代理的 Fake-IP 占位地址放行；同时带着真实内网地址、直接写占位地址都不放行。
+  addresses = ['198.18.0.7'];
+  assert.equal((await call('http.request', { url: 'https://cdn.example.com/a' })).status, 503);
+  for (const address of ['198.18.0.1', '198.19.255.254', '::ffff:198.18.3.4']) {
+    assert.equal(isBlockedResolvedAddress(address), false, address);
+    assert.equal(isPrivateIpAddress(address), true, address);
+  }
+  for (const address of ['192.168.1.1', '127.0.0.1', '10.0.0.1', '::1', 'fd00::1', '::ffff:10.0.0.1']) {
+    assert.equal(isBlockedResolvedAddress(address), true, address);
+  }
+  const mixed = client(Object.assign(memoryPort(), { ...port, resolveHostAddresses: async () => ['198.18.0.7', '192.168.1.2'] }));
+  await assert.rejects(mixed.call('http.request', { url: 'https://cdn.example.com/a' }), /192\.168\.1\.2/);
+  await assert.rejects(call('http.request', { url: 'http://198.18.0.7/' }));
 }
 
 console.log('plugin storage check passed');

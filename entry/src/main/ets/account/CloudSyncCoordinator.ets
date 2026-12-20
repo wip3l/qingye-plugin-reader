@@ -152,6 +152,8 @@ class BookAnnotationSyncPayload {
   note: string = '';
   /** 旧版客户端没有这个字段，读到 undefined 按不是摘录处理。 */
   excerpt: boolean = false;
+  /** 创建它的插件；只在有值时带上，用户自己的划线内容不变，升级后不会整批重传。 */
+  sourcePluginId?: string;
   createTime: number = 0;
   updateTime: number = 0;
 }
@@ -2031,6 +2033,7 @@ export class CloudSyncCoordinator {
     payload.style = annotation.style;
     payload.note = annotation.note;
     payload.excerpt = annotation.excerpt;
+    if (annotation.sourcePluginId) payload.sourcePluginId = annotation.sourcePluginId;
     payload.createTime = annotation.createTime;
     payload.updateTime = annotation.updateTime;
     return payload;
@@ -2051,6 +2054,7 @@ export class CloudSyncCoordinator {
     annotation.style = payload.style || '';
     annotation.note = payload.note || '';
     annotation.excerpt = payload.excerpt === true;
+    annotation.sourcePluginId = payload.sourcePluginId || '';
     annotation.createTime = Math.max(0, Math.floor(Number(payload.createTime) || 0));
     annotation.updateTime = Math.max(0, Math.floor(Number(payload.updateTime) || 0));
     return annotation;

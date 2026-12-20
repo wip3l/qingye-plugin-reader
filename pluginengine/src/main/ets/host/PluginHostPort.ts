@@ -17,8 +17,58 @@ export interface PluginHttpRequest {
   maxBytes?: number;
   /** true 时读满 maxBytes 主动断开连接并正常返回已收片段（不抛响应过大错）；默认 false。 */
   truncateOnLimit?: boolean;
+  /** false：不带上、也不写入插件的 Cookie 库，只用 headers 里插件自己给的 Cookie。 */
+  useCookieJar?: boolean;
   /** true 时若到达 timeoutMs 前已收到响应头或部分字节，正常返回已收片段并标记 timedOut: true。 */
   returnPartialOnTimeout?: boolean;
+}
+
+export type PluginHttpErrorCode = 'TIMEOUT' | 'DNS' | 'CONNECT' | 'TLS' | 'TOO_LARGE' | 'CANCELLED' | 'BLOCKED' |
+  'REDIRECT' | 'THROTTLED' | 'NETWORK';
+
+/** 请求没有拿到响应时的错误；code 供插件区分重试还是提示，message 仍是给人看的。 */
+export class PluginHttpError extends Error {
+  readonly code: PluginHttpErrorCode;
+
+  constructor(message: string, code: PluginHttpErrorCode) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** 系统网络库的报错文字里带 2300000 + curl 错误码，按它归类；没有码时看关键词。 */
+export function pluginHttpErrorCode(error: unknown): PluginHttpErrorCode {
+  if (error instanceof PluginHttpError) return error.code;
+  const message = error instanceof Error ? error.message : String(error);
+  const match = /23000(\d{2})/.exec(message);
+  switch (match ? Number(match[1]) : -1) {
+    case 28: return 'TIMEOUT';
+    case 5:
+    case 6: return 'DNS';
+    case 7: return 'CONNECT';
+    case 35:
+    case 51:
+    case 53:
+    case 58:
+    case 59:
+    case 60:
+    case 64:
+    case 66:
+    case 77:
+    case 82:
+    case 83:
+    case 90:
+    case 91: return 'TLS';
+    case 47: return 'REDIRECT';
+    case 63: return 'TOO_LARGE';
+    default: break;
+  }
+  if (/超时|timed?\s*out|timeout/i.test(message)) return 'TIMEOUT';
+  if (/证书|certificate|ssl|tls/i.test(message)) return 'TLS';
+  if (/resolve|getaddrinfo|域名解析/i.test(message)) return 'DNS';
+  if (/超过.*(上限|MiB)|too large/i.test(message)) return 'TOO_LARGE';
+  if (/取消|cancel/i.test(message)) return 'CANCELLED';
+  return 'NETWORK';
 }
 
 export interface PluginHttpResponse {
@@ -63,6 +113,10 @@ export interface PluginAnnotationItem {
   noteText: string;
   color: string;
   createdAt: number;
+  /** solid / wavy / dashed / bg / text。 */
+  style?: string;
+  /** 是不是调用方插件自己创建的。 */
+  own?: boolean;
 }
 
 export interface PluginBookmarkItem {
@@ -726,6 +780,10 @@ export interface PluginEngineHostPort {
   clearPluginSecrets(pluginId: string): Promise<void>;
   /** 卸载时清掉插件自己的 Cookie 分库；没有分库的宿主不实现。 */
   clearPluginCookies?(pluginId: string): Promise<void>;
+  /** 只清插件 Cookie 库里会发往该地址的那些。 */
+  clearPluginCookiesForUrl?(pluginId: string, url: string): Promise<void>;
+  /** 插件文件缓存（qingye.cache）的目录，放在系统可清理的缓存区；不支持的宿主不实现。 */
+  pluginCacheDir?(pluginId: string): string;
   /**
    * 运行时域名授权（network.requestDomain）：用户确认后追加进该插件的 domains 白名单，持久保存、卸载清除。
    * get 是同步调用（每次宿主调用都要合进白名单），宿主应缓存在内存里。
@@ -754,8 +812,8 @@ export interface PluginEngineHostPort {
   getActiveBookContext(): Promise<PluginBookContext | null>;
   /** 让当前书的某一章重新走一遍正文处理；chapterIndex 为 -1 时指当前阅读章节。没有打开书或章节越界返回 false。 */
   invalidateReaderContent?(chapterIndex: number): Promise<boolean>;
-  getBookAnnotations(chapterIndex: number): Promise<PluginAnnotationItem[]>;
-  addBookAnnotation(spec: Record<string, Object | null>): Promise<boolean>;
+  getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]>;
+  addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean>;
   deleteBookAnnotation?(id: string): Promise<boolean>;
   getBookBookmarks?(): Promise<PluginBookmarkItem[]>;
   addBookBookmark?(spec: Record<string, Object | null>): Promise<boolean>;

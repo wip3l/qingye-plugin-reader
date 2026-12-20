@@ -812,13 +812,19 @@ ${backgroundRule}body {
     return invoke(name, payload, bytes);
   }
 
+  function withTtl(meta, opts) {
+    if (opts && typeof opts === 'object' && typeof opts.ttlMs === 'number') meta.ttlMs = opts.ttlMs;
+    return meta;
+  }
   window.qingye = Object.freeze({
     initData: window.__QINGYE_INIT__,
     invoke: publicInvoke,
     // interactive：最近点按过（不消耗那张票）才把 handler 当作前台交互；页面加载时就调的 handler 按后台处理，
     // 不能借它弹授权 / 登录 / 保存等系统窗口。
-    callPlugin: function(handler, payload) {
-      return invoke('plugin.call', { handler: handler, payload: payload || {}, interactive: hasFreshGesture() });
+    callPlugin: function(handler, payload, opts) {
+      var meta = { handler: handler, payload: payload || {}, interactive: hasFreshGesture() };
+      if (opts && typeof opts === 'object' && typeof opts.timeoutMs === 'number') meta.timeoutMs = opts.timeoutMs;
+      return invoke('plugin.call', meta);
     },
     onMessage: function(fn) { listeners.add(fn); return function() { listeners.delete(fn); }; },
     close: function() { return invoke('ui.closePanel', {}); },
@@ -840,10 +846,26 @@ ${backgroundRule}body {
         if (opts && typeof opts === 'object' && typeof opts.ttlMs === 'number') meta.ttlMs = opts.ttlMs;
         return invoke('kv.set', meta);
       },
+      getMany: function(keys) { return invoke('kv.getMany', { keys: Array.from(keys || [], String) }); },
+      setMany: function(entries, opts) { return invoke('kv.setMany', withTtl({ entries: entries || {} }, opts)); },
+      deleteMany: function(keys) { return invoke('kv.deleteMany', { keys: Array.from(keys || [], String) }); },
       delete: function(key) { return invoke('kv.delete', { key: key }); },
       deletePrefix: function(prefix) { return invoke('kv.deletePrefix', { prefix: String(prefix || '') }); },
       usage: function() { return invoke('kv.usage', {}); },
       keys: function() { return invoke('kv.keys', {}); }
+    }),
+    cache: Object.freeze({
+      get: function(key, fallback) {
+        return invoke('cache.get', { key: String(key) }).then(function(value) {
+          return value === null || value === undefined ? (fallback === undefined ? null : fallback) : value;
+        });
+      },
+      set: function(key, value, opts) { return invoke('cache.set', withTtl({ key: String(key), value: value }, opts)); },
+      getMany: function(keys) { return invoke('cache.getMany', { keys: Array.from(keys || [], String) }); },
+      setMany: function(entries, opts) { return invoke('cache.setMany', withTtl({ entries: entries || {} }, opts)); },
+      delete: function(key) { return invoke('cache.delete', { key: String(key) }); },
+      clear: function(prefix) { return invoke('cache.clear', { prefix: String(prefix || '') }); },
+      usage: function() { return invoke('cache.usage', {}); }
     }),
     fs: Object.freeze({
       readText: function(path) { return invoke('fs.readText', { path: String(path || '') }); },
@@ -884,7 +906,8 @@ ${backgroundRule}body {
           });
         });
       },
-      all: function(requests, opts) { return window.qingye.http.batch(requests, opts); }
+      all: function(requests, opts) { return window.qingye.http.batch(requests, opts); },
+      clearCookies: function(url) { return invoke('http.clearCookies', url ? { url: String(url) } : {}); }
     }),
     // 用户自定义镜像等清单外域名：宿主弹窗确认后加入本插件白名单（须由用户点击触发）。
     network: Object.freeze({

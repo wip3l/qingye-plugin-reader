@@ -8,6 +8,8 @@ export type PluginContentInvalidatedListener = (bookUrl: string, chapterIndex: n
 
 export class PluginReaderSignals {
   private static annotationListeners: Set<PluginAnnotationsChangedListener> = new Set();
+  private static changedBooks: Set<string> = new Set();
+  private static readonly ANNOTATION_COALESCE_MS: number = 120;
   private static contentListeners: Set<PluginContentInvalidatedListener> = new Set();
   private static contentFallback: ((bookUrl: string, chapterIndex: number) => void) | null = null;
 
@@ -19,7 +21,17 @@ export class PluginReaderSignals {
     };
   }
 
+  /** 插件常在一个循环里连着加几十条：合并成一次通知，阅读页只重读一遍。 */
   static emitAnnotationsChanged(bookUrl: string): void {
+    if (PluginReaderSignals.changedBooks.has(bookUrl)) return;
+    PluginReaderSignals.changedBooks.add(bookUrl);
+    setTimeout((): void => {
+      PluginReaderSignals.changedBooks.delete(bookUrl);
+      PluginReaderSignals.notifyAnnotationsChanged(bookUrl);
+    }, PluginReaderSignals.ANNOTATION_COALESCE_MS);
+  }
+
+  private static notifyAnnotationsChanged(bookUrl: string): void {
     for (const listener of Array.from(PluginReaderSignals.annotationListeners)) {
       try {
         listener(bookUrl);

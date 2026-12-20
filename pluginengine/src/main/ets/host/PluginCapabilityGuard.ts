@@ -1,7 +1,7 @@
 import {
   getManifestShadowSourceEntries,
   isIpLiteralHost,
-  isPrivateIpAddress,
+  isBlockedResolvedAddress,
   isPrivateOrLoopbackHost,
   matchesDomainAllowlist,
   splitHostPort,
@@ -11,6 +11,7 @@ import {
   PluginSettingValue,
   requiresWebParseGate
 } from '../spec/PluginManifest';
+import { PluginFileCache } from './PluginFileCache';
 import {
   PluginAccountRouteTarget,
   PluginAesOptions,
@@ -30,6 +31,8 @@ import {
   PluginLoginWebResult,
   PluginLoginWebSpec,
   PluginEyeTurnRouteTarget,
+  PluginHttpError,
+  pluginHttpErrorCode,
   PluginHttpRequest,
   PluginHttpResponse,
   PluginInstallErrorCode,
@@ -101,6 +104,16 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['kv.keys', 'storage'],
   ['kv.deletePrefix', 'storage'],
   ['kv.usage', 'storage'],
+  ['kv.getMany', 'storage'],
+  ['kv.setMany', 'storage'],
+  ['kv.deleteMany', 'storage'],
+  ['cache.get', 'storage'],
+  ['cache.getMany', 'storage'],
+  ['cache.set', 'storage'],
+  ['cache.setMany', 'storage'],
+  ['cache.delete', 'storage'],
+  ['cache.clear', 'storage'],
+  ['cache.usage', 'storage'],
   ['fs.writeText', 'storage'],
   ['fs.writeBytes', 'storage'],
   ['fs.mkdir', 'storage'],
@@ -108,6 +121,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['fs.remove', 'storage'],
   ['http.request', 'network'],
   ['http.batch', 'network'],
+  ['http.clearCookies', 'network'],
   ['network.requestDomain', 'network'],
   ['network.grantedDomains', 'network'],
   ['network.revokeDomain', 'network'],
@@ -206,6 +220,8 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['video.player.getState', 'video.playback']
 ]);
 
+/** kv / cache 批量接口一次最多多少个键。 */
+const MAX_BATCH_KEYS: number = 500;
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
 export const MAX_HTTP_SLICE_BYTES: number = 16 * 1024 * 1024;
 export const DEFAULT_HTTP_SLICE_BYTES: number = 256 * 1024;
@@ -393,6 +409,50 @@ export function normalizePluginSleepMs(raw: unknown): number {
     throw new Error(`sleep 的时长必须是 0-${MAX_PLUGIN_SLEEP_MS} 毫秒`);
   }
   return Math.floor(value);
+}
+
+/** getMany / setMany / deleteMany 的键列表。 */
+function normalizeKeyList(raw: unknown, label: string): string[] {
+  if (!Array.isArray(raw)) throw new Error(`${label} 需要键名数组`);
+  if (raw.length > MAX_BATCH_KEYS) throw new Error(`${label} 一次最多 ${MAX_BATCH_KEYS} 个键`);
+  return raw.map((key: unknown): string => String(key ?? '')).filter((key: string): boolean => key.length > 0);
+}
+
+/** setMany 的键值对象；空键名报错，整批不写。 */
+function normalizeEntryMap(raw: unknown, label: string): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${label} 需要键值对象`);
+  const entries = raw as Record<string, unknown>;
+  const keys = Object.keys(entries);
+  if (keys.length > MAX_BATCH_KEYS) throw new Error(`${label} 一次最多 ${MAX_BATCH_KEYS} 个键`);
+  if (keys.some((key: string): boolean => !key)) throw new Error(`${label} 键名无效`);
+  return entries;
+}
+
+/** 没拿到响应的请求：http.batch 的失败项，以及 throwOnError: false 的 http.request。 */
+function httpFailureEntry(err: unknown, startedAt: number): Record<string, unknown> {
+  return {
+    ok: false,
+    status: 0,
+    headers: {},
+    text: '',
+    finalUrl: '',
+    durationMs: Date.now() - startedAt,
+    error: err instanceof Error ? err.message : String(err),
+    errorCode: pluginHttpErrorCode(err)
+  };
+}
+
+function cacheKey(raw: unknown): string {
+  const key = String(raw ?? '');
+  if (!key || key.length > 512) throw new Error('cache 键名须为 1-512 个字符');
+  return key;
+}
+
+/** http 的 cookieMode：jar（默认）用插件的 Cookie 库，manual 只发插件自己写在 headers 里的 Cookie。 */
+function usesCookieJar(raw: unknown, label: string): boolean {
+  if (raw === undefined || raw === null || raw === '' || raw === 'jar') return true;
+  if (raw === 'manual') return false;
+  throw new Error(`${label} 的 cookieMode 只能是 "jar" 或 "manual"`);
 }
 
 /** kv.set 的 ttlMs → 到期时刻；缺省、非数字或 ≤ 0 表示不过期，返回 0。 */
@@ -1669,6 +1729,7 @@ export class PluginHostDispatcher {
   private readonly getConfigMap: (pluginId: string) => Record<string, PluginSettingValue>;
   private readonly setConfigValue: (pluginId: string, key: string, value: unknown) => Promise<void>;
   private readonly kvCache: Map<string, Record<string, unknown>> = new Map();
+  private readonly fileCache: PluginFileCache;
   private readonly kvLoading: Map<string, Promise<void>> = new Map();
   private readonly logs: Map<string, PluginLogEntry[]> = new Map();
   private readonly traces: Map<string, PluginNetworkTrace[]> = new Map();
@@ -1700,6 +1761,7 @@ export class PluginHostDispatcher {
     setConfigValue: (pluginId: string, key: string, value: unknown) => Promise<void>
   ) {
     this.port = port;
+    this.fileCache = new PluginFileCache(port);
     this.getConfigMap = getConfigMap;
     this.setConfigValue = setConfigValue;
   }
@@ -1869,6 +1931,12 @@ export class PluginHostDispatcher {
     this.clearLogs(pluginId);
     this.kvCache.delete(pluginId);
     this.kvLoading.delete(pluginId);
+    this.invalidateTimes.delete(pluginId);
+  }
+
+  /** 卸载时删掉插件的文件缓存目录。 */
+  async removePluginCache(pluginId: string): Promise<void> {
+    await this.fileCache.forget(pluginId);
   }
 
   /** 备份恢复后持久化内容整体换了，内存里的旧 KV 作废，否则下一次写入会把恢复的内容盖掉。 */
@@ -1942,7 +2010,7 @@ export class PluginHostDispatcher {
       } catch (err) {
         // 重定向到白名单外 / 解析到内网：请求没有发出，但调试时要看得到是哪一跳被拦下。
         if (hop > 0) this.appendHttpTrace(manifest.id, req, hop, Date.now(), 0, undefined, err);
-        throw err;
+        throw new PluginHttpError(err instanceof Error ? err.message : String(err), 'BLOCKED');
       }
       visited.add(req.url);
 
@@ -1965,18 +2033,18 @@ export class PluginHostDispatcher {
             await this.assertResolvedHostPermitted(manifest, resp.finalUrl);
           } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
-            throw new Error(`请求被重定向到不允许的地址，已丢弃响应：${reason}`);
+            throw new PluginHttpError(`请求被重定向到不允许的地址，已丢弃响应：${reason}`, 'BLOCKED');
           }
         }
         return resp;
       }
 
       if (hop >= PluginHostDispatcher.MAX_REDIRECTS) {
-        throw new Error(`重定向超过 ${PluginHostDispatcher.MAX_REDIRECTS} 次，已停止`);
+        throw new PluginHttpError(`重定向超过 ${PluginHostDispatcher.MAX_REDIRECTS} 次，已停止`, 'REDIRECT');
       }
       const nextUrl = resolveRedirectLocation(req.url, location);
       if (visited.has(nextUrl)) {
-        throw new Error('检测到重定向循环，已停止');
+        throw new PluginHttpError('检测到重定向循环，已停止', 'REDIRECT');
       }
 
       const method = req.method || 'GET';
@@ -2029,7 +2097,8 @@ export class PluginHostDispatcher {
     const at = minIntervalMs > 0 && prev !== undefined ? Math.max(now, prev + minIntervalMs) : Math.max(now, prev ?? 0);
     const wait = minIntervalMs > 0 ? at - now : 0;
     if (wait > MAX_HTTP_THROTTLE_WAIT_MS) {
-      throw new Error(`对 ${host} 的请求节流排队已超过 ${MAX_HTTP_THROTTLE_WAIT_MS / 1000} 秒，请减少并发请求或缩短 minIntervalMs`);
+      throw new PluginHttpError(
+        `对 ${host} 的请求节流排队已超过 ${MAX_HTTP_THROTTLE_WAIT_MS / 1000} 秒，请减少并发请求或缩短 minIntervalMs`, 'THROTTLED');
     }
     this.hostSlots.set(key, minIntervalMs > 0 ? at : Math.max(now, prev ?? 0));
     if (this.hostSlots.size > PluginHostDispatcher.MAX_HOST_SLOTS) {
@@ -2056,7 +2125,7 @@ export class PluginHostDispatcher {
       } catch (_) {
         return;
       }
-      const blocked = addresses.find((addr) => isPrivateIpAddress(addr)) || '';
+      const blocked = addresses.find((addr) => isBlockedResolvedAddress(addr)) || '';
       verdict = { blockedAddress: blocked, expiresAt: now + PluginHostDispatcher.DNS_VERDICT_TTL_MS };
       if (this.dnsVerdicts.size >= PluginHostDispatcher.MAX_DNS_VERDICTS) {
         const oldest = this.dnsVerdicts.keys().next();
@@ -2226,7 +2295,16 @@ export class PluginHostDispatcher {
               // reader.invalidateContent
               readerInvalidateContent: true,
               // contentProcessor 返回 { text, deferred: { handler, payload } }
-              contentProcessorDeferred: true
+              contentProcessorDeferred: true,
+              // kv.getMany / setMany / deleteMany
+              kvBatch: true,
+              // qingye.cache
+              fileCache: Boolean(this.port.pluginCacheDir),
+              // http 的 cookieMode、throwOnError: false、errorCode 与 http.clearCookies
+              httpCookieMode: true,
+              httpErrorCode: true,
+              // 划线带 style / own，addAnnotation 接受 style、prefix、suffix
+              annotationOwnership: true
             }
           })
         };
@@ -2330,6 +2408,89 @@ export class PluginHostDispatcher {
         };
       }
 
+      case 'kv.getMany': {
+        const keys = normalizeKeyList(meta['keys'], 'kv.getMany');
+        const store = await this.readKv(manifest.id);
+        const out: Record<string, unknown> = {};
+        for (const k of keys) {
+          if (k !== PluginHostDispatcher.KV_TTL_META_KEY && store[k] !== undefined) out[k] = store[k];
+        }
+        return { metaJson: JSON.stringify(out) };
+      }
+
+      case 'kv.setMany': {
+        const entries = normalizeEntryMap(meta['entries'], 'kv.setMany');
+        if (entries[PluginHostDispatcher.KV_TTL_META_KEY] !== undefined) throw new Error('kv.setMany 键名无效');
+        const expiresAt = kvExpiresAt(meta['ttlMs']);
+        // 一次写盘：要么全部生效，要么（超额时）全部不生效。
+        await this.mutateKv(manifest.id, (store: Record<string, unknown>, ttlMap: Record<string, number>): boolean => {
+          for (const k of Object.keys(entries)) {
+            store[k] = entries[k];
+            if (expiresAt > 0) ttlMap[k] = expiresAt;
+            else delete ttlMap[k];
+          }
+          return Object.keys(entries).length > 0;
+        });
+        return { metaJson: 'true' };
+      }
+
+      case 'kv.deleteMany': {
+        const keys = normalizeKeyList(meta['keys'], 'kv.deleteMany');
+        let removed = 0;
+        await this.mutateKv(manifest.id, (store: Record<string, unknown>, ttlMap: Record<string, number>): boolean => {
+          for (const k of keys) {
+            if (k === PluginHostDispatcher.KV_TTL_META_KEY || store[k] === undefined) continue;
+            delete store[k];
+            delete ttlMap[k];
+            removed++;
+          }
+          return removed > 0;
+        });
+        return { metaJson: JSON.stringify(removed) };
+      }
+
+      case 'cache.get': {
+        return { metaJson: await this.fileCache.get(manifest.id, cacheKey(meta['key'])) ?? 'null' };
+      }
+
+      case 'cache.getMany': {
+        const parts: string[] = [];
+        for (const key of normalizeKeyList(meta['keys'], 'cache.getMany')) {
+          const value = await this.fileCache.get(manifest.id, cacheKey(key));
+          if (value !== null) parts.push(`${JSON.stringify(key)}:${value}`);
+        }
+        return { metaJson: `{${parts.join(',')}}` };
+      }
+
+      case 'cache.set': {
+        await this.fileCache.set(manifest.id, cacheKey(meta['key']), JSON.stringify(meta['value'] ?? null),
+          kvExpiresAt(meta['ttlMs']));
+        return { metaJson: 'true' };
+      }
+
+      case 'cache.setMany': {
+        const entries = normalizeEntryMap(meta['entries'], 'cache.setMany');
+        const expiresAt = kvExpiresAt(meta['ttlMs']);
+        for (const key of Object.keys(entries)) cacheKey(key);
+        for (const key of Object.keys(entries)) {
+          await this.fileCache.set(manifest.id, key, JSON.stringify(entries[key] ?? null), expiresAt);
+        }
+        return { metaJson: 'true' };
+      }
+
+      case 'cache.delete': {
+        const removed = await this.fileCache.delete(manifest.id, [cacheKey(meta['key'])]);
+        return { metaJson: JSON.stringify(removed > 0) };
+      }
+
+      case 'cache.clear': {
+        return { metaJson: JSON.stringify(await this.fileCache.clear(manifest.id, String(meta['prefix'] ?? ''))) };
+      }
+
+      case 'cache.usage': {
+        return { metaJson: JSON.stringify(await this.fileCache.usage(manifest.id)) };
+      }
+
       case 'fs.readText': {
         const target = this.resolvePluginPath(pluginDir, String(meta['path'] || ''));
         const text = await this.port.readFileText(target);
@@ -2420,10 +2581,20 @@ export class PluginHostDispatcher {
           truncateOnLimit: sliceOpts.truncateOnLimit || undefined,
           returnPartialOnTimeout: sliceOpts.returnPartialOnTimeout || undefined
         };
+        if (!usesCookieJar(meta['cookieMode'], 'http.request')) req.useCookieJar = false;
+        const softErrors = meta['throwOnError'] === false;
         const minIntervalMs = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.request 的 minIntervalMs');
-        const queuedMs = await this.waitHostSlot(manifest.id, req.url, minIntervalMs);
-        const startedAt = Date.now();
-        const resp = await this.performHttpRequest(manifest, req);
+        let queuedMs = 0;
+        let startedAt = Date.now();
+        let resp: PluginHttpResponse;
+        try {
+          queuedMs = await this.waitHostSlot(manifest.id, req.url, minIntervalMs);
+          startedAt = Date.now();
+          resp = await this.performHttpRequest(manifest, req);
+        } catch (err) {
+          if (!softErrors) throw err;
+          return { metaJson: JSON.stringify(httpFailureEntry(err, startedAt)) };
+        }
         const outMeta: Record<string, unknown> = {
           status: resp.status,
           headers: resp.headers,
@@ -2432,6 +2603,7 @@ export class PluginHostDispatcher {
           // 含逐跳重定向的总耗时（毫秒），插件测速 / 选线路用。
           durationMs: Date.now() - startedAt
         };
+        if (softErrors) outMeta['ok'] = true;
         if (queuedMs > 0) outMeta['queuedMs'] = queuedMs;
         if (resp.truncated !== undefined) outMeta['truncated'] = resp.truncated;
         if (resp.bytesRead !== undefined) outMeta['bytesRead'] = resp.bytesRead;
@@ -2472,6 +2644,7 @@ export class PluginHostDispatcher {
               timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
               followRedirects: false
             };
+            if (!usesCookieJar(item['cookieMode'], `http.batch.requests[${idx}]`)) req.useCookieJar = false;
             const itemInterval = item['minIntervalMs'] === undefined || item['minIntervalMs'] === null ?
               batchInterval : normalizeHttpMinInterval(item['minIntervalMs'], `http.batch.requests[${idx}] 的 minIntervalMs`);
             let queuedMs = 0;
@@ -2492,21 +2665,13 @@ export class PluginHostDispatcher {
               if (responseType === 'bytes' && resp.bytes) {
                 totalBinaryBytes += resp.bytes.byteLength;
                 if (totalBinaryBytes > PluginHostDispatcher.MAX_BATCH_TOTAL_BYTES) {
-                  throw new Error('http.batch 二进制响应总大小超过 16 MiB 上限');
+                  throw new PluginHttpError('http.batch 二进制响应总大小超过 16 MiB 上限', 'TOO_LARGE');
                 }
                 entry['bytesBase64'] = this.port.base64Encode(resp.bytes);
               }
               results[idx] = entry;
             } catch (err) {
-              results[idx] = {
-                ok: false,
-                status: 0,
-                headers: {},
-                text: '',
-                finalUrl: '',
-                durationMs: Date.now() - startedAt,
-                error: err instanceof Error ? err.message : String(err)
-              };
+              results[idx] = httpFailureEntry(err, startedAt);
             }
           }
         };
@@ -2518,6 +2683,19 @@ export class PluginHostDispatcher {
         }
         await Promise.all(workers);
         return { metaJson: JSON.stringify(results) };
+      }
+
+      case 'http.clearCookies': {
+        const url = String(meta['url'] ?? '').trim();
+        if (!url) {
+          if (!this.port.clearPluginCookies) return { metaJson: 'false' };
+          await this.port.clearPluginCookies(manifest.id);
+          return { metaJson: 'true' };
+        }
+        assertPluginUrlPermitted(manifest, url);
+        if (!this.port.clearPluginCookiesForUrl) return { metaJson: 'false' };
+        await this.port.clearPluginCookiesForUrl(manifest.id, url);
+        return { metaJson: 'true' };
       }
 
       case 'parser.css': {
@@ -2623,12 +2801,12 @@ export class PluginHostDispatcher {
 
       case 'reader.getAnnotations': {
         const idx = typeof meta['chapterIndex'] === 'number' ? meta['chapterIndex'] : -1;
-        const list = await this.port.getBookAnnotations(idx);
+        const list = await this.port.getBookAnnotations(idx, manifest.id);
         return { metaJson: JSON.stringify(list) };
       }
 
       case 'reader.addAnnotation': {
-        const added = await this.port.addBookAnnotation(meta);
+        const added = await this.port.addBookAnnotation(meta, manifest.id);
         return { metaJson: JSON.stringify(added) };
       }
 

@@ -34,6 +34,7 @@ vm.runInContext(
   compile(readEtsModule('spec/PluginManifest.ts')) +
     '\n' +
     compile(readEtsModule('host/PluginHostPort.ts')) +
+    compile(readEtsModule('host/PluginFileCache.ts')) +
     '\n' +
     compile(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = {' +

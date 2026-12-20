@@ -27,6 +27,7 @@ vm.runInContext(
   stripImportsAndExports(readEtsModule('spec/PluginManifest.ts')) +
     '\n' +
     stripImportsAndExports(readEtsModule('host/PluginHostPort.ts')) +
+    stripImportsAndExports(readEtsModule('host/PluginFileCache.ts')) +
     '\n' +
     stripImportsAndExports(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = { validatePluginManifest, assertPluginCallPermitted, requiresWebParseGate, PluginHostDispatcher };',

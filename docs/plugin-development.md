@@ -143,7 +143,8 @@ my-plugin.qyplugin (ZIP)
 | 包内最大条目数 | `256` | ZIP 归档条目总数上限（手动压缩时含目录条目，`qyplugin pack` 仅写入文件条目）；禁止符号链接、`..`、绝对路径、盘符 `:` 与空字节 |
 | 单脚本模块文件体积 | `8 MiB` | QuickJS / PocketPy 模块加载器强制限制 |
 | 单次调用 / 返回二进制载荷 | `32 MiB` | `Uint8Array` / `ArrayBuffer` / Python `bytes` |
-| 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算（大容量缓存建议使用 `qingye.fs` 写入 `data/`） |
+| 单插件 KV 存储总量 | `8 MiB` | 按 JSON 序列化后长度计算（可重新获取的大容量数据用 `qingye.cache`，其余用 `qingye.fs` 写入 `data/`） |
+| 单插件文件缓存 | `64 MiB` / `2000` 项 | `qingye.cache`，单个值最大 `8 MiB`，满了淘汰最久没用的 |
 | 单个 HTML 面板静态资源 / 代理图片 | `16 MiB` | `PluginSandboxWebView` 拦截读取与受控图片代理上限 |
 | 面板 `WebMessagePort` 单条 RPC 载荷 | JSON `16 MiB` / 二进制 `32 MiB` | 二进制以 `ArrayBuffer` 单独传递、不经 Base64；单面板同时处理的 RPC 最多 `6` 个，其余排队；大图片请改用 `window.qingye.ui.proxyImageUrl()` |
 | 脚本会话内存 / 栈上限 | `64 MiB` / `1 MiB` | 含内置 WebAssembly 线性内存与模块内存占用；每次调用结束后自动执行 GC |
@@ -307,7 +308,7 @@ my-plugin.qyplugin (ZIP)
 
 | 权限标识 | 对应能力与说明 |
 | --- | --- |
-| `storage` | `qingye.kv.*` 键值存储、以及 `qingye.fs.*` 对私有 `data/` 目录的读写与删除（注：读取包内 `assets/` 不需要此权限） |
+| `storage` | `qingye.kv.*` 键值存储、`qingye.cache.*` 文件缓存、以及 `qingye.fs.*` 对私有 `data/` 目录的读写与删除（注：读取包内 `assets/` 不需要此权限） |
 | `secrets` | `qingye.secrets.get` / `set`（HUKS 硬件级密钥库凭据读写） |
 | `network` | `qingye.http.*` 发起外部 HTTP(S) 请求（必须在 `domains` 中声明白名单，默认拦截本机与局域网） |
 | `network.lan` | 允许访问本机回环与局域网地址（配合 `network` 与 `domains` 使用，如自建 OPDS/本地 TTS） |
@@ -386,7 +387,7 @@ my-plugin.qyplugin (ZIP)
 - **局域网与 DNS 重绑定防护**：未声明 `network.lan` 时，同时拦截：
   - 私有/保留/回环 IPv4 与 IPv6（涵盖简写、十进制整数、八进制、十六进制与 IPv4 映射 IPv6，如 `127.1`、`2130706433`、`0x7f.0.0.1`、`[::ffff:127.0.0.1]`、`100.64.0.0/10`、`169.254.0.0/16` 等）；
   - 本机与内网主机后缀：`localhost`、`.localhost`、`.local`、`.internal`、`.home.arpa`；
-  - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒）。
+  - 解析到内网 IP 的普通公网域名（请求前执行 DNS 解析核查，结果缓存 `60` 秒；代理软件的 Fake-IP 网段 `198.18.0.0/15` 除外，见第 5 章「网络请求」）。
 - **Cookie 隔离**：每个插件有自己的 Cookie 库（`qingye.http`、插件内容源的封面 / 正文图片下载共用），按 RFC 6265 处理 `Domain` / `Path` / `Expires` / `Max-Age` / `Secure`；插件请求**不会**带上用户在应用内（书源、网页登录）的 Cookie，插件响应写下的 Cookie 也不会进入应用或其他插件。会话 Cookie 只在内存中，重启应用即失效；带过期时间的持久保存，每个插件最多 `300` 条（超出丢最旧的）。卸载插件时清空。
   - **`ui.verifyWeb` 的登录态**：验证 / 登录窗口是系统 WebView 的**无痕会话**：打开时不带应用里书源登录、其他插件窗口留下的任何 Cookie 与页面存储，窗口里得到的 Cookie 也不写进应用的全局 Cookie 库。结束（含用户关闭）后宿主把验证地址所在主机、以及 `domains` 中与它同站的精确域名在窗口里可见的 Cookie 导入本插件的 Cookie 库（host-only、`Path=/`，只在 https 下可见的标为 Secure，保存 30 天，下次验证覆盖），随后清空无痕会话；只导入 `domains` 白名单内的主机。用户在应用里已登录过同一站点时，窗口里仍需登录一次。Cloudflare 放行与站点网页登录靠这一步对插件后续请求生效。
   - **升级说明**：此前插件 Cookie 与应用共用全局库；升级后插件 Cookie 库从空开始，依赖 Cookie 登录的插件需要用户重新登录一次。
@@ -501,11 +502,11 @@ def run_calc(payload):
 | 方法 / 属性 | 说明 |
 | --- | --- |
 | `window.qingye.initData` | 打开面板时由宿主或前置 `handler` 传入的初始 JSON 数据（同 `window.__QINGYE_INIT__`） |
-| `window.qingye.callPlugin(handler, payload?)` | 调用同插件的 JS / Python 后台导出函数（`runtime: "html"` 不可用） |
+| `window.qingye.callPlugin(handler, payload?, { timeoutMs? })` | 调用同插件的 JS / Python 后台导出函数（`runtime: "html"` 不可用）。`timeoutMs` 是这次调用的总时长上限（`1000–300000`，默认 `45000`；声明了 `webview.verify` / `file.export` / `file.import` 的插件默认 `300000`） |
 | `window.qingye.onMessage(listener)` | 监听宿主或后台脚本通过 `qingye.ui.postPanelMessage(data)` 主动推送的消息，返回取消订阅函数 |
 | `window.qingye.env.info()` | 获取宿主平台、主题深浅色、插件版本信息与宿主能力标记 `capabilities` |
 | `window.qingye.config.get(key?)` / `set(key, value)` | 读写插件设置项 |
-| `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询（注：面板版 `kv.get(key)` 不接收 `fallback` 第二参数，未命中或过期返回 `null`） |
+| `window.qingye.kv.get(key)` / `set(key, value, opts?)` / `delete(key)` / `deletePrefix(prefix?)` / `usage()` / `keys()` | 读写插件私有 KV（需 `storage`），支持 `ttlMs` 过期与用量查询（注：面板版 `kv.get(key)` 不接收 `fallback` 第二参数，未命中或过期返回 `null`）。批量接口 `getMany` / `setMany` / `deleteMany` 与文件缓存 `window.qingye.cache.*` 和后台版同名，均返回 Promise |
 | `window.qingye.fs.*` | `readText` / `readBytes` / `writeText` / `writeBytes`（支持 `Uint8Array`/`ArrayBuffer`）/ `list(path?, { recursive? })` / `stat` / `mkdir` / `rename` / `remove` |
 | `window.qingye.http.get(url, opts?)` / `post(url, body?, opts?)` / `batch(requests, opts?)` / `all(...)` | 经宿主权限与域名白名单代发单个或受控并发 HTTP(S) 请求（需 `network`；如需发送 `PUT` / `DELETE` / `HEAD` 或二进制 `POST` 请求体，请用 `window.qingye.invoke('http.request', opts, bytes)`） |
 | `window.qingye.reader.*` | `getBookContext()`、`invalidateContent({ chapterIndex? })`、`getAnnotations(chapterIndex?)`、`addAnnotation(spec)`、`deleteAnnotation(id)`、`getBookmarks()`、`addBookmark(spec)`（需对应 `bookshelf.read` / `annotations.*`） |
@@ -622,7 +623,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 | API | 必需权限 | 参数与返回值 |
 | --- | --- | --- |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale, capabilities }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, platform, darkMode, locale, capabilities }`（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership` |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -633,6 +634,23 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `qingye.kv.deletePrefix(prefix?)` | `storage` | 删除所有以 `prefix` 开头的键（传空串清空全部），返回删除数量 `number` |
 | `qingye.kv.usage()` | `storage` | 返回当前存储用量 `{ bytes, limitBytes, keyCount }` |
 | `qingye.kv.keys()` | `storage` | 返回全部未过期键名数组 `string[]` |
+| `qingye.kv.getMany(keys)` | `storage` | 一次读取多个键（最多 `500` 个），返回 `{ [key]: value }`，不存在的键不出现 |
+| `qingye.kv.setMany(entries, options?)` | `storage` | 一次写入多个键值（最多 `500` 个），只写一次盘；超过总量上限时整批不生效。`{ ttlMs }` 对整批生效。KV 每次写入都要重写整份数据，循环里连续 `set` 请改用它 |
+| `qingye.kv.deleteMany(keys)` | `storage` | 一次删除多个键，返回实际删除数量 |
+
+#### 文件缓存（`qingye.cache`）
+
+放可以重新获取的数据（章节附加内容、接口响应）。每个键一个文件，读写不影响其他键，也不占 KV 的 `8 MiB`。
+
+| API | 必需权限 | 参数与返回值 |
+| --- | --- | --- |
+| `qingye.cache.get(key, fallback?)` | `storage` | 读取 JSON 值，没有、已过期或已被淘汰时返回 `fallback`（默认 `null`） |
+| `qingye.cache.set(key, value, options?)` | `storage` | 写入；可选 `{ ttlMs }`。键名最长 `512` 字符，单个值最大 `8 MiB` |
+| `qingye.cache.getMany(keys)` / `setMany(entries, options?)` | `storage` | 批量读写，一次最多 `500` 个键 |
+| `qingye.cache.delete(key)` / `clear(prefix?)` | `storage` | 删除一项返回是否存在过；按前缀清理（省略则全部）返回删除数量 |
+| `qingye.cache.usage()` | `storage` | 返回 `{ bytes, limitBytes, keyCount }` |
+
+每个插件共 `64 MiB`、最多 `2000` 项，满了自动淘汰最久没用的。内容**随时可能消失**（系统或用户清理缓存、换机恢复备份后都没有），用户设置和不能重新获取的数据请放 `kv` 或 `fs`。
 
 ### 沙箱文件系统（`qingye.fs`）
 
@@ -665,7 +683,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
     }
     ```
   - `options`：`{ concurrency?: number, minIntervalMs?: number }`（并发数自动钳位至 `1–6`，默认 `4`；`minIntervalMs` 是各项的默认节流间隔，单项可自己覆盖）。
-  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, queuedMs?, bytes?, error? }`（`durationMs` 为该项总耗时毫秒，不含节流排队，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
+  - 单项返回：`{ ok: boolean, status, headers, text, finalUrl, durationMs, queuedMs?, bytes?, error?, errorCode? }`（`durationMs` 为该项总耗时毫秒，不含节流排队，失败项也有，可用于线路测速）（单项网络/超时失败不中断整批；整批二进制响应累计上限 `16 MiB`）。
   - **线路测速 / 镜像挑选**：宿主不做自动故障转移（哪些请求在各镜像间等价只有插件知道），用 `batch` 的单项 `durationMs` 几行即可，结果存进 `kv` 下次直接用：
 
     ```js
@@ -694,8 +712,16 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | `timeoutMs` | `number` | `20000` | 单次请求超时（毫秒，宿主自动钳位至 `1000–60000`） |
 | `maxBytes` | `number` | 常规二进制 `20 MiB`；流式切片 `262144`（`256 KiB`） | 响应体字节上限（整数，范围 `1–16777216`，即最高 `16 MiB`）。**与 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true` 配合时**作为有界流式切片上限；两者均为 `false`/省略时仍走常规完整接收通道，超出 `maxBytes` 时抛错 |
 | `truncateOnLimit` | `boolean` | `false` | 设为 `true` 时启用系统流式通道 `requestInStream`（未传 `maxBytes` 则默认 `256 KiB`），读满上限立即中止连接并按截断成功返回（`truncated: true`）；适合探测无 `Content-Length` 的直播流（ICY / MPEG-TS / FLV）或截取文件头 |
+| `cookieMode` | `"jar" \| "manual"` | `"jar"` | `"jar"` 自动带上并保存插件自己的 Cookie；`"manual"` 不带也不存，只发送 `headers.Cookie` 里写的，响应的 `set-cookie` 由插件自己从 `headers` 读取（宿主跟随重定向时，途中各跳的 `set-cookie` 不会返回）。多账号切换、每个请求用不同 Cookie 时用 |
+| `throwOnError` | `boolean` | `true` | `false` 时没拿到响应不抛错，返回 `{ ok: false, status: 0, error, errorCode, durationMs }`，成功时多带 `ok: true`。参数、权限与域名白名单错误仍然抛出；`http.batch` 本来就不抛，忽略此项 |
 | `minIntervalMs` | `number` | `0` | 节流：与本插件上一个发往**同一主机**的请求至少间隔多少毫秒才发出（`0–30000`）。见下方「频控与节流」 |
 | `returnPartialOnTimeout` | `boolean` | `false` | 设为 `true` 时同样启用系统流式切片通道 `requestInStream`：当长连接在 `timeoutMs` 内未结束但已收到响应头/部分字节时，直接返回已读切片并标记 `timedOut: true`、`truncated: true`，而不是按超时失败抛错（适合短窗口 SSE 快照） |
+
+**`errorCode`**（`http.batch` 失败项与 `throwOnError: false` 时）：`TIMEOUT` 超时、`DNS` 域名解析失败、`CONNECT` 连不上、`TLS` 证书或握手失败、`TOO_LARGE` 超过大小上限、`BLOCKED` 重定向到白名单外或解析到内网、`REDIRECT` 重定向过多或循环、`THROTTLED` 节流排队过久、`CANCELLED` 已取消、`NETWORK` 其他。前三种适合稍后重试，`BLOCKED` 重试没有意义。
+
+**`qingye.http.clearCookies(url?)`**：清掉插件自己的 Cookie，给 `url` 时只清会发往该地址的那些（地址须在白名单内），返回 `boolean`。
+
+**代理软件的 Fake-IP**：开着代理时，系统会把域名解析成 `198.18.0.0/15` 里的占位地址。白名单内的域名解析到这个网段照常放行，不需要 `network.lan`；直接请求 `198.18.x.x` 仍会被拦截。
 
 **返回对象**：`{ status: number, headers: Record<string, string>, text: string, finalUrl: string, durationMs: number, queuedMs?: number, bytes?: Uint8Array | bytes, truncated?: boolean, bytesRead?: number, timedOut?: boolean }`。普通请求遇到网络连接失败（`status === 0`）会直接抛出异常；流式切片模式（`truncateOnLimit: true` 或 `returnPartialOnTimeout: true`）仅支持单次 `http.request / get / post`（批量 `http.batch` 保持整包语义，且 `truncateOnLimit` 默认 `false`——探测直播流或 SSE 时**务必显式传入 `truncateOnLimit: true` 或 `returnPartialOnTimeout: true`**）。
 
@@ -813,8 +839,8 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | --- | --- | --- |
 | `qingye.reader.getBookContext()` | `bookshelf.read` | 返回当前打开书籍 `{ bookUrl, name, author, origin, chapterIndex, chapterTitle }`，未开书返回 `null`。`chapterIndex` / `chapterTitle` 是读者**当前正在读**的章节，不是 `contentProcessor` 正在处理的章节 |
 | `qingye.reader.invalidateContent({ chapterIndex? })` | `reader.content` | 让当前书的某一章（省略为当前阅读章节）重新走一遍正文处理并就地重排，返回是否受理（没有打开书、章节越界、插件没有 `contentProcessor` 时为 `false`）。每分钟最多 `20` 次；正文处理函数及其 `deferred` 函数里不能调用。能力标记 `capabilities.readerInvalidateContent` |
-| `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt }[]` |
-| `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt? }`，返回 `boolean` |
+| `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt, style, own }[]`，`own` 表示是本插件创建的 |
+| `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt?, style?, prefix?, suffix? }`，返回 `boolean`。`style`：`solid` / `wavy` / `dashed` / `bg`（默认）/ `text`；`prefix` / `suffix` 是紧挨着原文的前后文（各取 16 字），同样的句子出现多次时用来认准位置。宿主会记下是哪个插件创建的（随备份与云同步保留），卸载插件时询问用户是否一并删除 |
 | `qingye.reader.deleteAnnotation(id)` | `annotations.write` | 删除当前书籍中指定 `id` 的划线/笔记，返回 `boolean` |
 | `qingye.reader.getBookmarks()` | `annotations.read` | 读取当前书籍的书签列表 `{ id, chapterIndex, chapterTitle, pageIndex, startPos, endPos, content, createdAt }[]` |
 | `qingye.reader.addBookmark(spec)` | `annotations.write` | 为当前书籍创建书签：`{ chapterIndex?, chapterTitle?, pageIndex?, startPos?, endPos?, content? }`，返回 `boolean` |

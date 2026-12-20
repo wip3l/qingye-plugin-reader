@@ -17,6 +17,16 @@ export interface QingyeEnvInfo {
     readerInvalidateContent?: boolean;
     /** `contentProcessor` 可返回 `{ text, deferred }`，先显示正文、后台补全。 */
     contentProcessorDeferred?: boolean;
+    /** `kv.getMany` / `setMany` / `deleteMany`。 */
+    kvBatch?: boolean;
+    /** `qingye.cache`（文件缓存，64 MiB，按最久未用淘汰）。 */
+    fileCache?: boolean;
+    /** http 的 `cookieMode` 与 `http.clearCookies`。 */
+    httpCookieMode?: boolean;
+    /** http 的 `throwOnError: false` 与 `errorCode`。 */
+    httpErrorCode?: boolean;
+    /** 划线带 `style` / `own`，`addAnnotation` 接受 `style` / `prefix` / `suffix`。 */
+    annotationOwnership?: boolean;
   };
 }
 
@@ -42,9 +52,24 @@ export interface QingyeHttpRequestOptions {
    * 按「插件 + 主机」排队，面板与后台脚本共用；排队超过 50 秒直接报错。
    */
   minIntervalMs?: number;
+  /**
+   * `jar`（默认）：自动带上并保存插件自己的 Cookie。`manual`：不带也不存，只发 `headers.Cookie` 里写的；
+   * 响应的 `set-cookie` 由插件自己读取（重定向途中各跳的不会返回）。
+   */
+  cookieMode?: 'jar' | 'manual';
+  /** false：没拿到响应时不抛错，返回 `{ ok: false, status: 0, error, errorCode }`。参数、权限与白名单错误仍然抛出。批量请求本来就不抛，忽略此项。 */
+  throwOnError?: boolean;
 }
 
+/** 没拿到响应的原因。`BLOCKED`：地址不在白名单或指向内网；`THROTTLED`：节流排队过久；`NETWORK`：其余网络错误。 */
+export type QingyeHttpErrorCode = 'TIMEOUT' | 'DNS' | 'CONNECT' | 'TLS' | 'TOO_LARGE' | 'CANCELLED' | 'BLOCKED' |
+  'REDIRECT' | 'THROTTLED' | 'NETWORK';
+
 export interface QingyeHttpResponse {
+  /** 只在 `throwOnError: false` 时出现；HTTP 4xx / 5xx 也算拿到了响应，为 true。 */
+  ok?: boolean;
+  error?: string;
+  errorCode?: QingyeHttpErrorCode;
   status: number;
   headers: Record<string, string>;
   text: string;
@@ -72,6 +97,7 @@ export interface QingyeHttpBatchOptions {
 export interface QingyeHttpBatchItemResult extends QingyeHttpResponse {
   ok: boolean;
   error?: string;
+  errorCode?: QingyeHttpErrorCode;
 }
 
 export interface QingyeKvSetOptions {
@@ -124,6 +150,10 @@ export interface QingyeAnnotationItem {
   noteText: string;
   color: string;
   createdAt: number;
+  /** 样式：单实线 / 波浪线 / 虚线 / 背景色 / 字体色 */
+  style?: 'solid' | 'wavy' | 'dashed' | 'bg' | 'text';
+  /** 是否本插件创建的 */
+  own?: boolean;
 }
 
 export interface QingyeAddAnnotationSpec {
@@ -139,6 +169,11 @@ export interface QingyeAddAnnotationSpec {
   startOffset?: number;
   endOffset?: number;
   excerpt?: boolean;
+  /** 省略为 'bg'（背景色） */
+  style?: 'solid' | 'wavy' | 'dashed' | 'bg' | 'text';
+  /** 紧挨着原文的前文 / 后文（各取 16 字），同样的句子出现多次时用来认准位置 */
+  prefix?: string;
+  suffix?: string;
 }
 
 export interface QingyeBookmarkItem {
@@ -986,6 +1021,22 @@ export interface QingyeHostNamespace {
     deletePrefix(prefix?: string): number;
     usage(): QingyeKvUsage;
     keys(): string[];
+    /** 一次最多 500 个键；结果里只有存在的键。 */
+    getMany(keys: string[]): Record<string, unknown>;
+    /** 一次写盘，超过配额时整批不生效。 */
+    setMany(entries: Record<string, unknown>, options?: QingyeKvSetOptions): boolean;
+    deleteMany(keys: string[]): number;
+  };
+  /** 需 `storage`。文件缓存：共 64 MiB、单值 8 MiB、最多 2000 项，满了淘汰最久没用的；不进备份，可能被系统清掉。 */
+  readonly cache: {
+    get<T = unknown>(key: string, fallback?: T): T;
+    set(key: string, value: unknown, options?: QingyeKvSetOptions): boolean;
+    getMany(keys: string[]): Record<string, unknown>;
+    setMany(entries: Record<string, unknown>, options?: QingyeKvSetOptions): boolean;
+    delete(key: string): boolean;
+    /** 删除以 prefix 开头的项，省略则清空；返回删除数量。 */
+    clear(prefix?: string): number;
+    usage(): QingyeKvUsage;
   };
   readonly fs: {
     readText(relPath: string): string;
@@ -1017,6 +1068,8 @@ export interface QingyeHostNamespace {
     ): QingyeHttpResponse;
     batch(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
     all(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
+    /** 清掉插件自己的 Cookie；给 url 时只清会发往该地址的（地址须在白名单内）。 */
+    clearCookies(url?: string): boolean;
   };
   readonly parser: {
     css(html: string, rule: string): string;
@@ -1231,7 +1284,8 @@ export interface QingyeContentProcessorResult {
 export interface QingyeWebPanelBridge {
   readonly initData: Record<string, unknown>;
   invoke<T = unknown>(method: string, payload?: Record<string, unknown>, bytes?: Uint8Array | ArrayBuffer): Promise<T>;
-  callPlugin<T = unknown>(handler: string, payload?: Record<string, unknown>): Promise<T>;
+  /** `timeoutMs`：这次调用的总时长上限（1000-300000 毫秒，默认 45000）。 */
+  callPlugin<T = unknown>(handler: string, payload?: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<T>;
   onMessage(listener: (payload: unknown) => void): () => void;
   close(): Promise<boolean>;
   readonly env: { info(): Promise<QingyeEnvInfo> };
@@ -1248,6 +1302,22 @@ export interface QingyeWebPanelBridge {
     deletePrefix(prefix?: string): Promise<number>;
     usage(): Promise<QingyeKvUsage>;
     keys(): Promise<string[]>;
+    /** 一次最多 500 个键；结果里只有存在的键。 */
+    getMany(keys: string[]): Promise<Record<string, unknown>>;
+    /** 一次写盘，超过配额时整批不生效。 */
+    setMany(entries: Record<string, unknown>, options?: QingyeKvSetOptions): Promise<boolean>;
+    deleteMany(keys: string[]): Promise<number>;
+  };
+  /** 需 `storage`。文件缓存：共 64 MiB、单值 8 MiB、最多 2000 项，满了淘汰最久没用的；不进备份，可能被系统清掉。 */
+  readonly cache: {
+    get<T = unknown>(key: string, fallback?: T): Promise<T>;
+    set(key: string, value: unknown, options?: QingyeKvSetOptions): Promise<boolean>;
+    getMany(keys: string[]): Promise<Record<string, unknown>>;
+    setMany(entries: Record<string, unknown>, options?: QingyeKvSetOptions): Promise<boolean>;
+    delete(key: string): Promise<boolean>;
+    /** 删除以 prefix 开头的项，省略则清空；返回删除数量。 */
+    clear(prefix?: string): Promise<number>;
+    usage(): Promise<QingyeKvUsage>;
   };
   readonly fs: {
     readText(relPath: string): Promise<string>;
@@ -1271,6 +1341,8 @@ export interface QingyeWebPanelBridge {
     post(url: string, body?: unknown, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>): Promise<QingyeHttpResponse>;
     batch(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
     all(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
+    /** 清掉插件自己的 Cookie；给 url 时只清会发往该地址的（地址须在白名单内）。 */
+    clearCookies(url?: string): Promise<boolean>;
   };
   readonly reader: {
     getBookContext(): Promise<QingyeBookContext | null>;

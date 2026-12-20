@@ -58,6 +58,7 @@ vm.runInContext(
     compile(readEtsModule('package/ZipArchivePrecheck.ts')) +
     '\n' +
     compile(readEtsModule('host/PluginHostPort.ts')) +
+    compile(readEtsModule('host/PluginFileCache.ts')) +
     '\n' +
     compile(readEtsModule('package/PluginSignature.ts')) +
     '\n' +

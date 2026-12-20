@@ -98,7 +98,7 @@ import {
   PluginVideoTrackSourceUpdate
 } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
-import { BookAnnotation } from '../../model/reader/BookAnnotation';
+import { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles } from '../../model/reader/BookAnnotation';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
@@ -486,6 +486,15 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginCookieJars.clearPlugin(pluginId);
   }
 
+  async clearPluginCookiesForUrl(pluginId: string, url: string): Promise<void> {
+    PluginCookieJars.forPlugin(pluginId).removeCookie(url);
+  }
+
+  /** 放在系统缓存目录：不进备份，用户清理缓存时可以一起清掉。 */
+  pluginCacheDir(pluginId: string): string {
+    return `${this.context.cacheDir}/plugin_cache/${pluginId}`;
+  }
+
   getPluginDomainGrants(pluginId: string): string[] {
     return PluginDomainGrants.list(pluginId);
   }
@@ -560,6 +569,7 @@ ${spec.host}${reasonLine}
       cookieSource: `plugin://${pluginId}`,
       noTimeoutRetry: true,
       followRedirects: req.followRedirects !== false,
+      useCookieJar: req.useCookieJar !== false,
       maxResponseBytes: req.maxBytes
     };
 
@@ -782,7 +792,7 @@ ${spec.host}${reasonLine}
     return true;
   }
 
-  async getBookAnnotations(chapterIndex: number): Promise<PluginAnnotationItem[]> {
+  async getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]> {
     const book = ReadBookEngine.get().book;
     if (!book) return [];
     const db = AppDatabase.getInstance();
@@ -797,11 +807,13 @@ ${spec.host}${reasonLine}
         selectedText: a.quote,
         noteText: a.note,
         color: a.color,
-        createdAt: a.updateTime || a.createTime
+        createdAt: a.updateTime || a.createTime,
+        style: a.style,
+        own: !!pluginId && a.sourcePluginId === pluginId
       }));
   }
 
-  async addBookAnnotation(spec: Record<string, Object | null>): Promise<boolean> {
+  async addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean> {
     const engine = ReadBookEngine.get();
     const book = engine.book;
     if (!book) return false;
@@ -818,7 +830,11 @@ ${spec.host}${reasonLine}
     ann.quote = String(spec['selectedText'] || spec['bookText'] || '');
     ann.note = String(spec['noteText'] || spec['content'] || '');
     ann.color = String(spec['color'] || '#3B82F6');
-    ann.style = 'bg';
+    ann.style = spec['style'] ? BookAnnotationStyles.normalizeStyle(String(spec['style'])) : BookAnnotationStyles.BACKGROUND;
+    // 前后文用来在同样的句子出现多次时认准位置，取紧挨着原文的那一段。
+    ann.prefix = String(spec['prefix'] || '').slice(-BookAnnotationAnchor.CONTEXT_LENGTH);
+    ann.suffix = String(spec['suffix'] || '').slice(0, BookAnnotationAnchor.CONTEXT_LENGTH);
+    ann.sourcePluginId = pluginId;
     const rawStart = spec['startOffset'];
     const rawEnd = spec['endOffset'];
     ann.start = typeof rawStart === 'number' ? rawStart : 0;
