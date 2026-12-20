@@ -126,6 +126,20 @@ test('logout withdraws a membership-granted theme but keeps legacy active themes
   assert.equal(g.saved.length, 0);
 });
 
+test('turning the account plugin off withdraws a membership-granted theme at once', async () => {
+  const f = fixture();
+  f.values.set('accountManagerEnabled', true);
+  await f.login(f.account());
+  await f.guard.refresh({});
+  assert.equal(f.saved.length, 0);
+  f.values.set('accountManagerEnabled', false);
+  await f.guard.refresh({});
+  assert.equal(f.saved[0]?.themeId, 'free');
+  // 标记和主题设置存在页面上下文那边，应用级上下文读不到。
+  const host = fs.readFileSync(new URL('../entry/src/main/ets/core/plugin/AppPluginHost.ets', import.meta.url), 'utf8');
+  assert.match(host, /MembershipThemeGuard\.refresh\(context\)/);
+});
+
 test('late account response cannot overwrite a newly logged-in account', async () => {
   const f = fixture();
   await f.login(f.account({ memberVerifiedAt: f.now - 7 * hour }));

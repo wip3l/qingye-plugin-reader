@@ -180,7 +180,8 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginAccountBridge.install();
     PluginRegistry.getInstance().subscribe(() => {
       if (!PluginAccountBridge.isEnabled()) {
-        MembershipThemeGuard.refresh(appCtx).catch(() => {});
+        // 用页面同一个上下文：会员主题的标记和主题设置都存在那边，拿应用级的读不到，主题撤不下来。
+        MembershipThemeGuard.refresh(context).catch(() => {});
       }
     });
     PluginCloudSyncBridge.install();
