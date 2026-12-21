@@ -580,6 +580,19 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 ==========================================================================
+15. Page-turn sound recordings (CC0 1.0)
+==========================================================================
+
+"book flip sounds" by Voltiment555, https://opengameart.org/content/book-flip-sounds
+"10 book page flips" by StarNinjas, https://opengameart.org/content/10-book-page-flips
+License: CC0 1.0 Universal (public domain dedication),
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Used for the reader's page-turn sounds. The recordings were denoised,
+declipped, trimmed, level-matched and encoded to AAC; the chapter sounds are
+assembled from several of the recordings.
+
+==========================================================================
 PocketPy (v1.4.6)
 ==========================================================================
 

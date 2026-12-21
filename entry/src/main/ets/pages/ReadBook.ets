@@ -368,6 +368,8 @@ import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { KnockShare } from '../utils/KnockShare';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderInputKind, ReaderInputScopes } from '../utils/ReaderInputScopes';
+import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
+import { ReaderPageTurnSoundRows } from '../components/reader/ReaderPageTurnSoundRows';
 import { WatchReaderHost, WatchReaderSnapshot, WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { READER_TURN_FRAME_RATE, applyReaderTurnFrameRate } from '../utils/ReaderTurnFrameRate';
 import { systemBarContentColor } from '../platform/SystemInsets';
@@ -1839,6 +1841,7 @@ struct ReadBookPage {
     // 实验室“原生排版”：装上分页器的原生排版，开关关着时分页照原来的方式。
     ReaderV2NativeLayout.install();
     ReaderInputScopes.load(getContext(this));
+    ReaderPageTurnSound.prepare(getContext(this));
     ReaderReadingRuler.load(getContext(this));
     this.readerEntryAlive = true;
     ReaderEmojiImages.bind(getContext(this).cacheDir, (): void => this.scheduleReaderEmojiRepaint());
@@ -18518,6 +18521,16 @@ struct ReadBookPage {
             console.error('保存翻页震感设置失败:', e);
           });
         })
+
+      ReaderPageTurnSoundRows({
+        kind: ReaderInputKind.NOVEL,
+        kindLabel: '小说',
+        chapterWord: '新章节',
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        accentColor: this.accentColor(),
+        dark: this.isReaderThemeDark()
+      })
     }
 
     if (this.eyeTurnManagerEnabled) {
