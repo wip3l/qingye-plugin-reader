@@ -12,6 +12,7 @@
     "@legado/pluginengine": "file:../pluginengine",
     "sherpa_onnx": "1.13.3",
     "libsubtitle_audio.so": "file:./src/main/cpp/types/libsubtitle_audio",
-    "libmp4_cenc.so": "file:./src/main/cpp/types/libmp4_cenc"
+    "libmp4_cenc.so": "file:./src/main/cpp/types/libmp4_cenc",
+    "libreader_native.so": "file:./src/main/cpp/types/libreader_native"
   }
 }
