@@ -71,6 +71,7 @@
     "pages/FootprintLayoutSettings",
     "pages/Footprint",
     "pages/SyncDevices",
+    "pages/DeviceLayouts",
     "pages/SyncIssues",
     "pages/SyncSettingsHistory",
     "pages/FontSettings",

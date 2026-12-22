@@ -67,6 +67,9 @@ const MINE: SettingsSearchPage = { key: 'Mine', path: '我的', url: '' };
 const READ: SettingsSearchPage = { key: 'Settings', path: '阅读与收听', url: 'pages/Settings' };
 const NOVEL: SettingsSearchPage = { key: 'Settings', path: '阅读与收听 › 小说', url: 'pages/Settings',
   params: { section: 'novel' } };
+/** 各设备排版走云同步，没装云同步插件时设置页里没有这一行。 */
+const NOVEL_CLOUD: SettingsSearchPage = { key: 'Settings', path: '阅读与收听 › 小说', url: 'pages/Settings',
+  params: { section: 'novel' }, requiresSyncManager: true };
 const NOVEL_TYPO: SettingsSearchPage = { key: 'Settings', path: '阅读与收听 › 小说 › 排版', url: 'pages/Settings',
   params: { section: 'novel', group: '0' } };
 const NOVEL_INFO: SettingsSearchPage = { key: 'Settings', path: '阅读与收听 › 小说 › 页眉页脚', url: 'pages/Settings',
@@ -148,6 +151,7 @@ const ROWS: Row[] = [
   [NOVEL, '翻页', '眼动翻页（beta）', '向上看即翻页；摄像头图像仅在本机处理', '眼控 抬眼 摄像头 免手', false, false, false, 'eyeturn'],
   [NOVEL, '翻页', '新版识别模型（beta）', '开启眼动翻页后出现；识别更稳，不怕暗光和眼镜', '眼动', false, false, false, 'eyeturn'],
   [NOVEL, '排版与主题', '排版跟随主题', '切换主题时一起换成主题的排版', ''],
+  [NOVEL_CLOUD, '排版与主题', '各设备排版', '看其他设备的排版，拿来用在本机', '同步排版 其他设备 平板 页边距 页眉页脚 字号 云端'],
   [NOVEL, '排版与主题', 'EPUB 使用文件排版', '本地 EPUB 按书里自带的样式排版', 'epub 文件排版 原版排版 应用排版 样式 本地书'],
 
   [NOVEL_TYPO, '排版', '段首缩进', '正文每段首行的缩进字符数', '缩进 空两格'],
@@ -300,7 +304,7 @@ const ROWS: Row[] = [
   [CLOUD_SYNC, '同步设置', '仅 Wi-Fi 自动同步', '移动网络下仍可手动同步', '流量 wifi'],
   [CLOUD_SYNC, '同步设置', '回到前台时同步', '打开或切回应用时检查云端变更', ''],
   [CLOUD_SYNC, '同步内容', '阅读数据', '书架、分组、进度、书签和阅读统计', '进度同步'],
-  [CLOUD_SYNC, '同步内容', '阅读偏好', '字体规则、替换规则、主题', ''],
+  [CLOUD_SYNC, '同步内容', '阅读偏好', '字体规则、替换规则、主题；排版每台设备各存一份', '排版同步'],
   [CLOUD_SYNC, '同步内容', '应用偏好', '显示模式、书架布局、搜索显示', ''],
   [SYNC, '备份与迁移', '数据导出', '将书架、进度、本地图书和设置导出为备份', '备份 迁移 换手机'],
   [SYNC, '备份与迁移', '数据导入', '从备份文件导入书架、进度、本地图书和设置', '恢复 备份 迁移 换手机'],
