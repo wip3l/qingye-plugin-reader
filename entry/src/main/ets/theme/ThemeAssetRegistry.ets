@@ -18,6 +18,8 @@ export class ThemeAssetRegistry {
   static readonly BACKGROUND_CELESTIAL_VAULT_DARK: string = 'celestial-vault-dark';
 
   static readonly ICON_PACK_CLASSIC: string = 'classic';
+  /** 简约主题：图标同 classic，底栏不显示文字。 */
+  static readonly ICON_PACK_MINIMAL: string = 'minimal';
   static readonly ICON_PACK_OBSIDIAN_ARCHIVE: string = 'obsidian-archive';
   /** 位图图标、带选中态、底栏不显示文字（同主题包的 labels: hidden）。 */
   static readonly ICON_PACK_CELESTIAL_VAULT: string = 'celestial-vault';
@@ -288,6 +290,8 @@ export class ThemeAssetRegistry {
         return $r('app.media.theme_logo_obsidian_archive');
       case ThemeIds.CELESTIAL_VAULT:
         return $r('app.media.theme_logo_celestial_vault');
+      case ThemeIds.MINIMAL:
+        return $r('app.media.theme_logo_minimal');
       case ThemeIds.CUSTOM:
         return $r('app.media.theme_logo_custom');
       case ThemeIds.PLAIN_BASE:
@@ -425,6 +429,11 @@ export class ThemeAssetRegistry {
           $r('app.media.theme_cover_celestial_vault_light_03'), $r('app.media.theme_cover_celestial_vault_light_04'),
           $r('app.media.theme_cover_celestial_vault_light_05'), $r('app.media.theme_cover_celestial_vault_light_06')
         ];
+      case ThemeIds.MINIMAL:
+        return [
+          $r('app.media.theme_cover_minimal_01'), $r('app.media.theme_cover_minimal_02'),
+          $r('app.media.theme_cover_minimal_03'), $r('app.media.theme_cover_minimal_04')
+        ];
       default:
         return [
           $r('app.media.theme_cover_plain_default_01'), $r('app.media.theme_cover_plain_default_02'),
@@ -561,7 +570,8 @@ export class ThemeAssetRegistry {
       return ThemePackRegistry.has(iconPackId) ? iconPackId.trim() : ThemeAssetRegistry.ICON_PACK_CLASSIC;
     }
     const normalized = (iconPackId || '').trim().toLowerCase();
-    if (normalized === ThemeAssetRegistry.ICON_PACK_OBSIDIAN_ARCHIVE ||
+    if (normalized === ThemeAssetRegistry.ICON_PACK_MINIMAL ||
+      normalized === ThemeAssetRegistry.ICON_PACK_OBSIDIAN_ARCHIVE ||
       normalized === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) {
       return normalized;
     }
@@ -602,7 +612,8 @@ export class ThemeAssetRegistry {
   /** 主题包或内置图标包要求底栏只显示图标。 */
   static navigationHidesLabels(iconPackId: string): boolean {
     const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
-    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) return true;
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT ||
+      normalizedPackId === ThemeAssetRegistry.ICON_PACK_MINIMAL) return true;
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
     return !!pack && pack.hasAnyNavigation() && pack.navHideLabels;

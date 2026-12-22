@@ -34,7 +34,7 @@ const sandbox = {
   AppIconSettings: class { iconId = 'default'; },
   AppIconSettingsStore: {
     DEFAULT_ICON_ID: 'default',
-    normalizeIconId: (id) => ['default', 'theme_obsidian_archive', 'theme_celestial_vault'].includes(id) ? id : 'default',
+    normalizeIconId: (id) => ['default', 'theme_obsidian_archive', 'theme_celestial_vault', 'theme_minimal'].includes(id) ? id : 'default',
     applyToStorage: (settings) => { current = settings.iconId; },
     save: async (_, settings) => {
       if (failSave) throw new Error('disk unavailable');
@@ -79,31 +79,33 @@ function assertResource(resource, appScopeOnly = true) {
   }
 }
 assertResource(appConfig.icon, true);
-assert.equal(manifest.length, 2);
-assert.deepEqual(manifest.map((item) => item.name), ['theme_obsidian_archive', 'theme_celestial_vault']);
+assert.equal(manifest.length, 3);
+assert.deepEqual(manifest.map((item) => item.name), ['theme_obsidian_archive', 'theme_celestial_vault', 'theme_minimal']);
 for (const item of manifest) assertResource(item.icon, true);
-assert.equal(manager.OPTIONS.length, 3);
+assert.equal(manager.OPTIONS.length, 4);
 assert.equal(option('default').id, 'default');
 assert.equal(option('theme_obsidian_archive').id, 'theme_obsidian_archive');
 assert.equal(option('theme_celestial_vault').id, 'theme_celestial_vault');
 assert.equal(option('legacy_removed_icon').id, 'default');
 for (const item of manager.OPTIONS) assertResource(item.preview, false);
-assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default'],
-  'Non-members must only see the default desktop icon');
+assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default', 'theme_minimal'],
+  'Non-members must only see the default icon and the icon of the free theme');
 ownedThemes = new Set(['obsidian-archive']);
-assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default', 'theme_obsidian_archive'],
+assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id), ['default', 'theme_obsidian_archive', 'theme_minimal'],
   'Only owned exclusive theme desktop icons may appear');
 ownedThemes = new Set(['obsidian-archive', 'celestial-vault']);
 assert.deepEqual(Array.from(manager.visibleOptions(), (item) => item.id),
-  ['default', 'theme_obsidian_archive', 'theme_celestial_vault']);
+  ['default', 'theme_obsidian_archive', 'theme_celestial_vault', 'theme_minimal']);
 ownedThemes = new Set();
 
-assert.equal(sandbox.themes.length, 3);
+assert.equal(sandbox.themes.length, 4);
 assert.deepEqual(Array.from(sandbox.themes, (theme) => theme.id),
-  ['plain-default', 'obsidian-archive', 'celestial-vault']);
+  ['plain-default', 'minimal', 'obsidian-archive', 'celestial-vault']);
 assert.equal(manager.optionForTheme('plain-default').id, 'default');
 assert.equal(manager.optionForTheme('obsidian-archive').id, 'theme_obsidian_archive');
 assert.equal(manager.optionForTheme('celestial-vault').id, 'theme_celestial_vault');
+assert.equal(manager.optionForTheme('minimal').id, 'theme_minimal');
+assert.equal(option('theme_minimal').id, 'theme_minimal');
 assert.equal(manager.optionForTheme('custom').title, '默认图标');
 assert.equal(manager.optionForTheme('custom').id, 'default');
 
@@ -201,6 +203,7 @@ const iconPage = read('entry/src/main/ets/pages/AppIconSettings.ets');
 assert(iconPage.includes('AppIconManager.visibleOptions()'), 'AppIconSettings must hide unowned exclusive desktop icons');
 assert(iconPage.includes('AppIconManager.DEFAULT_ONLY_ICON_NOTE'));
 const iconStore = read('entry/src/main/ets/utils/AppIconSettingsStore.ets');
-assert(iconStore.includes("'theme_obsidian_archive'") && iconStore.includes("'theme_celestial_vault'"));
+assert(iconStore.includes("'theme_obsidian_archive'") && iconStore.includes("'theme_celestial_vault'") &&
+  iconStore.includes("'theme_minimal'"));
 assert(!read('entry/src/main/ets/utils/AppIconManager.ets').includes('@kit.AppGalleryKit'));
 console.log(`App icon checks passed: ${manifest.length} alternate icons, ${sandbox.themes.length} builtin themes, visibility/entitlement gating, API gating, reset/reconciliation/concurrency paths.`);

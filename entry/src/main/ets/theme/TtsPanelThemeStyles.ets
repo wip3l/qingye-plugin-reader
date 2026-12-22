@@ -3,6 +3,7 @@ import { ThemePackRegistry } from './ThemePackRegistry';
 
 /** Background of the TTS / audiobook player panel for one theme and mode. */
 export class TtsPanelThemeStyle {
+  // Empty: a plain panel in surfaceColor, no scene and no sky.
   artwork: ResourceStr;
   // Sky colour behind the artwork; it blends into surfaceColor at the artwork's bottom edge.
   skyColor: string;
@@ -41,6 +42,10 @@ export class TtsPanelThemeStyles {
         return darkMode ?
           new TtsPanelThemeStyle($r('app.media.tts_panel_celestial_vault_dark'), '#141C36', '#0E1428', '#26D8BB7A') :
           new TtsPanelThemeStyle($r('app.media.tts_panel_celestial_vault_light'), '#EFE7D6', '#F5F0E5', '#248E6E33');
+      // 简约没有插画，整块面板就是页面色，也不打柔光。
+      case ThemeIds.MINIMAL:
+        return darkMode ? new TtsPanelThemeStyle('', '#0A0A0A', '#0A0A0A', '#00EDEDED') :
+          new TtsPanelThemeStyle('', '#FFFFFF', '#FFFFFF', '#00111111');
       // 原默认主题（只给旧方案打底）保留素笺之前的同心圆面板。
       case ThemeIds.PLAIN_BASE:
         return darkMode ?

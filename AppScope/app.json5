@@ -20,6 +20,10 @@
       {
         "name": "theme_celestial_vault",
         "icon": "$media:ic_app_theme_celestial_vault"
+      },
+      {
+        "name": "theme_minimal",
+        "icon": "$media:ic_app_theme_minimal"
       }
     ]
   }

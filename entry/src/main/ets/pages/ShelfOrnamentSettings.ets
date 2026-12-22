@@ -525,7 +525,7 @@ struct ShelfOrnamentSettingsPage {
         if (this.shown(kind)) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(10)
-            .fontColor(['#FFFFFF'])
+            .fontColor([ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))])
         }
       }
       .width(18)

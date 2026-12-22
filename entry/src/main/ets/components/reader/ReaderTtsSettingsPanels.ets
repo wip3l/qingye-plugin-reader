@@ -267,7 +267,7 @@ export struct ReaderTtsQuickSettingsPanel {
   speedChip(value: number) {
     Text(`${PlaybackSpeed.label(value)}x`)
       .fontSize(AppFontSize.BODY)
-      .fontColor(PlaybackSpeed.same(this.speedShown(), value) ? '#FFFFFF' : this.textColor)
+      .fontColor(PlaybackSpeed.same(this.speedShown(), value) ? ThemeRuntime.onFillColor(this.accentColor) : this.textColor)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
       .height(32)
@@ -280,7 +280,7 @@ export struct ReaderTtsQuickSettingsPanel {
   sleepTimerChip(minutes: number) {
     Text(`${minutes}分`)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.sleepTimerMinutes === minutes ? '#FFFFFF' : this.textColor)
+      .fontColor(this.sleepTimerMinutes === minutes ? ThemeRuntime.onFillColor(this.accentColor) : this.textColor)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
       .height(32)
@@ -295,7 +295,7 @@ export struct ReaderTtsQuickSettingsPanel {
   turnFollowChip(label: string, value: string) {
     Text(label)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.ttsTurnFollow === value ? '#FFFFFF' : this.textColor)
+      .fontColor(this.ttsTurnFollow === value ? ThemeRuntime.onFillColor(this.accentColor) : this.textColor)
       .textAlign(TextAlign.Center)
       .maxLines(1)
       .layoutWeight(1)

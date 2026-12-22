@@ -85,10 +85,13 @@ const serverThemeCatalog = read('server/migrations/011_theme_catalog.sql') + '\n
 const pages = JSON.parse(read('entry/src/main/resources/base/profile/main_pages.json'));
 
 const expectedThemes = [
-  'plain-default', 'obsidian-archive', 'celestial-vault'
+  'plain-default', 'minimal', 'obsidian-archive', 'celestial-vault'
 ];
 assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.PLAIN_DEFAULT/.test(registry),
   'Plain Default must be a free builtin theme');
+// 简约同样免费，而且没有任何装饰图：启动走系统启动页，听书面板是纯底色，底栏只有图标。
+assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.MINIMAL[\s\S]*?\n  \}/.test(registry),
+  'Minimal must be a free builtin theme');
 for (const themeId of expectedThemes) {
   assert(models.includes(`'${themeId}'`), `Theme id is missing from ThemeModels: ${themeId}`);
   assert(registry.includes(`ThemeIds.`), 'Builtin registry is not using stable ThemeIds');
@@ -160,6 +163,10 @@ for (const themeName of ttsPanelThemeNames) {
       `TTS panel artwork is not mapped in TtsPanelThemeStyles: ${resourceName}`);
   }
 }
+assert(/case ThemeIds\.MINIMAL:\s*return darkMode \? new TtsPanelThemeStyle\('',[^)]*\) :\s*new TtsPanelThemeStyle\('',/
+  .test(ttsPanelStyles) &&
+  read('entry/src/main/ets/components/TtsPanelThemeBackground.ets').includes('if (this.style().artwork) {'),
+  'The minimal theme must keep a picture-free TTS panel');
 assert(read('entry/src/main/ets/components/ReaderTtsPlayerPanel.ets').includes('TtsPanelThemeBackground('),
   'TTS player panel must draw the themed panel background');
 assert(themePage.includes("this.detailSceneCard(entry, 'listen')") &&
@@ -183,8 +190,8 @@ for (const tab of ['bookshelf', 'explore', 'listen', 'footprint', 'mine']) {
 }
 
 const themeLogoFiles = fs.readdirSync(mediaRoot).filter(fileName => /^theme_logo_.*\.svg$/.test(fileName));
-assert(themeLogoFiles.length === 5,
-  'Only plain_default, plain_base, custom, obsidian_archive and celestial_vault theme logos should remain');
+assert(themeLogoFiles.length === 6,
+  'Only plain_default, plain_base, minimal, custom, obsidian_archive and celestial_vault theme logos should remain');
 for (const fileName of themeLogoFiles) {
   const source = fs.readFileSync(path.join(mediaRoot, fileName), 'utf8');
   assert(/viewBox="0 0 64 64"/.test(source), `Invalid theme logo viewBox: ${fileName}`);
@@ -192,8 +199,9 @@ for (const fileName of themeLogoFiles) {
 }
 assert(assets.includes('static themeLogo(themeId: string)'), 'Theme logo resolver is missing');
 
-// 默认主题（素笺）与两套超级会员专属主题的位图资源。
+// 简约的四张封面；默认主题（素笺）与两套超级会员专属主题的位图资源。
 for (const [fileName, width, height] of [
+  ...Array.from({ length: 4 }, (_, i) => [`theme_cover_minimal_0${i + 1}.jpg`, 450, 660]),
   ...Array.from({ length: 4 }, (_, i) => [`theme_cover_plain_default_0${i + 1}.jpg`, 450, 660]),
   ['theme_folder_art_plain_default.jpg', 450, 660],
   ['home_bg_plain_default_light.jpg', 1080, 1350],
@@ -503,10 +511,9 @@ assert(moduleConfig.includes('"orientation": "auto_rotation_restricted"'),
 
 const appScopeMediaFiles = fs.readdirSync(path.join(root, 'AppScope/resources/base/media'));
 const appIconMediaFiles = appScopeMediaFiles.filter(name => name.startsWith('ic_app_')).sort();
-assert(appIconMediaFiles.length === 2 &&
-  appIconMediaFiles[0] === 'ic_app_theme_celestial_vault.png' &&
-  appIconMediaFiles[1] === 'ic_app_theme_obsidian_archive.png',
-  'Only obsidian-archive and celestial-vault alternate desktop icon media files should be bundled');
+assert(appIconMediaFiles.join() ===
+  'ic_app_theme_celestial_vault.png,ic_app_theme_minimal.png,ic_app_theme_obsidian_archive.png',
+  'Only minimal, obsidian-archive and celestial-vault alternate desktop icon media files should be bundled');
 assert(appIconManager.includes("AppIconManager.option('default'") &&
   appIconManager.includes('static visibleOptions(): AppIconOption[]') &&
   appIconManager.includes('AccountSessionStore.hasOwnedEntitlement'),
@@ -546,7 +553,7 @@ for (const fileName of fs.readdirSync(pageRoot).filter(fileName => fileName.ends
   }
 }
 
-// 强调色底上的文字（ThemeRuntime.onFillColor）：浅色模式的主题强调色都保持白字，近白的强调色（自定义配色）换黑字。
+// 强调色底上的文字（ThemeRuntime.onFillColor）：浅色模式的主题强调色都保持白字，简约深色的近白强调色换黑字。
 const hexColorSource = stripTypeScriptTypes(read('entry/src/main/ets/utils/HexColor.ts'));
 const { HexColor } = await import(`data:text/javascript;base64,${Buffer.from(hexColorSource).toString('base64')}`);
 const accents = [...registry.matchAll(/BuiltinThemeRegistry\.colors\(([^)]*)\)/g)]
@@ -555,12 +562,12 @@ const accents = [...registry.matchAll(/BuiltinThemeRegistry\.colors\(([^)]*)\)/g
 assert(accents.length >= expectedThemes.length * 2 && accents.length % 2 === 0, 'Theme accents could not be parsed');
 accents.filter((_, i) => i % 2 === 0).forEach(accent =>
   assert(HexColor.onFill(accent) === '#FFFFFF', `Light accent must keep white text: ${accent}`));
-assert(HexColor.onFill('#EDEDED') === '#000000' && HexColor.onFill('#80EDEDED') === '#000000',
-  'A near-white accent needs black text');
+assert(accents.includes('#EDEDED') && HexColor.onFill('#EDEDED') === '#000000' && HexColor.onFill('#80EDEDED') === '#000000',
+  'The near-white dark accent of the minimal theme needs black text');
 
-// 选中小块（ThemeRuntime.selectedChipColor）：内置主题的强调色都有色相，保持淡强调色底；自定义的黑白灰配色用实心底。
+// 选中小块（ThemeRuntime.selectedChipColor）：简约没有色相，用强调色实心底；有色主题保持淡强调色底。
 const neutralAccents = accents.filter(accent => HexColor.isNeutral(accent));
-assert(neutralAccents.length === 0, `Built-in themes must keep tinted chips: ${neutralAccents}`);
+assert(neutralAccents.join() === '#111111,#EDEDED', `Only the minimal theme may use solid chips: ${neutralAccents}`);
 assert(['#000000', '#FFFFFF', '#888888', '#2B2622', '#80111111'].every(color => HexColor.isNeutral(color)) &&
   !HexColor.isNeutral('#4E5D6C'), 'Black, white and gray accents must be neutral; muted blue-gray must not');
 const chipBody = runtime.slice(runtime.indexOf('static selectedChipColor('), runtime.indexOf('static fontFamily('));

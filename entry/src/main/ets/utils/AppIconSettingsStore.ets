@@ -39,7 +39,7 @@ export class AppIconSettingsStore {
 
   static normalizeIconId(value: string): string {
     const text = (value || '').trim();
-    if (text === 'theme_obsidian_archive' || text === 'theme_celestial_vault') {
+    if (text === 'theme_obsidian_archive' || text === 'theme_celestial_vault' || text === 'theme_minimal') {
       return text;
     }
     return AppIconSettingsStore.DEFAULT_ICON_ID;

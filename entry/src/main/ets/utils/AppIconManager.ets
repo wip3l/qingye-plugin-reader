@@ -30,12 +30,13 @@ export class AppIconManager {
     AppIconManager.themeOption(ThemeIds.OBSIDIAN_ARCHIVE, 'theme_obsidian_archive',
       $r('app.media.ic_app_theme_obsidian_archive')),
     AppIconManager.themeOption(ThemeIds.CELESTIAL_VAULT, 'theme_celestial_vault',
-      $r('app.media.ic_app_theme_celestial_vault'))
+      $r('app.media.ic_app_theme_celestial_vault')),
+    AppIconManager.themeOption(ThemeIds.MINIMAL, 'theme_minimal', $r('app.media.ic_app_theme_minimal'))
   ];
   private static changeRevision: number = 0;
   private static applying: boolean = false;
 
-  /** 非会员仅返回默认图标；已领取专属主题的终身超级会员同时返回对应专属桌面图标。 */
+  /** 默认图标和免费主题（简约）的图标人人可用；专属主题的图标只给已领取的终身超级会员。 */
   static visibleOptions(): AppIconOption[] {
     return AppIconManager.OPTIONS.filter((option: AppIconOption): boolean => {
       const exclusiveTheme = SuperExclusiveThemes.IDS.find(
@@ -138,6 +139,7 @@ export class AppIconManager {
     if (SuperExclusiveThemes.has(normalized)) {
       return AppIconManager.optionById(SuperExclusiveThemes.appIconId(normalized));
     }
+    if (normalized === ThemeIds.MINIMAL) return AppIconManager.optionById('theme_minimal');
     return AppIconManager.OPTIONS[0];
   }
 
