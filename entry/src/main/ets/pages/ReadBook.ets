@@ -173,6 +173,7 @@ import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
 import { ReaderAnnotationLayer, ReaderAnnotationLayerMode } from '../components/reader/ReaderAnnotationLayer';
 import { ReaderAnnotationShare } from '../utils/ReaderAnnotationShare';
 import { ReaderV2PaginationSession, ReaderV2Paginator } from '../core/reader/ReaderV2Paginator';
+import { ReaderV2NativeLayout } from '../core/reader/ReaderV2NativeLayout';
 import { ReaderV2BubbleFrame, ReaderV2Color, ReaderV2SpanStyleRange } from '../core/reader/ReaderV2Style';
 import { ReaderRegexRuleHits, ReaderRuleHit, ReaderRuleMatchSpec } from '../core/reader/ReaderRegexRuleHits';
 import { ReaderCommentBubbleStyle, ReaderCommentBubbleStyles } from '../core/reader/ReaderCommentBubble';
@@ -1807,6 +1808,8 @@ struct ReadBookPage {
   private watchRemoteHost: WatchReaderHost | null = null;
 
   async aboutToAppear() {
+    // 实验室“原生排版”：装上分页器的原生排版，开关关着时分页照原来的方式。
+    ReaderV2NativeLayout.install();
     ReaderInputScopes.load(getContext(this));
     ReaderReadingRuler.load(getContext(this));
     this.readerEntryAlive = true;
