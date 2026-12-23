@@ -28,7 +28,7 @@ import { AbilityConstant, UIAbility, Want, Configuration, ConfigurationConstant 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ReaderNativeCompute, ReaderNativeShadowReport } from '../core/reader/ReaderNativeCompute';
 import { UIContext, window } from '@kit.ArkUI';
-import { RecentReadShortcut, OPEN_BOOK_SHORTCUT_ACTION } from '../utils/RecentReadShortcut';
+import { RecentReadShortcut, OPEN_BOOK_SHORTCUT_ACTION, OPEN_SHELF_SHORTCUT_ACTION } from '../utils/RecentReadShortcut';
 import { CoverGalleryStore } from '../utils/CoverGalleryStore';
 import { CoverFailureStore } from '../utils/CoverFailureStore';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
@@ -1050,6 +1050,8 @@ export default class EntryAbility extends UIAbility {
       if (bookUrl) {
         RecentReadShortcut.requestBook(bookUrl);
       }
+    } else if (action === OPEN_SHELF_SHORTCUT_ACTION) {
+      RecentReadShortcut.requestShelf();
     }
     return '';
   }
