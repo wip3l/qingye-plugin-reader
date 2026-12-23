@@ -137,7 +137,7 @@ struct PluginCatalogBrowsePage {
           })
         Button('搜索')
           .height(38)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
           .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
           .onClick(() => {
             this.runSearch();

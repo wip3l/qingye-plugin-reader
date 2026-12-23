@@ -2027,7 +2027,7 @@ ${backgroundRule}body {
           if (this.errorText) {
             Button('重试')
               .height(34)
-              .fontColor('#FFFFFF')
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)))
               .backgroundColor(ThemeRuntime.accentColor(this.darkMode))
               .onClick((): void => this.retryLoad())
           }

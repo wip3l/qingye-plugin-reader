@@ -495,6 +495,7 @@ def run_calc(payload):
     - 根节点属性 `<html data-qy-nav="host | custom">`：`host` 表示宿主已画标题栏。带 `data-qy-nav-hide` 属性的元素在 `host` 下自动隐藏，同一份页面因此能同时适配两种模式
     - 主题壁纸：`--qy-wallpaper-url`（当前首页主题背景图，形如 `url("https://theme.qingye.local/wallpaper?v=…")`；主题没有背景图、背景是纯色或用户关了首页背景时为 `none`）、`--qy-wallpaper-aspect`（宿主显示这张图用的宽高比 `1080 / 1350`）、`--qy-wallpaper-blur`（宿主已应用的模糊，恒为 `0px`）、`--qy-wallpaper-dim`（宿主已应用的整体压暗，恒为 `0`；宿主只把图的下半部渐隐成 `--qy-page-bg`）。`<html data-qy-wallpaper="1|0">` 表示有没有壁纸。见 [6.10.1](#6101-hometabs首页底栏快捷面板与轻应用收纳) 的「自己画壁纸」
 - **面板样式避坑**：
+  - 强调色底上的文字不要写死白色：`--qy-accent` 跟着主题走，「简约」主题浅色下接近黑、深色下接近白，写死白字在深色下看不见。拿 `--qy-accent` 当文字、描边或淡色底最稳妥；要做实心按钮，把文字色设成 `var(--qy-page-bg)`。
   - 底部避让（固定底栏、悬浮按钮、底部弹层）一律用 `var(--qy-safe-bottom, 0px)`，顶部用 `var(--qy-safe-top, 0px)`，不要用 `env(safe-area-inset-*)`：宿主底栏、导航条的遮挡高度只算进了注入变量，`env()` 的取值与它无关，不能用来避让。
     ```css
     .dock { position: fixed; left: 12px; right: 12px; bottom: calc(var(--qy-safe-bottom, 0px) + 8px); }

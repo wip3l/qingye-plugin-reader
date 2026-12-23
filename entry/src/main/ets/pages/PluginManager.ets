@@ -1232,7 +1232,7 @@ struct PluginManagerPage {
   groupChip(id: string, label: string) {
     Text(`${label} ${this.groupCount(id)}`)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.selectedGroup === id ? '#FFFFFF' : ThemeRuntime.primaryTextColor(this.appDarkMode))
+      .fontColor(this.selectedGroup === id ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)) : ThemeRuntime.primaryTextColor(this.appDarkMode))
       .padding({ left: 12, right: 12, top: 5, bottom: 5 })
       .borderRadius(14)
       .backgroundColor(this.selectedGroup === id
@@ -1249,7 +1249,7 @@ struct PluginManagerPage {
       // 计数必须在 Text 内直接读取 this.plugins：按值传入子 @Builder 的字符串不会随状态刷新。
       Text(`${label} ${this.categoryCount(id)}`)
         .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.selectedCategory === id ? '#FFFFFF' : ThemeRuntime.subTextColor(this.appDarkMode))
+        .fontColor(this.selectedCategory === id ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)) : ThemeRuntime.subTextColor(this.appDarkMode))
         .padding({ left: 12, right: 12, top: 6, bottom: 6 })
         .borderRadius(16)
         .backgroundColor(this.selectedCategory === id
@@ -1941,7 +1941,7 @@ struct PluginManagerPage {
           Button(this.activePreview.isUpgrade ? '覆盖升级' : '确认安装')
             .layoutWeight(1)
             .height(42)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
             .onClick(() => {
               this.confirmInstallPreview();
@@ -2089,7 +2089,7 @@ struct PluginManagerPage {
         Button('新建')
           .height(40)
           .fontSize(AppFontSize.BODY)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
           .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
           .onClick(() => this.createGroupFromManager())
       }
@@ -2121,7 +2121,7 @@ struct PluginManagerPage {
                     Button('保存')
                       .height(34)
                       .fontSize(AppFontSize.CAPTION)
-                      .fontColor('#FFFFFF')
+                      .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
                       .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
                       .onClick(() => this.commitRenameGroup())
                     Button('取消')
@@ -2241,7 +2241,7 @@ struct PluginManagerPage {
         Button('移入')
           .height(40)
           .fontSize(AppFontSize.BODY)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
           .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
           .onClick(() => {
             const name = this.quickGroupInput.trim();
@@ -2260,7 +2260,7 @@ struct PluginManagerPage {
         Text('不分组')
           .fontSize(AppFontSize.CAPTION)
           .fontColor((this.groupPickerTargetRecord()?.group || '') === ''
-            ? '#FFFFFF'
+            ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))
             : ThemeRuntime.primaryTextColor(this.appDarkMode))
           .padding({ left: 14, right: 14, top: 8, bottom: 8 })
           .margin({ right: 8, bottom: 8 })
@@ -2278,7 +2278,7 @@ struct PluginManagerPage {
           Text(groupName)
             .fontSize(AppFontSize.CAPTION)
             .fontColor((this.groupPickerTargetRecord()?.group || '') === groupName
-              ? '#FFFFFF'
+              ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))
               : ThemeRuntime.primaryTextColor(this.appDarkMode))
             .padding({ left: 14, right: 14, top: 8, bottom: 8 })
             .margin({ right: 8, bottom: 8 })
@@ -2365,7 +2365,7 @@ struct PluginManagerPage {
           Button('完成')
             .height(28)
             .fontSize(AppFontSize.CAPTION)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
             .onClick(() => {
               this.reorderMode = false;
@@ -2426,7 +2426,7 @@ struct PluginManagerPage {
             Button('下载校验')
               .height(34)
               .layoutWeight(1)
-              .fontColor('#FFFFFF')
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
               .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
               .onClick(() => {
                 this.downloadAndPrepareFromUrl();
@@ -2456,7 +2456,7 @@ struct PluginManagerPage {
           Button('去确认')
             .height(32)
             .fontSize(AppFontSize.CAPTION)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
             .onClick(() => {
               router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});

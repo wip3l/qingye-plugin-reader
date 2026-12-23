@@ -318,7 +318,7 @@ struct PluginDebugPage {
           Button('热重载')
             .height(38)
             .enabled(!this.running)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
             .onClick(() => {
               this.hotReloadFromDevServer();
@@ -341,7 +341,7 @@ struct PluginDebugPage {
                 Text(`${p.manifest.name} (${p.manifest.runtime.toUpperCase()})`)
                   .fontSize(AppFontSize.CAPTION)
                   .fontColor(this.selectedPluginId === p.manifest.id
-                    ? '#FFFFFF'
+                    ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))
                     : ThemeRuntime.primaryTextColor(this.appDarkMode))
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(14)
@@ -379,7 +379,7 @@ struct PluginDebugPage {
               .layoutWeight(1)
               .height(38)
               .enabled(!this.running)
-              .fontColor('#FFFFFF')
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
               .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
               .onClick(() => {
                 this.runHandlerTest();

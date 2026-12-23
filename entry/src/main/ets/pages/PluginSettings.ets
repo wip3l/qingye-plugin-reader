@@ -459,7 +459,7 @@ struct PluginSettingsPage {
             Text(opt.label)
               .fontSize(AppFontSize.CAPTION)
               .fontColor(String(this.formValues[field.key]) === opt.value
-                ? '#FFFFFF'
+                ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))
                 : ThemeRuntime.primaryTextColor(this.appDarkMode))
               .padding({ left: 12, right: 12, top: 6, bottom: 6 })
               .margin({ right: 8, bottom: 8 })
@@ -479,12 +479,12 @@ struct PluginSettingsPage {
               if (this.isOptionSelected(field.key, opt.value)) {
                 SymbolGlyph($r('sys.symbol.checkmark'))
                   .fontSize(11)
-                  .fontColor(['#FFFFFF'])
+                  .fontColor([ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))])
               }
               Text(opt.label)
                 .fontSize(AppFontSize.CAPTION)
                 .fontColor(this.isOptionSelected(field.key, opt.value)
-                  ? '#FFFFFF'
+                  ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode))
                   : ThemeRuntime.primaryTextColor(this.appDarkMode))
             }
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
@@ -736,7 +736,7 @@ struct PluginSettingsPage {
             Button('去确认')
               .height(32)
               .fontSize(AppFontSize.CAPTION)
-              .fontColor('#FFFFFF')
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
               .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
               .onClick(() => {
                 router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});

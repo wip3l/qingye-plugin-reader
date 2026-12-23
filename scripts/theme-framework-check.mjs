@@ -589,6 +589,9 @@ assert(chipColors('#007DFF') === 'tint,#007DFF,sub,#11007DFF', `Colored chip mus
 const etsFiles = fs.readdirSync(etsRoot, { recursive: true }).map(String).filter(file => file.endsWith('.ets'));
 for (const file of etsFiles) {
   const source = fs.readFileSync(path.join(etsRoot, file), 'utf8');
+  // 强调色实心底上写死白字，简约深色（强调色 #EDEDED）下看不见。
+  assert(!/\.fontColor\((?:'#FFFFFF'|Color\.White)\)\s*\.backgroundColor\(ThemeRuntime\.accentColor\(/.test(source),
+    `Text on the solid accent must use ThemeRuntime.onFillColor: ${file}`);
   if (file.endsWith('ThemeRuntime.ets') || !source.includes('ThemeRuntime.selectedChipColor(this.')) continue;
   assert(source.includes('ThemeRuntime.selectedChipTextColor(this.'), `Selected chip text is not switched together: ${file}`);
 }

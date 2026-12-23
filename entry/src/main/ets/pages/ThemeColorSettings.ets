@@ -8895,15 +8895,15 @@ struct ThemeColorSettingsPage {
     Column({ space: AppSpacing.XXS }) {
       SymbolGlyph($r('sys.symbol.bookshelf'))
         .fontSize(20)
-        .fontColor([this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor()])
+        .fontColor([this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor()])
       Row({ space: 2 }) {
         Text(this.previewScene === 'bookshelf' ? this.shelfLayoutLabel(this.previewShelfLayout) : '书架')
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
+          .fontColor(this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor())
         if (this.previewScene === 'bookshelf') {
           SymbolGlyph($r('sys.symbol.chevron_down'))
             .fontSize(10)
-            .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+            .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
         }
       }
     }
@@ -8911,7 +8911,7 @@ struct ThemeColorSettingsPage {
     .height(52)
     .justifyContent(FlexAlign.Center)
     .borderRadius(ThemeRuntime.mediumRadius())
-    .backgroundColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+    .backgroundColor(this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
     .accessibilityGroup(true)
     .accessibilityText(this.previewScene === 'bookshelf' ?
       `书架场景预览，布局：${this.shelfLayoutLabel(this.previewShelfLayout)}，点按切换布局` : '书架场景预览')
