@@ -1481,7 +1481,8 @@ playBtn.onclick = () => window.qingye.video.player.play({
   ```
 - **在正文里插入气泡**：正文处理器在段落末尾写 `[[LEGADO_READER_ACTION_V3:<encodeURIComponent(JSON)>]]`，JSON 为 `{ "label": "12", "url": "plugin-interaction://<pluginId>/<query>", "title": "段评", "preview"?: "热评原文", "likes"?: "33" }`。`label` 是气泡上的字，`preview` 会画成段落下方的热评卡。
   - **只要热评卡、不要气泡**：加 `"cardOnly": true`（必须带 `preview`，`label` 可以为空）。用 `capabilities.commentCardOnly` 判断；旧宿主会把空 `label` 画成「打开」气泡，请改成单独一段、`label` 与 `title` 都写「热评」的标记。
-- **气泡按来源开关**：装了声明 `interaction` 的插件后，「本书插件」里可以对本书单独关掉这个插件的气泡，或关掉书源自己的气泡，免得两套叠在一起；热评卡片和本章说不受影响。宿主按 `url` 里的 `<pluginId>` 认来源，请写自己的插件 ID。「设置 › 段评」里的段评气泡是总开关。
+- **读者选「画线」时**：「设置 › 段评」的段评样式可选气泡、画线、不显示。选画线时不画气泡，改在这个标记前面、同一段的文字下画线，点画线的字和点气泡一样会打开你的面板，标记的写法不用改。`label` 末尾的数字当作评论条数（`99+` 算 100），默认只画每章条数最多的一部分段落，没写数字的都画；写成 `0` 的不画。`title` 和 `label` 里没有「段评」「评论」「热评」「神评」、`label` 末尾又没有数字、也没带 `preview` 的标记不算段评，仍显示成按钮；章节标题上的标记也仍是气泡。
+- **段评按来源开关**：装了声明 `interaction` 的插件后，「本书插件」里可以对本书单独关掉这个插件的段评（气泡和画线都没有），或关掉书源自己的，免得两套叠在一起；热评卡片和本章说不受影响。宿主按 `url` 里的 `<pluginId>` 认来源，请写自己的插件 ID。段评样式选「不显示」时都不显示。
 - **点击气泡流程**：当 `target` 以 `plugin-interaction://<pluginId>/<query>` 开头时，宿主截取 `<query>` 交给可选的 `panelHandler({ target: query })`（若未声明则直接传 `{ target: query }`），并用返回数据作为 `window.qingye.initData` 打开 `panel`。
 - `panelHandler` 的时限是默认的 CPU `3s` / 墙钟 `45s`，面板要等它返回才打开；慢的请求请放到面板里再做。
 - **弹层外观**：面板在阅读页里是半屏弹层，拖动条那一条由宿主画，颜色自动取面板最上沿的实际底色（没设底色时是 `--qy-page-bg`），面板切换自己的深浅色后也会跟着变，不用再刷成纯白或纯黑去凑。右上角的关闭按钮可以去掉：加 `"navigationStyle": "custom", "capsule": false`，由面板自己画，用 `window.qingye.close()` 关闭；下拉和返回键始终能关。

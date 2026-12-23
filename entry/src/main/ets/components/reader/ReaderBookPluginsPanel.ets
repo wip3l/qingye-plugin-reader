@@ -1,7 +1,7 @@
 import { PluginBookScopeItem } from '../../core/plugin/PluginBookScope';
 import { AdaptiveSwitch } from '../AdaptiveSwitch';
 
-/** 阅读菜单“本书插件”：逐个开关自动处理本书的插件，以及段评气泡显示哪几家的。 */
+/** 阅读菜单“本书插件”：逐个开关自动处理本书的插件，以及段评显示哪几家的。 */
 @Component
 export struct ReaderBookPluginsPanel {
   @Prop items: PluginBookScopeItem[] = [];
@@ -71,7 +71,7 @@ export struct ReaderBookPluginsPanel {
                   (skip: boolean): void => this.onSkipChapter(item.pluginId, skip))
               }
               if (item.on && item.hasBubbles) {
-                this.optionRow('显示它的段评气泡', item.bubblesOn, `${item.name}，显示段评气泡`,
+                this.optionRow('显示它的段评', item.bubblesOn, `${item.name}，显示段评`,
                   (on: boolean): void => this.onToggleBubbles(item.pluginId, on))
               }
             }.width('100%')
@@ -81,14 +81,14 @@ export struct ReaderBookPluginsPanel {
           ListItem() {
             Row({ space: 12 }) {
               Column({ space: 3 }) {
-                Text('书源的段评气泡').fontSize(16).fontColor(this.textColor)
+                Text('书源的段评').fontSize(16).fontColor(this.textColor)
                 Text('只对本书；热评卡片和本章说照常显示').fontSize(12).fontColor(this.subTextColor)
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
               AdaptiveSwitch({
                 isOn: this.sourceBubblesOn,
                 selectedColor: this.accentColor,
                 immersive: false,
-                accessibilityLabel: '书源的段评气泡',
+                accessibilityLabel: '书源的段评',
                 onChange: (on: boolean): void => {
                   if (on !== this.sourceBubblesOn) this.onToggleBubbles('', on);
                 }

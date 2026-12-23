@@ -10,7 +10,7 @@ export class PluginBookScopeItem {
   /** 会处理正文，可以单独让本章跳过它。 */
   processes: boolean = false;
   skipsChapter: boolean = false;
-  /** 会在正文里放段评气泡，可以单独关掉气泡、留着热评卡。 */
+  /** 会在正文里放段评，可以单独关掉气泡（或画线）、留着热评卡。 */
   hasBubbles: boolean = false;
   bubblesOn: boolean = true;
 }
@@ -22,7 +22,7 @@ export class PluginBookScopeItem {
  */
 export class PluginBookScope {
   static readonly VARIABLE: string = 'pluginsOff';
-  /** 这本书关掉了哪些来源的段评气泡：插件 id，或 source 表示书源自己的。 */
+  /** 这本书关掉了哪些来源的段评（气泡或画线）：插件 id，或 source 表示书源自己的。 */
   static readonly BUBBLES_VARIABLE: string = 'commentBubblesOff';
 
   static disabledIds(book: Book | null | undefined): string[] {
