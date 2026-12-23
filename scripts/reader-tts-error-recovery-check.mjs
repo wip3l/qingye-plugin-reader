@@ -20,6 +20,7 @@ let castEnabled = true;
 const context = vm.createContext({
   AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
   readStatsTracker: { setTtsActive() {} },
+  PluginTtsEvents: { update() {}, ended() {} },
   HdsFeedback: { showToast: message => toasts.push(message) },
   MimoStore: { load: () => ({ enabled: mimoEnabled }), setEnabled: value => { mimoEnabled = value; } },
   CastVoiceStore: { setEnabled: value => { castEnabled = value; } },

@@ -25,12 +25,63 @@ export interface QingyeEnvInfo {
     httpCookieMode?: boolean;
     /** http 的 `throwOnError: false` 与 `errorCode`。 */
     httpErrorCode?: boolean;
+    /** 图片条目的 `reorder` 支持到 16 Mi 像素（旧宿主 4 Mi）。 */
+    pluginImageReorderLarge?: boolean;
+    /** `source.openBook` 的第二个参数与直接传书的写法；自己内容源的条目带 `bookUrl`。 */
+    sourceOpenOptions?: boolean;
+    /** `audio.player` 曲目的 `lazySource`、`updateTrackSource`，队列最多 5000 条。 */
+    audioLazyQueue?: boolean;
+    /** `audio.player.setVolume` 与 `setTimer` 的 `fadeOutSeconds`。 */
+    audioPlayerVolume?: boolean;
+    /** `ui.openPanel` 的外观参数与 `tabId`、阅读页面板叠层、`ui.onResume`、`close(result)` */
+    panelOpenOptions?: boolean;
+    /** `ui.pickFile` 的 `multiple` */
+    pickFileMultiple?: boolean;
+    /** `ui.verifyWeb` 的 `detail`、`waitForSelector` 自动完成、面板里的 `ui.verifyWeb` */
+    verifyWebDetail?: boolean;
+    httpCookieNames?: boolean;
+    /** `env.network()` 与面板 `lifecycle` */
+    networkState?: boolean;
+    haptic?: boolean;
+    /** `qingye.speech` */
+    speech?: boolean;
+    /** `contributes.tts` 的 `voicesHandler`、时限、音色说明字段，合成入参里的书与章，`tts.refreshVoices` */
+    ttsDynamicVoices?: boolean;
+    /** `readerEvents` 的 `ttsStart` / `ttsPause` / `ttsResume` / `ttsChapterChange` / `ttsStop` */
+    ttsEvents?: boolean;
+    /** `env.run()` */
+    runContext?: boolean;
+    /** `deferred` 分轮续跑、`afterReturn` 与 `reader.getContentTask`。 */
+    contentTaskRounds?: boolean;
+    /** http 的 `cancelKey` 与 `http.cancel`。 */
+    httpCancel?: boolean;
+    /** http 的 `httpVersion` / `proxy` / `cache`。 */
+    httpTransportOptions?: boolean;
+    /** 响应里的 `accessSignal`。 */
+    httpAccessSignal?: boolean;
+    /** `http.stream` 与 `http.batchStream`。 */
+    httpStream?: boolean;
+    httpDownload?: boolean;
+    /** `qingye.ws` */
+    webSocket?: boolean;
+    /** `fs.appendBytes` */
+    fsAppend?: boolean;
     /** 划线带 `style` / `own`，`addAnnotation` 接受 `style` / `prefix` / `suffix`。 */
     annotationOwnership?: boolean;
     /** 音频内容源的播放事件 `handlers.playback`。 */
     audioPlaybackEvents?: boolean;
     /** 内容源 `content` 入参里的 `intent`。 */
     contentIntent?: boolean;
+    /** `reader.addAnnotations` / `deleteAnnotations`，以及划线的 `opacity`、`underlineWidth`、`listed`。 */
+    annotationBatch?: boolean;
+    /** `readerEvents` 的 `annotationClick`。 */
+    annotationClick?: boolean;
+    /** `reader.getLastBookContext` / `getToc` / `getBookInfo`，以及上下文与正文处理入参里的 `chapterCount`、前后章名。 */
+    readerOutline?: boolean;
+    /** `reader.getChapterText` / `peekChapters`。 */
+    readerChapterText?: boolean;
+    /** `qingye.bookshelf`（需 `bookshelf.list`）。 */
+    bookshelfList?: boolean;
   };
 }
 
@@ -61,6 +112,14 @@ export interface QingyeHttpRequestOptions {
    * 响应的 `set-cookie` 由插件自己读取（重定向途中各跳的不会返回）。
    */
   cookieMode?: 'jar' | 'manual';
+  /** 给请求起个名字，之后可以在别处（例如面板里）用 `http.cancel(同名)` 叫停。同名的会一起停。 */
+  cancelKey?: string;
+  /** `'1.1'`：强制 HTTP/1.1。省略时由系统协商。 */
+  httpVersion?: '1.1';
+  /** `'direct'`：不走系统代理直接连。默认 `'system'`。域名白名单与局域网限制不变。 */
+  proxy?: 'system' | 'direct';
+  /** `'no-store'`：不读也不写系统的 HTTP 缓存。 */
+  cache?: 'default' | 'no-store';
   /** false：没拿到响应时不抛错，返回 `{ ok: false, status: 0, error, errorCode }`。参数、权限与白名单错误仍然抛出。批量请求本来就不抛，忽略此项。 */
   throwOnError?: boolean;
 }
@@ -89,6 +148,138 @@ export interface QingyeHttpResponse {
   bytesRead?: number;
   /** 流式读取时是否因超时提前结束 */
   timedOut?: boolean;
+  /** 401 / 403 / 503 且站点要求先过人机验证（目前只识别 Cloudflare）。可提示用户用 `ui.verifyWeb` 验证后重试。 */
+  accessSignal?: 'challenge_required';
+}
+
+export interface QingyeHttpStreamOptions extends Omit<QingyeHttpRequestOptions,
+  'url' | 'body' | 'responseType' | 'truncateOnLimit' | 'returnPartialOnTimeout' | 'throwOnError'> {
+  body?: string | Record<string, unknown> | Uint8Array | ArrayBuffer;
+  /** `text`（默认，按 UTF-8 解码）、`sse`（拆好的事件）、`bytes`。 */
+  mode?: 'text' | 'sse' | 'bytes';
+  /** 整条连接的总时限，1000–600000 毫秒，默认 120000。 */
+  timeoutMs?: number;
+  /** 累计最多读多少字节，默认 16 MiB，最高 64 MiB；超过时抛错。 */
+  maxBytes?: number;
+}
+
+export interface QingyeSseEvent {
+  /** 没写 `event:` 时为 `message`。 */
+  event: string;
+  data: string;
+  id?: string;
+}
+
+export interface QingyeHttpStreamChunk {
+  /** 读完了。之后再读仍返回 done，不报错。 */
+  done: boolean;
+  /** 这次等到时限也没有新内容；接着读即可。 */
+  timedOut: boolean;
+  /** 状态码已知时才有；读完时一定有。 */
+  status?: number;
+  /** `mode: 'text'`；不会把一个字符切成两半。 */
+  text?: string;
+  /** `mode: 'sse'` */
+  events?: QingyeSseEvent[];
+  /** `mode: 'bytes'` */
+  bytes?: Uint8Array;
+}
+
+export interface QingyeHttpStreamHead {
+  id: string;
+  /** 服务器还没发完时系统可能不给状态码，那时为 0；读完后看 `read` 结果里的 `status`。 */
+  status: number;
+  headers: Record<string, string>;
+  finalUrl: string;
+  accessSignal?: 'challenge_required';
+}
+
+/** 后台脚本里的流；`timeoutMs` 为这次最多等多久，0–30000，默认 10000。 */
+export interface QingyeHttpStream extends QingyeHttpStreamHead {
+  read(options?: { timeoutMs?: number } | number): QingyeHttpStreamChunk;
+  close(): boolean;
+}
+
+export interface QingyePanelHttpStream extends QingyeHttpStreamHead {
+  read(options?: { timeoutMs?: number } | number): Promise<QingyeHttpStreamChunk>;
+  close(): Promise<boolean>;
+}
+
+export interface QingyeHttpBatchStep {
+  /** `index` 是它在 requests 里的下标。这次没等到时为 null。 */
+  item: (QingyeHttpBatchItemResult & { index: number }) | null;
+  /** 还有多少条没交出来。 */
+  pending: number;
+  /** 全部交完（或已取消）。 */
+  done: boolean;
+}
+
+export interface QingyeHttpBatchStream {
+  id: string;
+  total: number;
+  next(options?: { timeoutMs?: number } | number): QingyeHttpBatchStep;
+  /** 不再发剩下的，正在进行的也断开。 */
+  cancel(): boolean;
+}
+
+export interface QingyePanelHttpBatchStream {
+  id: string;
+  total: number;
+  next(options?: { timeoutMs?: number } | number): Promise<QingyeHttpBatchStep>;
+  cancel(): Promise<boolean>;
+}
+
+export interface QingyeHttpDownloadOptions extends Omit<QingyeHttpStreamOptions, 'mode'> {
+  /** 文件大小上限，默认 64 MiB，最高 256 MiB。 */
+  maxBytes?: number;
+}
+
+export interface QingyeHttpDownloadResult {
+  /** 状态码是否 2xx；为 false 时没有写文件。 */
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  finalUrl: string;
+  /** 写好的 `data/` 相对路径 */
+  path?: string;
+  size: number;
+  durationMs: number;
+  accessSignal?: 'challenge_required';
+}
+
+export interface QingyeWebSocketOptions {
+  /** `wss://` 或 `ws://`；主机按 `domains` 白名单检查。 */
+  url: string;
+  headers?: Record<string, string>;
+  protocols?: string[];
+  /** 整个会话的总时限，1000–600000 毫秒，默认 120000；到点自动断开。 */
+  timeoutMs?: number;
+  cookieMode?: 'jar' | 'manual';
+  proxy?: 'system' | 'direct';
+  cancelKey?: string;
+}
+
+export interface QingyeWebSocketRead {
+  /** 按到达顺序；等到时限也没有新消息时为空数组，不抛错。 */
+  frames: ({ text: string; bytes?: undefined } | { bytes: Uint8Array; text?: undefined })[];
+  closed: boolean;
+  code?: number;
+  reason?: string;
+  error?: string;
+}
+
+export interface QingyeWebSocket {
+  id: string;
+  send(message: string | Uint8Array | ArrayBuffer): boolean;
+  read(options?: { timeoutMs?: number } | number): QingyeWebSocketRead;
+  close(): boolean;
+}
+
+export interface QingyePanelWebSocket {
+  id: string;
+  send(message: string | Uint8Array | ArrayBuffer): Promise<boolean>;
+  read(options?: { timeoutMs?: number } | number): Promise<QingyeWebSocketRead>;
+  close(): Promise<boolean>;
 }
 
 export interface QingyeHttpBatchOptions {
@@ -96,6 +287,8 @@ export interface QingyeHttpBatchOptions {
   concurrency?: number;
   /** 各项的默认 minIntervalMs（单项可自己覆盖）；同一主机的项按间隔依次发出。 */
   minIntervalMs?: number;
+  /** 整批共用一个名字，`http.cancel` 时一起停。 */
+  cancelKey?: string;
 }
 
 export interface QingyeHttpBatchItemResult extends QingyeHttpResponse {
@@ -144,6 +337,97 @@ export interface QingyeBookContext {
   origin: string;
   chapterIndex: number;
   chapterTitle: string;
+  /** 目录总章数；目录还没取到时为 0。 */
+  chapterCount?: number;
+  prevChapterTitle?: string;
+  nextChapterTitle?: string;
+  /** 阅读页现在是否开着这本书；false 表示这是刚关掉的那一本。 */
+  open?: boolean;
+}
+
+export interface QingyeTocOptions {
+  /** 省略指当前书；查书架上别的书另需 `bookshelf.list`。 */
+  bookUrl?: string;
+  offset?: number;
+  /** 默认且最多 20000。 */
+  limit?: number;
+}
+
+export interface QingyeTocEntry {
+  index: number;
+  title: string;
+  /** 这一章是某一卷的第一章时给出卷名。 */
+  volume?: string;
+  /** 本机有没有正文；本地书恒为 true。 */
+  cached: boolean;
+}
+
+export interface QingyeBookInfo {
+  bookUrl: string;
+  name: string;
+  author: string;
+  kind: string;
+  status: string;
+  intro: string;
+  wordCount: string;
+  origin: string;
+  originName: string;
+  isLocal: boolean;
+  /** 本地书的格式（`txt`、`epub`、`pdf` 等），网络书为空串。 */
+  format: string;
+  mediaType: string;
+  chapterCount: number;
+  chapterIndex: number;
+  chapterTitle: string;
+  latestChapterTitle: string;
+  /** 以下三项取自 EPUB 文件，拿不到为空串，不联网补全。 */
+  isbn: string;
+  language: string;
+  publisher: string;
+}
+
+export interface QingyeChapterText {
+  chapterIndex: number;
+  chapterTitle: string;
+  /** 本机没有这一章的正文，或这次返回的总量（2 Mi 字符）已满时为 null。 */
+  text: string | null;
+}
+
+export interface QingyeShelfListOptions {
+  offset?: number;
+  /** 默认 100，最多 500。 */
+  limit?: number;
+  /** 只要读过的书。 */
+  startedOnly?: boolean;
+  /** 带上每本书的累计阅读时长 `readMs`。 */
+  includeReadTime?: boolean;
+}
+
+export interface QingyeShelfBook {
+  bookUrl: string;
+  name: string;
+  author: string;
+  kind: string;
+  status: string;
+  originName: string;
+  isLocal: boolean;
+  mediaType: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  latestChapterTitle: string;
+  started: boolean;
+  /** 已读到目录的最后一章（连载书不等于完本）。 */
+  reachedLastChapter: boolean;
+  /** 最近一次阅读的时间戳；没读过为 0。 */
+  lastReadAt: number;
+  readMs?: number;
+}
+
+export interface QingyeShelfPage {
+  total: number;
+  hasMore: boolean;
+  books: QingyeShelfBook[];
 }
 
 export interface QingyeAnnotationItem {
@@ -158,6 +442,13 @@ export interface QingyeAnnotationItem {
   style?: 'solid' | 'wavy' | 'dashed' | 'bg' | 'text';
   /** 是否本插件创建的 */
   own?: boolean;
+  opacity?: number;
+  startOffset?: number;
+  endOffset?: number;
+  /** 收进了「我的摘录」 */
+  excerpt?: boolean;
+  /** 出现在划线列表与统计里 */
+  listed?: boolean;
 }
 
 export interface QingyeAddAnnotationSpec {
@@ -169,10 +460,18 @@ export interface QingyeAddAnnotationSpec {
   noteText?: string;
   /** noteText 别名 */
   content?: string;
+  /** `#RRGGBB`、`#RRGGBBAA`、`rgb()` 或 `rgba()` */
   color?: string;
   startOffset?: number;
   endOffset?: number;
+  /** true：同时收进「我的摘录」 */
   excerpt?: boolean;
+  /** 不透明度 0.1–1，优先于颜色里的透明度 */
+  opacity?: number;
+  /** 线宽（vp，0.5–4），省略时跟随字号 */
+  underlineWidth?: number;
+  /** false：不进划线列表、统计、导出与票根，适合插件画的装饰线；带笔记或收进摘录的照常列出 */
+  listed?: boolean;
   /** 省略为 'bg'（背景色） */
   style?: 'solid' | 'wavy' | 'dashed' | 'bg' | 'text';
   /** 紧挨着原文的前文 / 后文（各取 16 字），同样的句子出现多次时用来认准位置 */
@@ -214,8 +513,15 @@ export interface QingyePickFileSpec {
   accept?: string[];
   /** 读入内存的形式，默认 "bytes"；"text" 按 UTF-8 解码。读入内存的单文件上限 10 MiB */
   as?: 'bytes' | 'text';
-  /** 直接复制到插件私有 data/ 下的路径（需同时声明 storage 权限），此时不回传内容；单文件上限 64 MiB */
+  /**
+   * 直接复制到插件私有 data/ 下的路径（需同时声明 storage 权限），此时不回传内容；单文件上限 64 MiB。
+   * 多选时写目录（以 `/` 结尾），各文件存成 `<目录><序号>-<原文件名>`，合计上限 256 MiB。
+   */
   saveTo?: string;
+  /** 为 true 时可以一次选多个，返回数组，取消返回 []。有一个文件不合要求就整批报错，不会只给一部分 */
+  multiple?: boolean;
+  /** 多选的数量上限：读入内存最多 20 个（合计 30 MiB），`saveTo` 最多 100 个。选择器里就不让多选 */
+  maxCount?: number;
   /**
    * 从哪里选："file" 系统文件选择器；"image" 系统图库；"camera" 系统相机现拍（照片不进图库）。
    * 省略时：accept 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则用文件选择器。
@@ -224,6 +530,7 @@ export interface QingyePickFileSpec {
   source?: 'file' | 'image' | 'camera';
 }
 
+/** 多选时读入内存的各文件也各带自己的 `bytes`；`as: "text"` 各带 `text`；`saveTo` 各带 `dataPath`。 */
 export interface QingyePickedFile {
   /** 用户所选文件的文件名 */
   name: string;
@@ -324,6 +631,50 @@ export interface QingyeAmbientPlaySpec {
   loop?: boolean;
 }
 
+export interface QingyeSpeechSpec {
+  text: string;
+  /** 如 `en-US`。用户选着的音色对不上时改用这种语言的系统音色，没有就报 `UNAVAILABLE` */
+  lang?: string;
+  /** 0.5-3，默认 1 */
+  rate?: number;
+  /** 0.5-2，默认 1，只对系统音色有效 */
+  pitch?: number;
+  /** `getVoices()` 给的 `id`，或本插件 `contributes.tts` 音色的 id */
+  voiceId?: string;
+}
+
+export interface QingyeSpeechState {
+  /** 只反映本插件的那条 */
+  speaking: boolean;
+  id: string;
+}
+
+export interface QingyeSpeechVoice {
+  id: string;
+  name: string;
+  /** 用户自己加的在线音色不知道是什么语言，为空串 */
+  lang: string;
+  gender: 'male' | 'female' | '';
+  source: 'system' | 'local' | 'custom' | 'own';
+  /** 用户在朗读设置里选着的 */
+  current: boolean;
+}
+
+export interface QingyeSpeechResult {
+  status: 'finished' | 'stopped';
+  voiceId: string;
+}
+
+/** 面板里 `speech.speak` 失败时 `error.code` 的取值 */
+export type QingyeSpeechErrorCode = 'UNAVAILABLE' | 'FAILED' | 'GESTURE_REQUIRED';
+
+export interface QingyeSpeechEvent {
+  id: string;
+  state: 'started' | 'finished' | 'stopped' | 'failed';
+  code: string;
+  message: string;
+}
+
 export interface QingyeAmbientTrackState {
   id: string;
   title: string;
@@ -362,6 +713,35 @@ export interface QingyeAudioTrackSpec {
   coverDataPath?: string;
   coverUrl?: string;
   coverHeaders?: Record<string, string>;
+  /** 地址的失效时间（秒或毫秒时间戳）。过期后有 `lazySource` 的会重新要。 */
+  expiresAt?: number;
+  /**
+   * 播到这一集时才要地址：宿主调用后台脚本里的 `handler`。声明后可以不给 `url` / `assetPath` / `dataPath`；
+   * 都给时先用现成地址，失效或打不开再调 `handler`。`runtime: "html"` 不能用。
+   */
+  lazySource?: { handler: string; /** 原样传回 handler，最多 2048 字符。 */ payload?: Record<string, unknown> };
+}
+
+/** `lazySource.handler` 的入参。 */
+export interface QingyeAudioResolveRequest {
+  trackId: string;
+  index: number;
+  title: string;
+  payload: Record<string, unknown>;
+  /** `auto` 上一集播完自动到这一集；`retry` 出错后重试；`expired` 之前给的地址失效。 */
+  reason: 'play' | 'next' | 'previous' | 'jump' | 'auto' | 'retry' | 'expired';
+  positionMs: number;
+}
+
+/** `lazySource.handler` 的返回值：一条音源，或说明为什么没有。 */
+export type QingyeAudioResolveResult =
+  | { url?: string; headers?: Record<string, string>; assetPath?: string; dataPath?: string; expiresAt?: number; durationMs?: number }
+  | { error: string | { /** 原样放进播放状态的 `errorCode`。 */ code?: string; message?: string;
+      /** false：停在这一集，不自动跳下一集。 */ skip?: boolean } };
+
+export interface QingyeAudioTimerOptions {
+  /** 停止前最后多少秒音量逐渐降到 0，不超过定时长度。 */
+  fadeOutSeconds?: number;
 }
 
 export interface QingyeAudioPlayerPlaySpec {
@@ -402,11 +782,16 @@ export interface QingyeAudioPlayerState {
   durationMs: number;
   speed: number;
   autoNext: boolean;
+  /** 主音频自己的音量（0..1），与系统音量相乘。 */
+  volume?: number;
   timerMinutes: number;
   timerRemainingSeconds: number;
+  timerFadeOutSeconds?: number;
   /** 当前瞬时归一化电平（0..1）；暂停或空闲时为 0 */
   level?: number;
   error: string;
+  /** `lazySource.handler` 返回的 `error.code`；其他错误为空串。 */
+  errorCode?: string;
 }
 
 export interface QingyeVideoDrmSpec {
@@ -503,16 +888,56 @@ export interface QingyeVideoPlayerState {
 
 export interface QingyePanelOpenSpec {
   title?: string;
-  panel: string;
+  /** 包内 HTML 路径；给了 `tabId` 时可省略 */
+  panel?: string;
   data?: Record<string, unknown>;
   handler?: string;
+  /** 打开清单 `homeTabs` 里声明的页签面板，外观按那个页签的清单走，`data` 盖在它的初始数据上 */
+  tabId?: string;
+  /** `auto`（默认）：阅读页里是半屏弹层，其余场合全屏；`page`：一律全屏页 */
+  presentation?: 'auto' | 'page' | 'sheet';
+  /** 以下同清单 `homeTabs` 的同名字段；`capsule: false` 与 `statusBar` 只在 `custom` 时可用 */
+  navigationStyle?: 'default' | 'custom';
+  capsule?: boolean;
+  statusBar?: 'auto' | 'light' | 'dark' | 'hidden';
+  backgroundStyle?: 'opaque' | 'transparent';
+  /** 阅读页弹层里：`true` 换掉当前面板；默认叠在上面，关掉后回到原来那个 */
+  replace?: boolean;
+}
+
+export interface QingyeNetworkState {
+  online: boolean;
+  type: 'wifi' | 'cellular' | 'ethernet' | 'other' | 'none';
+  /** 按流量计费（手机流量、手机热点） */
+  metered: boolean;
+}
+
+export interface QingyeVerifyWebResult {
+  /** 用户点了「完成」、`waitForSelector` 出现或命中回调前缀；直接关掉窗口为 false */
+  completed: boolean;
+  /** 结束时的页面 HTML；停在白名单外的页面时为空 */
+  html: string;
+  /** 结束时的地址（在白名单内才有） */
+  finalUrl?: string;
+  /** 窗口实际用的 UA。Cloudflare 的放行 Cookie 跟 UA 绑定，后续请求请带同一个 */
+  userAgent: string;
+  /** 只含 `cookieNames` 点名的 */
+  cookies: Record<string, string>;
+  /** 窗口里有哪些 Cookie（只有名字） */
+  cookieNamesSeen: string[];
+  error?: string;
 }
 
 export interface QingyeVerifyWebSpec {
   url: string;
   title?: string;
+  /** 页面里出现这个元素就自动完成，不用用户点「完成」 */
   waitForSelector?: string;
   callbackUrlPrefix?: string;
+  /** 后台脚本里传 `true` 时返回 `QingyeVerifyWebResult`；面板里总是返回它 */
+  detail?: boolean;
+  /** 配合 `detail`：要取回的 Cookie 名（至多 20 个） */
+  cookieNames?: string[];
 }
 
 /** ui.loginWeb：至少给 cookieNames 或 storageKeys 之一（各至多 20 个），只取回点名的值。 */
@@ -540,6 +965,8 @@ export interface QingyeLoginWebResult {
   storage: Record<string, string>;
   /** 结束页地址（在白名单内时才有）。 */
   url?: string;
+  /** 窗口里有哪些 Cookie（只有名字），方便弄清该点名要哪几个。 */
+  cookieNamesSeen?: string[];
   error?: string;
 }
 
@@ -842,6 +1269,34 @@ export interface QingyeSourceItem {
   coverUrl: string;
   sourceId: string;
   sourceName: string;
+  /** 只有本插件自己内容源的条目才有：handler 当初返回的 `bookUrl`，可直接交给自己的 `detail` / `toc`。 */
+  bookUrl?: string;
+  /** 只有本插件自己内容源的条目才有：清单里声明的内容源 id。 */
+  contentSourceId?: string;
+}
+
+/** 直接交给 `source.openBook` 的一本书，字段与 `search` handler 返回的条目相同；只能是本插件自己内容源里的书。 */
+export interface QingyeSourceBookSpec {
+  /** 清单 `contentSources` 里的 id；只有一个内容源时可省略。 */
+  contentSourceId?: string;
+  name: string;
+  bookUrl: string;
+  author?: string;
+  coverUrl?: string;
+  coverHeaders?: Record<string, string>;
+  intro?: string;
+  kind?: string;
+  mediaType?: 'text' | 'comic' | 'audio' | 'video';
+  variables?: Record<string, unknown>;
+}
+
+export interface QingyeSourceOpenOptions {
+  /** 从哪一章开始，从 0 数。 */
+  chapterIndex?: number;
+  /** 按章节地址找，优先于 `chapterIndex`；就是 `toc` handler 返回的 `url`。 */
+  chapterUrl?: string;
+  /** 直接进阅读页（有声、视频为播放页）。指定了章节时默认 true，否则默认 false。 */
+  startRead?: boolean;
 }
 
 export interface QingyeSourceItemPage {
@@ -1008,6 +1463,9 @@ export interface QingyeHostNamespace {
   sleep(ms: number): void;
   readonly env: {
     info(): QingyeEnvInfo;
+    /** 这次调用还剩多少时间、是否已被取消。长活开始下一段之前看一眼，时间不够就先存进度返回。 */
+    run(): QingyeRunInfo;
+    network(): QingyeNetworkState | null;
     sleep(ms: number): void;
   };
   readonly config: {
@@ -1047,6 +1505,8 @@ export interface QingyeHostNamespace {
     readBytes(relPath: string): Uint8Array;
     writeText(relPath: string, text: string): boolean;
     writeBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): boolean;
+    /** 追加到文件末尾，文件不存在则新建。 */
+    appendBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): boolean;
     list(relDir?: string, options?: QingyeFsListOptions): string[];
     stat(relPath: string): QingyeFileStat;
     mkdir(relPath: string): boolean;
@@ -1072,8 +1532,27 @@ export interface QingyeHostNamespace {
     ): QingyeHttpResponse;
     batch(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
     all(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchItemResult[];
+    /** 谁先回来先交谁，最多 256 个请求；够用了随时 `cancel()`。每个插件同时最多 2 个。 */
+    batchStream(requests: (string | QingyeHttpRequestOptions)[], options?: QingyeHttpBatchOptions): QingyeHttpBatchStream;
+    /** 边到边读的响应（SSE、长响应）。收到响应头就返回；每个插件同时最多 4 个，一分钟没读自动关闭。 */
+    stream(url: string, options?: QingyeHttpStreamOptions): QingyeHttpStream;
+    /** 宿主直接写进 `data/`（需 `storage`）；收完才换成正式文件，中断不会留下半个。 */
+    download(url: string, path: string, options?: QingyeHttpDownloadOptions): QingyeHttpDownloadResult;
+    /** 取消所有带同名 `cancelKey` 的请求、流和连接，返回取消了几个。 */
+    cancel(cancelKey: string): number;
     /** 清掉插件自己的 Cookie；给 url 时只清会发往该地址的（地址须在白名单内）。 */
     clearCookies(url?: string): boolean;
+    /** 本插件 Cookie 库里会发往该地址的 Cookie 名（没有值），用来判断是否登录过 */
+    cookieNames(url: string): string[];
+  };
+  /** WebSocket 双向连接，需 `network`，主机按 `domains` 检查。每个插件同时最多 4 条，一分钟没有收发自动断开。 */
+  readonly ws: {
+    /** 握手完成后返回；连不上时抛错。 */
+    open(spec: string | QingyeWebSocketOptions): QingyeWebSocket;
+    /** 以下三个按 id 操作，供另一次调用或面板接着用同一条连接。 */
+    send(id: string, message: string | Uint8Array | ArrayBuffer): boolean;
+    read(id: string, options?: { timeoutMs?: number } | number): QingyeWebSocketRead;
+    close(id: string): boolean;
   };
   readonly parser: {
     css(html: string, rule: string): string;
@@ -1096,16 +1575,37 @@ export interface QingyeHostNamespace {
   };
   readonly reader: {
     getBookContext(): QingyeBookContext | null;
+    /** 当前或最近打开的书。应用刚启动还没开过书时，声明了 `bookshelf.list` 才会从书架里找，否则为 null。 */
+    getLastBookContext(): QingyeBookContext | null;
+    getToc(options?: QingyeTocOptions | string): QingyeTocEntry[];
+    getBookInfo(options?: { bookUrl?: string } | string): QingyeBookInfo;
+    /** 当前书某一章的已缓存正文（需 `reader.content`）；本机没有时为 null，不会联网。 */
+    getChapterText(chapterIndex: number): string | null;
+    /** 一次取多章，最多 10 章。 */
+    peekChapters(chapterIndexes: number[]): QingyeChapterText[];
     /**
      * 让当前书的某一章重新走一遍正文处理并就地重排（需 `reader.content`，且插件声明了 `contentProcessor`）。
      * 省略 `chapterIndex` 指当前阅读章节；没有打开书、章节越界返回 false。每分钟最多 20 次，正文处理函数里不能调用。
      */
     invalidateContent(options?: { chapterIndex?: number } | number): boolean;
+    /** 本插件在当前书某一章的后台补全状态（需 `reader.content`）；没跑过时为 null。省略章节指当前阅读章节。 */
+    getContentTask(chapterIndex?: number): QingyeContentTaskState | null;
     getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
     addAnnotation(spec: QingyeAddAnnotationSpec): boolean;
     deleteAnnotation(id: string): boolean;
+    /** 一次最多 200 条，要么全部写入要么都不写；返回各条的 id，没有原文的为 null。阅读页只重画一次。 */
+    addAnnotations(specs: QingyeAddAnnotationSpec[]): (string | null)[];
+    /** 返回实际删掉的条数。 */
+    deleteAnnotations(ids: string[]): number;
     getBookmarks(): QingyeBookmarkItem[];
     addBookmark(spec: QingyeAddBookmarkSpec): boolean;
+  };
+  /** 需 `bookshelf.list`。不含私密书籍和还没加入书架的书。 */
+  readonly bookshelf: {
+    /** 按最近阅读时间倒序。 */
+    list(options?: QingyeShelfListOptions): QingyeShelfPage;
+    /** 打开书架上的书，仅限用户前台交互；给了 `chapterIndex` 就从那一章开头读。 */
+    openBook(bookUrl: string, options?: { chapterIndex?: number }): boolean;
   };
   readonly plugin: {
     /** 需 plugin.manage：读取已安装插件的非敏感摘要（不含配置、密钥与私有数据） */
@@ -1135,8 +1635,8 @@ export interface QingyeHostNamespace {
     explore(sourceId: string, menuId: string | null, page?: number | QingyeSourceExploreOptions,
       options?: QingyeSourceExploreOptions): QingyeSourceItemPage;
     search(keyword: string, options?: QingyeSourceSearchOptions): QingyeSourceItemPage;
-    /** 推入宿主书籍详情页。 */
-    openBook(itemId: string): boolean;
+    /** 打开宿主书籍详情页，或带选项直接从某一章开始读。见面板版。 */
+    openBook(target: string | QingyeSourceBookSpec, options?: QingyeSourceOpenOptions): boolean;
   };
   readonly sync: {
     getSummary(): QingyeSyncSummary;
@@ -1179,6 +1679,20 @@ export interface QingyeHostNamespace {
     getSummary(): QingyeEyeTurnSummary;
     openRoute(target: QingyeEyeTurnRouteTarget): boolean;
   };
+  readonly speech: {
+    /** 念一小段文字（最多 4000 字）。选好音色就返回，不等念完；不能用时抛错，`error.code` 为 `UNAVAILABLE`。仅限前台交互 */
+    speak(text: string, options?: Omit<QingyeSpeechSpec, 'text'>): { id: string; voiceId: string };
+    speak(spec: QingyeSpeechSpec): { id: string; voiceId: string };
+    /** 停下自己的那条；没有在念时返回 `false` */
+    stop(): boolean;
+    getState(): QingyeSpeechState;
+    /** 现在能用的音色；`id` 可作 `voiceId` */
+    getVoices(): QingyeSpeechVoice[];
+  };
+  readonly tts: {
+    /** 让宿主重新调用 `contributes.tts.voicesHandler`；没有声明时返回 `false` */
+    refreshVoices(): boolean;
+  };
   readonly audio: {
     readonly ambient: {
       play(spec: QingyeAmbientPlaySpec): QingyeAmbientAudioState;
@@ -1204,7 +1718,10 @@ export interface QingyeHostNamespace {
       jumpTo(index: number, positionMs?: number): QingyeAudioPlayerState;
       setQueue(tracks: QingyeAudioTrackSpec[], index?: number): QingyeAudioPlayerState;
       setSpeed(speed: number): QingyeAudioPlayerState;
-      setTimer(minutes: number): QingyeAudioPlayerState;
+      setTimer(minutes: number, options?: QingyeAudioTimerOptions): QingyeAudioPlayerState;
+      setVolume(volume: number): QingyeAudioPlayerState;
+      /** 换掉队列里某一集的地址；正停在这一集的错误上时从原位置接着播。 */
+      updateTrackSource(index: number, source: QingyeAudioSource & { expiresAt?: number; durationMs?: number }): QingyeAudioPlayerState;
       getState(): QingyeAudioPlayerState;
       setLevelSampling(options: QingyeAudioLevelSamplingOptions | boolean): boolean;
     };
@@ -1234,10 +1751,14 @@ export interface QingyeHostNamespace {
     openPanel(spec: QingyePanelOpenSpec): boolean;
     postPanelMessage(data: unknown): boolean;
     emitSearch(items: QingyeSearchBookItem[]): boolean;
+    verifyWeb(spec: QingyeVerifyWebSpec & { detail: true }): QingyeVerifyWebResult;
     verifyWeb(spec: QingyeVerifyWebSpec): string;
+    /** 轻震一下；只在前台交互里有效 */
+    haptic(strength?: 'light' | 'heavy'): boolean;
     /** 需 `webview.verify`，仅限前台交互。打开登录窗口，结束后返回点名的 Cookie / 页面存储值。 */
     loginWeb(spec: QingyeLoginWebSpec): QingyeLoginWebResult;
     /** 仅限前台交互调用（需 file.import）。弹出系统文件选择器让用户选一个文件，取消返回 null */
+    pickFile(spec: QingyePickFileSpec & { multiple: true }): QingyePickedFile[];
     pickFile(spec?: QingyePickFileSpec): QingyePickedFile | null;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
@@ -1263,6 +1784,27 @@ export interface QingyeHostNamespace {
 }
 
 /** `contentProcessor` 的入参：`chapterIndex` / `chapterTitle` 是正在处理的章节，不一定是读者眼前的章节。 */
+export interface QingyeRunInfo {
+  runId: string;
+  /** 到这个时刻（毫秒时间戳）还没跑完会被中止 */
+  deadlineAt: number;
+  remainingMs: number;
+  /** 为 true 时宿主已不需要这次结果（读者翻远了、关了书或设置有变）：网络请求都会失败，请存好进度后返回。 */
+  cancelled: boolean;
+}
+
+export interface QingyeContentTaskState {
+  chapterIndex: number;
+  phase: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** 第几轮，从 1 开始 */
+  round: number;
+  /** 上一轮返回的 `progress`，原样带回 */
+  progress?: unknown;
+  startedAt: number;
+  updatedAt: number;
+  error?: string;
+}
+
 export interface QingyeContentProcessorPayload {
   text: string;
   content: string;
@@ -1282,6 +1824,11 @@ export interface QingyeContentProcessorResult {
    * 重新处理时返回的 `deferred` 会被忽略。`handler` 返回 `false` 表示没有新内容，不重排。
    */
   deferred?: { handler: string; payload?: Record<string, unknown> };
+  /**
+   * 正文交出去之后再做的附属任务（画划线、写统计、预取下一章）。入参规则与 `deferred` 相同，CPU 2s / 墙钟 10s，
+   * 不占补全机会，做完也不重排。
+   */
+  afterReturn?: { handler: string; payload?: Record<string, unknown> };
 }
 
 /** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
@@ -1291,8 +1838,15 @@ export interface QingyeWebPanelBridge {
   /** `timeoutMs`：这次调用的总时长上限（1000-300000 毫秒，默认 45000）。 */
   callPlugin<T = unknown>(handler: string, payload?: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<T>;
   onMessage(listener: (payload: unknown) => void): () => void;
-  close(): Promise<boolean>;
-  readonly env: { info(): Promise<QingyeEnvInfo> };
+  /** 关闭这个面板；`result` 交给同一插件里被它盖住的面板（`ui.onResume`），JSON 不超过 256 KiB */
+  close(result?: unknown): Promise<boolean>;
+  readonly env: { info(): Promise<QingyeEnvInfo>; network(): Promise<QingyeNetworkState | null> };
+  /** 应用前后台与网络变化；都返回取消函数 */
+  readonly lifecycle: {
+    onForeground(fn: (event: { backgroundMs: number }) => void): () => void;
+    onBackground(fn: () => void): () => void;
+    onNetworkChange(fn: (state: QingyeNetworkState) => void): () => void;
+  };
   /** 等待 0-10000 毫秒（面板内用浏览器计时器实现，与后台脚本同名）。 */
   sleep(ms: number): Promise<true>;
   readonly config: {
@@ -1328,6 +1882,7 @@ export interface QingyeWebPanelBridge {
     readBytes(relPath: string): Promise<Uint8Array>;
     writeText(relPath: string, text: string): Promise<boolean>;
     writeBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): Promise<boolean>;
+    appendBytes(relPath: string, bytes: Uint8Array | ArrayBuffer): Promise<boolean>;
     list(relDir?: string, options?: QingyeFsListOptions): Promise<string[]>;
     stat(relPath: string): Promise<QingyeFileStat>;
     mkdir(relPath: string): Promise<boolean>;
@@ -1345,18 +1900,43 @@ export interface QingyeWebPanelBridge {
     post(url: string, body?: unknown, opts?: Omit<QingyeHttpRequestOptions, 'url' | 'method' | 'body'>): Promise<QingyeHttpResponse>;
     batch(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
     all(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyeHttpBatchItemResult[]>;
+    /** 以下四个见后台版同名接口。 */
+    batchStream(requests: (string | QingyeHttpRequestOptions)[], opts?: QingyeHttpBatchOptions): Promise<QingyePanelHttpBatchStream>;
+    stream(url: string, opts?: QingyeHttpStreamOptions): Promise<QingyePanelHttpStream>;
+    download(url: string, path: string, opts?: QingyeHttpDownloadOptions): Promise<QingyeHttpDownloadResult>;
+    cancel(cancelKey: string): Promise<number>;
     /** 清掉插件自己的 Cookie；给 url 时只清会发往该地址的（地址须在白名单内）。 */
     clearCookies(url?: string): Promise<boolean>;
+    cookieNames(url: string): Promise<string[]>;
+  };
+  readonly ws: {
+    open(spec: string | QingyeWebSocketOptions): Promise<QingyePanelWebSocket>;
+    send(id: string, message: string | Uint8Array | ArrayBuffer): Promise<boolean>;
+    read(id: string, options?: { timeoutMs?: number } | number): Promise<QingyeWebSocketRead>;
+    close(id: string): Promise<boolean>;
   };
   readonly reader: {
     getBookContext(): Promise<QingyeBookContext | null>;
+    /** 见后台版同名接口。 */
+    getLastBookContext(): Promise<QingyeBookContext | null>;
+    getToc(options?: QingyeTocOptions | string): Promise<QingyeTocEntry[]>;
+    getBookInfo(options?: { bookUrl?: string } | string): Promise<QingyeBookInfo>;
+    getChapterText(chapterIndex: number): Promise<string | null>;
+    peekChapters(chapterIndexes: number[]): Promise<QingyeChapterText[]>;
     /** 见后台版 `reader.invalidateContent`。 */
     invalidateContent(options?: { chapterIndex?: number } | number): Promise<boolean>;
+    getContentTask(chapterIndex?: number): Promise<QingyeContentTaskState | null>;
     getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
     addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
     deleteAnnotation(id: string): Promise<boolean>;
+    addAnnotations(specs: QingyeAddAnnotationSpec[]): Promise<(string | null)[]>;
+    deleteAnnotations(ids: string[]): Promise<number>;
     getBookmarks(): Promise<QingyeBookmarkItem[]>;
     addBookmark(spec: QingyeAddBookmarkSpec): Promise<boolean>;
+  };
+  readonly bookshelf: {
+    list(options?: QingyeShelfListOptions): Promise<QingyeShelfPage>;
+    openBook(bookUrl: string, options?: { chapterIndex?: number }): Promise<boolean>;
   };
   readonly plugin: {
     getSummary(): Promise<QingyePluginSummary>;
@@ -1396,8 +1976,9 @@ export interface QingyeWebPanelBridge {
     /**
      * 推入宿主书籍详情页；须由用户点击触发：可在点击回调里同步调用，或在点击后 10 秒内的异步链里
      * （如 `await source.search(...)` 之后）调用一次，一次点击只换一次打开。
+     * `target` 为条目 id，或本插件自己内容源里的一本书（不必先搜索拿 id）；`options` 可指定章节直接开读。
      */
-    openBook(itemId: string): Promise<boolean>;
+    openBook(target: string | QingyeSourceBookSpec, options?: QingyeSourceOpenOptions): Promise<boolean>;
   };
   readonly sync: {
     getSummary(): Promise<QingyeSyncSummary>;
@@ -1440,6 +2021,22 @@ export interface QingyeWebPanelBridge {
     getSummary(): Promise<QingyeEyeTurnSummary>;
     openRoute(target: QingyeEyeTurnRouteTarget): Promise<boolean>;
   };
+  readonly speech: {
+    /** 念一小段文字（最多 4000 字）。念完（或被停下）才 resolve；失败时 reject，看 `error.code`。须在用户点击中调用；上一条正在念或刚念完两秒内可以直接接着念 */
+    speak(text: string, options?: Omit<QingyeSpeechSpec, 'text'>): Promise<QingyeSpeechResult>;
+    speak(spec: QingyeSpeechSpec): Promise<QingyeSpeechResult>;
+    /** 停下自己的那条；没有在念时返回 `false` */
+    stop(): Promise<boolean>;
+    readonly speaking: boolean;
+    getState(): Promise<QingyeSpeechState>;
+    /** 现在能用的音色；`id` 可作 `voiceId` */
+    getVoices(): Promise<QingyeSpeechVoice[]>;
+    onStateChange(listener: (event: QingyeSpeechEvent) => void): () => void;
+  };
+  readonly tts: {
+    /** 让宿主重新调用 `contributes.tts.voicesHandler`；没有声明时返回 `false` */
+    refreshVoices(): Promise<boolean>;
+  };
   readonly audio: {
     readonly ambient: {
       play(spec: QingyeAmbientPlaySpec): Promise<QingyeAmbientAudioState>;
@@ -1466,7 +2063,10 @@ export interface QingyeWebPanelBridge {
       jumpTo(index: number, positionMs?: number): Promise<QingyeAudioPlayerState>;
       setQueue(tracks: QingyeAudioTrackSpec[], index?: number): Promise<QingyeAudioPlayerState>;
       setSpeed(speed: number): Promise<QingyeAudioPlayerState>;
-      setTimer(minutes: number): Promise<QingyeAudioPlayerState>;
+      setTimer(minutes: number, options?: QingyeAudioTimerOptions): Promise<QingyeAudioPlayerState>;
+      setVolume(volume: number): Promise<QingyeAudioPlayerState>;
+      updateTrackSource(index: number,
+        source: QingyeAudioSource & { expiresAt?: number; durationMs?: number }): Promise<QingyeAudioPlayerState>;
       getState(): Promise<QingyeAudioPlayerState>;
       setLevelSampling(options: QingyeAudioLevelSamplingOptions | boolean): Promise<boolean>;
       onStateChange(listener: (state: QingyeAudioPlayerState) => void): () => void;
@@ -1518,7 +2118,13 @@ export interface QingyeWebPanelBridge {
     onAction(listener: (actionId: string) => void): () => void;
     toast(message: string): Promise<boolean>;
     /** 需 file.import，必须由用户点击触发。弹出系统文件选择器让用户选一个文件，取消返回 null */
+    pickFile(spec: QingyePickFileSpec & { multiple: true }): Promise<QingyePickedFile[]>;
     pickFile(spec?: QingyePickFileSpec): Promise<QingyePickedFile | null>;
+    /** 需 `webview.verify`，须由用户点击触发 */
+    verifyWeb(spec: QingyeVerifyWebSpec): Promise<QingyeVerifyWebResult>;
+    /** 盖在上面的本插件面板关掉了；`result` 是它 `close(result)` 带回的值，没带时为 null。返回取消函数 */
+    onResume(fn: (result: unknown) => void): () => void;
+    haptic(strength?: 'light' | 'heavy'): Promise<boolean>;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): Promise<boolean>;
     copyText(text: string): Promise<boolean>;
@@ -1581,6 +2187,10 @@ export interface ContentProcessorHandlerRequest {
   text: string;
   content: string;
   chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  prevChapterTitle: string;
+  nextChapterTitle: string;
   bookName: string;
   author: string;
   bookUrl: string;
@@ -1588,7 +2198,46 @@ export interface ContentProcessorHandlerRequest {
 
 export type ContentProcessorHandlerResponse =
   | string
-  | { content?: string; text?: string };
+  | {
+    content?: string;
+    text?: string;
+    deferred?: { handler: string; payload?: Record<string, unknown> };
+    afterReturn?: { handler: string; payload?: Record<string, unknown> };
+  };
+
+/** `deferred` 与 `afterReturn` 的 handler 入参：`payload` 里的字段，加上宿主填写的这些。 */
+export interface ContentTaskHandlerRequest {
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  prevChapterTitle: string;
+  nextChapterTitle: string;
+  /** 第几轮，从 1 开始；`afterReturn` 没有。 */
+  round?: number;
+  [key: string]: unknown;
+}
+
+/**
+ * `deferred` handler 的返回值。`false` 表示没有新内容；`{ done: false }` 表示还没做完，宿主接着调 `next`；
+ * 其他值表示做完了，重新处理这一章。
+ */
+export type DeferredHandlerResponse =
+  | boolean
+  | void
+  | {
+    done: boolean;
+    /** 省略时用原来的 handler 和 payload 再来一轮 */
+    next?: { handler?: string; payload?: Record<string, unknown> };
+    /** 不超过 4 KiB，`reader.getContentTask` 可查 */
+    progress?: unknown;
+    /** `done: false` 时为 true：先把已补上的部分显示出来（最多每 5 秒一次）；`done: true` 时为 false：不重排 */
+    rerender?: boolean;
+    /** 隔多久再跑下一轮，0–30000 */
+    delayMs?: number;
+  };
 
 export interface InteractionFetchHandlerRequest {
   sourceUrl: string;
@@ -1616,7 +2265,42 @@ export interface TtsSynthesizeHandlerRequest {
   text: string;
   voiceId: string;
   speed: number;
+  /** 以下在朗读书籍时才有，试听时没有。书名、地址与章名需 `bookshelf.read`，否则为空串 */
+  bookUrl?: string;
+  bookName?: string;
+  /** 这段文字所在的章；预取下一章时就是下一章，不知道时为 -1 */
+  chapterIndex?: number;
+  chapterTitle?: string;
+  /** 为下一章提前合成的 */
+  prefetch?: boolean;
 }
+
+/** `contributes.tts.voicesHandler` 的入参 */
+export interface TtsVoicesHandlerRequest {
+  /** `book`：从某本书的阅读页打开音色列表；`global`：朗读设置与音色管理 */
+  scope: 'book' | 'global';
+  bookUrl?: string;
+  bookName?: string;
+  chapterIndex?: number;
+}
+
+export interface TtsVoiceItem {
+  /** 最多 512 个字符，在本插件内不能重复 */
+  id: string;
+  /** 最多 100 个字符 */
+  name: string;
+  lang?: string;
+  outputFormat?: 'pcm16le' | 'mp3' | 'wav';
+  sampleRate?: number;
+  concurrentRate?: string;
+  gender?: 'male' | 'female';
+  description?: string;
+  group?: string;
+  /** 置灰、不可选，选过它的地方保留 */
+  disabled?: boolean;
+}
+
+export type TtsVoicesHandlerResponse = TtsVoiceItem[] | { voices: TtsVoiceItem[] };
 
 export interface TtsSynthesizeHandlerResponse {
   outputFormat?: 'pcm16le' | 'mp3' | 'wav';
@@ -1720,15 +2404,65 @@ export type ExporterHandlerResponse =
   | Uint8Array
   | { fileName?: string; text?: string; content?: string; __bytes?: Uint8Array; dataPath?: string };
 
-export interface ReaderEventHandlerRequest {
+export interface ReaderLifecycleEventRequest {
   event: 'bookOpen' | 'chapterChange' | 'bookClose';
   bookUrl: string;
   bookName: string;
   author: string;
   chapterIndex: number;
   chapterTitle: string;
+  chapterCount?: number;
   timestamp: number;
+  /** 应用这次运行期间递增 */
+  seq?: number;
+  /** 从 `bookOpen` 到对应的 `bookClose` 不变 */
+  sessionId?: string;
+  /** 只在 `bookClose` 里有：从打开到关闭的时长，含切到后台的时间 */
+  durationMs?: number;
 }
+
+/** 点了本插件画的划线。返回 `true` 或 `{ handled: true }` 表示已处理，宿主不再弹划线菜单。 */
+export interface AnnotationClickEventRequest {
+  event: 'annotationClick';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  timestamp: number;
+  seq: number;
+  annotationId: string;
+  own: true;
+  style: 'solid' | 'wavy' | 'dashed' | 'bg' | 'text';
+  color: string;
+  selectedText: string;
+  noteText: string;
+  startOffset: number;
+  endOffset: number;
+  prefix: string;
+  suffix: string;
+}
+
+export interface ReaderTtsEventRequest {
+  event: 'ttsStart' | 'ttsPause' | 'ttsResume' | 'ttsChapterChange' | 'ttsStop';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  /** 正在朗读的章，不一定是屏幕上显示的那章 */
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  timestamp: number;
+  seq: number;
+  sessionId?: string;
+  paused: boolean;
+  /** 正在用本插件的音色 */
+  ownVoice: boolean;
+  voiceId?: string;
+}
+
+export type ReaderEventHandlerRequest = ReaderLifecycleEventRequest | AnnotationClickEventRequest | ReaderTtsEventRequest;
 
 /** 音频内容源 `handlers.playback` 的入参。可能重复投递，用 `eventId` 去重；抛错表示没收下，宿主稍后重试。 */
 export interface AudioPlaybackEventHandlerRequest {
@@ -1826,9 +2560,11 @@ export type QingyePluginPermission =
   | 'reader.selection'
   | 'reader.content'
   | 'bookshelf.read'
+  | 'bookshelf.list'
   | 'annotations.read'
   | 'annotations.write'
   | 'tts'
+  | 'speech'
   | 'audio.ambient'
   | 'audio.playback'
   | 'video.playback'

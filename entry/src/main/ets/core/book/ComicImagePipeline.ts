@@ -3,6 +3,7 @@ import { PluginContentSourceBridge } from '../plugin/PluginContentSourceBridge';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { LongImageReorder } from './LongImageReorder';
 import { ReaderCacheBudget } from './ReaderCacheBudget';
 import { BookSource, HttpClient, NativeSourceCrypto, SourceImageDecoder, NativeSourceSpec, NativeImageScriptRunner, NativeImageTransform, digestHashHex } from '@legado/sourceengine';
 
@@ -280,29 +281,31 @@ export class ComicImagePipeline {
 
   }
 
-  /** 限制同时重排的张数；排队中被取消时把名额让给下一个等待者。 */
+  /** 限制同时重排的张数，超过 4 Mi 像素的长图独占全部名额。 */
   private static async reorderStrips(bytes: Uint8Array, json: string, cancelled: () => boolean): Promise<Uint8Array> {
-    while (this.reorderActive >= this.MAX_REORDER_ACTIVE) {
+    const large = await LongImageReorder.needed(bytes);
+    const weight = large ? this.MAX_REORDER_ACTIVE : 1;
+    while (this.reorderActive + weight > this.MAX_REORDER_ACTIVE) {
       await new Promise<void>((resolve: () => void): void => {
         this.reorderWaiters.push(resolve);
       });
-      if (cancelled()) {
-        this.wakeReorderWaiter();
-        throw new Error(HttpClient.CANCELLED_ERROR);
-      }
+      if (cancelled()) throw new Error(HttpClient.CANCELLED_ERROR);
     }
-    this.reorderActive++;
+    this.reorderActive += weight;
     try {
-      return await NativeImageTransform.reorderStrips(bytes, json);
+      return large ? await LongImageReorder.reorder(bytes, json) :
+        await NativeImageTransform.reorderStrips(bytes, json);
     } finally {
-      this.reorderActive--;
-      this.wakeReorderWaiter();
+      this.reorderActive -= weight;
+      this.wakeReorderWaiters();
     }
   }
 
-  private static wakeReorderWaiter(): void {
-    const next = this.reorderWaiters.shift();
-    if (next) next();
+  /** 每次放出名额就叫醒所有等待者，各自重新看够不够；不够的按原顺序接着排。 */
+  private static wakeReorderWaiters(): void {
+    const waiting = this.reorderWaiters;
+    this.reorderWaiters = [];
+    for (const wake of waiting) wake();
   }
 
   private static async decodeImage(input: Uint8Array, rule: string): Promise<Uint8Array> {

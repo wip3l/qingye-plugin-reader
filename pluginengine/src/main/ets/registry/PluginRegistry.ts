@@ -1,10 +1,11 @@
 import {
   HostCallResult,
   PluginHostDispatcher,
+  PluginKvKeyInfo,
   PluginLogEntry,
   PluginNetworkTrace
 } from '../host/PluginCapabilityGuard';
-import { PluginEngineHost } from '../host/PluginHostPort';
+import { PluginAudioTrackSourceUpdate, PluginEngineHost } from '../host/PluginHostPort';
 import {
   PluginInstallPreview,
   PluginPackageInstaller
@@ -642,7 +643,9 @@ export class PluginRegistry {
     if (!rec || rec.enabled === enabled) return;
     rec.enabled = enabled;
     if (!enabled) {
-      this.ensureRuntime().pool.releasePlugin(pluginId);
+      const { dispatcher, pool } = this.ensureRuntime();
+      pool.releasePlugin(pluginId);
+      dispatcher.releaseConnections(pluginId);
     }
     await this.persist();
     if (getManifestContentSources(rec.manifest).length > 0) {
@@ -774,6 +777,18 @@ export class PluginRegistry {
     return res.bytes || new Uint8Array(0);
   }
 
+  /** 校验懒解析 handler 返回的音源（白名单、DNS、本地文件），规则与 audio.player.play 的曲目相同。 */
+  async resolvePluginAudioSource(pluginId: string, raw: Record<string, unknown>,
+    label: string): Promise<PluginAudioTrackSourceUpdate> {
+    await this.ensureInitialized();
+    const rec = this.records.get(pluginId);
+    if (!rec || !rec.enabled) {
+      throw new Error('插件不存在或未启用');
+    }
+    const { dispatcher } = this.ensureRuntime();
+    return dispatcher.resolveAudioTrackSource(rec.manifest, rec.installDir, raw, label);
+  }
+
   /** 代表声明了 network 的插件通过完整域名白名单 / 逐跳重定向 / DNS 防护下载 .qyplugin 包（≤ 64 MiB）。 */
   async fetchPluginPackageBytes(
     pluginId: string,
@@ -806,6 +821,11 @@ export class PluginRegistry {
   /** 最近的函数调用（耗时、是否超时、失败原因），供调试台查看。 */
   getInvocations(pluginId: string): PluginInvocationRecord[] {
     return this.ensureRuntime().pool.getInvocations(pluginId);
+  }
+
+  /** 插件存储里的键名与占用，不含内容，供调试台查看。 */
+  listKvKeys(pluginId: string): Promise<PluginKvKeyInfo[]> {
+    return this.ensureRuntime().dispatcher.listKvKeys(pluginId);
   }
 
   getNetworkTraces(pluginId: string): PluginNetworkTrace[] {

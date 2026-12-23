@@ -26,6 +26,11 @@ export class ReaderHaptics {
     ReaderHaptics.vibrate(false);
   }
 
+  /** 稍重的一次，用于确认、到头这类时刻。 */
+  static uiThud(): void {
+    ReaderHaptics.vibrate(true);
+  }
+
   private static vibrate(crossChapter: boolean): void {
     const effectId = crossChapter ? ReaderHaptics.hard() : ReaderHaptics.soft();
     if (effectId === '-') return;

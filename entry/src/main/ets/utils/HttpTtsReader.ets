@@ -9,6 +9,7 @@ import { AudioRatioCue, PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioP
 import { HdsFeedback } from './HdsFeedback';
 import { PcmTimeStretch } from './PcmTimeStretch';
 import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
+import { TtsSpeechContext } from './TtsVoiceModels';
 
 class TtsRequestRule {
   url: string = '';
@@ -69,6 +70,8 @@ export class HttpTtsReader {
   /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。 */
   static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
   private static readonly PLUGIN_TTS_MAX_RETRY: number = 5;
+  /** 插件音色连同重试最多花这么久：单次时限可以声明到 3 分钟，再试满 5 次就没人等得了。 */
+  private static readonly PLUGIN_TTS_RETRY_BUDGET_MS: number = 180000;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
   private static readonly PRUNE_EVERY_WRITES: number = 32;
@@ -101,12 +104,12 @@ export class HttpTtsReader {
     await this.drain();
   }
 
-  async synthesize(voice: HttpTTS, text: string, speed: number = 1): Promise<HttpTtsAudio> {
+  async synthesize(voice: HttpTTS, text: string, speed: number = 1, context?: TtsSpeechContext): Promise<HttpTtsAudio> {
     const generation = this.generation;
     const normalizedSpeed = this.normalizeSpeed(speed);
     if (PluginTtsBridge.isPluginVoice(voice)) {
       try {
-        const pluginAudio = await this.synthesizePluginWithRetry(voice, text, normalizedSpeed, generation);
+        const pluginAudio = await this.synthesizePluginWithRetry(voice, text, normalizedSpeed, generation, context);
         this.assertGeneration(generation);
         if (pluginAudio.filePath) {
           this.retainCacheFile(pluginAudio.filePath);
@@ -237,7 +240,8 @@ export class HttpTtsReader {
   }
 
   async writeAudioRecovering(voice: HttpTTS, text: string, speed: number, audio: HttpTtsAudio,
-    onPlaybackStart?: (durationMs: number) => void, cues: AudioRatioCue[] = []): Promise<void> {
+    onPlaybackStart?: (durationMs: number) => void, cues: AudioRatioCue[] = [],
+    context?: TtsSpeechContext): Promise<void> {
     try {
       await this.writeAudio(audio, onPlaybackStart, cues);
     } catch (error) {
@@ -249,7 +253,7 @@ export class HttpTtsReader {
       this.deleteCacheFile(audio.filePath);
       this.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
       try {
-        const replacement = await this.synthesize(voice, text, speed);
+        const replacement = await this.synthesize(voice, text, speed, context);
         await this.writeAudio(replacement, onPlaybackStart, cues);
       } catch (retryError) {
         this.stopGapFill();
@@ -319,20 +323,22 @@ export class HttpTtsReader {
   }
 
   private async synthesizePluginWithRetry(voice: HttpTTS, text: string, speed: number,
-    generation: number): Promise<HttpTtsAudio> {
+    generation: number, context?: TtsSpeechContext): Promise<HttpTtsAudio> {
     this.assertGeneration(generation);
+    const startedAt = Date.now();
     let lastError: Error = new Error('插件音色合成失败');
     for (let attempt = 0; attempt < HttpTtsReader.PLUGIN_TTS_MAX_RETRY; attempt++) {
       this.assertGeneration(generation);
       try {
         return await this.withRateLimit(voice, generation,
-          (): Promise<HttpTtsAudio> => PluginTtsBridge.synthesize(voice, text, speed));
+          (): Promise<HttpTtsAudio> => PluginTtsBridge.synthesize(voice, text, speed, context));
       } catch (error) {
         if (this.isCancelledError(error as Error) || generation !== this.generation) {
           throw new HttpTtsCancelledError();
         }
         lastError = error as Error;
-        if (this.isNonRetryablePluginError(lastError)) {
+        if (this.isNonRetryablePluginError(lastError) ||
+          Date.now() - startedAt >= HttpTtsReader.PLUGIN_TTS_RETRY_BUDGET_MS) {
           throw lastError;
         }
         if (attempt + 1 < HttpTtsReader.PLUGIN_TTS_MAX_RETRY) {

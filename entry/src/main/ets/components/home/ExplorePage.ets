@@ -24,6 +24,7 @@ import { SearchBookShelfHelper } from '../../utils/SearchBookShelfHelper';
 import { SearchExploreSettingsStore } from '../../utils/SearchExploreSettingsStore';
 import { ExploreCategoryHistoryStore } from '../../utils/ExploreCategoryHistoryStore';
 import { ExploreCategoryItem, ExploreCategorySheet } from './ExploreCategorySheet';
+import { ExploreGroupFold } from '../../utils/ExploreGroupFold';
 import { ExploreCacheHit, ExploreResultCache } from '../../utils/ExploreResultCache';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebBookService } from '../../core/book/WebBookService';
@@ -175,6 +176,8 @@ export struct ExplorePage {
   private overviewCacheChain: Promise<void> = Promise.resolve();
   private exploreOverviewScroller: Scroller = new Scroller();
   private exploreRailScroller: ListScroller = new ListScroller();
+  /** 侧栏里用户收起 / 展开过的分组（键带书源地址），见 ExploreGroupFold。 */
+  @State exploreRailFoldMarks: string[] = [];
   @StorageLink('exploreSourceUrl') selectedSourceUrl: string = '';
   @StorageLink('bookSourceExploreRefreshNonce') @Watch('onExploreRefreshRequested')
   bookSourceExploreRefreshNonce: number = 0;
@@ -2782,6 +2785,10 @@ export struct ExplorePage {
         if (item < 0) continue;
         try {
           // 第 0 项是顶部留白，分组从 1 起。
+          if (this.exploreRailCollapsed(sections[group], sections.length)) {
+            this.exploreRailScroller.scrollToIndex(group + 1, true);
+            return;
+          }
           this.exploreRailScroller.scrollToItemInGroup(group + 1, item, true, ScrollAlign.CENTER);
         } catch (error) {
           console.warn('定位当前发现频道失败:', error);
@@ -2789,6 +2796,25 @@ export struct ExplorePage {
         return;
       }
     }, 0);
+  }
+
+  exploreRailFoldable(groupCount: number): boolean {
+    return ExploreGroupFold.enabled(this.getActiveEntries().length, groupCount);
+  }
+
+  exploreRailFoldKey(section: ExploreSidebarSection): string {
+    return `${this.selectedSourceUrl}\n${section.key}`;
+  }
+
+  /** 没点过的分组：当前频道所在的展开，其余收起。 */
+  exploreRailCollapsed(section: ExploreSidebarSection, groupCount: number): boolean {
+    if (!this.exploreRailFoldable(groupCount)) return false;
+    return ExploreGroupFold.collapsed(this.exploreRailFoldMarks, this.exploreRailFoldKey(section),
+      !section.indices.includes(this.selectedIndex));
+  }
+
+  exploreRailVisibleIndices(section: ExploreSidebarSection): number[] {
+    return this.exploreRailCollapsed(section, this.exploreSidebarSections().length) ? [] : section.indices;
   }
 
   /** 左侧竖排频道：顶部留白跟着标题行收起，频道多时自己上下滑。 */
@@ -2802,8 +2828,8 @@ export struct ExplorePage {
       }
 
       ForEach(this.exploreSidebarSections(), (section: ExploreSidebarSection) => {
-        ListItemGroup({ header: this.exploreRailHeader(section.title) }) {
-          ForEach(section.indices, (index: number) => {
+        ListItemGroup({ header: this.exploreRailHeader(section) }) {
+          ForEach(this.exploreRailVisibleIndices(section), (index: number) => {
             ListItem() {
               this.exploreRailItem(index)
             }
@@ -2826,9 +2852,31 @@ export struct ExplorePage {
   }
 
   @Builder
-  exploreRailHeader(title: string) {
-    if (title) {
-      Text(title)
+  exploreRailHeader(section: ExploreSidebarSection) {
+    if (section.title && this.exploreRailFoldable(this.exploreSidebarSections().length)) {
+      Row({ space: 2 }) {
+        Text(section.title)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(12)
+          .fontColor([this.subTextColor()])
+          .rotate({ angle: this.exploreRailCollapsed(section, this.exploreSidebarSections().length) ? -90 : 0 })
+      }
+      .width('100%')
+      .padding({ left: 10, right: 4, top: AppSpacing.MD, bottom: AppSpacing.SM })
+      .accessibilityText(this.exploreRailCollapsed(section, this.exploreSidebarSections().length) ?
+        `展开${section.title}` : `收起${section.title}`)
+      .onClick((): void => {
+        const collapsed = this.exploreRailCollapsed(section, this.exploreSidebarSections().length);
+        this.exploreRailFoldMarks = ExploreGroupFold.mark(this.exploreRailFoldMarks,
+          this.exploreRailFoldKey(section), !collapsed);
+      })
+    } else if (section.title) {
+      Text(section.title)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .maxLines(1)

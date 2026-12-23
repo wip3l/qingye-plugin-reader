@@ -99,6 +99,9 @@ function makeWav({
       playerSpeed = false;
     },
     TtsCustomVoices: {},
+    PLUGIN_TTS_CPU_TIMEOUT_MS: 6000,
+    PLUGIN_TTS_WALL_TIMEOUT_MS: 45000,
+    PluginTtsVoiceCache: { voicesOf: (bound) => bound.contribution.voices },
     PluginRegistry: {
       getInstance: () => ({
         getTtsProviders: () => [{
@@ -291,7 +294,7 @@ function makeWav({
   const awaitMethod = sysSource.slice(awaitStart, sysSource.indexOf('\n  }', awaitStart) + 4);
   const gapCalls = [];
   let stopGapCalls = 0;
-  const sysCtx = vm.createContext({ setTimeout, clearTimeout, gapCalls, onStop: () => { stopGapCalls++; } });
+  const sysCtx = vm.createContext({ setTimeout, clearTimeout, HttpTtsReader: { SYNTHESIS_GAP_FILL_MAX_MS: 60000 }, gapCalls, onStop: () => { stopGapCalls++; } });
   const SysStub = vm.runInContext(
     stripTypeScriptTypes(`class SystemTtsReader {
       static readonly SYNTHESIS_WAIT_GAP_FILL_DELAY_MS: number = 25;

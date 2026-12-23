@@ -44,6 +44,12 @@ export class RemoteAudioPlayback {
   private interruptPausePromise: Promise<void> = Promise.resolve();
   private sleepTimerId: number = -1;
   private sleepEndAt: number = 0;
+  /** 定时停止前渐弱的时长（毫秒），0 为到点直接停。 */
+  private sleepFadeMs: number = 0;
+  // 实际音量 = 借用方设的音量 × 定时渐弱 × 被其他声音压低。
+  private baseVolume: number = 1;
+  private fadeVolume: number = 1;
+  private duckVolume: number = 1;
   private completedReleaseTimerId: number = -1;
   /**
    * 续播或拖动定位还没完成时的目标位置。期间 timeUpdate 报的仍是旧位置（常常是 0），不能外传，
@@ -112,6 +118,10 @@ export class RemoteAudioPlayback {
     if (this.claimedListener !== listener) return;
     this.claimedListener = null;
     this.movieUsage = false;
+    this.sleepFadeMs = 0;
+    this.baseVolume = 1;
+    this.fadeVolume = 1;
+    this.applyVolume(this.player);
     this.setAmplitudeListenerEnabled(false);
   }
 
@@ -178,6 +188,7 @@ export class RemoteAudioPlayback {
     this.interruptPaused = false;
     this.userPaused = false;
     this.interruptRevision++;
+    this.duckVolume = 1;
     this.resetSeek();
     await this.releasePlayer();
     this.bookUrl = bookUrl;
@@ -300,6 +311,7 @@ export class RemoteAudioPlayback {
       } catch (_) {}
       this.durationMs = Math.max(0, player.duration || this.durationMs);
       this.applySpeed(player, this.speed);
+      this.applyVolume(player);
       PlaybackLoudnessGain.trackAvPlayer(PlaybackLoudnessGain.AUDIO, player);
       if (resumeMs > 0 && (this.durationMs <= 0 || resumeMs < this.durationMs - 1000)) {
         this.beginSeek(player, generation, resumeMs);
@@ -448,15 +460,45 @@ export class RemoteAudioPlayback {
     if (player) this.applySpeed(player, this.speed);
   }
 
+  /** 借用这个播放器的一方自己的音量（0..1），release 后还原。 */
+  setBaseVolume(volume: number): void {
+    this.baseVolume = Math.max(0, Math.min(1, volume));
+    this.applyVolume(this.player);
+  }
+
+  /** 定时停止前最后 seconds 秒把音量逐渐降到 0；0 为不渐弱。定时改动后仍然有效，直到再次设置或 release。 */
+  setSleepFade(seconds: number): void {
+    this.sleepFadeMs = Math.max(0, seconds) * 1000;
+    this.updateSleepFade();
+  }
+
+  private updateSleepFade(): void {
+    const left = this.sleepEndAt > 0 ? Math.max(0, this.sleepEndAt - Date.now()) : -1;
+    const next = left < 0 || this.sleepFadeMs <= 0 || left >= this.sleepFadeMs ? 1 : left / this.sleepFadeMs;
+    if (next === this.fadeVolume) return;
+    this.fadeVolume = next;
+    this.applyVolume(this.player);
+  }
+
+  private applyVolume(player: media.AVPlayer | null): void {
+    if (!player) return;
+    const state = player.state;
+    if (state !== 'prepared' && state !== 'playing' && state !== 'paused' && state !== 'completed') return;
+    try { player.setVolume(this.baseVolume * this.fadeVolume * this.duckVolume); } catch (_) {}
+  }
+
   setSleepTimer(minutes: number): void {
     this.clearSleepTimer();
+    this.updateSleepFade();
     if (minutes <= 0) return;
     this.sleepEndAt = Date.now() + minutes * 60 * 1000;
     this.sleepTimerId = setInterval((): void => {
+      this.updateSleepFade();
       if (this.sleepEndAt > Date.now()) return;
       this.clearSleepTimer();
-      this.pause().catch(() => {});
-    }, 1000);
+      // 停住之后才把音量还原，免得最后一下又变响。
+      this.pause().catch(() => {}).then((): void => this.updateSleepFade());
+    }, this.sleepFadeMs > 0 ? 250 : 1000);
   }
 
   /** 在进行中的定时上加时（负数缩短）；没有定时就新开一个。 */
@@ -564,12 +606,14 @@ export class RemoteAudioPlayback {
     console.info(`[AudioBook] audio interrupt: from=${from},hint=${hint},force=${forceType},state=${player.state}`);
     if (hint === audio.InterruptHint.INTERRUPT_HINT_DUCK) {
       if (forceType === audio.InterruptForceType.INTERRUPT_SHARE) {
-        try { player.setVolume(0.35); } catch (_) {}
+        this.duckVolume = 0.35;
+        this.applyVolume(player);
       }
       return;
     }
     if (hint === audio.InterruptHint.INTERRUPT_HINT_UNDUCK) {
-      try { player.setVolume(1); } catch (_) {}
+      this.duckVolume = 1;
+      this.applyVolume(player);
       return;
     }
     if (hint === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
@@ -596,7 +640,8 @@ export class RemoteAudioPlayback {
       return;
     }
     if (hint === audio.InterruptHint.INTERRUPT_HINT_RESUME) {
-      try { player.setVolume(1); } catch (_) {}
+      this.duckVolume = 1;
+      this.applyVolume(player);
       if (!this.interruptPaused || this.userPaused) return;
       const revision = ++this.interruptRevision;
       this.resumeAfterInterrupt(player, generation, revision).catch((error: Error) => {

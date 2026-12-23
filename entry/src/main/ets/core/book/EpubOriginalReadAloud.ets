@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { Book } from '@legado/sourceengine';
 import { avSession } from '../../platform/MediaSession';
 import { SystemTtsReader, TtsChunk, TtsReadOptions } from '../../utils/SystemTtsReader';
 import { TtsVoicePicker } from '../../utils/TtsVoicePicker';
@@ -6,6 +7,8 @@ import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { ReaderTtsMediaInfo, ReaderTtsMediaSession } from '../reader/ReaderTtsMediaSession';
 import { ReaderProgressCheckpoint } from '../../utils/ReaderProgressCheckpoint';
+import { PluginTtsEvents } from '../plugin/PluginTtsEvents';
+import { PluginTtsVoiceCache } from '../plugin/PluginTtsVoiceCache';
 import { EpubOriginalPosition } from './EpubOriginalPosition';
 
 /** 网页正文里要念的文字（见 EpubOriginalScript 的 speechInfo）。 */
@@ -24,6 +27,7 @@ export interface EpubReadAloudHost {
   context: () => common.UIAbilityContext;
   bookUrl: () => string;
   bookName: () => string;
+  book: () => Book | null;
   author: () => string;
   chapterIndex: () => number;
   chapterTitles: () => string[];
@@ -132,6 +136,9 @@ export class EpubOriginalReadAloud {
   /** 打开朗读面板前读一遍音色设置与列表。 */
   prepare(): void {
     this.voicesRequested = true;
+    PluginTtsVoiceCache.refresh({
+      bookUrl: this.host.bookUrl(), bookName: this.host.bookName(), chapterIndex: this.host.chapterIndex()
+    });
     this.picker().load().catch((error: Error): void => console.warn('[EpubTts] voices failed:', error));
   }
 
@@ -197,6 +204,8 @@ export class EpubOriginalReadAloud {
       // MiMo 的角色修正按“章节 + 偏移 + 原文”记；文件排版的偏移与应用排版不同，章节键分开。
       mimoChapter: `epub-original:${this.chapter}`,
       mimoSourceOffset: begin,
+      chapterIndex: this.chapter,
+      chapterTitle: this.chapterTitle(),
       focusBreakOffsets: breaks,
       keepAudioOutputOnFinish: true,
       onFinished: (): void => {
@@ -287,6 +296,7 @@ export class EpubOriginalReadAloud {
     this.focusStart = -1;
     this.focusEnd = -1;
     ReaderTtsFloatingSession.clear(this.ownerId);
+    PluginTtsEvents.ended(this.ownerId);
     this.media?.stopBackgroundRunning();
     this.host.clearFocus();
     this.host.changed();
@@ -314,6 +324,7 @@ export class EpubOriginalReadAloud {
     this.clearSleepTimer(false);
     this.paused = false;
     ReaderTtsFloatingSession.clear(this.ownerId);
+    PluginTtsEvents.ended(this.ownerId);
     this.media?.stopBackgroundRunning();
     this.host.clearFocus();
     this.host.changed();
@@ -690,6 +701,11 @@ export class EpubOriginalReadAloud {
     if (this.media) await this.media.stopBackgroundRunning();
   }
 
+  /** 插件给的音色列表变了。 */
+  pluginVoicesChanged(): void {
+    this.voices?.pluginVoicesChanged();
+  }
+
   private publishVoices(): void {
     if (!ReaderTtsFloatingSession.isOwner(this.ownerId)) return;
     const picker = this.picker();
@@ -714,6 +730,9 @@ export class EpubOriginalReadAloud {
     const count = Math.max(1, this.host.chapterTitles().length);
     ReaderTtsFloatingSession.update(this.ownerId, this.host.bookName() || '正在朗读', this.chapterTitle(), this.paused);
     ReaderTtsFloatingSession.updateCatalogIndex(this.ownerId, index);
+    if (ReaderTtsFloatingSession.isOwner(this.ownerId)) {
+      PluginTtsEvents.update(this.ownerId, this.host.book(), index, this.chapterTitle(), count, this.paused);
+    }
     const text = this.chapter === index ? this.text : '';
     const hasFocus = this.focusStart >= 0 && this.focusEnd > this.focusStart && this.focusEnd <= text.length;
     let before = '';

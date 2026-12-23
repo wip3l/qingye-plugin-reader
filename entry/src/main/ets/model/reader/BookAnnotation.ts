@@ -24,6 +24,12 @@ export class BookAnnotation {
   excerpt: boolean = false;
   /** 由哪个插件创建；用户自己划的为空。用户改了颜色、笔记后仍记着来源。 */
   sourcePluginId: string = '';
+  /** 不透明度 0.1–1；背景色样式在原有的淡色基础上再乘。 */
+  opacity: number = 1;
+  /** 线宽（vp）；0 为跟随字号的默认粗细。 */
+  lineWidth: number = 0;
+  /** 插件画的装饰线可以不进划线列表和统计；写了笔记或收进摘录后照常列出，见 isListed。 */
+  listed: boolean = true;
   createTime: number = 0;
   updateTime: number = 0;
 
@@ -44,9 +50,16 @@ export class BookAnnotation {
     copy.note = this.note;
     copy.excerpt = this.excerpt;
     copy.sourcePluginId = this.sourcePluginId;
+    copy.opacity = this.opacity;
+    copy.lineWidth = this.lineWidth;
+    copy.listed = this.listed;
     copy.createTime = this.createTime;
     copy.updateTime = this.updateTime;
     return copy;
+  }
+
+  static isListed(annotation: BookAnnotation): boolean {
+    return annotation.listed || annotation.excerpt || annotation.note.trim().length > 0;
   }
 }
 
@@ -69,6 +82,30 @@ export class BookAnnotationStyles {
   static normalizeColor(color: string): string {
     const text = (color || '').trim();
     return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toUpperCase() : BookAnnotationStyles.DEFAULT_COLOR;
+  }
+
+  /**
+   * 插件给的颜色：'#RRGGBB'、'#RRGGBBAA'（透明度在末尾，与 CSS 一致）、rgb() 与 rgba()。
+   * 返回 ['#RRGGBB', 不透明度]，认不出时为默认颜色、不透明。
+   */
+  static parseColor(color: string): [string, number] {
+    const text = (color || '').trim();
+    const hex = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(text);
+    if (hex) return [`#${hex[1].toUpperCase()}`, hex[2] === undefined ? 1 : parseInt(hex[2], 16) / 255];
+    const rgb = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*(?:[,/]\s*(\d*\.?\d+)(%?)\s*)?\)$/i.exec(text);
+    if (!rgb) return [BookAnnotationStyles.DEFAULT_COLOR, 1];
+    const channels = [rgb[1], rgb[2], rgb[3]].map((part: string): string =>
+      Math.min(255, Number(part)).toString(16).padStart(2, '0'));
+    const alpha = rgb[4] === undefined ? 1 : Number(rgb[4]) / (rgb[5] ? 100 : 1);
+    return [`#${channels.join('').toUpperCase()}`, alpha];
+  }
+
+  static normalizeOpacity(value: number): number {
+    return Number.isFinite(value) && value > 0 ? Math.round(Math.max(0.1, Math.min(1, value)) * 100) / 100 : 1;
+  }
+
+  static normalizeLineWidth(value: number): number {
+    return Number.isFinite(value) && value > 0 ? Math.round(Math.max(0.5, Math.min(4, value)) * 100) / 100 : 0;
   }
 
   static label(style: string): string {

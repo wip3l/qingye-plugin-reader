@@ -7,6 +7,7 @@ import { PluginRegistry } from '@legado/pluginengine';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
 import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
+import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
 import { ComicColorizer } from '@legado/aiengine';
@@ -205,6 +206,9 @@ export default class EntryAbility extends UIAbility {
     PluginTranslationBridge.install();
     PluginContentBridge.install();
     PluginTtsBridge.install();
+    PluginTtsVoiceCache.load(this.context).catch((error: Error) => {
+      console.warn('恢复插件音色列表失败:', error);
+    });
     AppStorage.setOrCreate('pendingPluginImportUri', '');
     AppStorage.setOrCreate('pendingPluginImportNonce', 0);
     this.memberSettingsBootstrapPromise = MemberSettingsStore.load(this.context).catch((error: Error) => {

@@ -35,6 +35,7 @@ const context = vm.createContext({
     id = 0; name = ''; online = 1; style = ''; language = 'zh-CN'; available = true; downloadable = false;
   },
   TtsCustomVoices: {
+    sourceLabel: () => '',
     isPluginVoice: voice => !!voice && String(voice.url || '').startsWith('plugin-tts://'),
     withoutPluginVoices: list => (list || []).filter(voice => !voice || !String(voice.url || '').startsWith('plugin-tts://'))
   },
@@ -262,6 +263,7 @@ assert.equal(manager.voices.length, 1, 'stale confirmation cannot delete after l
 manager.pageAlive = true;
 
 // Run both actual loading paths with one disabled system voice.
+context.PluginTtsVoiceCache = { refresh() {} };
 context.SystemTtsReader.listAvailableVoices = async () => [systemVoice];
 for (const [file, load, systemList, loading, findCustom, findLocal, findSystem] of [
   ['pages/TtsSettings.ets', 'loadVoices', 'voices', 'isLoadingVoices', 'findCurrentCustomVoice', 'currentLocalVoice', 'findCurrentVoice'],

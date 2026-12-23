@@ -8,6 +8,7 @@ import { AudioRatioCue, TtsPcmAudioPlayer } from '../TtsPcmAudioPlayer';
 import { CastVoicePolicy, CastVoiceRef } from '../../core/mimo/CastVoicePolicy';
 import { CastVoiceStore } from './CastVoiceStore';
 import { HttpTtsAudio, HttpTtsReader } from '../HttpTtsReader';
+import { TtsSpeechContext } from '../TtsVoiceModels';
 import { LocalTtsEngine } from '../localtts/LocalTtsEngine';
 import { PcmTimeStretch } from '../PcmTimeStretch';
 import { HdsFeedback } from '../HdsFeedback';
@@ -28,6 +29,8 @@ export interface MimoReadingOptions {
   cast?: boolean;
   /** 朗读设置里的倍速，给离线音色和自定义音色用。 */
   voiceSpeed?: number;
+  /** 交给插件音色的书与章。 */
+  speechContext?: TtsSpeechContext;
   /** 把原文片段整理成适合送去合成的文本（去注释编号、装饰符号等）；返回空串表示这段不用读。 */
   speakText?: (text: string) => string;
   /** 本章最后一段已经送去合成（每次朗读最多一次）：调用方这时可以用 prepare 提前准备下一章。 */
@@ -280,18 +283,20 @@ export class MimoReadingSession {
   }
 
   /** 合成一段并统一成 24 kHz 的 PCM；同一段只合成一次，提前合成和正式播放共用结果。 */
-  private castAudio(ref: CastVoiceRef, text: string, speed: number, generation: number): Promise<ArrayBuffer> {
+  private castAudio(ref: CastVoiceRef, text: string, speed: number, generation: number,
+    context?: TtsSpeechContext): Promise<ArrayBuffer> {
     const key = CastVoicePolicy.key(ref) + '|' + speed + '|' + text;
     let task = this.castPending.get(key);
     if (!task) {
-      const created = this.castSynthesize(ref, text, speed, generation);
+      const created = this.castSynthesize(ref, text, speed, generation, context);
       created.catch((): void => { if (this.castPending.get(key) === created) this.castPending.delete(key); });
       this.castPending.set(key, created);
       task = created;
     }
     return task;
   }
-  private async castSynthesize(ref: CastVoiceRef, text: string, speed: number, generation: number): Promise<ArrayBuffer> {
+  private async castSynthesize(ref: CastVoiceRef, text: string, speed: number, generation: number,
+    context?: TtsSpeechContext): Promise<ArrayBuffer> {
     let audio: HttpTtsAudio;
     const startedAt = Date.now();
     let decoded = false;
@@ -320,7 +325,7 @@ export class MimoReadingSession {
       if (!this.live(generation)) throw new Error('MiMo 朗读已停止');
       held.active++;
       try {
-        audio = await reader.synthesize(voice, text, speed);
+        audio = await reader.synthesize(voice, text, speed, context);
       } finally {
         held.active--;
         const next = held.waiters.shift();
@@ -853,7 +858,7 @@ export class MimoReadingSession {
         for (const piece of this.castPieces(segment.ref, spoken)) {
           const audioKey = CastVoicePolicy.key(segment.ref) + '|' + castSpeed + '|' + piece;
           if (ahead.castAudio.has(audioKey)) continue;
-          const task = this.castSynthesize(segment.ref, piece, castSpeed, generation);
+          const task = this.castSynthesize(segment.ref, piece, castSpeed, generation, options.speechContext);
           task.catch((): void => { if (ahead.castAudio.get(audioKey) === task) ahead.castAudio.delete(audioKey); });
           ahead.castAudio.set(audioKey, task);
         }
@@ -1172,7 +1177,7 @@ export class MimoReadingSession {
           const submit = (position: number): void => {
             if (!/[\p{L}\p{N}]/u.test(queueTexts[position]) || !CastVoicePolicy.key(queueRefs[position])) return;
             for (const piece of this.castPieces(queueRefs[position], queueTexts[position])) {
-              this.castAudio(queueRefs[position], piece, castSpeed, generation).catch((): void => {});
+              this.castAudio(queueRefs[position], piece, castSpeed, generation, options.speechContext).catch((): void => {});
             }
           };
           const groups = queueRefs.map((ref: CastVoiceRef): string => CastVoiceStore.modelGroup(ref));
@@ -1260,7 +1265,7 @@ export class MimoReadingSession {
             if (part > 0 || !firstAudio || continuing) {
               this.fillSilenceWhenDrained(generation, (): boolean => waitingPiece, 'cast synthesis');
             }
-            try { pcm = await this.castAudio(segment.ref, pieces[part], castSpeed, generation); } catch (error) {
+            try { pcm = await this.castAudio(segment.ref, pieces[part], castSpeed, generation, options.speechContext); } catch (error) {
               waitingPiece = false;
               await this.ready(generation);
               // 这个音色已被记为不可用：重新走一遍分配，改由方案里别的音色（或旁白）来读这一段。

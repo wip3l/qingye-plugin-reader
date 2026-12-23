@@ -1,4 +1,5 @@
-import { PluginHostDispatcher } from '../host/PluginCapabilityGuard';
+import { PluginHostDispatcher, PluginRunContext } from '../host/PluginCapabilityGuard';
+import { PluginCancelToken, PluginHttpError } from '../host/PluginHostPort';
 import { PluginManifest } from '../spec/PluginManifest';
 
 export interface DriverSessionOutcome {
@@ -62,6 +63,8 @@ export interface PluginInvokeOptions {
   interactive?: boolean;
   /** 正文处理链里的调用（contentProcessor 及其补全函数）：里面不能再要求刷新正文，否则会自己触发自己。 */
   contentPipeline?: boolean;
+  /** 取消后这次调用里正在进行的网络请求立即断开，之后的也不再发出；脚本本身照常跑完，好让它存下已有的进度。 */
+  cancel?: PluginCancelToken;
 }
 
 /** 一次插件函数调用的记录，供调试台查看。 */
@@ -100,6 +103,7 @@ interface ManagedSession {
   idleTimer: ReturnType<typeof setTimeout> | null;
   currentInteractive: boolean;
   currentContentPipeline: boolean;
+  currentRun: PluginRunContext | null;
 }
 
 interface SessionSlotWaiter {
@@ -118,6 +122,7 @@ export class PluginSessionPool {
   private readonly activePerPlugin: Map<string, number> = new Map();
   private activeGlobal: number = 0;
   private readonly waitQueue: SessionSlotWaiter[] = [];
+  private runSequence: number = 0;
   private readonly maxConcurrentPerPlugin: number;
   private readonly maxConcurrentGlobal: number;
 
@@ -290,7 +295,8 @@ export class PluginSessionPool {
       lastUsedAt: Date.now(),
       idleTimer: null,
       currentInteractive: true,
-      currentContentPipeline: false
+      currentContentPipeline: false,
+      currentRun: null
     };
     sessionId = driver.sessionCreate(
       manifest.runtime,
@@ -302,7 +308,8 @@ export class PluginSessionPool {
         const u8 = bytes ? new Uint8Array(bytes) : undefined;
         this.dispatcher.dispatch(manifest, pluginDir, method, metaJson, u8, {
           interactive: managed.currentInteractive,
-          contentPipeline: managed.currentContentPipeline
+          contentPipeline: managed.currentContentPipeline,
+          run: managed.currentRun || undefined
         })
           .then((res) => {
             driver.sessionResolve(sessionId, callId, true, res.metaJson, res.bytes);
@@ -350,7 +357,19 @@ export class PluginSessionPool {
       throw err;
     }
     record.queuedMs = Date.now() - waitStartedAt;
+    if (options.cancel && options.cancel.cancelled) {
+      this.releaseSlot(manifest.id);
+      record.error = '已取消';
+      this.recordInvocation(manifest.id, record);
+      throw new PluginHttpError('已取消', 'CANCELLED');
+    }
     const remainingWallTimeout = Math.max(1000, wallTimeout - (Date.now() - waitStartedAt));
+    const run: PluginRunContext = {
+      id: `${manifest.id}#${++this.runSequence}`,
+      deadlineAt: Date.now() + remainingWallTimeout,
+      cancel: new PluginCancelToken()
+    };
+    const detachCancel = options.cancel ? options.cancel.onCancel((): void => run.cancel.cancel()) : (): void => {};
 
     const key = this.sessionKey(manifest);
     let managed: ManagedSession | undefined;
@@ -378,10 +397,13 @@ export class PluginSessionPool {
       managed.busy = true;
       managed.currentInteractive = options.interactive !== false;
       managed.currentContentPipeline = options.contentPipeline === true;
+      managed.currentRun = run;
       managed.lastUsedAt = Date.now();
 
       watchdog = setTimeout(() => {
         wallExpired = true;
+        // 脚本中止后没有人再要这些响应，别让它们继续耗流量。
+        run.cancel.cancel();
         try {
           if (managed) driver.sessionCancel(managed.sessionId);
         } catch (_) {}
@@ -437,8 +459,10 @@ export class PluginSessionPool {
       record.durationMs = Date.now() - waitStartedAt;
       this.recordInvocation(manifest.id, record);
       if (watchdog !== null) clearTimeout(watchdog);
+      detachCancel();
       if (managed) {
         managed.busy = false;
+        managed.currentRun = null;
         managed.lastUsedAt = Date.now();
         if (ephemeral) {
           try {

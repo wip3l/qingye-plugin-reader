@@ -1,18 +1,21 @@
 import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
 import fs from '@ohos.file.fs';
-import { PluginRegistry } from '@legado/pluginengine';
+import { PluginNetworkState, PluginRegistry } from '@legado/pluginengine';
 import { PLUGIN_VIRTUAL_ORIGIN, PluginWebAssetPolicy, THEME_WALLPAPER_ORIGIN } from '../../core/plugin/PluginWebAssetPolicy';
 import { PluginThemeWallpaper } from '../../core/plugin/PluginThemeWallpaper';
 import { AppPluginHost } from '../../core/plugin/AppPluginHost';
 import { PluginAudioBridge } from '../../core/plugin/PluginAudioBridge';
+import { PluginSpeechSession } from '../../core/plugin/PluginSpeechSession';
 import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
 import {
   NAV_STYLE_CUSTOM,
   normalizeNavigationStyle,
   PluginPanelNavController,
-  PluginPanelNavState
+  PluginPanelNavState,
+  PluginPanelPresence
 } from '../../core/plugin/PluginPanelNav';
+import { PluginNetworkWatch } from '../../core/plugin/PluginNetworkWatch';
 import { packBatchBinaries } from '../../core/plugin/PluginPanelWire';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { WebRuntimeAvailability } from '../../utils/WebRuntimeAvailability';
@@ -90,6 +93,11 @@ export struct PluginSandboxWebView {
   navController: PluginPanelNavController = new PluginPanelNavController();
   onCloseRequest: () => void = (): void => {};
   onNavigationChange: (state: PluginPanelNavState) => void = (): void => {};
+  /** 面板顶部实际的底色（#rrggbb）：弹层的拖动条画在网页外面，用它铺成同一个颜色。 */
+  onSurfaceChange: (color: string) => void = (): void => {};
+  @StorageProp('appLifecycleForegroundRevision') @Watch('onAppForeground') appForegroundRevision: number = 0;
+  @StorageProp('appLifecycleBackgroundRevision') @Watch('onAppBackground') appBackgroundRevision: number = 0;
+  private unsubscribeNetwork: (() => void) | null = null;
 
   @State loading: boolean = true;
   @State errorText: string = '';
@@ -113,8 +121,21 @@ export struct PluginSandboxWebView {
 
   private subscribedPluginId: string = '';
   private audioLevelSamplingRequested: boolean = false;
+  private speechRequested: boolean = false;
+
+  private onAppForeground(): void {
+    const payload: Record<string, number> = {
+      'backgroundMs': this.appBackgroundRevision > 0 ? Math.max(0, this.appForegroundRevision - this.appBackgroundRevision) : 0
+    };
+    this.sendEventToPage('appForeground', payload);
+  }
+
+  private onAppBackground(): void {
+    this.sendEventToPage('appBackground', null);
+  }
 
   private bindHostMessageChannel(): void {
+    PluginPanelPresence.enter(this.pluginId, this.navController);
     if (this.subscribedPluginId === this.pluginId && this.unsubscribeHostPush) return;
     if (this.unsubscribeHostPush) {
       this.unsubscribeHostPush();
@@ -161,6 +182,7 @@ export struct PluginSandboxWebView {
     this.blankReady = false;
     this.navigatedUrl = '';
     this.subscribedPluginId = '';
+    PluginPanelPresence.leave(this.navController);
     this.navController.unbind();
     if (this.unsubscribeHostPush) {
       this.unsubscribeHostPush();
@@ -173,9 +195,15 @@ export struct PluginSandboxWebView {
   }
 
   private closePorts(): void {
+    this.unsubscribeNetwork?.();
+    this.unsubscribeNetwork = null;
     if (this.audioLevelSamplingRequested && this.pluginId) {
       this.audioLevelSamplingRequested = false;
       PluginAudioBridge.clearLevelSamplingForPlugin(this.pluginId);
+    }
+    if (this.speechRequested) {
+      this.speechRequested = false;
+      PluginSpeechSession.stop(this.pluginId);
     }
     this.pendingRequest = null;
     this.channelGen++;
@@ -294,6 +322,8 @@ export struct PluginSandboxWebView {
   private processRpc(reqId: number, method: string, metaJson: string, payload: Object | undefined,
     reqBytes: Uint8Array | undefined): void {
     if (method === 'ui.closePanel') {
+      const result = payload && typeof payload === 'object' ? (payload as Record<string, Object>)['result'] : null;
+      PluginPanelPresence.setResult(this.pluginId, result);
       this.onCloseRequest();
       this.replyRpc(reqId, true, 'true', undefined);
       return;
@@ -302,6 +332,24 @@ export struct PluginSandboxWebView {
     // 预置脚本在 pushState、popstate、hashchange 后发来，只用来重新量 WebView 历史。
     if (method === 'ui.historyChanged') {
       this.refreshHistoryState();
+      this.replyRpc(reqId, true, 'true', undefined);
+      return;
+    }
+
+    if (method === 'ui.surfaceChanged') {
+      const color = payload && typeof payload === 'object' ? (payload as Record<string, Object>)['color'] : '';
+      if (typeof color === 'string' && /^#[0-9a-f]{6}$/.test(color)) this.onSurfaceChange(color);
+      this.replyRpc(reqId, true, 'true', undefined);
+      return;
+    }
+
+    // 页面注册了 lifecycle.onNetworkChange 才开始听网络。
+    if (method === 'ui.watchNetwork') {
+      if (!this.unsubscribeNetwork) {
+        this.unsubscribeNetwork = PluginNetworkWatch.subscribe((state: PluginNetworkState): void => {
+          this.sendEventToPage('networkChange', state);
+        });
+      }
       this.replyRpc(reqId, true, 'true', undefined);
       return;
     }
@@ -317,13 +365,23 @@ export struct PluginSandboxWebView {
 
     const pluginId = this.pluginId;
     const gen = this.channelGen;
+    if (method === 'speech.speak') this.speechRequested = true;
     if (method === 'audio.player.setLevelSampling') {
       const enabled = payload && typeof payload === 'object'
         ? Boolean((payload as Record<string, Object>)['enabled'])
         : false;
       this.audioLevelSamplingRequested = enabled;
     }
-    this.withRpcSlot(gen, (): Promise<void> => PluginRegistry.getInstance()
+    // 叫停类的调用不排队：名额可能正被要叫停的那几个请求占着。
+    const urgent = method === 'http.close' || method === 'http.cancel' || method === 'ws.close' || method === 'speech.stop';
+    const start = (task: () => Promise<void>): void => {
+      if (urgent) {
+        task().catch(() => {});
+      } else {
+        this.withRpcSlot(gen, task);
+      }
+    };
+    start((): Promise<void> => PluginRegistry.getInstance()
       .dispatchPanelHostCall(pluginId, method, metaJson, reqBytes)
       .then((res) => {
         if (gen !== this.channelGen) return;
@@ -554,6 +612,7 @@ ${backgroundRule}body {
   window.addEventListener('keydown', onTrustedKeyDown, true);
   const DEFERRED_GESTURE_METHODS = {
     'source.openBook': 1,
+    'bookshelf.openBook': 1,
     'source.openSearch': 1,
     'source.setExploreFilter': 1,
     'ui.openPanel': 1,
@@ -561,7 +620,9 @@ ${backgroundRule}body {
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
     'network.requestDomain': 1,
-    'ui.loginWeb': 1
+    'ui.loginWeb': 1,
+    'ui.verifyWeb': 1,
+    'speech.speak': 1
   };
   // 受控图片代理地址；已经是本插件代理地址（如 source.explore 给的 coverUrl）原样返回，不会套两层。
   const PROXY_IMAGE_BASE = ${JSON.stringify(proxyBase)};
@@ -605,6 +666,7 @@ ${backgroundRule}body {
   const backListeners = new Set();
   const refreshListeners = new Set();
   const actionListeners = new Set();
+  const lifecycleListeners = { appForeground: new Set(), appBackground: new Set(), networkChange: new Set(), navResume: new Set() };
   const navState = { title: '', canGoBack: false, handlesRefresh: false, actions: [] };
   // 胶囊显隐与状态栏样式只在面板设置过时才上报，没设置过时宿主按清单。
   const hostCapsuleInset = ${hostCapsuleInset};
@@ -668,6 +730,9 @@ ${backgroundRule}body {
             if (waiter) waiter.resolve(parsed);
           } else if (msg.kind === 'hostMessage') {
             listeners.forEach(function(fn) { try { fn(msg.payload); } catch (_) {} });
+          } else if (lifecycleListeners[msg.kind]) {
+            const detail = msg.kind === 'navResume' ? (msg.payload || {}).result : msg.payload;
+            lifecycleListeners[msg.kind].forEach(function(fn) { try { fn(detail); } catch (_) {} });
           } else if (msg.kind === 'navBack') {
             backListeners.forEach(function(fn) { try { fn(); } catch (_) {} });
           } else if (msg.kind === 'navRefresh') {
@@ -742,6 +807,42 @@ ${backgroundRule}body {
     window.addEventListener('hashchange', notifyHistoryChanged);
   })();
 
+  // 面板最上沿现在是什么颜色：从贴着上沿的元素往外找第一个不透明的底色。
+  // 滚动过之后上沿是正文内容，颜色一直在变，只看 body / html。
+  let lastSurface = '';
+  function reportSurface() {
+    try {
+      let node = window.scrollY > 0 ? document.body : document.elementFromPoint(window.innerWidth / 2, 1) || document.body;
+      for (; node; node = node.parentElement) {
+        const m = /^rgba?\\((\\d+), *(\\d+), *(\\d+)(?:, *([\\d.]+))?\\)$/.exec(getComputedStyle(node).backgroundColor);
+        if (!m || (m[4] !== undefined && Number(m[4]) < 0.99)) continue;
+        const color = '#' + [m[1], m[2], m[3]].map(function(v) { return Number(v).toString(16).padStart(2, '0'); }).join('');
+        if (color !== lastSurface) {
+          lastSurface = color;
+          invoke('ui.surfaceChanged', { color: color }).catch(function() {});
+        }
+        return;
+      }
+    } catch (e) {}
+  }
+  (function() {
+    let timer = 0;
+    function later() {
+      clearTimeout(timer);
+      timer = setTimeout(reportSurface, 60);
+    }
+    document.addEventListener('DOMContentLoaded', function() {
+      later();
+      try {
+        // 面板切换自己的深浅色一般是改 html / body 的 class、style 或 data-*。
+        const watch = new MutationObserver(later);
+        watch.observe(document.documentElement, { attributes: true });
+        watch.observe(document.body, { attributes: true, childList: true });
+      } catch (e) {}
+    });
+    window.addEventListener('load', function() { later(); setTimeout(reportSurface, 600); });
+  })();
+
   function setNavigation(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
     if (typeof o.title === 'string') navState.title = o.title;
@@ -783,6 +884,7 @@ ${backgroundRule}body {
     'source.openSearch': 1,
     'source.setExploreFilter': 1,
     'source.openBook': 1,
+    'bookshelf.openBook': 1,
     'ui.pickFile': 1,
     'ui.openUrl': 1,
     'ui.openPanel': 1,
@@ -792,7 +894,9 @@ ${backgroundRule}body {
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
     'network.requestDomain': 1,
-    'ui.loginWeb': 1
+    'ui.loginWeb': 1,
+    'ui.verifyWeb': 1,
+    'speech.speak': 1
   };
   var audioLevelSubs = new Map();
   function syncAudioLevelSampling() {
@@ -803,6 +907,66 @@ ${backgroundRule}body {
     var minInterval = 1000;
     audioLevelSubs.forEach(function(iv) { if (iv < minInterval) minInterval = iv; });
     invoke('audio.player.setLevelSampling', { enabled: true, intervalMs: minInterval }).catch(function() {});
+  }
+  // 多选的文件合成一份二进制回来，按各自的位置切开。
+  function splitFiles(res) {
+    var files = res && Array.isArray(res.files) ? res.files : [];
+    return files.map(function(file) {
+      if (typeof file.offset !== 'number') return file;
+      var out = { name: file.name, size: file.size };
+      out.bytes = res.bytes instanceof Uint8Array ? res.bytes.slice(file.offset, file.offset + file.length) : new Uint8Array(0);
+      return out;
+    });
+  }
+  // 朗读一段文字：调用在开始合成时就返回，念完由宿主推消息。消息可能比返回值先到，先记下。
+  var speechWaiting = new Map();
+  var speechEnded = new Map();
+  var speechRequests = 0;
+  var speechNaturalEndAt = 0;
+  function speechBusy() { return speechRequests > 0 || speechWaiting.size > 0; }
+  function speechError(code, message) {
+    var err = new Error(message || '朗读失败');
+    err.code = code || 'FAILED';
+    return err;
+  }
+  function settleSpeech(waiter, msg) {
+    if (msg.state === 'failed') waiter.reject(speechError(msg.code, msg.message));
+    else waiter.resolve({ status: msg.state, voiceId: waiter.voiceId });
+  }
+  listeners.add(function(msg) {
+    if (!msg || typeof msg !== 'object' || msg.type !== 'speech.state' || msg.state === 'started') return;
+    speechNaturalEndAt = msg.state === 'finished' ? nowMs() : 0;
+    var waiter = speechWaiting.get(msg.id);
+    if (!waiter) {
+      if (speechRequests > 0) speechEnded.set(msg.id, msg);
+      return;
+    }
+    speechWaiting.delete(msg.id);
+    settleSpeech(waiter, msg);
+  });
+  function speak(text, opts) {
+    var spec = text && typeof text === 'object' ? text : Object.assign({}, opts || {}, { text: String(text == null ? '' : text) });
+    // 一次点按只换一次调用；上一条正在念、或刚自己念完的两秒内接着念下一条，不用再点。
+    var chained = speechWaiting.size > 0 || (speechNaturalEndAt > 0 && nowMs() - speechNaturalEndAt < 2000);
+    if (!takeGesture('speech.speak') && !chained) {
+      return Promise.reject(speechError('GESTURE_REQUIRED', 'speech.speak 必须在用户点击等交互中调用'));
+    }
+    speechNaturalEndAt = 0;
+    speechRequests++;
+    return invoke('speech.speak', spec).then(function(res) {
+      speechRequests--;
+      return new Promise(function(resolve, reject) {
+        var waiter = { resolve: resolve, reject: reject, voiceId: res.voiceId || '' };
+        var ended = speechEnded.get(res.id);
+        speechEnded.delete(res.id);
+        if (res.code) reject(speechError(res.code, res.message));
+        else if (ended) settleSpeech(waiter, ended);
+        else speechWaiting.set(res.id, waiter);
+      });
+    }, function(err) {
+      speechRequests--;
+      throw err;
+    });
   }
   function publicInvoke(method, payload, bytes) {
     const name = String(method || '');
@@ -816,6 +980,82 @@ ${backgroundRule}body {
     if (opts && typeof opts === 'object' && typeof opts.ttlMs === 'number') meta.ttlMs = opts.ttlMs;
     return meta;
   }
+  function readMeta(id, opts) {
+    var meta = { id: String(id) };
+    var wait = opts && typeof opts === 'object' ? opts.timeoutMs : opts;
+    if (wait !== undefined && wait !== null) meta.timeoutMs = wait;
+    return meta;
+  }
+  function requestList(requests) {
+    return Array.isArray(requests) ? requests.map(function(r) { return typeof r === 'string' ? { url: r, method: 'GET' } : (r || {}); }) : [];
+  }
+  function binaryBody(value) {
+    if (value instanceof Uint8Array || value instanceof ArrayBuffer) return value;
+    return value && ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : undefined;
+  }
+  function invokeWithBody(method, spec) {
+    var body = binaryBody(spec.body);
+    var meta = Object.assign({}, spec);
+    if (body !== undefined) delete meta.body;
+    return invoke(method, meta, body);
+  }
+  // 宿主在读完、取完时就收回句柄；之后再读由这里直接回答，不算错误。
+  function httpStream(spec) {
+    var mode = spec.mode || 'text';
+    return invokeWithBody('http.open', spec).then(function(head) {
+      var last = null;
+      function finish(status) {
+        last = { done: true, timedOut: false, status: status };
+        if (mode === 'sse') last.events = [];
+        else if (mode === 'bytes') last.bytes = new Uint8Array(0);
+        else last.text = '';
+      }
+      return Object.assign({}, head, {
+        read: function(opts) {
+          if (last) return Promise.resolve(last);
+          return invoke('http.read', readMeta(head.id, opts)).then(function(res) {
+            var out = Object.assign({}, res);
+            if (mode === 'bytes') out.bytes = res.bytes || new Uint8Array(0);
+            if (res.done) finish(res.status);
+            return out;
+          });
+        },
+        close: function() { return invoke('http.close', { id: head.id }); }
+      });
+    });
+  }
+  function batchStream(requests, opts) {
+    return invoke('http.batchOpen', Object.assign({}, opts || {}, { requests: requestList(requests) })).then(function(head) {
+      var finished = head.total === 0;
+      return {
+        id: head.id,
+        total: head.total,
+        next: function(waitOpts) {
+          if (finished) return Promise.resolve({ item: null, pending: 0, done: true });
+          return invoke('http.batchNext', readMeta(head.id, waitOpts)).then(function(res) {
+            if (res.item && res.bytes) res.item.bytes = res.bytes;
+            if (res.pending === 0) finished = true;
+            return { item: res.item, pending: res.pending, done: res.done };
+          });
+        },
+        cancel: function() { finished = true; return invoke('http.close', { id: head.id }); }
+      };
+    });
+  }
+  function wsSend(id, message) {
+    return typeof message === 'string' ? invoke('ws.send', { id: String(id), text: message })
+      : invoke('ws.send', { id: String(id) }, binaryBody(message));
+  }
+  function wsRead(id, opts) {
+    return invoke('ws.read', readMeta(id, opts)).then(function(res) {
+      var all = res.bytes || new Uint8Array(0);
+      var out = { closed: res.closed, frames: res.frames.map(function(frame) {
+        return typeof frame.text === 'string' ? { text: frame.text } : { bytes: all.slice(frame.offset, frame.offset + frame.length) };
+      }) };
+      ['code', 'reason', 'error'].forEach(function(key) { if (res[key] !== undefined) out[key] = res[key]; });
+      return out;
+    });
+  }
   window.qingye = Object.freeze({
     initData: window.__QINGYE_INIT__,
     invoke: publicInvoke,
@@ -827,8 +1067,20 @@ ${backgroundRule}body {
       return invoke('plugin.call', meta);
     },
     onMessage: function(fn) { listeners.add(fn); return function() { listeners.delete(fn); }; },
-    close: function() { return invoke('ui.closePanel', {}); },
-    env: Object.freeze({ info: function() { return invoke('env.info', {}); } }),
+    // 带上 result 时，同一插件里被它盖住的面板在 ui.onResume 里收到。
+    close: function(result) { return invoke('ui.closePanel', { result: result === undefined ? null : result }); },
+    lifecycle: Object.freeze({
+      onForeground: function(fn) { return addNavListener(lifecycleListeners.appForeground, fn, null); },
+      onBackground: function(fn) { return addNavListener(lifecycleListeners.appBackground, fn, null); },
+      onNetworkChange: function(fn) {
+        if (typeof fn === 'function') invoke('ui.watchNetwork', {}).catch(function() {});
+        return addNavListener(lifecycleListeners.networkChange, fn, null);
+      }
+    }),
+    env: Object.freeze({
+      info: function() { return invoke('env.info', {}); },
+      network: function() { return invoke('env.network', {}); }
+    }),
     // 与后台脚本同名：面板里直接用浏览器计时器，不占宿主调用名额。
     sleep: function(ms) {
       var n = Number(ms);
@@ -872,6 +1124,7 @@ ${backgroundRule}body {
       readBytes: function(path) { return invoke('fs.readBytes', { path: String(path || '') }); },
       writeText: function(path, text) { return invoke('fs.writeText', { path: String(path || ''), text: String(text == null ? '' : text) }); },
       writeBytes: function(path, bytes) { return invoke('fs.writeBytes', { path: String(path || '') }, bytes); },
+      appendBytes: function(path, bytes) { return invoke('fs.appendBytes', { path: String(path || '') }, bytes); },
       list: function(path, opts) { return invoke('fs.list', { path: String(path || ''), recursive: Boolean(opts && opts.recursive) }); },
       stat: function(path) { return invoke('fs.stat', { path: String(path || '') }); },
       mkdir: function(path) { return invoke('fs.mkdir', { path: String(path || '') }); },
@@ -882,8 +1135,8 @@ ${backgroundRule}body {
       get: function(url, opts) { return invoke('http.request', Object.assign({}, opts || {}, { url: url, method: 'GET' })); },
       post: function(url, body, opts) { return invoke('http.request', Object.assign({}, opts || {}, { url: url, method: 'POST', body: body })); },
       batch: function(requests, opts) {
-        var list = Array.isArray(requests) ? requests.map(function(r) { return typeof r === 'string' ? { url: r, method: 'GET' } : (r || {}); }) : [];
-        var meta = { requests: list };
+        var meta = { requests: requestList(requests) };
+        if (opts && typeof opts === 'object' && opts.cancelKey) meta.cancelKey = String(opts.cancelKey);
         if (opts && typeof opts === 'object' && typeof opts.concurrency === 'number') meta.concurrency = opts.concurrency;
         if (opts && typeof opts === 'object' && opts.minIntervalMs !== undefined && opts.minIntervalMs !== null) {
           meta.minIntervalMs = opts.minIntervalMs;
@@ -907,7 +1160,27 @@ ${backgroundRule}body {
         });
       },
       all: function(requests, opts) { return window.qingye.http.batch(requests, opts); },
+      batchStream: batchStream,
+      stream: function(url, opts) { return httpStream(typeof url === 'string' ? Object.assign({}, opts || {}, { url: url }) : (url || {})); },
+      download: function(url, path, opts) { return invokeWithBody('http.download', Object.assign({}, opts || {}, { url: String(url), path: String(path) })); },
+      cancel: function(cancelKey) { return invoke('http.cancel', { cancelKey: String(cancelKey == null ? '' : cancelKey) }); },
+      cookieNames: function(url) { return invoke('http.cookieNames', { url: String(url || '') }); },
       clearCookies: function(url) { return invoke('http.clearCookies', url ? { url: String(url) } : {}); }
+    }),
+    ws: Object.freeze({
+      open: function(spec) {
+        return invoke('ws.open', typeof spec === 'string' ? { url: spec } : (spec || {})).then(function(head) {
+          return {
+            id: head.id,
+            send: function(message) { return wsSend(head.id, message); },
+            read: function(opts) { return wsRead(head.id, opts); },
+            close: function() { return invoke('ws.close', { id: head.id }); }
+          };
+        });
+      },
+      send: wsSend,
+      read: wsRead,
+      close: function(id) { return invoke('ws.close', { id: String(id) }); }
     }),
     // 用户自定义镜像等清单外域名：宿主弹窗确认后加入本插件白名单（须由用户点击触发）。
     network: Object.freeze({
@@ -924,14 +1197,37 @@ ${backgroundRule}body {
     }),
     reader: Object.freeze({
       getBookContext: function() { return invoke('reader.getBookContext', {}); },
+      getLastBookContext: function() { return invoke('reader.getLastBookContext', {}); },
+      getToc: function(options) {
+        return invoke('reader.getToc', typeof options === 'string' ? { bookUrl: options } : (options || {}));
+      },
+      getBookInfo: function(options) {
+        return invoke('reader.getBookInfo', typeof options === 'string' ? { bookUrl: options } : (options || {}));
+      },
+      getChapterText: function(chapterIndex) { return invoke('reader.getChapterText', { chapterIndex: chapterIndex }); },
+      peekChapters: function(chapterIndexes) { return invoke('reader.peekChapters', { chapterIndexes: chapterIndexes || [] }); },
+      getContentTask: function(chapterIndex) {
+        return invoke('reader.getContentTask', chapterIndex === undefined || chapterIndex === null ? {} : { chapterIndex: Number(chapterIndex) });
+      },
       invalidateContent: function(options) {
         return invoke('reader.invalidateContent', typeof options === 'number' ? { chapterIndex: options } : (options || {}));
       },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
       addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
       deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
+      addAnnotations: function(specs) { return invoke('reader.addAnnotations', { annotations: specs || [] }); },
+      deleteAnnotations: function(ids) { return invoke('reader.deleteAnnotations', { ids: ids || [] }); },
       getBookmarks: function() { return invoke('reader.getBookmarks', {}); },
       addBookmark: function(spec) { return invoke('reader.addBookmark', spec || {}); }
+    }),
+    bookshelf: Object.freeze({
+      list: function(options) { return invoke('bookshelf.list', options || {}); },
+      openBook: function(bookUrl, options) {
+        if (!takeGesture('bookshelf.openBook')) {
+          return Promise.reject(new Error('bookshelf.openBook 必须在用户点击等交互中调用'));
+        }
+        return invoke('bookshelf.openBook', Object.assign({}, options || {}, { bookUrl: String(bookUrl == null ? '' : bookUrl) }));
+      }
     }),
     source: Object.freeze({
       getSummary: function() { return invoke('source.getSummary', {}); },
@@ -995,11 +1291,12 @@ ${backgroundRule}body {
         if (o.timeoutMs !== undefined && o.timeoutMs !== null) meta.timeoutMs = Number(o.timeoutMs);
         return invoke('source.search', meta);
       },
-      openBook: function(itemId) {
+      openBook: function(target, options) {
         if (!takeGesture('source.openBook')) {
           return Promise.reject(new Error('source.openBook 必须在用户点击等交互中调用'));
         }
-        return invoke('source.openBook', { itemId: String(itemId || '') });
+        return invoke('source.openBook', Object.assign({}, options || {}, target && typeof target === 'object'
+          ? { book: target } : { itemId: String(target || '') }));
       }
     }),
     plugin: Object.freeze({
@@ -1075,6 +1372,26 @@ ${backgroundRule}body {
       getSummary: function() { return invoke('eyeTurn.getSummary', {}); },
       openRoute: function(target) { return invoke('eyeTurn.openRoute', { target: String(target || '') }); }
     }),
+    speech: Object.freeze({
+      speak: speak,
+      stop: function() { return invoke('speech.stop', {}); },
+      get speaking() { return speechBusy(); },
+      getState: function() { return invoke('speech.getState', {}); },
+      getVoices: function() { return invoke('speech.getVoices', {}); },
+      onStateChange: function(fn) {
+        if (typeof fn !== 'function') return function() {};
+        var wrapped = function(msg) {
+          if (msg && typeof msg === 'object' && msg.type === 'speech.state') {
+            fn({ id: msg.id, state: msg.state, code: msg.code, message: msg.message });
+          }
+        };
+        listeners.add(wrapped);
+        return function() { listeners.delete(wrapped); };
+      }
+    }),
+    tts: Object.freeze({
+      refreshVoices: function() { return invoke('tts.refreshVoices', {}); }
+    }),
     audio: Object.freeze({
       ambient: Object.freeze({
         play: function(spec) { return invoke('audio.ambient.play', spec || {}); },
@@ -1118,7 +1435,16 @@ ${backgroundRule}body {
           return invoke('audio.player.setQueue', meta);
         },
         setSpeed: function(speed) { return invoke('audio.player.setSpeed', { speed: Number(speed || 1) }); },
-        setTimer: function(minutes) { return invoke('audio.player.setTimer', { minutes: Number(minutes || 0) }); },
+        setTimer: function(minutes, options) {
+          return invoke('audio.player.setTimer', {
+            minutes: Number(minutes || 0),
+            fadeOutSeconds: Number((options && options.fadeOutSeconds) || 0)
+          });
+        },
+        setVolume: function(volume) { return invoke('audio.player.setVolume', { volume: Number(volume) }); },
+        updateTrackSource: function(index, spec) {
+          return invoke('audio.player.updateTrackSource', Object.assign({}, spec || {}, { index: Number(index) }));
+        },
         getState: function() { return invoke('audio.player.getState', {}); },
         setLevelSampling: function(opts) {
           var o = opts && typeof opts === 'object' ? opts : { enabled: Boolean(opts) };
@@ -1219,6 +1545,14 @@ ${backgroundRule}body {
       onBack: function(fn) { return addNavListener(backListeners, fn, null); },
       onRefresh: function(fn) { return addNavListener(refreshListeners, fn, syncRefreshHandling); },
       onAction: function(fn) { return addNavListener(actionListeners, fn, null); },
+      onResume: function(fn) { return addNavListener(lifecycleListeners.navResume, fn, null); },
+      haptic: function(strength) { return invoke('ui.haptic', { strength: strength === 'heavy' ? 'heavy' : 'light' }); },
+      verifyWeb: function(spec) {
+        if (!takeGesture('ui.verifyWeb')) {
+          return Promise.reject(new Error('ui.verifyWeb 必须在用户点击等交互中调用'));
+        }
+        return invoke('ui.verifyWeb', Object.assign({}, spec && typeof spec === 'object' ? spec : {}, { detail: true }));
+      },
       toast: function(message) { return invoke('ui.toast', { message: message }); },
       pickFile: function(spec) {
         var s = spec || {};
@@ -1226,6 +1560,7 @@ ${backgroundRule}body {
           return Promise.reject(new Error('ui.pickFile 必须在用户点击等交互中调用'));
         }
         return invoke('ui.pickFile', s).then(function(res) {
+          if (s.multiple === true) return splitFiles(res);
           if (res && typeof res === 'object' && !res.dataPath && s.as !== 'text' && !(res.bytes instanceof Uint8Array)) {
             res.bytes = new Uint8Array(0);
           }

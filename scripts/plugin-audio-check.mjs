@@ -28,6 +28,7 @@ vm.runInContext(
     '\n' +
     stripImportsAndExports(readEtsModule('host/PluginHostPort.ts')) +
     stripImportsAndExports(readEtsModule('host/PluginFileCache.ts')) +
+    stripImportsAndExports(readEtsModule('host/PluginNetSessions.ts')) +
     '\n' +
     stripImportsAndExports(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = { validatePluginManifest, assertPluginCallPermitted, requiresWebParseGate, PluginHostDispatcher };',
@@ -845,6 +846,220 @@ assert.equal(activeAvSessions.size, 0, 'All AVSessions must be destroyed when au
     [],
     `Delayed prepare / TTS reuse triggered AVPlayer state-machine violation: ${avPlayerStateViolations.join('; ')}`
   );
+}
+
+// ==================== 2c. 懒解析队列、音量与定时渐弱 ====================
+{
+  const PID = 'io.qingye.sample.album';
+  const { PluginAudioResolveError } = vm.runInContext('({ PluginAudioResolveError })', runtimeSandbox);
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const requests = [];
+  let answer = async (request) => ({ source: { kind: 'url', location: `https://cdn.example.com/${request.trackId}.mp3` }, durationMs: 61000 });
+  player.install(() => fakeUiContext, (pid, st) => playerEvents.push({ pid, st }), async () => new Uint8Array(), null, null,
+    async (pluginId, handler, request) => {
+      requests.push({ pluginId, handler, ...plain(request) });
+      return answer(request);
+    });
+  const lazyTrack = (n) => ({ id: `e${n}`, title: `第 ${n} 集`, artist: '', album: '', description: '', durationMs: 0,
+    source: { kind: 'url', location: '' }, lazy: { handler: 'resolveTrack', payload: { n } } });
+  const spec = (tracks, extra = {}) => ({ pluginName: '长专辑', showTitle: '长专辑', panel: '', tabId: '', index: 0,
+    positionMs: 0, speed: 1, autoNext: true, tracks, ...extra });
+  const tracks = Array.from({ length: 988 }, (_, i) => lazyTrack(i + 1));
+
+  let state = await player.play(PID, spec(tracks, { index: 2, positionMs: 5000 }));
+  await flush();
+  assert.equal(state.state, 'playing');
+  assert.equal(state.trackCount, 988, '原生播放页看得到整张专辑');
+  assert.equal(state.index, 2);
+  assert.deepEqual(requests, [{ pluginId: PID, handler: 'resolveTrack', trackId: 'e3', index: 2, title: '第 3 集',
+    payload: { n: 3 }, reason: 'play', positionMs: 5000 }], '起播只向插件要当前这一集');
+  assert.equal(createdPlayers.at(-1)._mediaSource.url, 'https://cdn.example.com/e3.mp3');
+
+  await player.next(PID);
+  assert.equal(requests.at(-1).reason, 'next');
+  assert.equal(requests.at(-1).trackId, 'e4');
+  await player.previous(PID);
+  assert.equal(requests.length, 2, '没过期的地址直接用，不重复要');
+  createdPlayers.at(-1).state = 'completed';
+  player.onPlaybackCompleted();
+  await flush(); await flush();
+  assert.equal(player.getState(PID).index, 3, '播完自动到下一集');
+
+  // 要地址时上一集停声；暂停就丢掉结果，继续播放时重新要。
+  let release;
+  answer = () => new Promise((resolve) => { release = () => resolve({ source: { kind: 'url', location: 'https://cdn.example.com/slow.mp3' } }); });
+  const jumping = player.jumpTo(PID, 10);
+  await flush();
+  assert.equal(createdPlayers.at(-1).state, 'paused', '等地址时上一集不再出声');
+  assert.equal(player.getState(PID).state, 'loading');
+  const made = createdPlayers.length;
+  player.onPositionChanged(99999, 100000);
+  assert.equal(player.getState(PID).positionMs, 0, '上一集的进度不会记到这一集');
+  await player.pause(PID);
+  assert.equal(player.getState(PID).state, 'paused');
+  release();
+  await jumping;
+  await flush();
+  assert.equal(createdPlayers.length, made, '暂停之后到的地址不会突然响起');
+  answer = async (request) => ({ source: { kind: 'url', location: `https://cdn.example.com/${request.trackId}-b.mp3` }, expiresAt: Date.now() + 60000 });
+  await player.resume(PID);
+  assert.equal(player.getState(PID).state, 'playing');
+  assert.equal(createdPlayers.at(-1)._mediaSource.url, 'https://cdn.example.com/e11-b.mp3');
+
+  // 连续切集只认最后一次。
+  const gates = [];
+  answer = (request) => new Promise((resolve) => gates.push(() => resolve({ source: { kind: 'url', location: `https://cdn.example.com/${request.trackId}-c.mp3` } })));
+  const first = player.jumpTo(PID, 20);
+  await flush();
+  const second = player.jumpTo(PID, 21);
+  await flush();
+  gates[1](); gates[0]();
+  await Promise.all([first, second]);
+  await flush();
+  assert.equal(createdPlayers.at(-1)._mediaSource.url, 'https://cdn.example.com/e22-c.mp3');
+  assert.equal(player.getState(PID).index, 21);
+
+  // 之前要到的地址提前失效：自动重新要一次再播。
+  const cachedTracks = [lazyTrack(1), lazyTrack(2)];
+  cachedTracks[0].source = { kind: 'url', location: 'https://cdn.example.com/broken-old.mp3' };
+  requests.length = 0;
+  answer = async () => ({ source: { kind: 'url', location: 'https://cdn.example.com/fresh.mp3' } });
+  state = await player.play(PID, spec(cachedTracks));
+  assert.equal(state.state, 'playing');
+  assert.deepEqual(requests.map((r) => r.reason), ['expired']);
+  // 过了有效期的地址不再拿去试。
+  cachedTracks[1].source = { kind: 'url', location: 'https://cdn.example.com/old.mp3' };
+  cachedTracks[1].expiresAt = Date.now() - 1000;
+  await player.next(PID);
+  assert.equal(requests.length, 2);
+  assert.equal(createdPlayers.at(-1)._mediaSource.url, 'https://cdn.example.com/fresh.mp3');
+
+  // 插件说明原因：默认跳下一集，skip: false 停在这一集；重试时重新要。
+  playerEvents.length = 0;
+  answer = async (request) => {
+    if (request.trackId === 'e1') throw new PluginAudioResolveError('这一集需要购买', 'paid', true);
+    return { source: { kind: 'url', location: 'https://cdn.example.com/ok.mp3' } };
+  };
+  state = await player.play(PID, spec([lazyTrack(1), lazyTrack(2)]));
+  assert.equal(state.index, 1);
+  assert.equal(state.state, 'playing');
+  assert.equal(state.errorCode, '');
+  assert.ok(playerEvents.some(({ st }) => st.state === 'error' && st.index === 0 && st.errorCode === 'paid' && /购买/.test(st.error)));
+  let loggedIn = false;
+  answer = async () => {
+    if (!loggedIn) throw new PluginAudioResolveError('请先登录', 'login_required', false);
+    return { source: { kind: 'url', location: 'https://cdn.example.com/login-ok.mp3' } };
+  };
+  state = await player.play(PID, spec([lazyTrack(1), lazyTrack(2)]));
+  assert.equal(state.state, 'error');
+  assert.equal(state.index, 0, '登录失效时停在这一集');
+  assert.equal(state.errorCode, 'login_required');
+  loggedIn = true;
+  state = await player.resume(PID);
+  assert.equal(state.state, 'playing');
+  assert.equal(requests.at(-1).reason, 'retry');
+
+  // 插件主动换地址：停在错误上时从原位置接着播。
+  answer = async () => { throw new PluginAudioResolveError('没有地址', '', false); };
+  await player.play(PID, spec([lazyTrack(5)], { positionMs: 7000 }));
+  assert.equal(player.getState(PID).state, 'error');
+  state = await player.updateTrackSource(PID, 0, { source: { kind: 'url', location: 'https://cdn.example.com/pushed.mp3' } });
+  assert.equal(state.state, 'playing');
+  assert.equal(createdPlayers.at(-1)._mediaSource.url, 'https://cdn.example.com/pushed.mp3');
+  assert.equal((await player.updateTrackSource('other.plugin', 0, { source: { kind: 'url', location: 'x' } })).isOwner, false);
+
+  // 换队列时正在播的那一集不用再要地址。
+  requests.length = 0;
+  await player.setQueue(PID, [lazyTrack(4), lazyTrack(5), lazyTrack(6)]);
+  assert.equal(player.getState(PID).index, 1);
+  await player.jumpTo(PID, 1);
+  assert.equal(requests.length, 0);
+
+  // 音量：主音频自己的音量，切集后仍在；停止后还原。
+  state = await player.setVolume(PID, 0.5);
+  assert.equal(state.volume, 0.5);
+  assert.equal(createdPlayers.at(-1).volume, 0.5);
+  answer = async () => ({ source: { kind: 'url', location: 'https://cdn.example.com/n.mp3' } });
+  await player.next(PID);
+  assert.equal(createdPlayers.at(-1).volume, 0.5, '下一集沿用同样的音量');
+
+  // 定时渐弱：剩余时间越少越轻，延长定时后恢复，停住之后音量还原。
+  const playback = RemoteAudioPlayback.get();
+  state = await player.setTimer(PID, 1, 30);
+  assert.equal(state.timerFadeOutSeconds, 30);
+  assert.equal(createdPlayers.at(-1).volume, 0.5);
+  playback.sleepEndAt = Date.now() + 15000;
+  playback.updateSleepFade();
+  assert.ok(Math.abs(createdPlayers.at(-1).volume - 0.25) < 0.01, `渐弱到一半: ${createdPlayers.at(-1).volume}`);
+  playback.extendSleepTimer(5);
+  playback.updateSleepFade();
+  assert.equal(createdPlayers.at(-1).volume, 0.5);
+  playback.sleepEndAt = Date.now() - 1;
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(createdPlayers.at(-1).state, 'paused', '到点停下');
+  assert.equal(createdPlayers.at(-1).volume, 0.5, '停住后音量还原，下次播放不是静音');
+
+  // 上一集还在缓冲时切到要取地址的一集：半途的播放器作废；定时到点时也不会再开始播。
+  deferPrepareDelayMs = 60;
+  const direct = { ...lazyTrack(30), lazy: undefined, source: { kind: 'url', location: 'https://cdn.example.com/direct.mp3' } };
+  let late;
+  answer = () => new Promise((resolve) => { late = () => resolve({ source: { kind: 'url', location: 'https://cdn.example.com/late.mp3' } }); });
+  const buffering = player.play(PID, spec([direct, lazyTrack(31)]));
+  await flush();
+  const pendingPlayer = createdPlayers.at(-1);
+  const switching = player.next(PID);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.notEqual(pendingPlayer.state, 'playing', '半途的上一集不会随后响起');
+  deferPrepareDelayMs = 0;
+  await player.setTimer(PID, 1);
+  playback.sleepEndAt = Date.now() - 1;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const beforeLate = createdPlayers.length;
+  late();
+  await Promise.all([buffering, switching]);
+  await flush();
+  assert.equal(createdPlayers.length, beforeLate, '定时到点后要到的地址不再播放');
+  assert.equal(player.getState(PID).state, 'paused');
+
+  await player.stop(PID);
+  assert.equal(player.getState(PID).volume, 1);
+  assert.equal(playback.baseVolume, 1, '还给听书时音量已还原');
+  assert.equal(avPlayerStateViolations.length, 0, avPlayerStateViolations.join('\n'));
+
+  // 能力守卫：长队列只能是懒解析曲目。
+  const lazySpec = (n) => ({ id: `e${n}`, title: `${n}`, lazySource: { handler: 'resolveTrack', payload: { n } } });
+  const allow = (manifest, tracksMeta) => assertPluginCallPermitted(manifest, 'audio.player.play', { tracks: tracksMeta }, false);
+  allow(podcastManifest, Array.from({ length: 4984 }, (_, i) => lazySpec(i)));
+  assert.throws(() => allow(podcastManifest, Array.from({ length: 5001 }, (_, i) => lazySpec(i))), /最多允许 5000/);
+  assert.throws(() => allow(podcastManifest, Array.from({ length: 201 }, (_, i) =>
+    ({ title: `${i}`, url: 'https://cdn.podcast.example.com/a.mp3' }))), /lazySource/);
+  assert.throws(() => allow(podcastManifest, [{ title: 'x', lazySource: { handler: 'a b' } }]), /函数名/);
+  assert.throws(() => allow(podcastManifest, [{ title: 'x', lazySource: { handler: 'f', payload: { x: 'y'.repeat(3000) } } }]), /2048/);
+  assert.throws(() => allow({ ...podcastManifest, runtime: 'html' }, [lazySpec(1)]), /后台脚本/);
+
+  const calls = [];
+  const dispatcher = new PluginHostDispatcher({
+    isWebParseEnabled: () => false,
+    exists: async (p) => p.endsWith('data/ok.mp3'),
+    resolveHostAddresses: async () => ['93.184.216.34'],
+    audioPlayerSetTimer: async (...args) => { calls.push(args); return {}; },
+    audioPlayerSetVolume: async (...args) => { calls.push(args); return {}; },
+    audioPlayerUpdateTrackSource: async (...args) => { calls.push(plain(args)); return {}; }
+  }, () => ({}), async () => {});
+  const send = (method, meta) => dispatcher.dispatch(podcastManifest, '/plugins/podcast', method, JSON.stringify(meta));
+  await send('audio.player.setTimer', { minutes: 15, fadeOutSeconds: 90 });
+  await send('audio.player.setTimer', { minutes: 1, fadeOutSeconds: 600 });
+  await send('audio.player.setVolume', { volume: 3 });
+  await send('audio.player.updateTrackSource', { index: 4, url: 'https://cdn.podcast.example.com/n.mp3', expiresAt: 1800000000 });
+  assert.deepEqual(calls, [
+    ['io.qingye.test.podcast', 15, 90],
+    ['io.qingye.test.podcast', 1, 60],
+    ['io.qingye.test.podcast', 1],
+    ['io.qingye.test.podcast', 4, { source: { kind: 'url', location: 'https://cdn.podcast.example.com/n.mp3' }, expiresAt: 1800000000000 }]
+  ]);
+  await assert.rejects(send('audio.player.updateTrackSource', { index: 0, url: 'https://evil.example.net/n.mp3' }), /白名单/);
+  await assert.rejects(send('audio.player.updateTrackSource', { index: 0, dataPath: 'data/none.mp3' }), /不存在/);
+  assert.equal((await dispatcher.resolveAudioTrackSource(podcastManifest, '/plugins/podcast', { dataPath: 'data/ok.mp3', durationMs: 5 }, 'x')).durationMs, 5);
 }
 
 // ==================== 3. Cross-layer wiring & sample plugin validation ====================

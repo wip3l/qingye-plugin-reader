@@ -344,6 +344,7 @@ export class AppDataBackupService {
     'settings_search': '设置搜索的最近记录，随用随记',
     'search_source_script': '书源用字缓存，用的时候会重新判断',
     'cover_failures': '缓存',
+    'plugin_tts_voices': '插件列出的朗读音色，换设备后会重新获取',
     'change_source_result_cache': '缓存',
     'explore_result_cache': '缓存',
     'reader_open_snapshots': '缓存',

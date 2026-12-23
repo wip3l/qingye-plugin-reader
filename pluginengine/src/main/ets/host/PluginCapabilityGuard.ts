@@ -6,12 +6,24 @@ import {
   matchesDomainAllowlist,
   splitHostPort,
   normalizeSafePluginRelPath,
+  PluginHomeTabContribution,
   PluginManifest,
   PluginPermission,
   PluginSettingValue,
-  requiresWebParseGate
+  requiresWebParseGate,
+  resolveManifestContentSource
 } from '../spec/PluginManifest';
 import { PluginFileCache } from './PluginFileCache';
+import {
+  packSocketFrames,
+  PluginBatchStream,
+  PluginBatchStreamItem,
+  PluginNetHandle,
+  PluginNetSessions,
+  PluginSseEvent,
+  SseParser,
+  Utf8StreamDecoder
+} from './PluginNetSessions';
 import {
   PluginAccountRouteTarget,
   PluginAesOptions,
@@ -24,17 +36,24 @@ import {
   PluginAudioCoverSpec,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
+  PluginAudioLazySource,
   PluginAudioTrackResolved,
+  PluginAudioTrackSourceUpdate,
+  PluginCancelToken,
   PluginCastRouteTarget,
   PluginDomainGrantRequest,
   PluginEngineHostPort,
   PluginLoginWebResult,
   PluginLoginWebSpec,
+  PluginPanelOpenSpec,
+  PluginPickedFile,
+  PluginVerifyWebSpec,
   PluginEyeTurnRouteTarget,
   PluginHttpError,
   pluginHttpErrorCode,
   PluginHttpRequest,
   PluginHttpResponse,
+  PluginHttpStream,
   PluginInstallErrorCode,
   PluginInstallRequest,
   PluginManagerRouteOptions,
@@ -42,9 +61,13 @@ import {
   PluginMimoRouteTarget,
   PluginPickFileSource,
   PluginResolvedAudioSource,
+  PluginSocket,
+  PluginSocketFrame,
   PluginSourceRouteTarget,
   PluginSourceExploreOptions,
+  PluginSourceOpenRequest,
   PluginSourceSearchRequest,
+  PluginSpeechRequest,
   PluginSyncRouteTarget,
   PluginVideoDrmSpec,
   PluginVideoPlaySpec,
@@ -93,6 +116,15 @@ export interface HostDispatchOptions {
   interactive?: boolean;
   /** 正在正文处理链里（contentProcessor 或它的补全函数）。 */
   contentPipeline?: boolean;
+  /** 后台脚本的这一次调用；面板直接发起的没有。 */
+  run?: PluginRunContext;
+}
+
+export interface PluginRunContext {
+  id: string;
+  /** 到这个时刻还没跑完就会被中止。 */
+  deadlineAt: number;
+  cancel: PluginCancelToken;
 }
 
 const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Map<string, PluginPermission>([
@@ -116,20 +148,43 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['cache.usage', 'storage'],
   ['fs.writeText', 'storage'],
   ['fs.writeBytes', 'storage'],
+  ['fs.appendBytes', 'storage'],
   ['fs.mkdir', 'storage'],
   ['fs.rename', 'storage'],
   ['fs.remove', 'storage'],
   ['http.request', 'network'],
   ['http.batch', 'network'],
   ['http.clearCookies', 'network'],
+  ['http.cookieNames', 'network'],
+  ['http.cancel', 'network'],
+  ['http.download', 'network'],
+  ['http.open', 'network'],
+  ['http.read', 'network'],
+  ['http.close', 'network'],
+  ['http.batchOpen', 'network'],
+  ['http.batchNext', 'network'],
+  ['ws.open', 'network'],
+  ['ws.send', 'network'],
+  ['ws.read', 'network'],
+  ['ws.close', 'network'],
   ['network.requestDomain', 'network'],
   ['network.grantedDomains', 'network'],
   ['network.revokeDomain', 'network'],
   ['reader.getBookContext', 'bookshelf.read'],
+  ['reader.getLastBookContext', 'bookshelf.read'],
+  ['reader.getToc', 'bookshelf.read'],
+  ['reader.getBookInfo', 'bookshelf.read'],
+  ['reader.getChapterText', 'reader.content'],
+  ['reader.peekChapters', 'reader.content'],
+  ['bookshelf.list', 'bookshelf.list'],
+  ['bookshelf.openBook', 'bookshelf.list'],
   ['reader.invalidateContent', 'reader.content'],
+  ['reader.getContentTask', 'reader.content'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
   ['reader.deleteAnnotation', 'annotations.write'],
+  ['reader.addAnnotations', 'annotations.write'],
+  ['reader.deleteAnnotations', 'annotations.write'],
   ['reader.getBookmarks', 'annotations.read'],
   ['reader.addBookmark', 'annotations.write'],
   ['ui.verifyWeb', 'webview.verify'],
@@ -178,6 +233,11 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['aiSubtitle.openRoute', 'ai.subtitle.manage'],
   ['eyeTurn.getSummary', 'ai.eyeturn.manage'],
   ['eyeTurn.openRoute', 'ai.eyeturn.manage'],
+  ['speech.speak', 'speech'],
+  ['speech.stop', 'speech'],
+  ['speech.getState', 'speech'],
+  ['speech.getVoices', 'speech'],
+  ['tts.refreshVoices', 'tts'],
   ['audio.ambient.play', 'audio.ambient'],
   ['audio.ambient.setVolume', 'audio.ambient'],
   ['audio.ambient.setMasterVolume', 'audio.ambient'],
@@ -200,6 +260,8 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['audio.player.setQueue', 'audio.playback'],
   ['audio.player.setSpeed', 'audio.playback'],
   ['audio.player.setTimer', 'audio.playback'],
+  ['audio.player.setVolume', 'audio.playback'],
+  ['audio.player.updateTrackSource', 'audio.playback'],
   ['audio.player.getState', 'audio.playback'],
   ['audio.player.setLevelSampling', 'audio.playback'],
   ['video.player.play', 'video.playback'],
@@ -222,6 +284,34 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
 
 /** kv / cache 批量接口一次最多多少个键。 */
 const MAX_BATCH_KEYS: number = 500;
+const MAX_PLUGIN_TOC_ENTRIES: number = 20000;
+const MAX_PLUGIN_SHELF_PAGE: number = 500;
+const MAX_PLUGIN_PEEK_CHAPTERS: number = 10;
+const MAX_ANNOTATION_BATCH: number = 200;
+
+/** 数字参数取整并夹在范围内；没给或不是数字时用默认值。 */
+export function clampPluginInteger(raw: unknown, fallback: number, min: number, max: number): number {
+  const value = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+export function normalizePluginBookUrl(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+/** 章节序号列表：去重、保持顺序，一次最多 10 章。 */
+export function normalizePluginChapterIndexes(raw: unknown): number[] {
+  const out: number[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const index = item === undefined || item === null || item === '' ? NaN : Number(item);
+    if (!Number.isInteger(index) || index < 0) throw new Error('chapterIndex 必须是非负整数');
+    if (out.indexOf(index) < 0) out.push(index);
+  }
+  if (out.length === 0) throw new Error('需要给出章节序号');
+  if (out.length > MAX_PLUGIN_PEEK_CHAPTERS) throw new Error(`一次最多读取 ${MAX_PLUGIN_PEEK_CHAPTERS} 章`);
+  return out;
+}
 const MAX_CLIPBOARD_TEXT_CHARS: number = 1024 * 1024;
 export const MAX_HTTP_SLICE_BYTES: number = 16 * 1024 * 1024;
 export const DEFAULT_HTTP_SLICE_BYTES: number = 256 * 1024;
@@ -315,12 +405,14 @@ function normalizeLoginWebNames(raw: unknown, label: string, pattern: RegExp): s
  * ui.loginWeb 的参数：登录地址与取 Cookie 的地址都要过白名单；必须点名要哪些 Cookie / 存储键（不支持「全部」），
  * 这样插件只拿到它说明过的凭据。
  */
+const LOGIN_WEB_COOKIE_NAME: RegExp = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+
 export function normalizeLoginWebRequest(manifest: PluginManifest, meta: Record<string, unknown>): NormalizedLoginWebRequest {
   const url = String(meta['url'] || '').trim();
   assertPluginUrlPermitted(manifest, url);
   const cookieUrlRaw = typeof meta['cookieUrl'] === 'string' ? meta['cookieUrl'].trim() : '';
   if (cookieUrlRaw) assertPluginUrlPermitted(manifest, cookieUrlRaw);
-  const cookieNames = normalizeLoginWebNames(meta['cookieNames'], 'cookieNames', /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/);
+  const cookieNames = normalizeLoginWebNames(meta['cookieNames'], 'cookieNames', LOGIN_WEB_COOKIE_NAME);
   const storageKeys = normalizeLoginWebNames(meta['storageKeys'], 'storageKeys', /^[^\u0000-\u001f\u007f]{1,128}$/);
   if (cookieNames.length === 0 && storageKeys.length === 0) {
     throw new Error('ui.loginWeb 需要 cookieNames 或 storageKeys，写明要取回哪些登录凭据');
@@ -330,6 +422,11 @@ export function normalizeLoginWebRequest(manifest: PluginManifest, meta: Record<
     throw new Error('ui.loginWeb 的 callbackUrlPrefix 必须是合法且安全的 URL 前缀');
   }
   return { url, cookieUrl: cookieUrlRaw || url, cookieNames, storageKeys, callbackUrlPrefix: prefix };
+}
+
+/** 窗口里看到了哪些 Cookie：只给名字，方便插件弄清该点名要哪几个。 */
+function seenCookieNames(source: Record<string, string> | undefined): string[] {
+  return source ? Object.keys(source).filter((name: string): boolean => LOGIN_WEB_COOKIE_NAME.test(name)).slice(0, 100) : [];
 }
 
 /** 只留点名要的键，值截断；宿主多给的一概丢掉。 */
@@ -455,6 +552,110 @@ function usesCookieJar(raw: unknown, label: string): boolean {
   throw new Error(`${label} 的 cookieMode 只能是 "jar" 或 "manual"`);
 }
 
+/** 一次读最多等多久。后台脚本读的时候整个 handler 停在那里，不宜太长。 */
+const MAX_NET_READ_WAIT_MS: number = 30000;
+const DEFAULT_NET_READ_WAIT_MS: number = 10000;
+const MAX_NET_READ_BYTES: number = 1024 * 1024;
+const MAX_STREAM_TOTAL_BYTES: number = 64 * 1024 * 1024;
+const DEFAULT_STREAM_TOTAL_BYTES: number = 16 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: number = 256 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_BYTES: number = 64 * 1024 * 1024;
+const MAX_STREAM_LIFETIME_MS: number = 600000;
+const DEFAULT_STREAM_LIFETIME_MS: number = 120000;
+const MAX_BATCH_STREAM_REQUESTS: number = 256;
+const MAX_WS_MESSAGE_BYTES: number = 4 * 1024 * 1024;
+
+type HttpStreamMode = 'text' | 'bytes' | 'sse';
+
+function boundedInt(raw: unknown, label: string, min: number, max: number, fallback: number): number {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const value = Number(raw);
+  if (typeof raw === 'boolean' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} 必须是 ${min}-${max} 之间的数`);
+  }
+  return Math.floor(value);
+}
+
+function normalizeStreamMode(raw: unknown): HttpStreamMode {
+  if (raw === undefined || raw === null || raw === '' || raw === 'text') return 'text';
+  if (raw === 'bytes' || raw === 'sse') return raw;
+  throw new Error('http.stream 的 mode 只能是 "text"、"bytes" 或 "sse"');
+}
+
+/** 取消用的名字；不给就不能从别处取消。 */
+function normalizeCancelKey(raw: unknown, label: string): string {
+  if (raw === undefined || raw === null || raw === '') return '';
+  const key = String(raw);
+  if (key.length > 128) throw new Error(`${label} 的 cancelKey 最多 128 个字符`);
+  return key;
+}
+
+/** 协议版本、线路与缓存三个选项；没写时请求照旧走原来的通道。 */
+function applyHttpTransportOptions(req: PluginHttpRequest, meta: Record<string, unknown>, label: string): PluginHttpRequest {
+  const version = meta['httpVersion'];
+  if (version !== undefined && version !== null && version !== '') {
+    if (String(version) !== '1.1') throw new Error(`${label} 的 httpVersion 只能是 "1.1"`);
+    req.httpVersion = '1.1';
+  }
+  const proxy = meta['proxy'];
+  if (proxy !== undefined && proxy !== null && proxy !== '' && proxy !== 'system') {
+    if (proxy !== 'direct') throw new Error(`${label} 的 proxy 只能是 "system" 或 "direct"`);
+    req.bypassProxy = true;
+  }
+  const cache = meta['cache'];
+  if (cache !== undefined && cache !== null && cache !== '' && cache !== 'default') {
+    if (cache !== 'no-store') throw new Error(`${label} 的 cache 只能是 "default" 或 "no-store"`);
+    req.noStore = true;
+  }
+  return req;
+}
+
+const CHALLENGE_BODY: RegExp = /\/cdn-cgi\/challenge-platform\/|_cf_chl_opt|cf[-_]chl[-_]|cf-turnstile|challenges\.cloudflare\.com/i;
+
+/**
+ * 站点要求先过人机验证（目前只认 Cloudflare）。只看响应头里的明确标记或正文里的验证脚本，
+ * 普通的 403 不算，免得插件叫用户去验证一个根本没有验证的页面。
+ */
+export function httpAccessSignal(status: number, headers: Record<string, string>, body: string): string {
+  if (status !== 401 && status !== 403 && status !== 503) return '';
+  if (/challenge/i.test(headerValue(headers, 'cf-mitigated'))) return 'challenge_required';
+  if (!/cloudflare/i.test(headerValue(headers, 'server')) && !headerValue(headers, 'cf-ray')) return '';
+  return CHALLENGE_BODY.test(body.slice(0, 65536)) ? 'challenge_required' : '';
+}
+
+function responseAccessSignal(resp: PluginHttpResponse): string {
+  if (resp.status !== 401 && resp.status !== 403 && resp.status !== 503) return '';
+  const body = resp.bytes ? new Utf8StreamDecoder().push(resp.bytes.subarray(0, 65536), true) : resp.text || '';
+  return httpAccessSignal(resp.status, resp.headers, body);
+}
+
+/** ws:// 与 wss:// 地址按 http(s) 走同一套白名单、局域网与 DNS 检查。 */
+export function webSocketCheckUrl(raw: unknown): string {
+  const url = String(raw ?? '').trim();
+  const match = /^(wss?):\/\//i.exec(url);
+  if (!match) throw new Error('WebSocket 地址必须以 ws:// 或 wss:// 开头');
+  return `${match[1].toLowerCase() === 'wss' ? 'https' : 'http'}${url.slice(match[1].length)}`;
+}
+
+function plainHeaders(raw: unknown): Record<string, string> | undefined {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, string> : undefined;
+}
+
+interface PluginStreamState {
+  stream: PluginHttpStream;
+  mode: HttpStreamMode;
+  decoder: Utf8StreamDecoder;
+  sse: SseParser;
+  received: number;
+  maxBytes: number;
+}
+
+interface PluginHttpHead {
+  status: number;
+  headers: Record<string, string>;
+  finalUrl: string;
+}
+
 /** kv.set 的 ttlMs → 到期时刻；缺省、非数字或 ≤ 0 表示不过期，返回 0。 */
 function kvExpiresAt(raw: unknown): number {
   const ttlMs = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 0;
@@ -499,6 +700,31 @@ export const MAX_PICK_FILE_INLINE_BYTES: number = 10 * 1024 * 1024;
 /** ui.pickFile 通过 saveTo 直接复制到 data/ 的上限。 */
 export const MAX_PICK_FILE_SAVE_BYTES: number = 64 * 1024 * 1024;
 const MAX_PICK_FILE_EXTENSIONS: number = 32;
+/** ui.pickFile({ multiple: true })：读入内存时合成一份回传，总量要在单次二进制上限（32 MiB）以内；存到 data/ 的放宽。 */
+export const MAX_PICK_FILES_INLINE: number = 20;
+export const MAX_PICK_FILES_SAVE: number = 100;
+const MAX_PICK_FILES_INLINE_TOTAL_BYTES: number = 30 * 1024 * 1024;
+const MAX_PICK_FILES_SAVE_TOTAL_BYTES: number = 256 * 1024 * 1024;
+
+/** 多选存盘的文件名：序号加原名，去掉路径分隔与控制字符，太长时留住扩展名。 */
+export function pickedFileSaveName(index: number, name: string): string {
+  const clean = String(name || '').replace(/[\u0000-\u001f\u007f\/\\:*?"<>|]/g, '_').replace(/^\.+/, '').trim() || 'file';
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : '';
+  const stem = ext ? clean.slice(0, dot) : clean;
+  return `${String(index + 1).padStart(2, '0')}-${stem.slice(0, 80)}${ext}`;
+}
+
+/** 多选的数量上限；插件可以用 maxCount 再收紧。 */
+function normalizePickFileMaxCount(raw: unknown, saving: boolean): number {
+  const most = saving ? MAX_PICK_FILES_SAVE : MAX_PICK_FILES_INLINE;
+  if (raw === undefined || raw === null) return most;
+  const count = Number(raw);
+  if (!Number.isInteger(count) || count < 1 || count > most) {
+    throw new Error(`ui.pickFile 的 maxCount 应为 1-${most} 的整数${saving ? '' : '（配合 saveTo 可到 ' + MAX_PICK_FILES_SAVE + '）'}`);
+  }
+  return count;
+}
 
 /** accept 写 image/* 时展开成的扩展名：网页里能直接显示的常见格式（HEIC 等由宿主转码后交出）。 */
 export const PICK_FILE_WEB_IMAGE_EXTENSIONS: string[] = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
@@ -516,6 +742,42 @@ const PICK_FILE_IMAGE_MIME_EXTENSIONS: Record<string, string[]> = {
   'image/avif': ['avif']
 };
 const PICK_FILE_SOURCES: string[] = ['file', 'image', 'camera'];
+
+function panelOption(meta: Record<string, unknown>, key: string, allowed: string[]): string {
+  const raw = meta[key];
+  if (raw === undefined || raw === null || raw === '') return '';
+  if (typeof raw !== 'string' || !allowed.includes(raw)) {
+    throw new Error(`ui.openPanel 的 ${key} 只能是 ${allowed.map((item: string): string => `"${item}"`).join('、')}`);
+  }
+  return raw;
+}
+
+/** ui.openPanel 的参数：panel 与 tabId 至少给一个；外观字段与清单 homeTabs 同义，给了 tabId 就按那个页签的清单走。 */
+export function normalizePanelOpenSpec(manifest: PluginManifest, meta: Record<string, unknown>): PluginPanelOpenSpec {
+  const tabId = typeof meta['tabId'] === 'string' ? meta['tabId'].trim() : '';
+  const tab = tabId ? (manifest.contributes.homeTabs || []).find((item: PluginHomeTabContribution): boolean => item.id === tabId) : undefined;
+  if (tabId && !tab) throw new Error(`ui.openPanel 的 tabId "${tabId.slice(0, 48)}" 不在本插件的 homeTabs 里`);
+  const spec: PluginPanelOpenSpec = {
+    pluginId: manifest.id,
+    title: String(meta['title'] || manifest.name),
+    panelPath: normalizeSafePluginRelPath(tab ? tab.panel : String(meta['panel'] || '')),
+    initialData: meta['data'],
+    handler: meta['handler'] ? String(meta['handler']) : undefined
+  };
+  if (tab) spec.tabId = tab.id;
+  if (panelOption(meta, 'presentation', ['auto', 'page', 'sheet']) === 'page') spec.presentation = 'page';
+  const navigationStyle = panelOption(meta, 'navigationStyle', ['default', 'custom']);
+  if (navigationStyle === 'custom') spec.navigationStyle = 'custom';
+  const statusBar = panelOption(meta, 'statusBar', ['auto', 'light', 'dark', 'hidden']);
+  if ((meta['capsule'] === false || (statusBar && statusBar !== 'auto')) && navigationStyle !== 'custom' && !tab) {
+    throw new Error('ui.openPanel 的 capsule / statusBar 只在 navigationStyle 为 "custom" 时可用');
+  }
+  if (meta['capsule'] === false) spec.capsule = false;
+  if (statusBar === 'light' || statusBar === 'dark' || statusBar === 'hidden') spec.statusBar = statusBar;
+  if (panelOption(meta, 'backgroundStyle', ['opaque', 'transparent']) === 'transparent') spec.backgroundStyle = 'transparent';
+  if (meta['replace'] === true) spec.replace = true;
+  return spec;
+}
 
 /**
  * 把 accept 规范成小写、不带点的扩展名列表；非法项直接报错，避免静默放宽过滤。
@@ -608,6 +870,46 @@ export function normalizePluginSourcePage(raw: unknown, method: string): number 
     throw new Error(`${method} 的 page 必须是 1-${MAX_PLUGIN_SOURCE_PAGE} 的整数`);
   }
   return page;
+}
+
+/**
+ * source.openBook 的入参：条目 id，或 { book } 描述本插件内容源里的一本书；
+ * 指定了章节就直接从那一章开始读，除非明确 startRead: false。
+ */
+export function normalizePluginSourceOpenRequest(manifest: PluginManifest,
+  meta: Record<string, unknown>): PluginSourceOpenRequest {
+  const request: PluginSourceOpenRequest = { itemId: '', startRead: false, chapterIndex: -1, chapterUrl: '' };
+  const book = meta['book'];
+  if (book !== undefined && book !== null) {
+    if (typeof book !== 'object' || Array.isArray(book)) throw new Error('source.openBook 的 book 必须是对象');
+    const raw = book as Record<string, unknown>;
+    const name = String(raw['name'] ?? '').trim();
+    const bookUrl = String(raw['bookUrl'] ?? '').trim();
+    if (!name || !bookUrl) throw new Error('source.openBook 的 book 必须带 name 与 bookUrl');
+    if (name.length > 200 || bookUrl.length > 4096 || JSON.stringify(raw).length > 32768) {
+      throw new Error('source.openBook 的 book 内容过长');
+    }
+    const contentSourceId = String(raw['contentSourceId'] ?? '').trim();
+    if (!resolveManifestContentSource(manifest, contentSourceId)) {
+      throw new Error('source.openBook 的 book 只能是本插件自己内容源里的书，请检查 contentSourceId');
+    }
+    request.book = { contentSourceId, raw };
+  } else {
+    request.itemId = normalizePluginSourceToken(meta['itemId'], 'source.openBook 的 itemId');
+  }
+  if (meta['chapterIndex'] !== undefined && meta['chapterIndex'] !== null) {
+    const index = Number(meta['chapterIndex']);
+    if (!Number.isInteger(index) || index < 0 || index > 100000) {
+      throw new Error('source.openBook 的 chapterIndex 必须是从 0 开始的整数');
+    }
+    request.chapterIndex = index;
+  }
+  request.chapterUrl = String(meta['chapterUrl'] ?? '').trim();
+  if (request.chapterUrl.length > 4096) throw new Error('source.openBook 的 chapterUrl 过长');
+  const wantsChapter = request.chapterIndex >= 0 || Boolean(request.chapterUrl);
+  request.startRead = meta['startRead'] === undefined || meta['startRead'] === null
+    ? wantsChapter : meta['startRead'] === true;
+  return request;
 }
 
 /** source.search 的选项：sourceIds 限定书源（省略则搜全部已启用书源），limit 截断条数，timeoutMs 到点返回已有结果。 */
@@ -745,6 +1047,10 @@ const PLUGIN_SOURCE_READ_METHODS: ReadonlySet<string> = new Set<string>([
 ]);
 
 const MAX_AUDIO_QUEUE_TRACKS: number = 200;
+/** 队列总条数上限：超出 200 条的部分只能是懒解析曲目（只有标题等信息，播到时才要地址）。 */
+const MAX_AUDIO_QUEUE_TOTAL: number = 5000;
+const MAX_AUDIO_LAZY_PAYLOAD_CHARS: number = 2048;
+const AUDIO_HANDLER_RE: RegExp = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 const MAX_VIDEO_QUEUE_TRACKS: number = 200;
 const MAX_VIDEO_SUBTITLES_PER_TRACK: number = 8;
 const MAX_AUDIO_TIMER_MINUTES: number = 480;
@@ -904,10 +1210,11 @@ function normalizeAudioTrackList(
   if (rawList.length === 0) {
     throw new Error('audio.player 必须提供至少 1 条音频曲目（tracks）');
   }
-  if (rawList.length > MAX_AUDIO_QUEUE_TRACKS) {
-    throw new Error(`audio.player 单次队列最多允许 ${MAX_AUDIO_QUEUE_TRACKS} 条曲目`);
+  if (rawList.length > MAX_AUDIO_QUEUE_TOTAL) {
+    throw new Error(`audio.player 单次队列最多允许 ${MAX_AUDIO_QUEUE_TOTAL} 条曲目`);
   }
 
+  let resolvedCount = 0;
   const tracks: PluginAudioTrackResolved[] = [];
   for (let i = 0; i < rawList.length; i++) {
     const item = rawList[i];
@@ -916,12 +1223,18 @@ function normalizeAudioTrackList(
     }
     const obj = item as Record<string, unknown>;
     const label = `tracks[${i}]`;
-    const source = validateAndParseAudioSource(manifest, obj, pluginDir, label);
+    const lazy = parseAudioLazySource(manifest, obj, label);
+    const source: PluginResolvedAudioSource = lazy && !hasAudioSourceField(obj)
+      ? { kind: 'url', location: '' }
+      : validateAndParseAudioSource(manifest, obj, pluginDir, label);
+    if (!lazy && ++resolvedCount > MAX_AUDIO_QUEUE_TRACKS) {
+      throw new Error(`audio.player 带地址的曲目最多 ${MAX_AUDIO_QUEUE_TRACKS} 条，更长的队列请给曲目声明 lazySource`);
+    }
     const cover = validateAndParseAudioCover(manifest, obj, pluginDir, label);
     const rawId = typeof obj['id'] === 'string' ? obj['id'].trim() : '';
     const title = String(obj['title'] || '').trim().slice(0, 120) || `第 ${i + 1} 集`;
     const durationRaw = Number(obj['durationMs']);
-    tracks.push({
+    const track: PluginAudioTrackResolved = {
       id: (rawId || `track_${i + 1}`).slice(0, 64),
       title,
       artist: String(obj['artist'] || '').trim().slice(0, 80),
@@ -930,9 +1243,59 @@ function normalizeAudioTrackList(
       durationMs: Number.isFinite(durationRaw) && durationRaw > 0 ? Math.floor(durationRaw) : 0,
       source,
       cover
-    });
+    };
+    if (lazy) track.lazy = lazy;
+    const expiresAt = normalizeSourceExpiresAt(obj['expiresAt']);
+    if (expiresAt) track.expiresAt = expiresAt;
+    tracks.push(track);
   }
   return tracks;
+}
+
+function hasAudioSourceField(rawTrack: Record<string, unknown>): boolean {
+  const src = extractRawSourceContainer(rawTrack);
+  return Boolean(src['assetPath'] || src['dataPath'] || src['url']);
+}
+
+/** 曲目的 lazySource：{ handler, payload? }。同时给了地址时先用地址，失效或打不开再调 handler。 */
+function parseAudioLazySource(manifest: PluginManifest, rawTrack: Record<string, unknown>,
+  label: string): PluginAudioLazySource | undefined {
+  const raw = rawTrack['lazySource'];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${label} 的 lazySource 必须是对象`);
+  }
+  if (manifest.runtime === 'html' || manifest.runtime === 'declarative') {
+    throw new Error(`${label} 的 lazySource 需要后台脚本，runtime 为 "${manifest.runtime}" 的插件不能使用`);
+  }
+  const rec = raw as Record<string, unknown>;
+  const handler = typeof rec['handler'] === 'string' ? rec['handler'].trim() : '';
+  if (!AUDIO_HANDLER_RE.test(handler)) {
+    throw new Error(`${label} 的 lazySource.handler 必须是后台脚本的函数名`);
+  }
+  const payload = rec['payload'];
+  if (payload === undefined || payload === null) return { handler, payload: {} };
+  if (typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(`${label} 的 lazySource.payload 必须是对象`);
+  }
+  if (JSON.stringify(payload).length > MAX_AUDIO_LAZY_PAYLOAD_CHARS) {
+    throw new Error(`${label} 的 lazySource.payload 最多 ${MAX_AUDIO_LAZY_PAYLOAD_CHARS} 个字符`);
+  }
+  return { handler, payload: payload as Record<string, unknown> };
+}
+
+/** 秒或毫秒时间戳 → 毫秒；无效时返回 undefined。 */
+export function normalizeSourceExpiresAt(raw: unknown): number | undefined {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n < 10_000_000_000 ? Math.floor(n * 1000) : Math.floor(n);
+}
+
+/** 定时渐弱秒数：不超过定时本身的长度。 */
+function clampAudioFadeSeconds(raw: unknown, minutes: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(minutes * 60, Math.round(n));
 }
 
 function clampAudioVolume(raw: unknown, fallback: number): number {
@@ -976,10 +1339,13 @@ function defaultPlayerState(pluginId: string): PluginAudioPlayerState {
     durationMs: 0,
     speed: 1,
     autoNext: true,
+    volume: 1,
     timerMinutes: 0,
     timerRemainingSeconds: 0,
+    timerFadeOutSeconds: 0,
     level: 0,
-    error: ''
+    error: '',
+    errorCode: ''
   };
 }
 
@@ -1394,7 +1760,12 @@ export function assertPluginCallPermitted(
     }
   }
 
-  if (method === 'fs.writeText' || method === 'fs.writeBytes' || method === 'fs.remove' || method === 'fs.mkdir') {
+  if (method === 'http.download' && !manifest.permissions.includes('storage')) {
+    throw new Error(`插件 "${manifest.name}" 未声明权限 "storage"，已拦截调用 http.download`);
+  }
+
+  if (method === 'fs.writeText' || method === 'fs.writeBytes' || method === 'fs.appendBytes' ||
+    method === 'fs.remove' || method === 'fs.mkdir' || method === 'http.download') {
     const rel = normalizeSafePluginRelPath(String(meta['path'] || ''));
     if (!rel.startsWith('data/') || rel === 'data') {
       throw new Error('插件仅允许在私有 data/ 目录下写入或删除文件');
@@ -1407,6 +1778,10 @@ export function assertPluginCallPermitted(
     if (!fromRel.startsWith('data/') || fromRel === 'data' || !toRel.startsWith('data/') || toRel === 'data') {
       throw new Error('fs.rename 的源路径和目标路径都必须位于私有 data/ 目录下');
     }
+  }
+
+  if (method === 'ui.openPanel') {
+    normalizePanelOpenSpec(manifest, meta);
   }
 
   if (method === 'ui.loginWeb') {
@@ -1424,6 +1799,14 @@ export function assertPluginCallPermitted(
     }
   }
 
+  if (method === 'http.open' || method === 'http.download') {
+    assertPluginUrlPermitted(manifest, String(meta['url'] || ''));
+  }
+
+  if (method === 'ws.open') {
+    assertPluginUrlPermitted(manifest, webSocketCheckUrl(meta['url']));
+  }
+
   if (method === 'env.sleep') {
     normalizePluginSleepMs(meta['ms']);
   }
@@ -1435,13 +1818,15 @@ export function assertPluginCallPermitted(
     normalizeGrantableDomain(meta['host'], manifest.permissions.includes('network.lan'));
   }
 
-  if (method === 'http.batch') {
+  if (method === 'http.batch' || method === 'http.batchOpen') {
     const reqs = meta['requests'];
     if (!Array.isArray(reqs)) {
       throw new Error('http.batch 必须提供 requests 数组');
     }
-    if (reqs.length > 16) {
-      throw new Error('http.batch 单次最多允许 16 个请求');
+    // 边到边取的批量不用等整批回来，也不会把全部响应同时攒在内存里，放宽到 256 个。
+    const most = method === 'http.batch' ? 16 : MAX_BATCH_STREAM_REQUESTS;
+    if (reqs.length > most) {
+      throw new Error(`${method === 'http.batch' ? 'http.batch' : 'http.batchStream'} 单次最多允许 ${most} 个请求`);
     }
     for (let i = 0; i < reqs.length; i++) {
       const item = reqs[i];
@@ -1542,7 +1927,7 @@ export function assertPluginCallPermitted(
       normalizePluginSourceSearchRequest(meta);
     }
     if (method === 'source.openBook') {
-      normalizePluginSourceToken(meta['itemId'], 'source.openBook 的 itemId');
+      normalizePluginSourceOpenRequest(manifest, meta);
     }
   }
 
@@ -1630,6 +2015,13 @@ export function assertPluginCallPermitted(
     }
   }
 
+  if (method === 'speech.speak') {
+    if (options && options.interactive === false) {
+      throw new Error('speech.speak 仅允许在用户前台交互中调用');
+    }
+    normalizeSpeechRequest(meta);
+  }
+
   if (method === 'audio.ambient.play') {
     const id = String(meta['id'] || '').trim();
     if (!id || id.length > 64) {
@@ -1682,6 +2074,36 @@ export function assertPluginCallPermitted(
   }
 }
 
+const MAX_SPEECH_CHARS: number = 4000;
+
+function speechNumber(raw: unknown, name: string, least: number, most: number): number {
+  if (raw === undefined || raw === null) return 1;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < least || value > most) {
+    throw new Error(`speech.speak 的 ${name} 必须是 ${least}-${most} 之间的数字`);
+  }
+  return value;
+}
+
+export function normalizeSpeechRequest(meta: Record<string, unknown>): PluginSpeechRequest {
+  const text = typeof meta['text'] === 'string' ? meta['text'].trim() : '';
+  if (!text) throw new Error('speech.speak 必须提供要念的文字 text');
+  if (text.length > MAX_SPEECH_CHARS) throw new Error(`speech.speak 一次最多念 ${MAX_SPEECH_CHARS} 个字符`);
+  const lang = typeof meta['lang'] === 'string' ? meta['lang'].trim().replace(/_/g, '-') : '';
+  if (lang && !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(lang)) {
+    throw new Error('speech.speak 的 lang 必须是 zh-CN、en-US 这样的语言代码');
+  }
+  const voiceId = typeof meta['voiceId'] === 'string' ? meta['voiceId'].trim() : '';
+  if (voiceId.length > 512) throw new Error('speech.speak 的 voiceId 不能超过 512 个字符');
+  return {
+    text,
+    lang,
+    rate: speechNumber(meta['rate'], 'rate', 0.5, 3),
+    pitch: speechNumber(meta['pitch'], 'pitch', 0.5, 2),
+    voiceId
+  };
+}
+
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set<number>([301, 302, 303, 307, 308]);
 const CROSS_ORIGIN_STRIPPED_HEADERS: ReadonlySet<string> = new Set<string>([
   'authorization',
@@ -1724,6 +2146,15 @@ function utf8Bytes(str: string): Uint8Array {
   return new Uint8Array(out);
 }
 
+/** 插件存储里的一个键：只有名字和占用。 */
+export interface PluginKvKeyInfo {
+  key: string;
+  /** JSON 串长度。 */
+  size: number;
+  /** 过期时刻（毫秒），0 表示不过期。 */
+  expiresAt: number;
+}
+
 export class PluginHostDispatcher {
   private readonly port: PluginEngineHostPort;
   private readonly getConfigMap: (pluginId: string) => Record<string, PluginSettingValue>;
@@ -1739,6 +2170,10 @@ export class PluginHostDispatcher {
   /** 插件 id → 最近一分钟内每次刷新正文的时刻。 */
   private readonly invalidateTimes: Map<string, number[]> = new Map();
   private interactiveDialogActive: boolean = false;
+  private lastHapticAt: number = 0;
+  private readonly net: PluginNetSessions = new PluginNetSessions();
+  /** 插件 id + cancelKey → 正在进行的请求。 */
+  private readonly cancelTokens: Map<string, Set<PluginCancelToken>> = new Map();
 
   private static readonly MAX_REDIRECTS: number = 5;
   private static readonly DNS_VERDICT_TTL_MS: number = 60000;
@@ -1815,7 +2250,7 @@ export class PluginHostDispatcher {
 
   /** qingye.http 的一跳：状态、耗时、重定向目标、最终地址与（脱敏后的）响应头。 */
   private appendHttpTrace(pluginId: string, req: PluginHttpRequest, hop: number, startedAt: number, status: number,
-    resp?: PluginHttpResponse, err?: unknown, location?: string): void {
+    resp?: PluginHttpHead, err?: unknown, location?: string): void {
     const trace: PluginNetworkTrace = {
       timestamp: startedAt,
       method: req.method || 'GET',
@@ -1919,6 +2354,20 @@ export class PluginHostDispatcher {
     return this.currentKv(pluginId);
   }
 
+  /** 调试台用：各个键名和占用，不含内容；大的排前面。 */
+  async listKvKeys(pluginId: string): Promise<PluginKvKeyInfo[]> {
+    const store = await this.readKv(pluginId);
+    const ttlMap = this.readKvTtlMap(store);
+    return Object.keys(store)
+      .filter((key: string): boolean => key !== PluginHostDispatcher.KV_TTL_META_KEY)
+      .map((key: string): PluginKvKeyInfo => ({
+        key,
+        size: (JSON.stringify(store[key]) ?? '').length,
+        expiresAt: Number(ttlMap[key]) || 0
+      }))
+      .sort((a: PluginKvKeyInfo, b: PluginKvKeyInfo): number => b.size - a.size);
+  }
+
   private hasExpiredKv(store: Record<string, unknown>): boolean {
     if (store[PluginHostDispatcher.KV_TTL_META_KEY] === undefined) return false;
     const ttlMap = this.readKvTtlMap(store);
@@ -1928,10 +2377,22 @@ export class PluginHostDispatcher {
 
   /** 插件卸载：内存里的 KV 也要丢掉，重装后不能读到旧内容。 */
   forgetPlugin(pluginId: string): void {
+    this.releaseConnections(pluginId);
     this.clearLogs(pluginId);
     this.kvCache.delete(pluginId);
     this.kvLoading.delete(pluginId);
     this.invalidateTimes.delete(pluginId);
+  }
+
+  /** 停用或卸载：断开插件还开着的连接和带 cancelKey 的请求。 */
+  releaseConnections(pluginId: string): void {
+    this.net.closePlugin(pluginId);
+    const prefix = `${pluginId}\n`;
+    const tokens: PluginCancelToken[] = [];
+    this.cancelTokens.forEach((set: Set<PluginCancelToken>, key: string): void => {
+      if (key.startsWith(prefix)) set.forEach((token: PluginCancelToken): void => { tokens.push(token); });
+    });
+    for (const token of tokens) token.cancel();
   }
 
   /** 卸载时删掉插件的文件缓存目录。 */
@@ -2000,8 +2461,18 @@ export class PluginHostDispatcher {
    * 引擎自己逐跳跟随重定向，每一跳都重新核对白名单、局域网字面量与 DNS 解析结果。
    * 宿主做不到停在 3xx 时（老系统）会自己跟到底，这时用它报告的 finalUrl 事后核对，不合规就丢弃响应。
    */
-  private async performHttpRequest(manifest: PluginManifest, initial: PluginHttpRequest): Promise<PluginHttpResponse> {
+  private performHttpRequest(manifest: PluginManifest, initial: PluginHttpRequest): Promise<PluginHttpResponse> {
+    return this.followHttp<PluginHttpResponse>(manifest, initial,
+      (req: PluginHttpRequest): Promise<PluginHttpResponse> => this.port.httpRequest(manifest.id, req),
+      (resp: PluginHttpResponse): PluginHttpHead => resp, (): void => {});
+  }
+
+  /** 流式请求与普通请求走同一套逐跳核对；中间跳和不合规的响应由 discard 关掉。 */
+  private async followHttp<T>(manifest: PluginManifest, initial: PluginHttpRequest,
+    send: (req: PluginHttpRequest) => Promise<T>, headOf: (resp: T) => PluginHttpHead,
+    discard: (resp: T) => void): Promise<T> {
     let req: PluginHttpRequest = initial;
+    const token = initial.cancel;
     const visited: Set<string> = new Set();
     for (let hop = 0; ; hop++) {
       try {
@@ -2015,14 +2486,23 @@ export class PluginHostDispatcher {
       visited.add(req.url);
 
       const t0 = Date.now();
-      let resp: PluginHttpResponse;
+      let result: T;
       try {
-        resp = await this.port.httpRequest(manifest.id, req);
+        if (token) {
+          if (token.cancelled) throw new PluginHttpError('请求已取消', 'CANCELLED');
+          const pending = send(req);
+          // 取消之后才连上的，没有人会再用它。
+          pending.then((late: T): void => { if (token.cancelled) discard(late); }).catch((): void => {});
+          result = await token.race(pending);
+        } else {
+          result = await send(req);
+        }
       } catch (err) {
         this.appendHttpTrace(manifest.id, req, hop, t0, 0, undefined, err);
         throw err;
       }
 
+      const resp = headOf(result);
       const location = REDIRECT_STATUSES.has(resp.status) ? headerValue(resp.headers, 'location') : '';
       this.appendHttpTrace(manifest.id, req, hop, t0, resp.status, resp, undefined,
         location ? resolveRedirectLocationSafe(req.url, location) : '');
@@ -2032,13 +2512,15 @@ export class PluginHostDispatcher {
             assertPluginUrlPermitted(manifest, resp.finalUrl);
             await this.assertResolvedHostPermitted(manifest, resp.finalUrl);
           } catch (err) {
+            discard(result);
             const reason = err instanceof Error ? err.message : String(err);
             throw new PluginHttpError(`请求被重定向到不允许的地址，已丢弃响应：${reason}`, 'BLOCKED');
           }
         }
-        return resp;
+        return result;
       }
 
+      discard(result);
       if (hop >= PluginHostDispatcher.MAX_REDIRECTS) {
         throw new PluginHttpError(`重定向超过 ${PluginHostDispatcher.MAX_REDIRECTS} 次，已停止`, 'REDIRECT');
       }
@@ -2111,6 +2593,24 @@ export class PluginHostDispatcher {
     return wait;
   }
 
+  /** 校验插件给出的一条音源：白名单、DNS、本地文件是否存在。懒解析 handler 的返回值也走这里。 */
+  async resolveAudioTrackSource(manifest: PluginManifest, pluginDir: string, raw: Record<string, unknown>,
+    label: string): Promise<PluginAudioTrackSourceUpdate> {
+    const effective = this.effectiveManifest(manifest);
+    const source = validateAndParseAudioSource(effective, raw, pluginDir, label);
+    if (source.kind === 'url') {
+      await this.assertResolvedHostPermitted(effective, source.location);
+    } else if (!(await this.port.exists(source.location))) {
+      throw new Error('音频文件不存在');
+    }
+    const update: PluginAudioTrackSourceUpdate = { source };
+    const expiresAt = normalizeSourceExpiresAt(raw['expiresAt']);
+    if (expiresAt) update.expiresAt = expiresAt;
+    const duration = Number(raw['durationMs']);
+    if (Number.isFinite(duration) && duration > 0) update.durationMs = Math.floor(duration);
+    return update;
+  }
+
   private async assertResolvedHostPermitted(manifest: PluginManifest, rawUrl: string): Promise<void> {
     if (manifest.permissions.includes('network.lan') || !this.port.resolveHostAddresses) return;
     const host = splitHostPort(parseUrlHost(rawUrl).hostPort).host;
@@ -2135,6 +2635,353 @@ export class PluginHostDispatcher {
     }
     if (verdict.blockedAddress) {
       throw new Error(`目标主机 "${host}" 解析到局域网或本机地址 ${verdict.blockedAddress}（需声明 network.lan 权限）`);
+    }
+  }
+
+  /** ui.pickFile({ multiple: true })：读入内存的合成一份二进制，各文件按 offset / length 取自己那段。 */
+  private async pickManyFiles(manifest: PluginManifest, pluginDir: string, meta: Record<string, unknown>, saveTo: string,
+    extensions: string[]): Promise<HostCallResult> {
+    if (!this.port.pickImportFiles) throw new Error('当前环境不支持一次选择多个文件');
+    if (saveTo && !saveTo.endsWith('/')) {
+      throw new Error('ui.pickFile 多选时 saveTo 要写目录，例如 "data/import/"');
+    }
+    const maxCount = normalizePickFileMaxCount(meta['maxCount'], saveTo !== '');
+    const readAs: 'bytes' | 'text' = meta['as'] === 'text' ? 'text' : 'bytes';
+    const source: PluginPickFileSource = readAs === 'text' ? 'file' :
+      resolvePickFileSource(normalizePickFileSource(meta['source']), extensions);
+    const relPaths: string[] = [];
+    this.interactiveDialogActive = true;
+    try {
+      const picked = await this.port.pickImportFiles(manifest.id, {
+        extensions,
+        as: readAs,
+        maxBytes: saveTo ? MAX_PICK_FILE_SAVE_BYTES : MAX_PICK_FILE_INLINE_BYTES,
+        source
+      }, maxCount, saveTo ? MAX_PICK_FILES_SAVE_TOTAL_BYTES : MAX_PICK_FILES_INLINE_TOTAL_BYTES,
+      saveTo ? (index: number, name: string): string => {
+        const rel = normalizeSafePluginRelPath(`${saveTo}${pickedFileSaveName(index, name)}`);
+        relPaths[index] = rel;
+        return this.resolvePluginPath(pluginDir, rel);
+      } : undefined);
+      let total = 0;
+      const files = picked.map((file: PluginPickedFile, index: number): Record<string, unknown> => {
+        const out: Record<string, unknown> = { name: file.name, size: file.size };
+        if (saveTo) {
+          out['dataPath'] = relPaths[index];
+        } else if (readAs === 'text') {
+          out['text'] = file.text ?? '';
+        } else {
+          const length = file.bytes ? file.bytes.byteLength : 0;
+          out['offset'] = total;
+          out['length'] = length;
+          total += length;
+        }
+        return out;
+      });
+      const metaJson = JSON.stringify({ files });
+      if (saveTo || readAs === 'text') return { metaJson };
+      const bytes = new Uint8Array(total);
+      let at = 0;
+      for (const file of picked) {
+        if (!file.bytes) continue;
+        bytes.set(file.bytes, at);
+        at += file.bytes.byteLength;
+      }
+      return { metaJson, bytes };
+    } finally {
+      this.interactiveDialogActive = false;
+    }
+  }
+
+  /** 登记 cancelKey，并跟着所在的脚本调用一起取消；work 结束后撤掉。两样都没有时不用令牌。 */
+  private async withCancelKey<T>(pluginId: string, key: string, run: PluginRunContext | undefined,
+    work: (token: PluginCancelToken | undefined) => Promise<T>): Promise<T> {
+    if (!key) return await work(run?.cancel);
+    const token = new PluginCancelToken();
+    const release = this.trackCancelKey(pluginId, key, token);
+    const detach = run ? run.cancel.onCancel((): void => token.cancel()) : (): void => {};
+    try {
+      return await work(token);
+    } finally {
+      detach();
+      release();
+    }
+  }
+
+  /** 句柄本身跨调用有效；这里只管“等的这一会儿”：所在的脚本调用取消了就不再等。 */
+  private async waitInRun<T>(run: PluginRunContext | undefined, work: Promise<T>): Promise<T> {
+    return run ? await run.cancel.race(work) : await work;
+  }
+
+  private trackCancelKey(pluginId: string, key: string, token: PluginCancelToken): () => void {
+    if (!key) return (): void => {};
+    const full = `${pluginId}\n${key}`;
+    const set = this.cancelTokens.get(full) || new Set<PluginCancelToken>();
+    set.add(token);
+    this.cancelTokens.set(full, set);
+    return (): void => {
+      set.delete(token);
+      if (set.size === 0 && this.cancelTokens.get(full) === set) this.cancelTokens.delete(full);
+    };
+  }
+
+  /** http.batch 与 http.batchStream 的一项；失败也返回结果，不抛错。 */
+  private async runBatchItem(manifest: PluginManifest, item: Record<string, unknown>, label: string, batchInterval: number,
+    token?: PluginCancelToken): Promise<PluginBatchStreamItem> {
+    const responseType = item['responseType'] === 'bytes' ? 'bytes' : 'text';
+    let startedAt = Date.now();
+    try {
+      const req: PluginHttpRequest = applyHttpTransportOptions({
+        url: String(item['url'] || ''),
+        method: (String(item['method'] || 'GET').toUpperCase()) as PluginHttpRequest['method'],
+        headers: plainHeaders(item['headers']),
+        body: item['body'] as string | Record<string, unknown> | undefined,
+        responseType,
+        timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
+        followRedirects: false
+      }, item, label);
+      if (!usesCookieJar(item['cookieMode'], label)) req.useCookieJar = false;
+      if (token) req.cancel = token;
+      const itemInterval = item['minIntervalMs'] === undefined || item['minIntervalMs'] === null ?
+        batchInterval : normalizeHttpMinInterval(item['minIntervalMs'], `${label} 的 minIntervalMs`);
+      const slot = this.waitHostSlot(manifest.id, req.url, itemInterval);
+      const queuedMs = token ? await token.race(slot) : await slot;
+      startedAt = Date.now();
+      const resp = await this.performHttpRequest(manifest, req);
+      const entry: Record<string, unknown> = {
+        ok: true,
+        status: resp.status,
+        headers: resp.headers,
+        text: resp.text,
+        finalUrl: resp.finalUrl,
+        durationMs: Date.now() - startedAt
+      };
+      if (queuedMs > 0) entry['queuedMs'] = queuedMs;
+      const signal = responseAccessSignal(resp);
+      if (signal) entry['accessSignal'] = signal;
+      return responseType === 'bytes' && resp.bytes ? { entry, bytes: resp.bytes } : { entry };
+    } catch (err) {
+      return { entry: httpFailureEntry(err, startedAt) };
+    }
+  }
+
+  private async openStream(manifest: PluginManifest, req: PluginHttpRequest): Promise<PluginHttpStream> {
+    if (!this.port.openHttpStream) throw new Error('当前环境不支持流式请求');
+    return await this.followHttp<PluginHttpStream>(manifest, req,
+      (next: PluginHttpRequest): Promise<PluginHttpStream> => this.port.openHttpStream!(manifest.id, next),
+      (stream: PluginHttpStream): PluginHttpHead => (
+        { status: stream.status(), headers: stream.headers, finalUrl: stream.finalUrl }),
+      (stream: PluginHttpStream): void => stream.close());
+  }
+
+  private streamRequest(meta: Record<string, unknown>, bytes: Uint8Array | undefined, label: string): PluginHttpRequest {
+    const req: PluginHttpRequest = applyHttpTransportOptions({
+      url: String(meta['url'] || ''),
+      method: (String(meta['method'] || 'GET').toUpperCase()) as PluginHttpRequest['method'],
+      headers: plainHeaders(meta['headers']),
+      body: meta['body'] as string | Record<string, unknown> | undefined,
+      bodyBytes: bytes,
+      timeoutMs: boundedInt(meta['timeoutMs'], `${label} 的 timeoutMs`, 1000, MAX_STREAM_LIFETIME_MS, DEFAULT_STREAM_LIFETIME_MS),
+      followRedirects: false
+    }, meta, label);
+    if (!usesCookieJar(meta['cookieMode'], label)) req.useCookieJar = false;
+    return req;
+  }
+
+  private async openPluginStream(manifest: PluginManifest, meta: Record<string, unknown>, bytes?: Uint8Array,
+    run?: PluginRunContext): Promise<HostCallResult> {
+    const mode = normalizeStreamMode(meta['mode']);
+    const maxBytes = boundedInt(meta['maxBytes'], 'http.stream 的 maxBytes', 1, MAX_STREAM_TOTAL_BYTES, DEFAULT_STREAM_TOTAL_BYTES);
+    const minIntervalMs = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.stream 的 minIntervalMs');
+    const cancelKey = normalizeCancelKey(meta['cancelKey'], 'http.stream');
+    const req = this.streamRequest(meta, bytes, 'http.stream');
+    if (mode === 'sse') {
+      const headers = { ...(req.headers || {}) };
+      if (!headerValue(headers, 'accept')) headers['Accept'] = 'text/event-stream';
+      req.headers = headers;
+      req.noStore = true;
+    }
+    const handle: PluginNetHandle<PluginStreamState> = this.net.reserve<PluginStreamState>(manifest.id, 'stream');
+    req.cancel = handle.token;
+    const release = this.trackCancelKey(manifest.id, cancelKey, handle.token);
+    handle.token.onCancel((): void => {
+      release();
+      this.net.close(manifest.id, handle.id);
+    });
+    const detachRun = run ? run.cancel.onCancel((): void => handle.token.cancel()) : (): void => {};
+    try {
+      await handle.token.race(this.waitHostSlot(manifest.id, req.url, minIntervalMs));
+      const stream = await this.openStream(manifest, req);
+      handle.token.onCancel((): void => stream.close());
+      this.net.attach(handle, {
+        stream, mode, decoder: new Utf8StreamDecoder(), sse: new SseParser(), received: 0, maxBytes
+      });
+      const out: Record<string, unknown> = {
+        id: handle.id, status: stream.status(), headers: stream.headers, finalUrl: stream.finalUrl || req.url
+      };
+      const signal = httpAccessSignal(stream.status(), stream.headers, '');
+      if (signal) out['accessSignal'] = signal;
+      return { metaJson: JSON.stringify(out) };
+    } catch (err) {
+      this.net.close(manifest.id, handle.id);
+      throw err;
+    } finally {
+      detachRun();
+    }
+  }
+
+  private async readPluginStream(manifest: PluginManifest, meta: Record<string, unknown>): Promise<HostCallResult> {
+    const id = String(meta['id'] ?? '');
+    const waitMs = boundedInt(meta['timeoutMs'], 'read 的 timeoutMs', 0, MAX_NET_READ_WAIT_MS, DEFAULT_NET_READ_WAIT_MS);
+    return await this.net.use<PluginStreamState, HostCallResult>(manifest.id, id, 'stream',
+      async (state: PluginStreamState, handle: PluginNetHandle<PluginStreamState>): Promise<HostCallResult> => {
+        const deadline = Date.now() + waitMs;
+        try {
+          while (true) {
+            const chunk = await handle.token.race(
+              state.stream.read(Math.max(0, deadline - Date.now()), MAX_NET_READ_BYTES));
+            const done = chunk === null;
+            const data = chunk || new Uint8Array(0);
+            state.received += data.byteLength;
+            if (state.received > state.maxBytes) {
+              throw new PluginHttpError(`响应超过 ${state.maxBytes} 字节上限`, 'TOO_LARGE');
+            }
+            const out: Record<string, unknown> = { done, timedOut: !done && data.byteLength === 0 };
+            const status = state.stream.status();
+            if (status > 0) out['status'] = status;
+            let empty = data.byteLength === 0;
+            if (state.mode !== 'bytes') {
+              const text = state.decoder.push(data, done);
+              if (state.mode === 'sse') {
+                const events: PluginSseEvent[] = state.sse.push(text, done);
+                out['events'] = events;
+                empty = events.length === 0;
+              } else {
+                out['text'] = text;
+                empty = text.length === 0;
+              }
+            }
+            // 收到了字节但还拼不出一个字符或一个完整事件：接着等，别让插件白跑一趟。
+            if (empty && !done && Date.now() < deadline) continue;
+            if (empty && !done) out['timedOut'] = true;
+            if (done) this.net.close(manifest.id, id);
+            return state.mode === 'bytes' ? { metaJson: JSON.stringify(out), bytes: data } : { metaJson: JSON.stringify(out) };
+          }
+        } catch (err) {
+          this.net.close(manifest.id, id);
+          throw err;
+        }
+      });
+  }
+
+  /** 宿主直接写进 data/：先写到旁边的临时文件，收完再改名，中断时不会留下半个文件。 */
+  private async downloadToData(manifest: PluginManifest, pluginDir: string, meta: Record<string, unknown>, bytes?: Uint8Array,
+    run?: PluginRunContext): Promise<HostCallResult> {
+    if (!this.port.appendFileBytes) throw new Error('当前环境不支持下载到文件');
+    const rel = normalizeSafePluginRelPath(String(meta['path'] || ''));
+    const target = this.resolvePluginPath(pluginDir, rel);
+    if ((await this.port.statPath?.(target))?.isDirectory) throw new Error(`http.download 的 path 是已有的文件夹：${rel}`);
+    const maxBytes = boundedInt(meta['maxBytes'], 'http.download 的 maxBytes', 1, MAX_DOWNLOAD_BYTES, DEFAULT_DOWNLOAD_BYTES);
+    const minIntervalMs = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.download 的 minIntervalMs');
+    const req = this.streamRequest(meta, bytes, 'http.download');
+    req.noStore = true;
+    const handle = this.net.reserve<PluginHttpStream>(manifest.id, 'stream');
+    req.cancel = handle.token;
+    const release = this.trackCancelKey(manifest.id, normalizeCancelKey(meta['cancelKey'], 'http.download'), handle.token);
+    const detachRun = run ? run.cancel.onCancel((): void => handle.token.cancel()) : (): void => {};
+    const temp = `${target}.${handle.id}.part`;
+    const startedAt = Date.now();
+    let stream: PluginHttpStream | null = null;
+    let size = 0;
+    try {
+      await handle.token.race(this.waitHostSlot(manifest.id, req.url, minIntervalMs));
+      stream = await this.openStream(manifest, req);
+      const declared = Number(headerValue(stream.headers, 'content-length') || '0');
+      if (declared > maxBytes) throw new PluginHttpError(`文件大小超过 ${maxBytes} 字节上限`, 'TOO_LARGE');
+      const slash = target.lastIndexOf('/');
+      if (slash > 0) await this.port.mkdirs(target.slice(0, slash));
+      await this.port.writeFileBytes(temp, new Uint8Array(0));
+      while (true) {
+        const chunk = await handle.token.race(stream.read(MAX_NET_READ_WAIT_MS, MAX_NET_READ_BYTES));
+        if (chunk === null) break;
+        if (chunk.byteLength === 0) throw new PluginHttpError('下载超时：30 秒没有收到数据', 'TIMEOUT');
+        size += chunk.byteLength;
+        if (size > maxBytes) throw new PluginHttpError(`文件大小超过 ${maxBytes} 字节上限`, 'TOO_LARGE');
+        await this.port.appendFileBytes(temp, chunk);
+      }
+      const status = stream.status();
+      const ok = status >= 200 && status < 300;
+      if (ok) {
+        // 改名会直接盖掉同名旧文件；先删再改的话，改名失败就新旧都没了。
+        await this.port.renamePath(temp, target);
+      } else {
+        await this.port.removePath(temp);
+      }
+      const out: Record<string, unknown> = {
+        ok, status, headers: stream.headers, finalUrl: stream.finalUrl || req.url, size: ok ? size : 0,
+        durationMs: Date.now() - startedAt
+      };
+      if (ok) out['path'] = rel;
+      const signal = httpAccessSignal(status, stream.headers, '');
+      if (signal) out['accessSignal'] = signal;
+      return { metaJson: JSON.stringify(out) };
+    } catch (err) {
+      try {
+        await this.port.removePath(temp);
+      } catch (_) {}
+      throw err;
+    } finally {
+      if (stream) stream.close();
+      detachRun();
+      release();
+      this.net.close(manifest.id, handle.id);
+    }
+  }
+
+  private async openPluginSocket(manifest: PluginManifest, meta: Record<string, unknown>, run?: PluginRunContext): Promise<HostCallResult> {
+    if (!this.port.openWebSocket) throw new Error('当前环境不支持 WebSocket');
+    const url = String(meta['url'] ?? '').trim();
+    const checkUrl = webSocketCheckUrl(url);
+    const lifetimeMs = boundedInt(meta['timeoutMs'], 'ws.open 的 timeoutMs', 1000, MAX_STREAM_LIFETIME_MS, DEFAULT_STREAM_LIFETIME_MS);
+    const transport = applyHttpTransportOptions({ url: checkUrl }, { proxy: meta['proxy'] }, 'ws.open');
+    const protocols = Array.isArray(meta['protocols']) ?
+      (meta['protocols'] as unknown[]).map(String).filter((item: string): boolean => /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/.test(item)).slice(0, 8) : [];
+    await this.assertResolvedHostPermitted(manifest, checkUrl);
+    const handle = this.net.reserve<PluginSocket>(manifest.id, 'socket');
+    const release = this.trackCancelKey(manifest.id, normalizeCancelKey(meta['cancelKey'], 'ws.open'), handle.token);
+    const lifetime = setTimeout((): void => {
+      this.net.close(manifest.id, handle.id);
+    }, lifetimeMs);
+    handle.token.onCancel((): void => {
+      clearTimeout(lifetime);
+      release();
+      this.net.close(manifest.id, handle.id);
+    });
+    const detachRun = run ? run.cancel.onCancel((): void => handle.token.cancel()) : (): void => {};
+    const startedAt = Date.now();
+    const traceReq: PluginHttpRequest = { url: checkUrl, method: 'GET' };
+    try {
+      const pending = this.port.openWebSocket(manifest.id, {
+        url,
+        headers: plainHeaders(meta['headers']),
+        protocols,
+        connectTimeoutMs: Math.min(lifetimeMs, 20000),
+        useCookieJar: usesCookieJar(meta['cookieMode'], 'ws.open'),
+        bypassProxy: transport.bypassProxy === true,
+        cancel: handle.token
+      });
+      pending.then((late: PluginSocket): void => { if (handle.token.cancelled) late.close(); }).catch((): void => {});
+      const socket = await handle.token.race(pending);
+      handle.token.onCancel((): void => socket.close());
+      this.net.attach(handle, socket);
+      this.appendHttpTrace(manifest.id, traceReq, 0, startedAt, 101);
+      return { metaJson: JSON.stringify({ id: handle.id }) };
+    } catch (err) {
+      this.appendHttpTrace(manifest.id, traceReq, 0, startedAt, 0, undefined, err);
+      this.net.close(manifest.id, handle.id);
+      throw err;
+    } finally {
+      detachRun();
     }
   }
 
@@ -2276,8 +3123,20 @@ export class PluginHostDispatcher {
 
       case 'env.sleep': {
         const ms = normalizePluginSleepMs(meta['ms']);
-        if (ms > 0) await delayMs(ms);
+        if (ms > 0) await this.waitInRun(options?.run, delayMs(ms));
         return { metaJson: 'true' };
+      }
+
+      case 'env.run': {
+        const run = options?.run;
+        return {
+          metaJson: JSON.stringify(run ? {
+            runId: run.id,
+            deadlineAt: run.deadlineAt,
+            remainingMs: Math.max(0, run.deadlineAt - Date.now()),
+            cancelled: run.cancel.cancelled
+          } : null)
+        };
       }
 
       case 'env.info':
@@ -2303,11 +3162,60 @@ export class PluginHostDispatcher {
               // http 的 cookieMode、throwOnError: false、errorCode 与 http.clearCookies
               httpCookieMode: true,
               httpErrorCode: true,
+              // ui.openPanel 的 tabId / presentation / navigationStyle / capsule / statusBar / backgroundStyle / replace，以及面板叠层与 ui.onResume
+              panelOpenOptions: true,
+              // ui.pickFile 的 multiple / maxCount
+              pickFileMultiple: Boolean(this.port.pickImportFiles),
+              // ui.verifyWeb 的 detail、waitForSelector 自动完成，面板里的 ui.verifyWeb，以及 loginWeb 的 cookieNamesSeen
+              verifyWebDetail: Boolean(this.port.openVerifyWebDetail),
+              // source.openBook 的第二个参数（指定章节、直接开读）与 { book } 写法；自己内容源的条目带 bookUrl
+              sourceOpenOptions: true,
+              // 图片条目的 reorder 支持到 16 Mi 像素（旧宿主为 4 Mi）
+              pluginImageReorderLarge: true,
+              // audio.player 曲目的 lazySource、updateTrackSource，队列最多 5000 条
+              audioLazyQueue: Boolean(this.port.audioPlayerUpdateTrackSource),
+              // audio.player.setVolume 与 setTimer 的 fadeOutSeconds
+              audioPlayerVolume: Boolean(this.port.audioPlayerSetVolume),
+              // http.cookieNames
+              httpCookieNames: Boolean(this.port.pluginCookieNames),
+              // env.network 与面板 lifecycle.onForeground / onBackground / onNetworkChange
+              networkState: Boolean(this.port.networkState),
+              haptic: Boolean(this.port.haptic),
+              // qingye.speech（需 speech）
+              speech: Boolean(this.port.speechSpeak),
+              // contributes.tts 的 voicesHandler、wallTimeoutMs / cpuTimeoutMs、音色的 gender / description / group / disabled，
+              // 合成入参里的书与章，以及 tts.refreshVoices
+              ttsDynamicVoices: Boolean(this.port.refreshTtsVoices),
+              // readerEvents 的 ttsStart / ttsPause / ttsResume / ttsChapterChange / ttsStop
+              ttsEvents: true,
+              // env.run：这次调用还剩多少时间、是否已被取消
+              runContext: true,
+              // deferred 的分轮续跑、afterReturn 与 reader.getContentTask
+              contentTaskRounds: Boolean(this.port.getContentTask),
+              // cancelKey 与 http.cancel、httpVersion / proxy / cache 选项、accessSignal
+              httpCancel: true,
+              httpTransportOptions: true,
+              httpAccessSignal: true,
+              // http.stream、http.batchStream、http.download、ws.open
+              httpStream: Boolean(this.port.openHttpStream),
+              httpDownload: Boolean(this.port.openHttpStream && this.port.appendFileBytes),
+              webSocket: Boolean(this.port.openWebSocket),
+              fsAppend: Boolean(this.port.appendFileBytes),
               // 划线带 style / own，addAnnotation 接受 style、prefix、suffix
               annotationOwnership: true,
               // 音频内容源的 handlers.playback 与 content 入参里的 intent
               audioPlaybackEvents: true,
-              contentIntent: true
+              contentIntent: true,
+              // reader.addAnnotations / deleteAnnotations，以及划线的 opacity、underlineWidth、listed
+              annotationBatch: Boolean(this.port.addBookAnnotations),
+              // readerEvents 的 annotationClick
+              annotationClick: true,
+              // reader.getLastBookContext / getToc / getBookInfo，以及上下文里的 chapterCount、前后章名
+              readerOutline: Boolean(this.port.getBookToc),
+              // reader.getChapterText / peekChapters
+              readerChapterText: Boolean(this.port.getChapterTexts),
+              // qingye.bookshelf（需 bookshelf.list）
+              bookshelfList: Boolean(this.port.listShelfBooks)
             }
           })
         };
@@ -2522,6 +3430,15 @@ export class PluginHostDispatcher {
         return { metaJson: 'true' };
       }
 
+      case 'fs.appendBytes': {
+        if (!this.port.appendFileBytes) throw new Error('当前环境不支持追加写入');
+        const target = this.resolvePluginPath(pluginDir, String(meta['path'] || ''));
+        const slash = target.lastIndexOf('/');
+        if (slash > 0) await this.port.mkdirs(target.slice(0, slash));
+        await this.port.appendFileBytes(target, bytes || new Uint8Array(0));
+        return { metaJson: 'true' };
+      }
+
       case 'fs.list': {
         const rel = String(meta['path'] || 'assets');
         const target = this.resolvePluginPath(pluginDir, rel);
@@ -2585,15 +3502,21 @@ export class PluginHostDispatcher {
           returnPartialOnTimeout: sliceOpts.returnPartialOnTimeout || undefined
         };
         if (!usesCookieJar(meta['cookieMode'], 'http.request')) req.useCookieJar = false;
+        applyHttpTransportOptions(req, meta, 'http.request');
+        const cancelKey = normalizeCancelKey(meta['cancelKey'], 'http.request');
         const softErrors = meta['throwOnError'] === false;
         const minIntervalMs = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.request 的 minIntervalMs');
         let queuedMs = 0;
         let startedAt = Date.now();
         let resp: PluginHttpResponse;
         try {
-          queuedMs = await this.waitHostSlot(manifest.id, req.url, minIntervalMs);
-          startedAt = Date.now();
-          resp = await this.performHttpRequest(manifest, req);
+          resp = await this.withCancelKey(manifest.id, cancelKey, options?.run, async (token?: PluginCancelToken): Promise<PluginHttpResponse> => {
+            if (token) req.cancel = token;
+            const slot = this.waitHostSlot(manifest.id, req.url, minIntervalMs);
+            queuedMs = token ? await token.race(slot) : await slot;
+            startedAt = Date.now();
+            return await this.performHttpRequest(manifest, req);
+          });
         } catch (err) {
           if (!softErrors) throw err;
           return { metaJson: JSON.stringify(httpFailureEntry(err, startedAt)) };
@@ -2611,6 +3534,8 @@ export class PluginHostDispatcher {
         if (resp.truncated !== undefined) outMeta['truncated'] = resp.truncated;
         if (resp.bytesRead !== undefined) outMeta['bytesRead'] = resp.bytesRead;
         if (resp.timedOut !== undefined) outMeta['timedOut'] = resp.timedOut;
+        const signal = responseAccessSignal(resp);
+        if (signal) outMeta['accessSignal'] = signal;
         return {
           metaJson: JSON.stringify(outMeta),
           bytes: resp.bytes
@@ -2630,62 +3555,124 @@ export class PluginHostDispatcher {
         let nextIndex = 0;
         let totalBinaryBytes = 0;
 
-        const runWorker = async (): Promise<void> => {
+        const runWorker = async (token?: PluginCancelToken): Promise<void> => {
           while (true) {
             const idx = nextIndex++;
             if (idx >= total) return;
-            const item = rawReqs[idx];
-            const responseType = item['responseType'] === 'bytes' ? 'bytes' : 'text';
-            const req: PluginHttpRequest = {
-              url: String(item['url'] || ''),
-              method: (String(item['method'] || 'GET').toUpperCase()) as PluginHttpRequest['method'],
-              headers: (item['headers'] && typeof item['headers'] === 'object' && !Array.isArray(item['headers']))
-                ? (item['headers'] as Record<string, string>)
-                : undefined,
-              body: item['body'] as string | Record<string, unknown> | undefined,
-              responseType,
-              timeoutMs: typeof item['timeoutMs'] === 'number' ? item['timeoutMs'] : 20000,
-              followRedirects: false
-            };
-            if (!usesCookieJar(item['cookieMode'], `http.batch.requests[${idx}]`)) req.useCookieJar = false;
-            const itemInterval = item['minIntervalMs'] === undefined || item['minIntervalMs'] === null ?
-              batchInterval : normalizeHttpMinInterval(item['minIntervalMs'], `http.batch.requests[${idx}] 的 minIntervalMs`);
-            let queuedMs = 0;
-            let startedAt = Date.now();
-            try {
-              queuedMs = await this.waitHostSlot(manifest.id, req.url, itemInterval);
-              startedAt = Date.now();
-              const resp = await this.performHttpRequest(manifest, req);
-              const entry: Record<string, unknown> = {
-                ok: true,
-                status: resp.status,
-                headers: resp.headers,
-                text: resp.text,
-                finalUrl: resp.finalUrl,
-                durationMs: Date.now() - startedAt
-              };
-              if (queuedMs > 0) entry['queuedMs'] = queuedMs;
-              if (responseType === 'bytes' && resp.bytes) {
-                totalBinaryBytes += resp.bytes.byteLength;
-                if (totalBinaryBytes > PluginHostDispatcher.MAX_BATCH_TOTAL_BYTES) {
-                  throw new PluginHttpError('http.batch 二进制响应总大小超过 16 MiB 上限', 'TOO_LARGE');
-                }
-                entry['bytesBase64'] = this.port.base64Encode(resp.bytes);
-              }
-              results[idx] = entry;
-            } catch (err) {
-              results[idx] = httpFailureEntry(err, startedAt);
+            const startedAt = Date.now();
+            const done = await this.runBatchItem(manifest, rawReqs[idx], `http.batch.requests[${idx}]`, batchInterval, token);
+            results[idx] = done.entry;
+            if (!done.bytes) continue;
+            totalBinaryBytes += done.bytes.byteLength;
+            if (totalBinaryBytes > PluginHostDispatcher.MAX_BATCH_TOTAL_BYTES) {
+              results[idx] = httpFailureEntry(
+                new PluginHttpError('http.batch 二进制响应总大小超过 16 MiB 上限', 'TOO_LARGE'), startedAt);
+            } else {
+              done.entry['bytesBase64'] = this.port.base64Encode(done.bytes);
             }
           }
         };
 
-        const workers: Promise<void>[] = [];
-        const workerCount = Math.min(concurrency, Math.max(total, 0));
-        for (let w = 0; w < workerCount; w++) {
-          workers.push(runWorker());
-        }
-        await Promise.all(workers);
+        await this.withCancelKey(manifest.id, normalizeCancelKey(meta['cancelKey'], 'http.batch'), options?.run,
+          async (token?: PluginCancelToken): Promise<void> => {
+            const workers: Promise<void>[] = [];
+            const workerCount = Math.min(concurrency, Math.max(total, 0));
+            for (let w = 0; w < workerCount; w++) {
+              workers.push(runWorker(token));
+            }
+            await Promise.all(workers);
+          });
         return { metaJson: JSON.stringify(results) };
+      }
+
+      case 'http.batchOpen': {
+        const requests = meta['requests'] as Record<string, unknown>[];
+        const concurrency = boundedInt(meta['concurrency'], 'http.batchStream 的 concurrency', 1,
+          PluginHostDispatcher.MAX_BATCH_CONCURRENCY, 4);
+        const interval = normalizeHttpMinInterval(meta['minIntervalMs'], 'http.batchStream 的 minIntervalMs');
+        const cancelKey = normalizeCancelKey(meta['cancelKey'], 'http.batchStream');
+        const handle = this.net.reserve<PluginBatchStream>(manifest.id, 'batch');
+        const release = this.trackCancelKey(manifest.id, cancelKey, handle.token);
+        handle.token.onCancel((): void => {
+          release();
+          this.net.close(manifest.id, handle.id);
+        });
+        this.net.attach(handle, new PluginBatchStream(requests.length, concurrency, handle.token,
+          async (index: number, token: PluginCancelToken): Promise<PluginBatchStreamItem> => {
+            const item = await this.runBatchItem(manifest, requests[index], `http.batchStream.requests[${index}]`, interval, token);
+            item.entry['index'] = index;
+            return item;
+          }));
+        return { metaJson: JSON.stringify({ id: handle.id, total: requests.length }) };
+      }
+
+      case 'http.batchNext': {
+        const id = String(meta['id'] ?? '');
+        const waitMs = boundedInt(meta['timeoutMs'], 'next 的 timeoutMs', 0, MAX_NET_READ_WAIT_MS, DEFAULT_NET_READ_WAIT_MS);
+        return await this.net.use<PluginBatchStream, HostCallResult>(manifest.id, id, 'batch',
+          async (batch: PluginBatchStream): Promise<HostCallResult> => {
+            const item = await this.waitInRun(options?.run, batch.next(waitMs));
+            const pending = batch.pending();
+            // 最后一条交出去就关掉；插件再取会从自己这边得到 done。
+            if (pending === 0) this.net.close(manifest.id, id);
+            const out: Record<string, unknown> = {
+              item: item ? item.entry : null, pending, done: item === null && pending === 0
+            };
+            return item && item.bytes ? { metaJson: JSON.stringify(out), bytes: item.bytes } : { metaJson: JSON.stringify(out) };
+          });
+      }
+
+      case 'http.open':
+        return await this.openPluginStream(manifest, meta, bytes, options?.run);
+
+      case 'http.read':
+        return await this.waitInRun(options?.run, this.readPluginStream(manifest, meta));
+
+      case 'http.close':
+      case 'ws.close':
+        return { metaJson: JSON.stringify(this.net.close(manifest.id, String(meta['id'] ?? ''))) };
+
+      case 'http.cancel': {
+        const key = normalizeCancelKey(meta['cancelKey'], 'http.cancel');
+        if (!key) throw new Error('http.cancel 需要 cancelKey');
+        const active = this.cancelTokens.get(`${manifest.id}\n${key}`);
+        const tokens: PluginCancelToken[] = active ? Array.from(active) : [];
+        for (const token of tokens) token.cancel();
+        return { metaJson: JSON.stringify(tokens.length) };
+      }
+
+      case 'http.download':
+        return await this.downloadToData(manifest, pluginDir, meta, bytes, options?.run);
+
+      case 'ws.open':
+        return await this.openPluginSocket(manifest, meta, options?.run);
+
+      case 'ws.send': {
+        const text = String(meta['text'] ?? '');
+        if ((bytes ? bytes.byteLength : text.length) > MAX_WS_MESSAGE_BYTES) {
+          throw new Error('ws.send 单条消息最多 4 MiB');
+        }
+        return await this.net.use<PluginSocket, HostCallResult>(manifest.id, String(meta['id'] ?? ''), 'socket',
+          async (socket: PluginSocket, handle: PluginNetHandle<PluginSocket>): Promise<HostCallResult> => {
+            await handle.token.race(socket.send(bytes || text));
+            return { metaJson: 'true' };
+          });
+      }
+
+      case 'ws.read': {
+        const id = String(meta['id'] ?? '');
+        const waitMs = boundedInt(meta['timeoutMs'], 'ws.read 的 timeoutMs', 0, MAX_NET_READ_WAIT_MS, DEFAULT_NET_READ_WAIT_MS);
+        return await this.net.use<PluginSocket, HostCallResult>(manifest.id, id, 'socket',
+          async (socket: PluginSocket): Promise<HostCallResult> => {
+            const got = await this.waitInRun(options?.run, socket.read(waitMs));
+            const packed = packSocketFrames(got.frames as PluginSocketFrame[]);
+            const out: Record<string, unknown> = { frames: packed.list, closed: got.closed };
+            if (got.code !== undefined) out['code'] = got.code;
+            if (got.reason) out['reason'] = got.reason;
+            if (got.error) out['error'] = got.error;
+            if (got.closed) this.net.close(manifest.id, id);
+            return packed.bytes ? { metaJson: JSON.stringify(out), bytes: packed.bytes } : { metaJson: JSON.stringify(out) };
+          });
       }
 
       case 'http.clearCookies': {
@@ -2784,6 +3771,72 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(ctx) };
       }
 
+      case 'reader.getLastBookContext': {
+        const ctx = this.port.getLastBookContext
+          ? await this.port.getLastBookContext(manifest.permissions.includes('bookshelf.list'))
+          : await this.port.getActiveBookContext();
+        return { metaJson: JSON.stringify(ctx) };
+      }
+
+      case 'reader.getToc': {
+        if (!this.port.getBookToc) throw new Error('当前环境不支持读取目录');
+        const toc = await this.port.getBookToc(normalizePluginBookUrl(meta['bookUrl']),
+          manifest.permissions.includes('bookshelf.list'));
+        const offset = clampPluginInteger(meta['offset'], 0, 0, Number.MAX_SAFE_INTEGER);
+        const limit = clampPluginInteger(meta['limit'], MAX_PLUGIN_TOC_ENTRIES, 1, MAX_PLUGIN_TOC_ENTRIES);
+        return { metaJson: JSON.stringify(toc.slice(offset, offset + limit)) };
+      }
+
+      case 'reader.getBookInfo': {
+        if (!this.port.getBookInfo) throw new Error('当前环境不支持读取书籍信息');
+        const info = await this.port.getBookInfo(normalizePluginBookUrl(meta['bookUrl']),
+          manifest.permissions.includes('bookshelf.list'));
+        return { metaJson: JSON.stringify(info) };
+      }
+
+      case 'reader.getChapterText': {
+        if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
+        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes([meta['chapterIndex']]));
+        return { metaJson: JSON.stringify(texts[0] ? texts[0].text : null) };
+      }
+
+      case 'reader.peekChapters': {
+        if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
+        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes(meta['chapterIndexes']));
+        return { metaJson: JSON.stringify(texts) };
+      }
+
+      case 'bookshelf.list': {
+        if (!this.port.listShelfBooks) throw new Error('当前环境不支持读取书架');
+        const page = await this.port.listShelfBooks({
+          offset: clampPluginInteger(meta['offset'], 0, 0, Number.MAX_SAFE_INTEGER),
+          limit: clampPluginInteger(meta['limit'], 100, 1, MAX_PLUGIN_SHELF_PAGE),
+          startedOnly: meta['startedOnly'] === true,
+          includeReadTime: meta['includeReadTime'] === true
+        });
+        return { metaJson: JSON.stringify(page) };
+      }
+
+      case 'bookshelf.openBook': {
+        if (options && options.interactive === false) {
+          throw new Error('bookshelf.openBook 仅限用户前台交互时调用');
+        }
+        if (!this.port.openShelfBook) throw new Error('当前环境不支持打开书籍');
+        const bookUrl = normalizePluginBookUrl(meta['bookUrl']);
+        if (!bookUrl) throw new Error('bookshelf.openBook 需要 bookUrl');
+        const rawIndex = meta['chapterIndex'];
+        const chapterIndex = rawIndex === undefined || rawIndex === null
+          ? -1 : normalizePluginChapterIndexes([rawIndex])[0];
+        return { metaJson: JSON.stringify(Boolean(await this.port.openShelfBook(bookUrl, chapterIndex))) };
+      }
+
+      case 'reader.getContentTask': {
+        const raw = meta['chapterIndex'];
+        const index = raw === undefined || raw === null ? -1 : boundedInt(raw, 'reader.getContentTask 的 chapterIndex', 0, 1000000, 0);
+        const task = this.port.getContentTask ? await this.port.getContentTask(manifest.id, index) : null;
+        return { metaJson: JSON.stringify(task) };
+      }
+
       case 'reader.invalidateContent': {
         if (options?.contentPipeline === true) {
           throw new Error('正文处理函数里不能调用 reader.invalidateContent；需要稍后补全正文请返回 deferred');
@@ -2798,7 +3851,7 @@ export class PluginHostDispatcher {
           return { metaJson: 'false' };
         }
         this.takeInvalidateQuota(manifest.id);
-        const accepted = await this.port.invalidateReaderContent(chapterIndex);
+        const accepted = await this.port.invalidateReaderContent(chapterIndex, manifest.id);
         return { metaJson: JSON.stringify(Boolean(accepted)) };
       }
 
@@ -2819,6 +3872,23 @@ export class PluginHostDispatcher {
         }
         const ok = await this.port.deleteBookAnnotation(String(meta['id'] || ''));
         return { metaJson: JSON.stringify(Boolean(ok)) };
+      }
+
+      case 'reader.addAnnotations': {
+        const specs = Array.isArray(meta['annotations']) ? meta['annotations'] as unknown[] : [];
+        if (specs.length > MAX_ANNOTATION_BATCH) throw new Error(`一次最多添加 ${MAX_ANNOTATION_BATCH} 条划线`);
+        if (!this.port.addBookAnnotations) throw new Error('当前环境不支持批量添加划线');
+        if (specs.length === 0) return { metaJson: '[]' };
+        const ids = await this.port.addBookAnnotations(specs.map((item): Record<string, Object | null> =>
+          (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, Object | null>), manifest.id);
+        return { metaJson: JSON.stringify(ids.map((id: string): string | null => id || null)) };
+      }
+
+      case 'reader.deleteAnnotations': {
+        const ids = Array.isArray(meta['ids']) ? (meta['ids'] as unknown[]).map((id): string => String(id ?? '')) : [];
+        if (!this.port.deleteBookAnnotations) throw new Error('当前环境不支持批量删除划线');
+        const removed = ids.length > 0 ? await this.port.deleteBookAnnotations(ids) : 0;
+        return { metaJson: JSON.stringify(removed) };
       }
 
       case 'reader.getBookmarks': {
@@ -2843,16 +3913,32 @@ export class PluginHostDispatcher {
       }
 
       case 'ui.openPanel': {
-        const panelRel = normalizeSafePluginRelPath(String(meta['panel'] || ''));
-        await this.port.openPluginPanel({
-          pluginId: manifest.id,
-          title: String(meta['title'] || manifest.name),
-          panelPath: panelRel,
-          initialData: meta['data'],
-          handler: meta['handler'] ? String(meta['handler']) : undefined,
-          background: options !== undefined && options.interactive === false
-        });
+        const spec = normalizePanelOpenSpec(manifest, meta);
+        spec.background = options !== undefined && options.interactive === false;
+        await this.port.openPluginPanel(spec);
         return { metaJson: 'true' };
+      }
+
+      case 'ui.haptic': {
+        const now = Date.now();
+        // 连着震没有意义，还费电：太密的直接略过。
+        if (!this.port.haptic || (options && options.interactive === false) || now - this.lastHapticAt < 40) {
+          return { metaJson: 'false' };
+        }
+        this.lastHapticAt = now;
+        this.port.haptic(meta['strength'] === 'heavy' ? 'heavy' : 'light');
+        return { metaJson: 'true' };
+      }
+
+      case 'env.network': {
+        const state = this.port.networkState ? this.port.networkState() : null;
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'http.cookieNames': {
+        const url = String(meta['url'] ?? '').trim();
+        assertPluginUrlPermitted(manifest, url);
+        return { metaJson: JSON.stringify(this.port.pluginCookieNames ? this.port.pluginCookieNames(manifest.id, url) : []) };
       }
 
       case 'ui.postPanelMessage': {
@@ -2874,13 +3960,37 @@ export class PluginHostDispatcher {
         if (rawPrefix && /^(javascript|data|file|vbscript):/i.test(rawPrefix)) {
           throw new Error('ui.verifyWeb 禁止使用不安全的 callbackUrlPrefix 协议');
         }
-        const body = await this.port.openVerifyWeb(manifest.id, {
+        const selector = meta['waitForSelector'] ? String(meta['waitForSelector']).trim() : '';
+        if (selector.length > 300) throw new Error('ui.verifyWeb 的 waitForSelector 最多 300 字');
+        const verifySpec: PluginVerifyWebSpec = {
           url: String(meta['url'] || ''),
           title: meta['title'] ? String(meta['title']) : manifest.name,
-          waitForSelector: meta['waitForSelector'] ? String(meta['waitForSelector']) : undefined,
+          waitForSelector: selector || undefined,
           callbackUrlPrefix: rawPrefix || undefined
-        });
-        return { metaJson: JSON.stringify(body) };
+        };
+        if (meta['detail'] !== true || !this.port.openVerifyWebDetail) {
+          return { metaJson: JSON.stringify(await this.port.openVerifyWeb(manifest.id, verifySpec)) };
+        }
+        const cookieNames = normalizeLoginWebNames(meta['cookieNames'], 'cookieNames', LOGIN_WEB_COOKIE_NAME);
+        const verified = await this.port.openVerifyWebDetail(manifest.id, verifySpec);
+        const detail: Record<string, unknown> = {
+          completed: verified.completed === true,
+          html: verified.html || '',
+          userAgent: verified.userAgent || '',
+          cookies: pickLoginWebValues(verified.cookies, cookieNames),
+          cookieNamesSeen: seenCookieNames(verified.cookies)
+        };
+        if (verified.finalUrl) {
+          try {
+            assertPluginUrlPermitted(manifest, verified.finalUrl);
+            detail['finalUrl'] = verified.finalUrl;
+          } catch (_) {
+            // 停在白名单外的页面：那一页的内容和地址都不交给插件。
+            detail['html'] = '';
+          }
+        }
+        if (verified.error) detail['error'] = String(verified.error).slice(0, 200);
+        return { metaJson: JSON.stringify(detail) };
       }
 
       case 'ui.loginWeb': {
@@ -2921,7 +4031,8 @@ export class PluginHostDispatcher {
         const out: Record<string, unknown> = {
           completed: result.completed === true,
           cookies: pickLoginWebValues(result.cookies, login.cookieNames),
-          storage: storageAllowed ? pickLoginWebValues(result.storage, login.storageKeys) : {}
+          storage: storageAllowed ? pickLoginWebValues(result.storage, login.storageKeys) : {},
+          cookieNamesSeen: seenCookieNames(result.cookies)
         };
         if (result.finalUrl) {
           try {
@@ -2946,6 +4057,7 @@ export class PluginHostDispatcher {
         }
         const extensions = normalizePickFileAccept(meta['accept']);
         const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
+        if (meta['multiple'] === true) return await this.pickManyFiles(manifest, pluginDir, meta, saveToRaw, extensions);
         const destAbsPath = saveToRaw ? this.resolvePluginPath(pluginDir, saveToRaw) : undefined;
         const readAs: 'bytes' | 'text' = meta['as'] === 'text' ? 'text' : 'bytes';
         // as: "text" 读的是文本，不弹图库 / 拍照。
@@ -3252,11 +4364,11 @@ export class PluginHostDispatcher {
       }
 
       case 'source.openBook': {
-        const itemId = normalizePluginSourceToken(meta['itemId'], 'source.openBook 的 itemId');
+        const request = normalizePluginSourceOpenRequest(manifest, meta);
         if (!this.port.openPluginSourceBook) {
           return { metaJson: 'false' };
         }
-        const ok = await this.port.openPluginSourceBook(manifest.id, itemId);
+        const ok = await this.port.openPluginSourceBook(manifest.id, request);
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 
@@ -3704,6 +4816,25 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 
+      case 'speech.speak': {
+        if (!this.port.speechSpeak) throw new Error('当前宿主不支持 speech.speak');
+        return { metaJson: JSON.stringify(await this.port.speechSpeak(manifest.id, normalizeSpeechRequest(meta))) };
+      }
+
+      case 'speech.stop':
+        return { metaJson: this.port.speechStop && this.port.speechStop(manifest.id) ? 'true' : 'false' };
+
+      case 'speech.getState':
+        return {
+          metaJson: JSON.stringify(this.port.speechState ? this.port.speechState(manifest.id) : { speaking: false, id: '' })
+        };
+
+      case 'speech.getVoices':
+        return { metaJson: JSON.stringify(this.port.speechVoices ? await this.port.speechVoices(manifest.id) : []) };
+
+      case 'tts.refreshVoices':
+        return { metaJson: this.port.refreshTtsVoices && this.port.refreshTtsVoices(manifest.id) ? 'true' : 'false' };
+
       case 'audio.ambient.play': {
         if (!this.port.ambientPlayTrack) {
           throw new Error('当前环境不支持插件托管伴音播放');
@@ -3803,7 +4934,7 @@ export class PluginHostDispatcher {
         for (let i = 0; i < tracks.length; i++) {
           const t = tracks[i];
           if (t.source.kind === 'url') {
-            await this.assertResolvedHostPermitted(manifest, t.source.location);
+            if (t.source.location) await this.assertResolvedHostPermitted(manifest, t.source.location);
           } else if (i === index && !(await this.port.exists(t.source.location))) {
             throw new Error(`音频文件不存在: ${t.title}`);
           }
@@ -3917,7 +5048,7 @@ export class PluginHostDispatcher {
         }
         const tracks = normalizeAudioTrackList(manifest, meta, pluginDir);
         for (const t of tracks) {
-          if (t.source.kind === 'url') {
+          if (t.source.kind === 'url' && t.source.location) {
             await this.assertResolvedHostPermitted(manifest, t.source.location);
           }
           if (t.cover && t.cover.kind === 'url') {
@@ -3946,7 +5077,30 @@ export class PluginHostDispatcher {
         if (!this.port.audioPlayerSetTimer) {
           return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
         }
-        const state = await this.port.audioPlayerSetTimer(manifest.id, clampAudioTimerMinutes(meta['minutes']));
+        const timerMinutes = clampAudioTimerMinutes(meta['minutes']);
+        const state = await this.port.audioPlayerSetTimer(manifest.id, timerMinutes,
+          clampAudioFadeSeconds(meta['fadeOutSeconds'], timerMinutes));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.setVolume': {
+        if (!this.port.audioPlayerSetVolume) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const state = await this.port.audioPlayerSetVolume(manifest.id, clampAudioVolume(meta['volume'], 1));
+        return { metaJson: JSON.stringify(state) };
+      }
+
+      case 'audio.player.updateTrackSource': {
+        if (!this.port.audioPlayerUpdateTrackSource) {
+          return { metaJson: JSON.stringify(defaultPlayerState(manifest.id)) };
+        }
+        const trackIndex = Number(meta['index']);
+        if (!Number.isInteger(trackIndex) || trackIndex < 0) {
+          throw new Error('audio.player.updateTrackSource 的 index 必须是非负整数');
+        }
+        const update = await this.resolveAudioTrackSource(manifest, pluginDir, meta, 'audio.player.updateTrackSource');
+        const state = await this.port.audioPlayerUpdateTrackSource(manifest.id, trackIndex, update);
         return { metaJson: JSON.stringify(state) };
       }
 

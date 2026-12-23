@@ -5,6 +5,7 @@ import {
   NAV_STYLE_CUSTOM,
   navActionIcon,
   normalizeNavigationStyle,
+  normalizeStatusBarStyle,
   PluginPanelNavAction,
   PluginPanelNavController,
   PluginPanelNavState,
@@ -34,6 +35,9 @@ interface PluginMiniAppPageParams {
   navigationStyle?: string;
   /** direct 模式（ui.openPanel 兜底打开）带给面板的初始数据，JSON 串。 */
   initialDataJson?: string;
+  capsule?: boolean;
+  statusBar?: string;
+  backgroundStyle?: string;
 }
 
 const PAGE_HEADER_HEIGHT: number = 52;
@@ -67,6 +71,9 @@ struct PluginMiniAppPage {
   @State directPanelTitle: string = '';
   @State directEnabled: boolean = false;
   @State directNavigationStyle: string = 'default';
+  private directCapsule: boolean = true;
+  private directStatusBar: string = 'auto';
+  private directBackgroundStyle: string = 'opaque';
   private directInitialDataJson: string = '';
   @State @Watch('applySystemBars') navState: PluginPanelNavState = new PluginPanelNavState();
   @State @Watch('applySystemBars') resolvedTab: ResolvedPluginHomeTab | null = null;
@@ -88,6 +95,9 @@ struct PluginMiniAppPage {
     this.directPanelPath = params && params.panelPath ? String(params.panelPath) : '';
     this.directPanelTitle = params && params.panelTitle ? String(params.panelTitle) : '';
     this.directNavigationStyle = normalizeNavigationStyle(params ? params.navigationStyle : undefined);
+    this.directCapsule = !params || params.capsule !== false;
+    this.directStatusBar = normalizeStatusBarStyle(params ? params.statusBar : undefined);
+    this.directBackgroundStyle = params && params.backgroundStyle === 'transparent' ? 'transparent' : 'opaque';
     this.directInitialDataJson = params && typeof params.initialDataJson === 'string' ? params.initialDataJson : '';
     this.applySystemBars();
     if (this.tabFullId) {
@@ -128,7 +138,7 @@ struct PluginMiniAppPage {
   }
 
   private statusBarStyle(): string {
-    const manifest = this.resolvedTab ? this.resolvedTab.statusBar : 'auto';
+    const manifest = this.resolvedTab ? this.resolvedTab.statusBar : this.directStatusBar;
     return resolvePanelStatusBar(this.isCustomNav(), manifest, this.navState);
   }
 
@@ -138,7 +148,7 @@ struct PluginMiniAppPage {
   }
 
   private manifestCapsule(): boolean {
-    return this.resolvedTab ? this.resolvedTab.capsule : true;
+    return this.resolvedTab ? this.resolvedTab.capsule : this.directCapsule;
   }
 
   /** 系统返回手势 / 返回键：面板有内部可返回页时先交给面板。 */
@@ -163,9 +173,10 @@ struct PluginMiniAppPage {
     return this.hasActivePanel() && normalizeNavigationStyle(style) === NAV_STYLE_CUSTOM;
   }
 
-  /** 清单 backgroundStyle: transparent（仅页签模式有清单；ui.openPanel 直开的面板按默认不透明）。 */
+  /** 页签按清单的 backgroundStyle，ui.openPanel 直开的按它自己的参数。 */
   private isTransparentPanel(): boolean {
-    return this.resolvedTab !== null && this.resolvedTab.backgroundStyle === 'transparent' && this.hasActivePanel();
+    const style = this.resolvedTab ? this.resolvedTab.backgroundStyle : this.directBackgroundStyle;
+    return style === 'transparent' && this.hasActivePanel();
   }
 
   private showsThemeBackdrop(): boolean {
@@ -213,7 +224,7 @@ struct PluginMiniAppPage {
 
     const version = ++this.loadVersion;
     if (!tab.handler || tab.runtime === 'html') {
-      this.initialDataJson = JSON.stringify({ tabId: tab.tabId, source: 'pluginMiniAppPage' });
+      this.initialDataJson = this.withOpenData(JSON.stringify({ tabId: tab.tabId, source: 'pluginMiniAppPage' }));
       this.preparing = false;
       if (forceReload) {
         this.reloadNonce++;
@@ -224,7 +235,7 @@ struct PluginMiniAppPage {
     this.preparing = true;
     PluginHomeTabBridge.prepareInitialDataJson(tab).then((json: string) => {
       if (!this.alive || version !== this.loadVersion) return;
-      this.initialDataJson = json;
+      this.initialDataJson = this.withOpenData(json);
       this.preparing = false;
       if (forceReload) {
         this.reloadNonce++;
@@ -237,6 +248,19 @@ struct PluginMiniAppPage {
         this.reloadNonce++;
       }
     });
+  }
+
+  /** ui.openPanel({ tabId, data })：页签照常准备数据，再盖上调用方给的字段。 */
+  private withOpenData(json: string): string {
+    if (!this.directInitialDataJson) return json;
+    try {
+      const merged = JSON.parse(json || '{}') as Record<string, Object>;
+      const extra = JSON.parse(this.directInitialDataJson) as Record<string, Object>;
+      for (const key of Object.keys(extra)) merged[key] = extra[key];
+      return JSON.stringify(merged);
+    } catch (_) {
+      return json;
+    }
   }
 
   private isFavorite(): boolean {

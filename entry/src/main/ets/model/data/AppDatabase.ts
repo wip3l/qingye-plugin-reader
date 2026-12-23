@@ -202,7 +202,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 31;
+  private readonly SCHEMA_VERSION = 32;
 
   private constructor() {}
 
@@ -712,6 +712,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       { table: 'book_contents', column: 'contentChars', definition: 'contentChars INTEGER DEFAULT -1' },
       { table: 'book_annotations', column: 'excerpt', definition: 'excerpt INTEGER DEFAULT 0' },
       { table: 'book_annotations', column: 'sourcePluginId', definition: "sourcePluginId TEXT DEFAULT ''" },
+      { table: 'book_annotations', column: 'opacity', definition: 'opacity REAL DEFAULT 1' },
+      { table: 'book_annotations', column: 'lineWidth', definition: 'lineWidth REAL DEFAULT 0' },
+      { table: 'book_annotations', column: 'listed', definition: 'listed INTEGER DEFAULT 1' },
       { table: 'book_groups', column: 'pinned', definition: 'pinned INTEGER DEFAULT 0' }
     ];
 
@@ -1558,6 +1561,10 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.note = String(source.note || '');
     annotation.excerpt = source.excerpt === true || Number(source.excerpt) === 1;
     annotation.sourcePluginId = String(source.sourcePluginId || '');
+    annotation.opacity = BookAnnotationStyles.normalizeOpacity(Number(source.opacity));
+    annotation.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(source.lineWidth));
+    // 旧备份、旧客户端没有这个字段：按列出处理。
+    annotation.listed = source.listed !== false && Number(source.listed ?? 1) !== 0;
     annotation.createTime = Math.max(0, Math.floor(Number(source.createTime) || 0));
     annotation.updateTime = Math.max(annotation.createTime, Math.floor(Number(source.updateTime) || 0));
     const predicates = new relationalStore.RdbPredicates('book_annotations');
@@ -1574,6 +1581,29 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const id = await this.store.insert('book_annotations', this.bookAnnotationBucket(annotation));
     CloudSyncChangeTracker.markDataChanged();
     return id;
+  }
+
+  /** 一次写入多条，要么全成要么全不成；返回新行 id，顺序与传入一致。 */
+  async insertBookAnnotations(annotations: BookAnnotation[]): Promise<number[]> {
+    if (!this.store || annotations.length === 0) return [];
+    const transaction = await this.store.createTransaction();
+    const ids: number[] = [];
+    try {
+      for (const annotation of annotations) {
+        ids.push(await transaction.insert('book_annotations', this.bookAnnotationBucket(annotation)));
+      }
+      await transaction.commit();
+    } catch (error) {
+      await transaction.rollback();
+      throw error as Error;
+    }
+    CloudSyncChangeTracker.markDataChanged();
+    return ids;
+  }
+
+  /** 给读者看的划线：去掉插件画的、不进列表的装饰线。 */
+  async getListedBookAnnotations(bookUrl: string): Promise<BookAnnotation[]> {
+    return (await this.getBookAnnotations(bookUrl)).filter((item: BookAnnotation) => BookAnnotation.isListed(item));
   }
 
   async updateBookAnnotation(annotation: BookAnnotation): Promise<void> {
@@ -1661,6 +1691,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       note: annotation.note,
       excerpt: annotation.excerpt ? 1 : 0,
       sourcePluginId: annotation.sourcePluginId,
+      opacity: annotation.opacity,
+      lineWidth: annotation.lineWidth,
+      listed: annotation.listed ? 1 : 0,
       createTime: annotation.createTime,
       updateTime: annotation.updateTime
     };
@@ -1686,6 +1719,12 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.excerpt = excerptIndex >= 0 && resultSet.getLong(excerptIndex) === 1;
     const sourceIndex = this.columnIndex(resultSet, 'sourcePluginId');
     annotation.sourcePluginId = sourceIndex >= 0 ? resultSet.getString(sourceIndex) || '' : '';
+    const opacityIndex = this.columnIndex(resultSet, 'opacity');
+    annotation.opacity = opacityIndex >= 0 ? BookAnnotationStyles.normalizeOpacity(resultSet.getDouble(opacityIndex)) : 1;
+    const widthIndex = this.columnIndex(resultSet, 'lineWidth');
+    annotation.lineWidth = widthIndex >= 0 ? BookAnnotationStyles.normalizeLineWidth(resultSet.getDouble(widthIndex)) : 0;
+    const listedIndex = this.columnIndex(resultSet, 'listed');
+    annotation.listed = listedIndex < 0 || resultSet.getLong(listedIndex) !== 0;
     annotation.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
     annotation.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
     return annotation;
@@ -4473,6 +4512,26 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   }
 
   /** 这些地址的阅读记录，所有设备合计；地址由 ReadWorkLinks.urlsOf 给出（同一部作品的各个书源）。 */
+  /** 每本书累计读了多少毫秒（所有设备合计，当前账号加本机游客记录）；没有记录的书不在结果里。 */
+  async getReadMsByBook(bookUrls: string[], ownerId: string): Promise<Map<string, number>> {
+    const totals = new Map<string, number>();
+    if (!this.store || bookUrls.length === 0) return totals;
+    await this.readStatsWriteTask;
+    const marks = bookUrls.map((): string => '?').join(', ');
+    const args: relationalStore.ValueType[] = [ownerId];
+    bookUrls.forEach((url: string): void => {
+      args.push(url);
+    });
+    const resultSet = await this.store.querySql(`SELECT bookUrl, SUM(durationMs) FROM read_stats_records
+      WHERE deletedAt = 0 AND (ownerId = '' OR ownerId = ?) AND bookUrl IN (${marks}) GROUP BY bookUrl`, args);
+    try {
+      while (resultSet.goToNextRow()) totals.set(resultSet.getString(0), resultSet.getLong(1));
+    } finally {
+      resultSet.close();
+    }
+    return totals;
+  }
+
   /** 一本书某一天读了多少毫秒（所有设备合计，当前账号加本机游客记录）；章末卡片用。 */
   async getBookReadMsOnDay(bookUrl: string, dayKey: string, ownerId: string): Promise<number> {
     if (!this.store || !bookUrl || !dayKey) return 0;
@@ -4550,7 +4609,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql(`SELECT COUNT(*),
       COALESCE(SUM(CASE WHEN note <> '' THEN 1 ELSE 0 END), 0),
       COALESCE(SUM(CASE WHEN excerpt = 1 THEN 1 ELSE 0 END), 0)
-      FROM book_annotations WHERE bookUrl = ?`, [bookUrl]);
+      FROM book_annotations WHERE bookUrl = ? AND (listed <> 0 OR excerpt = 1 OR note <> '')`, [bookUrl]);
     try {
       return resultSet.goToFirstRow() ? [resultSet.getLong(0), resultSet.getLong(1), resultSet.getLong(2)] : [0, 0, 0];
     } finally {

@@ -61,6 +61,9 @@ export class ReaderTtsFloatingSession {
   private static ttsVoiceSelectAction: ((index: number) => void) | null = null;
   // 被视频等让出声音时暂停的会话主人；用户自己继续播放后清空，就不会在视频结束时替用户做主。
   private static suspendedOwnerId: string = '';
+  /** 恢复定时器到点后要接着放的会话。 */
+  private static resumeOwnerId: string = '';
+  private static suspending: Promise<void> | null = null;
   private static resumeTimerId: number = -1;
 
   static attach(ownerId: string, bookUrl: string, bookName: string, chapterTitle: string,
@@ -612,8 +615,23 @@ export class ReaderTtsFloatingSession {
    * 上层和系统媒体控件却仍显示在播（进度在走、没有声音），这时再来暂停会被跳过，之后也不会自动恢复。
    */
   static async suspendForOtherAudio(): Promise<void> {
+    // 上一次暂停还没落定时又有一方要出声：等同一次，再切换一次反而会把它放开。
+    if (!ReaderTtsFloatingSession.suspending) {
+      ReaderTtsFloatingSession.suspending = ReaderTtsFloatingSession.suspendPrimary().finally((): void => {
+        ReaderTtsFloatingSession.suspending = null;
+      });
+    }
+    await ReaderTtsFloatingSession.suspending;
+  }
+
+  private static async suspendPrimary(): Promise<void> {
+    const resuming = ReaderTtsFloatingSession.resumeTimerId >= 0 ? ReaderTtsFloatingSession.resumeOwnerId : '';
     ReaderTtsFloatingSession.clearResumeTimer();
-    if (!ReaderTtsFloatingSession.isActive() || ReaderTtsFloatingSession.currentlyPaused()) return;
+    if (!ReaderTtsFloatingSession.isActive() || ReaderTtsFloatingSession.currentlyPaused()) {
+      // 上一段刚结束、还没来得及恢复，下一段又来了：仍算是为它们暂停的，最后一段结束后照样恢复。
+      if (resuming && ReaderTtsFloatingSession.isOwner(resuming)) ReaderTtsFloatingSession.suspendedOwnerId = resuming;
+      return;
+    }
     const owner = ReaderTtsFloatingSession.ownerId;
     await ReaderTtsFloatingSession.toggle();
     if (ReaderTtsFloatingSession.isOwner(owner) && ReaderTtsFloatingSession.currentlyPaused()) {
@@ -630,6 +648,7 @@ export class ReaderTtsFloatingSession {
     ReaderTtsFloatingSession.suspendedOwnerId = '';
     ReaderTtsFloatingSession.clearResumeTimer();
     if (!owner) return;
+    ReaderTtsFloatingSession.resumeOwnerId = owner;
     ReaderTtsFloatingSession.resumeTimerId = setTimeout((): void => {
       ReaderTtsFloatingSession.resumeTimerId = -1;
       if (!ReaderTtsFloatingSession.isOwner(owner) || !ReaderTtsFloatingSession.currentlyPaused()) return;

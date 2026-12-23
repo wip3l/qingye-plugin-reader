@@ -31,8 +31,14 @@ try {
       return reorderOutput || input;
     }
   };
+  // 长图走单独的实现：这里只控制走哪条路，真实实现在文件末尾用假画布验证。
+  const longReorder = { large: false, calls: 0 };
   const sandbox = vm.createContext({
     NativeImageTransform,
+    LongImageReorder: {
+      needed: async () => longReorder.large,
+      async reorder(input) { longReorder.calls++; if (reorderGate) await reorderGate.wait(); return reorderOutput || input; }
+    },
     console, Uint8Array, ArrayBuffer,
     util: { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
       Base64Helper: class { decodeSync(text) {
@@ -293,6 +299,56 @@ ${failed}
   await assert.rejects(queuedCancel,/已取消/);
   assert.deepEqual(files.get(await queued),restored);
   assert.equal(reorderCalls.length,calls+3);
+  // 长图独占名额：它在排时普通图要等，排完各自都能继续。
+  reorderGate={wait:()=>longGate}; let openLong; const longGate=new Promise(resolve=>{openLong=resolve;});
+  longReorder.large=true;
+  const longJob=pipeline.materialize(http,source,reorderUrl('r-long',{count:2}),true);
+  for(let i=0;i<20&&longReorder.calls<1;i++) await tick();
+  longReorder.large=false; calls=reorderCalls.length;
+  const small=[pipeline.materialize(http,source,reorderUrl('r-s1',{count:2}),true),
+    pipeline.materialize(http,source,reorderUrl('r-s2',{count:2}),true)];
+  for(let i=0;i<20;i++) await tick();
+  assert.equal(longReorder.calls,1); assert.equal(reorderCalls.length,calls,'nothing runs next to a long image');
+  reorderGate=null; openLong();
+  await Promise.all([longJob,...small]);
+  assert.equal(reorderCalls.length,calls+2);
+
+  // 真实的长图实现：假画布按条带读写，输出要与逐条带重排的结果一致。
+  {
+    const encoded=[]; let released=0, width=2, height=11, frames=1, pngBytes=100;
+    const makeMap=(rows)=>({ rows,
+      getImageInfoSync:()=>({alphaType:3}),
+      async readPixels(area){ const {size,y}=area.region; const out=new Uint8Array(area.pixels);
+        for(let r=0;r<size.height;r++) out.fill(this.rows[y+r],r*area.stride,(r+1)*area.stride); },
+      async writePixels(area){ const {size,y}=area.region; const input=new Uint8Array(area.pixels);
+        for(let r=0;r<size.height;r++) this.rows[y+r]=input[r*area.stride]; },
+      async release(){ released++; } });
+    let target=null;
+    const longSandbox=vm.createContext({ console:{warn(){}}, Uint8Array, ArrayBuffer, NativeImageTransform: realTransform, image: {
+      PixelMapFormat:{RGBA_8888:3},
+      createImageSource:()=>({ async getImageInfo(){ return {size:{width,height}}; }, async getFrameCount(){ return frames; },
+        async createPixelMap(){ return makeMap(Array.from({length:height},(_,i)=>i+1)); }, async release(){ released++; } }),
+      createPixelMapSync(){ target=makeMap(new Array(height).fill(0)); return target; },
+      createImagePacker:()=>({ async packToData(_map,options){ encoded.push(options.format);
+        return new ArrayBuffer(options.format==='image/png'?pngBytes:10); }, async release(){ released++; } })
+    } });
+    vm.runInContext(stripTypeScriptTypes(readEtsModule('core/book/LongImageReorder.ts')
+      .replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,''),{mode:'strip'}),longSandbox);
+    const long=vm.runInContext('LongImageReorder',longSandbox);
+    const input=new Uint8Array([1,2,3]);
+    assert.equal(await long.needed(input),false); assert.equal(released,1); released=0;
+    await long.reorder(input,JSON.stringify({count:3,remainder:'last',format:'image/webp',quality:80}));
+    assert.deepEqual(target.rows,[7,8,9,10,11,4,5,6,1,2,3],'last strip carries the remainder and comes first');
+    assert.deepEqual(encoded,['image/webp']);
+    assert.equal(released,4,'both canvases, the source and the packer are released');
+    pngBytes=21*1024*1024;
+    await long.reorder(input,JSON.stringify({count:2}));
+    assert.deepEqual(encoded.slice(1),['image/png','image/jpeg'],'an oversized PNG falls back to JPEG');
+    frames=2; await assert.rejects(long.reorder(input,JSON.stringify({count:2})),/动图/); frames=1;
+    width=1200; height=16000;
+    assert.equal(await long.needed(input),true);
+    await assert.rejects(long.reorder(input,JSON.stringify({count:2})),/16 Mi/);
+  }
   assert.ok(budget.writes > 0, 'new cache files must notify the comic cache budget');
   assert.ok(budget.touched > 0, 'cache hits must refresh the file usage time');
   console.log('comic-image-pipeline-check: per-image IVs, AES 128/192/256, fixed IV/CTR/3DES, plaintext/HEIF, data: images, cache identity, failure markers, strip reorder and failures passed');

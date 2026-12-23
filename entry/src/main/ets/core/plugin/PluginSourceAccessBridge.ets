@@ -20,6 +20,7 @@ import {
   PluginSourceInfo,
   PluginSourceItem,
   PluginSourceItemPage,
+  PluginSourceOpenRequest,
   PluginSourceSearchRequest,
   resolveManifestContentSource
 } from '@legado/pluginengine';
@@ -613,6 +614,11 @@ export class PluginSourceAccessBridge {
         sourceId: record.sourceId,
         sourceName: record.sourceName
       };
+      const shadow = parsePluginShadowSourceUrl(book.origin);
+      if (shadow.pluginId === pluginId) {
+        item.bookUrl = book.bookUrl;
+        item.contentSourceId = shadow.sourceId;
+      }
       out.push(item);
     }
     PluginSourceAccessBridge.pruneItems(pluginId, now);
@@ -643,13 +649,32 @@ export class PluginSourceAccessBridge {
     return record;
   }
 
-  static async openBook(pluginId: string, itemId: string): Promise<boolean> {
+  /** 本插件自己内容源里的一本书：插件手里有地址，不必先搜索一遍拿条目 id。 */
+  private static async ownBook(context: Context, pluginId: string, request: PluginSourceOpenRequest): Promise<SearchBook> {
+    const spec = request.book;
+    const record = PluginRegistry.getInstance().getPlugin(pluginId);
+    const entry = spec && record ? resolveManifestContentSource(record.manifest, spec.contentSourceId) : null;
+    if (!spec || !entry) throw new Error('这本书不属于本插件的内容源');
+    const sources = await PluginSourceAccessBridge.enabledSources(context);
+    const source = sources.find((item: BookSource): boolean => item.bookSourceUrl === entry.shadowUrl);
+    if (!source) throw new Error('本插件的内容源已停用，请先在书源管理里启用');
+    const book = PluginContentSourceBridge.searchBookOf(source, spec.raw);
+    if (!book) throw new Error('缺少书名或书籍地址');
+    return book;
+  }
+
+  static async openBook(context: Context, pluginId: string, request: PluginSourceOpenRequest): Promise<boolean> {
     PluginSourceAccessBridge.assertOnlineReading();
-    const record = PluginSourceAccessBridge.lookupItem(pluginId, itemId);
-    if (!record) {
-      throw new Error('条目已过期，请重新加载列表后再打开');
+    let book: SearchBook;
+    if (request.book) {
+      book = await PluginSourceAccessBridge.ownBook(context, pluginId, request);
+    } else {
+      const record = PluginSourceAccessBridge.lookupItem(pluginId, request.itemId);
+      if (!record) {
+        throw new Error('条目已过期，请重新加载列表后再打开');
+      }
+      book = record.book;
     }
-    const book = record.book;
     const promptOnBack = AppStorage.get<boolean>('searchExplorePromptAddToShelfOnBack') !== false;
     await router.pushUrl({
       url: 'pages/SearchBookDetail',
@@ -671,7 +696,9 @@ export class PluginSourceAccessBridge {
         type: String(book.type || 0),
         variable: book.variable || '',
         promptAddToShelfOnBack: promptOnBack ? 'true' : 'false',
-        autoStartRead: 'false'
+        autoStartRead: request.startRead ? 'true' : 'false',
+        openChapterIndex: request.chapterIndex >= 0 ? String(request.chapterIndex) : '',
+        openChapterUrl: request.chapterUrl
       }
     });
     return true;

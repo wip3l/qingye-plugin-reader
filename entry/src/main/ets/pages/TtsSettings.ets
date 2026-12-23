@@ -7,6 +7,7 @@ import { HttpTTS, HttpClient } from '@legado/sourceengine';
 import { syncSystemBars } from '../utils/SystemBars';
 import { SystemTtsReader } from '../utils/SystemTtsReader';
 import { TtsCustomVoices, TtsVoiceOption } from '../utils/TtsVoiceModels';
+import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { TtsVoiceCatalog } from '../utils/TtsVoiceCatalog';
 import { AdaptiveIconButton } from '../components/AdaptiveIconButton';
 import { TtsSettings, TtsSettingsStore } from '../utils/TtsSettingsStore';
@@ -49,6 +50,7 @@ struct TtsSettingsPage {
   @StorageLink('ttsInstalledVoiceKeys') ttsInstalledVoiceKeys: string = '';
   @StorageLink('ttsCustomVoiceId') @Watch('onCustomVoiceSelectionChanged') ttsCustomVoiceId: string = '';
   @StorageLink('ttsCustomVoices') @Watch('onCustomVoicesStorageChanged') ttsCustomVoices: string = '';
+  @StorageProp('pluginTtsVoicesRevision') @Watch('onCustomVoicesStorageChanged') pluginVoicesRevision: number = 0;
   @StorageLink('ttsLocalVoiceId') @Watch('onCustomVoiceSelectionChanged') ttsLocalVoiceId: string = '';
   @StorageProp('localTtsInstalledIds') @Watch('onCustomVoiceSelectionChanged') localTtsInstalledIds: string = '';
   @StorageLink('ttsDisabledVoiceKeys') @Watch('onVoiceAvailabilityChanged') ttsDisabledVoiceKeys: string = '';
@@ -384,6 +386,7 @@ struct TtsSettingsPage {
     }
     this.normalizeDefaultOnlineVoice();
     this.selectedVoiceKey = this.currentVoiceKey();
+    PluginTtsVoiceCache.refresh(null);
     this.loadVoices();
   }
 

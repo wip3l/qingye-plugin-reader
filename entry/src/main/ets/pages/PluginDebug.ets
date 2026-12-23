@@ -6,12 +6,14 @@ import {
   InstalledPluginRecord,
   PluginLogEntry,
   PluginInvocationRecord,
+  PluginKvKeyInfo,
   PluginNetworkTrace,
   PluginRegistry,
   PluginRuntimeMetrics,
   sanitizeExportFileName
 } from '@legado/pluginengine';
 import { saveDocuments, writeTextFile } from '../platform/Files';
+import { PluginCookieJars } from '../core/plugin/PluginCookieJar';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -24,6 +26,8 @@ import { syncSystemBars } from '../utils/SystemBars';
 struct PluginDebugPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
+
+  private static readonly MAX_KV_LINES: number = 100;
 
   @State plugins: InstalledPluginRecord[] = [];
   @State selectedPluginId: string = '';
@@ -38,6 +42,10 @@ struct PluginDebugPage {
   @State traces: PluginNetworkTrace[] = [];
   @State expandedTrace: number = -1;
   @State invocations: PluginInvocationRecord[] = [];
+  /** 存储键名与 Cookie 名，只有名字，没有内容。 */
+  @State kvLines: string[] = [];
+  @State kvTotal: number = 0;
+  @State cookieLines: string[] = [];
 
   aboutToAppear(): void {
     this.syncBars();
@@ -125,6 +133,25 @@ struct PluginDebugPage {
     this.traces = reg.getNetworkTraces(this.selectedPluginId);
     this.expandedTrace = -1;
     this.invocations = reg.getInvocations(this.selectedPluginId).reverse();
+    this.refreshStoredNames(this.selectedPluginId);
+  }
+
+  private async refreshStoredNames(pluginId: string): Promise<void> {
+    let cookies: string[] = [];
+    let keys: PluginKvKeyInfo[] = [];
+    try {
+      cookies = PluginCookieJars.forPlugin(pluginId).namesByDomain();
+      keys = await PluginRegistry.getInstance().listKvKeys(pluginId);
+    } catch (e) {
+      console.warn('[PluginDebug] 读取存储键名失败:', String(e));
+    }
+    if (pluginId !== this.selectedPluginId) return;
+    this.cookieLines = cookies;
+    this.kvTotal = keys.length;
+    this.kvLines = keys.slice(0, PluginDebugPage.MAX_KV_LINES).map((item: PluginKvKeyInfo): string => {
+      const size = item.size < 1024 ? `${item.size} B` : `${(item.size / 1024).toFixed(1)} KiB`;
+      return `${item.key} · ${size}${item.expiresAt > 0 ? ` · ${new Date(item.expiresAt).toLocaleString()} 过期` : ''}`;
+    });
   }
 
   /** 一次函数调用：函数名、耗时拆分、是否后台、失败原因。 */
@@ -249,6 +276,12 @@ struct PluginDebugPage {
         for (const key of Object.keys(t.responseHeaders)) lines.push(`    < ${key}: ${t.responseHeaders[key]}`);
       }
     }
+    lines.push('');
+    lines.push(`## 存储键名 (${this.kvTotal})`);
+    for (const line of this.kvLines) lines.push(line);
+    lines.push('');
+    lines.push('## Cookie 名');
+    for (const line of this.cookieLines) lines.push(line);
     const content = lines.join('\n') + '\n';
     const fileName = sanitizeExportFileName(`plugin_debug_${this.selectedPluginId}_${Date.now()}.log`, 'plugin_debug.log');
     try {
@@ -448,6 +481,37 @@ struct PluginDebugPage {
                 ThemeRuntime.primaryTextColor(this.appDarkMode))
               .wordBreak(WordBreak.BREAK_ALL)
           }, (item: PluginInvocationRecord, idx: number) => `inv_${idx}_${item.timestamp}_${item.handler}`)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(AppSpacing.LG)
+        .borderRadius(ThemeRuntime.cardRadius())
+        .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      }
+
+      if (this.kvLines.length > 0 || this.cookieLines.length > 0) {
+        Column({ space: 4 }) {
+          Text(`存储键名 (${this.kvTotal})${this.kvTotal > this.kvLines.length ? `，只列最大的 ${this.kvLines.length} 个` : ''}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          ForEach(this.kvLines, (line: string) => {
+            Text(line)
+              .fontSize(12)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .wordBreak(WordBreak.BREAK_ALL)
+          }, (line: string, idx: number) => `kv_${idx}_${line}`)
+          if (this.cookieLines.length > 0) {
+            Text('Cookie 名')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .margin({ top: 6 })
+            ForEach(this.cookieLines, (line: string) => {
+              Text(line)
+                .fontSize(12)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                .wordBreak(WordBreak.BREAK_ALL)
+            }, (line: string, idx: number) => `ck_${idx}_${line}`)
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

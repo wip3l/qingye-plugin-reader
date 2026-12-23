@@ -88,13 +88,15 @@ for (const rejected of [
   const proxyUrl = PluginWebAssetPolicy.buildProxyImageUrl(
     'io.qingye.sample.jsdict',
     'https://img.example.com/cover.webp',
-    { Referer: 'https://example.com/', Cookie: 'sid=forbidden-in-query' }
+    { Referer: 'https://example.com/', Cookie: 'sid=forbidden-in-query', Host: 'evil', 'Sec-Fetch-Mode': 'x', 'Proxy-Authorization': 'x',
+      constructor: 'x', 'bad name': 'x', Version: '2025.11.21', platform: '1', Webp: 1, 'X-A': 'a\r\nHost: b' }
   );
   assert.ok(proxyUrl.startsWith('https://plugin.qingye.local/io.qingye.sample.jsdict/__proxy_image?url='));
   const resolved = PluginWebAssetPolicy.resolveProxyImage(proxyUrl, 'io.qingye.sample.jsdict');
   assert.ok(resolved);
   assert.equal(resolved.targetUrl, 'https://img.example.com/cover.webp');
-  assert.deepEqual({ ...resolved.headers }, { Referer: 'https://example.com/' });
+  assert.deepEqual({ ...resolved.headers },
+    { Referer: 'https://example.com/', Version: '2025.11.21', platform: '1', Webp: '1', 'X-A': 'aHost: b' });
 
   // Cross-plugin, non-http, or navigation attempt must be rejected
   assert.equal(PluginWebAssetPolicy.resolveProxyImage(proxyUrl, 'io.other.plugin'), null);
@@ -272,7 +274,7 @@ assert.match(
   const htmlStyle = {};
   const preambleCtx = vm.createContext({
     window: sandboxWindow,
-    document: { documentElement: {
+    document: { addEventListener() {}, documentElement: {
       setAttribute: (k, v) => { htmlAttrs[k] = v; },
       style: { setProperty: (k, v) => { htmlStyle[k] = v; } }
     } },
@@ -337,7 +339,7 @@ assert.match(
     };
     vm.runInContext(scriptMatch[1], vm.createContext({
       window: gestureWindow,
-      document: { documentElement: { setAttribute: () => {} } },
+      document: { addEventListener() {}, documentElement: { setAttribute: () => {} } },
       navigator: new Navigator(),
       Navigator,
       UserActivation,

@@ -7,6 +7,7 @@ import { HttpTTS, HttpClient } from '@legado/sourceengine';
 import { syncSystemBars } from '../utils/SystemBars';
 import { SystemTtsReader } from '../utils/SystemTtsReader';
 import { TtsCustomVoices, TtsVoiceOption } from '../utils/TtsVoiceModels';
+import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { TtsSettings, TtsSettingsStore } from '../utils/TtsSettingsStore';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { PageScaffold } from '../components/common/PageScaffold';
@@ -86,6 +87,7 @@ struct CustomTtsVoiceManagerPage {
   @State headerCollapse: number = 0;
   @StorageLink('ttsCustomVoiceId') ttsCustomVoiceId: string = '';
   @StorageLink('ttsCustomVoices') ttsCustomVoices: string = '';
+  @StorageProp('pluginTtsVoicesRevision') @Watch('onPluginVoicesChanged') pluginVoicesRevision: number = 0;
   @StorageLink('ttsPerson') ttsPerson: number = 0;
   @StorageLink('ttsOnline') ttsOnline: number = 1;
   @StorageLink('ttsStyle') ttsStyle: string = '';
@@ -1120,6 +1122,7 @@ struct CustomTtsVoiceManagerPage {
 
   async loadVoiceCatalog(): Promise<void> {
     if (this.loadingCatalog) return;
+    PluginTtsVoiceCache.refresh(null);
     const revision = ++this.catalogRevision;
     this.loadingCatalog = true;
     this.catalogError = '';
@@ -1133,6 +1136,13 @@ struct CustomTtsVoiceManagerPage {
       TtsVoiceCatalog.mergeWithDefault(systems), this.ttsInstalledVoiceKeys);
     this.catalogError = systemFailed ? '系统音色加载失败' : '';
     this.loadingCatalog = false;
+  }
+
+  /** 插件给的音色列表变了：只换掉插件那部分，用户自己的音色保持页面上现在的样子。 */
+  onPluginVoicesChanged(): void {
+    if (!this.pageAlive) return;
+    this.voices = SystemTtsReader.parseCustomVoices(SystemTtsReader.serializeCustomVoices(this.voices));
+    this.pruneSelectedVoices();
   }
 
   /** 插件提供的音色不能在这里编辑、停用或删除，提示去插件管理处理。 */
@@ -1211,6 +1221,7 @@ struct CustomTtsVoiceManagerPage {
     }
     return this.voices.filter((voice: HttpTTS) =>
       (voice.name || '').toLowerCase().includes(keyword) ||
+      TtsCustomVoices.sourceLabel(voice).toLowerCase().includes(keyword) ||
       (voice.url || '').toLowerCase().includes(keyword));
   }
 
@@ -1858,7 +1869,8 @@ struct CustomTtsVoiceManagerPage {
   }
 
   voiceKey(voice: HttpTTS): string {
-    return `${voice.id}_${voice.name || ''}_${voice.enabled ? '1' : '0'}_${this.selectionMode ? 'select' : 'normal'}`;
+    return `${voice.id}_${voice.name || ''}_${voice.enabled ? '1' : '0'}_${this.selectionMode ? 'select' : 'normal'}_` +
+      TtsCustomVoices.sourceLabel(voice);
   }
 
   rememberVoiceSelectionArea(key: string, area: Area): void {
@@ -2159,13 +2171,14 @@ struct CustomTtsVoiceManagerPage {
           .fontColor(this.primaryTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(TtsCustomVoices.isPluginVoice(voice) ? '插件提供' : '自定义音色')
+        Text(TtsCustomVoices.sourceLabel(voice))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(TtsCustomVoices.isPluginVoice(voice) ? this.accentColor() : this.subTextColor())
           .margin({ top: AppSpacing.XS })
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(voice.enabled ? (this.isCurrentVoice(voice) ? '当前使用' : '已启用') : '已禁用')
+        Text(voice.enabled ? (this.isCurrentVoice(voice) ? '当前使用' : '已启用') :
+          (TtsCustomVoices.isPluginVoice(voice) ? '插件暂时停用了这个音色' : '已禁用'))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(voice.enabled ? ThemeRuntime.successColor(this.appDarkMode) : this.subTextColor())
           .margin({ top: AppSpacing.XS })
@@ -2196,7 +2209,7 @@ struct CustomTtsVoiceManagerPage {
         if (Date.now() < this.voiceSelectionSuppressClickUntil) return;
         this.toggleVoiceSelected(voice);
       } else if (voice.enabled === false) {
-        HdsFeedback.showToast('请先左滑启用该音色');
+        HdsFeedback.showToast(TtsCustomVoices.isPluginVoice(voice) ? '插件暂时停用了这个音色' : '请先左滑启用该音色');
       } else {
         this.ttsCustomVoiceId = String(voice.id);
         LocalTtsSelection.clear(getContext(this));

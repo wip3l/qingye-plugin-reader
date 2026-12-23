@@ -25,6 +25,21 @@ export class ReaderProgressCheckpoint {
   }
 
   /**
+   * 要在当前阅读页的位置上重新打开同一本书的另一处：旧页离场时还会存一次，收回它的写入资格，免得把刚写好的位置盖回去。
+   * 返回的函数在没能打开时把资格还给它；期间已有别的页面接手就不动。
+   */
+  static handOver(): () => void {
+    const ownerId = ReaderProgressCheckpoint.ownerId;
+    const saveAction = ReaderProgressCheckpoint.saveAction;
+    const bookUrlState = ReaderProgressCheckpoint.bookUrlState;
+    ReaderProgressCheckpoint.detach(ownerId);
+    return (): void => {
+      if (!ownerId || !saveAction || !bookUrlState || ReaderProgressCheckpoint.ownerId) return;
+      ReaderProgressCheckpoint.attach(ownerId, saveAction, bookUrlState);
+    };
+  }
+
+  /**
    * A reader that left the route stack but still drives TTS keeps advancing its book. It may keep writing
    * progress unless a visible reader page has the same book open; that page then owns the book's progress.
    */

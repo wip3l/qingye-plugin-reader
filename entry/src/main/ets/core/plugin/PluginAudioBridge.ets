@@ -6,13 +6,18 @@ import {
   PluginAudioLevelFrame,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
+  PluginAudioResolveRequest,
   PluginAudioTrackResolved,
+  PluginAudioTrackSourceUpdate,
   PluginEngineHost,
   PluginRegistry
 } from '@legado/pluginengine';
 import { PluginAmbientAudioService } from '../../utils/PluginAmbientAudioService';
-import { PluginAudioSession } from '../../utils/PluginAudioSession';
+import { PluginAudioResolveError, PluginAudioSession } from '../../utils/PluginAudioSession';
 import { PluginHomeTabBridge } from './PluginHomeTabBridge';
+
+const RESOLVE_CPU_MS: number = 4000;
+const RESOLVE_WALL_MS: number = 30000;
 
 export type PluginAudioUiContextGetter = () => common.UIAbilityContext | null;
 export type PluginAudioPanelPoster = (pluginId: string, data: Object | null) => void;
@@ -69,7 +74,9 @@ export class PluginAudioBridge {
       (pluginId: string, frame: PluginAudioLevelFrame): void => {
         const evt: PluginPlayerLevelEvent = { type: 'audio.player.level', frame: frame };
         postPanelMessage(pluginId, evt);
-      }
+      },
+      (pluginId: string, handler: string, request: PluginAudioResolveRequest): Promise<PluginAudioTrackSourceUpdate> =>
+        PluginAudioBridge.resolveTrackSource(pluginId, handler, request)
     );
 
     if (!PluginAudioBridge.unsubscribeRegistry) {
@@ -77,6 +84,39 @@ export class PluginAudioBridge {
         PluginAudioBridge.cleanupInactiveOwners();
       });
     }
+  }
+
+  /**
+   * 播到懒解析曲目时向插件后台脚本要地址。handler 可返回 { error: { code, message, skip? } } 说明原因：
+   * code 原样放进播放状态的 errorCode，skip 为 false 时停在这一集不自动跳。
+   */
+  static async resolveTrackSource(pluginId: string, handler: string,
+    request: PluginAudioResolveRequest): Promise<PluginAudioTrackSourceUpdate> {
+    const registry = PluginRegistry.getInstance();
+    const payload: Record<string, Object> = {};
+    payload['trackId'] = request.trackId;
+    payload['index'] = request.index;
+    payload['title'] = request.title;
+    payload['payload'] = request.payload as Record<string, Object>;
+    payload['reason'] = request.reason;
+    payload['positionMs'] = request.positionMs;
+    // 自动下一集、锁屏切集也会走到这里，不算用户在操作插件。
+    const res = await registry.invokePlugin<Object | null>(pluginId, handler, payload,
+      { cpuTimeoutMs: RESOLVE_CPU_MS, wallTimeoutMs: RESOLVE_WALL_MS, interactive: false });
+    const data = res.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new PluginAudioResolveError(typeof data === 'string' && data ? data : '插件没有返回播放地址');
+    }
+    const raw = data as Record<string, Object | null>;
+    const failure = raw['error'];
+    if (typeof failure === 'string' && failure) throw new PluginAudioResolveError(failure);
+    if (failure && typeof failure === 'object') {
+      const info = failure as Record<string, Object>;
+      const code = typeof info['code'] === 'string' ? (info['code'] as string).slice(0, 64) : '';
+      const message = typeof info['message'] === 'string' ? (info['message'] as string).slice(0, 200) : '';
+      throw new PluginAudioResolveError(message || code || '插件没有返回播放地址', code, info['skip'] !== false);
+    }
+    return registry.resolvePluginAudioSource(pluginId, raw as Record<string, Object>, `${handler} 的返回值`);
   }
 
   static cleanupInactiveOwners(): void {
@@ -234,8 +274,18 @@ export class PluginAudioBridge {
     return PluginAudioSession.get().setSpeed(pluginId, speed);
   }
 
-  static audioPlayerSetTimer(pluginId: string, minutes: number): Promise<PluginAudioPlayerState> {
-    return PluginAudioSession.get().setTimer(pluginId, minutes);
+  static audioPlayerSetTimer(pluginId: string, minutes: number,
+    fadeOutSeconds: number = 0): Promise<PluginAudioPlayerState> {
+    return PluginAudioSession.get().setTimer(pluginId, minutes, fadeOutSeconds);
+  }
+
+  static audioPlayerSetVolume(pluginId: string, volume: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioSession.get().setVolume(pluginId, volume);
+  }
+
+  static audioPlayerUpdateTrackSource(pluginId: string, index: number,
+    update: PluginAudioTrackSourceUpdate): Promise<PluginAudioPlayerState> {
+    return PluginAudioSession.get().updateTrackSource(pluginId, index, update);
   }
 
   static async audioPlayerGetState(pluginId: string): Promise<PluginAudioPlayerState> {

@@ -195,7 +195,43 @@ export type PluginPanelEventSender = (kind: string, payload: Object | null) => v
 /** 让 WebView 后退一步；后退了返回 true，没有可后退的历史返回 false。 */
 export type PluginPanelHistoryBack = () => boolean;
 
+/**
+ * 正开着的面板，按打开先后排。上面那个关掉时，通知同一插件里它下面的那个（ui.onResume），
+ * 并把关闭时带的结果交过去。阅读页弹层、全屏页、首页页签都走这里，不用各自处理。
+ */
+export class PluginPanelPresence {
+  private static readonly MAX_RESULT_CHARS: number = 256 * 1024;
+  private static open: PluginPanelNavController[] = [];
+  private static results: Map<string, Object> = new Map<string, Object>();
+
+  static enter(pluginId: string, nav: PluginPanelNavController): void {
+    PluginPanelPresence.open = PluginPanelPresence.open.filter((item: PluginPanelNavController): boolean => item !== nav);
+    nav.pluginId = pluginId;
+    PluginPanelPresence.open.push(nav);
+  }
+
+  /** window.qingye.close(result)：面板随后关闭，结果留给下面那个。 */
+  static setResult(pluginId: string, result: Object | null | undefined): void {
+    if (result === null || result === undefined || JSON.stringify(result).length > PluginPanelPresence.MAX_RESULT_CHARS) {
+      PluginPanelPresence.results.delete(pluginId);
+    } else {
+      PluginPanelPresence.results.set(pluginId, result);
+    }
+  }
+
+  static leave(nav: PluginPanelNavController): void {
+    const own = PluginPanelPresence.open.filter((item: PluginPanelNavController): boolean => item.pluginId === nav.pluginId);
+    PluginPanelPresence.open = PluginPanelPresence.open.filter((item: PluginPanelNavController): boolean => item !== nav);
+    // 不是最上面的那个退场（叠得太多被丢掉的旧层、首页撤掉的页签），下面的没有露出来。
+    if (own.length === 0 || own[own.length - 1] !== nav) return;
+    const result = PluginPanelPresence.results.get(nav.pluginId);
+    PluginPanelPresence.results.delete(nav.pluginId);
+    if (own.length > 1) own[own.length - 2].dispatchResume(result ?? null);
+  }
+}
+
 export class PluginPanelNavController {
+  pluginId: string = '';
   private sender: PluginPanelEventSender | null = null;
   private historyBack: PluginPanelHistoryBack | null = null;
   private state: PluginPanelNavState = new PluginPanelNavState();
@@ -260,6 +296,13 @@ export class PluginPanelNavController {
     if (!this.sender || !this.state.handlesRefresh) return false;
     this.sender('navRefresh', null);
     return true;
+  }
+
+  /** 盖在上面的面板关掉了。 */
+  dispatchResume(result: Object | null): void {
+    if (!this.sender) return;
+    const payload: Record<string, Object | null> = { 'result': result };
+    this.sender('navResume', payload);
   }
 
   dispatchAction(id: string): void {

@@ -171,6 +171,7 @@ vm.runInContext(
     '\n' +
     compile(readEtsModule('host/PluginHostPort.ts')) +
     compile(readEtsModule('host/PluginFileCache.ts')) +
+    compile(readEtsModule('host/PluginNetSessions.ts')) +
     '\n' +
     compile(readEtsModule('package/PluginSignature.ts')) +
     '\n' +

@@ -140,4 +140,35 @@ Object.assign(sheet, { keyword: '', recentVisible: () => false, items: collision
 const sections = sheet.sections();
 assert.equal(new Set(sections.map(section => section.key)).size, 2, 'sheet sections have distinct keys even with similar titles');
 assert.deepEqual(Array.from(sections, section => section.title), ['其他（未分组）', '其他']);
+// 分类很多时按组收起：当前分类所在的组默认展开，用户点过的以用户为准，搜索时全部展开。
+vm.runInContext(stripTypeScriptTypes(fs.readFileSync(`${projectRoot}/entry/src/main/ets/utils/ExploreGroupFold.ts`, 'utf8')
+  .replace(/^export /gm, '')) + '\nglobalThis.ExploreGroupFold = ExploreGroupFold;', context);
+const many = [];
+for (const [group, count] of [['题材', 30], ['排行', 6], ['专题', 12]]) {
+  for (let i = 0; i < count; i++) many.push({ key: `${group}${i}`, title: `${group}${i}`, groupTitle: group });
+}
+const folding = methods(read('ExploreCategorySheet'), ['foldable', 'groupCount', 'collapsed']);
+const groupOf = name => many.filter(item => item.groupTitle === name);
+const foldState = () => ['题材', '排行', '专题'].map(name => folding.collapsed(name, groupOf(name)));
+Object.assign(folding, { keyword: '', items: many, selectedKey: '排行2', foldMarks: [] });
+assert.equal(folding.foldable(), true);
+assert.deepEqual(foldState(), [true, false, true]);
+folding.foldMarks = context.ExploreGroupFold.mark([], '专题', false);
+folding.foldMarks = context.ExploreGroupFold.mark(folding.foldMarks, '排行', true);
+assert.deepEqual(foldState(), [true, true, false]);
+folding.selectedKey = '专题3';
+assert.deepEqual(foldState(), [true, true, false], '点过展开的组不会因为选中了它又变成收起');
+Object.assign(folding, { selectedKey: '', foldMarks: [] });
+assert.deepEqual(foldState(), [false, true, true], '没有选中分类时展开第一组');
+folding.keyword = '题'; assert.equal(folding.foldable(), false);
+Object.assign(folding, { keyword: '', items: many.slice(28, 40) }); assert.equal(folding.foldable(), false, '分类不多时不收起');
+const rail = methods(source, ['exploreRailFoldable', 'exploreRailFoldKey', 'exploreRailCollapsed', 'exploreRailVisibleIndices']);
+const railSections = [{ key: 'a', indices: [0, 1] }, { key: 'b', indices: [2, 3] }];
+Object.assign(rail, { selectedSourceUrl: 's', selectedIndex: 2, exploreRailFoldMarks: [], getActiveEntries: () => many,
+  exploreSidebarSections: () => railSections });
+assert.deepEqual(railSections.map(section => rail.exploreRailVisibleIndices(section).length), [0, 2]);
+rail.exploreRailFoldMarks = context.ExploreGroupFold.mark([], rail.exploreRailFoldKey(railSections[0]), false);
+assert.equal(rail.exploreRailCollapsed(railSections[0], 2), false);
+rail.selectedSourceUrl = 'other';
+assert.equal(rail.exploreRailCollapsed(railSections[0], 2), true, '换书源后不沿用上一个书源的展开状态');
 console.log('Explore category selection checks passed (cross-group clicks, refresh, history, platform selectors and group collisions).');

@@ -20,7 +20,7 @@ export class ReaderV2AnnotationPainter {
       if (boxes.length === 0) continue;
       const brush = new drawing.Brush();
       brush.setAntiAlias(true);
-      brush.setColor(ReaderV2AnnotationPainter.color(((0x52 << 24) | (mark.color & 0x00FFFFFF)) >>> 0));
+      brush.setColor(ReaderV2AnnotationPainter.color(mark.color, 0x52 / 0xFF * mark.opacity));
       canvas.attachBrush(brush);
       for (const box of boxes) {
         const pad = Math.max(1, Math.min(4, box.height() * 0.1));
@@ -48,7 +48,7 @@ export class ReaderV2AnnotationPainter {
         canvas.saveLayer(rect, null);
         fragment.paragraph.paint(canvas, fragment.paragraphX, fragment.paragraphY);
         const brush = new drawing.Brush();
-        brush.setColor(ReaderV2AnnotationPainter.color(mark.color));
+        brush.setColor(ReaderV2AnnotationPainter.color(mark.color, mark.opacity));
         brush.setBlendMode(drawing.BlendMode.SRC_IN);
         canvas.attachBrush(brush);
         canvas.drawRect(rect);
@@ -161,8 +161,8 @@ export class ReaderV2AnnotationPainter {
     const y = ReaderV2AnnotationPainter.lineY(box);
     const pen = new drawing.Pen();
     pen.setAntiAlias(true);
-    pen.setColor(ReaderV2AnnotationPainter.color(mark.color));
-    pen.setStrokeWidth(ReaderV2AnnotationPainter.lineWidth(box));
+    pen.setColor(ReaderV2AnnotationPainter.color(mark.color, mark.opacity));
+    pen.setStrokeWidth(mark.lineWidth > 0 ? mark.lineWidth : ReaderV2AnnotationPainter.lineWidth(box));
     pen.setCapStyle(drawing.CapStyle.ROUND_CAP);
     pen.setJoinStyle(drawing.JoinStyle.ROUND_JOIN);
     if (mark.style === 'dashed') {
@@ -221,10 +221,10 @@ export class ReaderV2AnnotationPainter {
   }
 
   // Brush/Pen.setColor(number) only exists from API 18; the colour-object overload works on every supported API.
-  private static color(value: number): common2D.Color {
+  private static color(value: number, opacity: number = 1): common2D.Color {
     const color = value >>> 0;
     return {
-      alpha: (color >>> 24) & 0xFF,
+      alpha: Math.round(((color >>> 24) & 0xFF) * opacity),
       red: (color >>> 16) & 0xFF,
       green: (color >>> 8) & 0xFF,
       blue: color & 0xFF

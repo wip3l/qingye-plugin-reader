@@ -43,9 +43,11 @@ const VALID_PERMISSIONS = new Set([
   'reader.selection',
   'reader.content',
   'bookshelf.read',
+  'bookshelf.list',
   'annotations.read',
   'annotations.write',
   'tts',
+  'speech',
   'audio.ambient',
   'audio.playback',
   'video.playback',
@@ -592,6 +594,15 @@ export function validatePluginDirectory(pluginDir) {
         errors.push(`contributes.primaryAction "${action}" 无效：只支持 settings、tool:<已声明的工具 id>、homeTab:<已声明的底栏 id>`);
       }
     }
+    if (contributes.interaction && typeof contributes.interaction === 'object') {
+      const nav = contributes.interaction.navigationStyle;
+      if (nav !== undefined && nav !== '' && nav !== 'default' && nav !== 'custom') {
+        errors.push(`contributes.interaction.navigationStyle 无效（仅支持 default | custom）: ${nav}`);
+      }
+      if (contributes.interaction.capsule === false && nav !== 'custom') {
+        errors.push('contributes.interaction 的 capsule 只在 navigationStyle 为 custom 时可用');
+      }
+    }
     if (contributes.homeTabs !== undefined) {
       if (!Array.isArray(contributes.homeTabs)) {
         errors.push('contributes.homeTabs 必须是数组');
@@ -682,12 +693,22 @@ export function validatePluginDirectory(pluginDir) {
     if (contributes.tts && typeof contributes.tts === 'object') {
       const tts = contributes.tts;
       const fmt = typeof tts.outputFormat === 'string' ? tts.outputFormat.trim() : '';
+      const hasVoicesHandler = typeof tts.voicesHandler === 'string' && !!tts.voicesHandler.trim();
       const validVoices = Array.isArray(tts.voices) ? tts.voices.filter((v) => v && typeof v.id === 'string' && v.id.trim() && typeof v.name === 'string' && v.name.trim()) : [];
       if (typeof tts.handler !== 'string' || !tts.handler.trim() || !['pcm16le', 'mp3', 'wav'].includes(fmt)) {
         errors.push('contributes.tts 必须提供 handler 与合法 outputFormat (pcm16le | mp3 | wav)');
       }
-      if (validVoices.length === 0) {
-        errors.push('contributes.tts 必须声明至少一个音色 voices');
+      if (validVoices.length === 0 && !hasVoicesHandler) {
+        errors.push('contributes.tts 必须声明至少一个音色 voices，或用 voicesHandler 在运行时提供');
+      }
+      for (const v of validVoices) {
+        if (v.id.trim().length > 512) errors.push(`contributes.tts 音色 id 不能超过 512 个字符: ${v.id.slice(0, 40)}…`);
+      }
+      for (const [key, least, most] of [['wallTimeoutMs', 5000, 180000], ['cpuTimeoutMs', 1000, 30000]]) {
+        const value = tts[key];
+        if (value !== undefined && (typeof value !== 'number' || value < least || value > most)) {
+          errors.push(`contributes.tts.${key} 必须是 ${least}-${most} 之间的数字`);
+        }
       }
     }
     if (Array.isArray(contributes.formatImporters)) {
@@ -734,12 +755,13 @@ export function validatePluginDirectory(pluginDir) {
     }
     if (contributes.readerEvents && typeof contributes.readerEvents === 'object') {
       const re = contributes.readerEvents;
-      const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose']);
+      const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
+        'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop']);
       const rawEvents = Array.isArray(re.events) ? re.events : [];
       const matched = [];
       for (const ev of rawEvents) {
         if (validEvents.has(ev)) matched.push(ev);
-        else if (ev) errors.push(`contributes.readerEvents 不支持的事件名 "${String(ev)}"（仅支持 bookOpen / chapterChange / bookClose）`);
+        else if (ev) errors.push(`contributes.readerEvents 不支持的事件名 "${String(ev)}"（仅支持 ${[...validEvents].join(' / ')}）`);
       }
       if (typeof re.handler !== 'string' || !re.handler.trim() || matched.length === 0) {
         errors.push('contributes.readerEvents 必须提供 handler 与至少一个合法 events');

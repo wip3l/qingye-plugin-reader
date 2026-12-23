@@ -217,6 +217,20 @@ export class PluginCookieJar implements SourceCookieJar {
     }
   }
 
+  /** 每个域名下有哪些 Cookie，只给名字不给值；调试台用。 */
+  namesByDomain(): string[] {
+    this.ensureLoaded();
+    this.dropExpired();
+    const groups = new Map<string, string[]>();
+    for (const cookie of this.cookies) {
+      const names = groups.get(cookie.d) || [];
+      if (names.indexOf(cookie.n) < 0) names.push(cookie.n);
+      groups.set(cookie.d, names);
+    }
+    return Array.from(groups.keys()).sort()
+      .map((domain: string): string => `${domain}：${(groups.get(domain) || []).join('、')}`);
+  }
+
   /** 当前条数（含会话 Cookie），检查脚本用。 */
   size(): number {
     this.ensureLoaded();

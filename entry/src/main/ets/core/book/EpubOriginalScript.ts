@@ -1673,10 +1673,10 @@ export class EpubOriginalScript {
     return r;
   }
   // body 的夜间滤镜：invert(.92) 再 hue-rotate(180deg)。求出经过它之后正好是 hex 的颜色。
-  function annoBodyColor(hex) {
+  function annoBodyColor(hex, alpha) {
     var v = parseInt(String(hex).replace('#', ''), 16) || 0;
     var t = [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
-    if (!cfg.dark) return 'rgb(' + Math.round(t[0] * 255) + ',' + Math.round(t[1] * 255) + ',' + Math.round(t[2] * 255) + ')';
+    if (!cfg.dark) return 'rgba(' + Math.round(t[0] * 255) + ',' + Math.round(t[1] * 255) + ',' + Math.round(t[2] * 255) + ',' + alpha + ')';
     var m = [[-0.574, 1.430, 0.144], [0.426, 0.430, 0.144], [0.426, 1.430, -0.856]];
     var det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
       m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
@@ -1689,11 +1689,11 @@ export class EpubOriginalScript {
       var u = inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2];
       out.push(Math.round(Math.max(0, Math.min(1, (0.92 - u) / 0.84)) * 255));
     }
-    return 'rgb(' + out.join(',') + ')';
+    return 'rgba(' + out.join(',') + ',' + alpha + ')';
   }
-  function annoWave(color) {
+  function annoWave(color, width) {
     var svg = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'><path d='M0 2 Q2 0 4 2 T8 2' fill='none' stroke='" +
-      color + "' stroke-width='1.2'/></svg>";
+      color + "' stroke-width='" + width + "'/></svg>";
     return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '") 0 0 / 8px 4px repeat-x';
   }
   function annoClear() {
@@ -1718,6 +1718,7 @@ export class EpubOriginalScript {
     for (var n = 0; n < annoList.length; n++) {
       var a = annoList[n], at = annoLocate(c, a);
       if (at < 0) continue;
+      var alpha = a.o > 0 && a.o < 1 ? a.o : 1;
       var range = annoRange(c, at, a.q.length), rects = range.getClientRects(), boxes = [];
       for (var i = 0; i < rects.length; i++) {
         var rc = rects[i];
@@ -1730,13 +1731,13 @@ export class EpubOriginalScript {
         if (a.style === 'text') continue;
         var css = 'position:absolute;left:' + x.l + 'px;width:' + (x.r - x.l) + 'px;';
         if (a.style === 'bg') {
-          css += 'top:' + x.t + 'px;height:' + h + 'px;border-radius:3px;background:' + a.color + ';opacity:.34;' +
+          css += 'top:' + x.t + 'px;height:' + h + 'px;border-radius:3px;background:' + a.color + ';opacity:' + (0.34 * alpha).toFixed(3) + ';' +
             'mix-blend-mode:' + (cfg.dark ? 'screen' : 'multiply') + ';';
         } else if (a.style === 'wavy') {
-          css += 'top:' + (x.b + 1) + 'px;height:4px;background:' + annoWave(a.color) + ';';
+          css += 'top:' + (x.b + 1) + 'px;height:4px;opacity:' + alpha + ';background:' + annoWave(a.color, a.w > 0 ? a.w : 1.2) + ';';
         } else {
-          css += 'top:' + (x.b + Math.max(1, h * 0.06)) + 'px;height:0;border-bottom:' +
-            Math.max(1.2, h * 0.055).toFixed(1) + 'px ' + (a.style === 'dashed' ? 'dashed ' : 'solid ') + a.color + ';';
+          css += 'top:' + (x.b + Math.max(1, h * 0.06)) + 'px;height:0;opacity:' + alpha + ';border-bottom:' +
+            (a.w > 0 ? a.w : Math.max(1.2, h * 0.055)).toFixed(1) + 'px ' + (a.style === 'dashed' ? 'dashed ' : 'solid ') + a.color + ';';
         }
         var line = document.createElement('div');
         line.style.cssText = css;
@@ -1746,7 +1747,7 @@ export class EpubOriginalScript {
         var name = 'legado-anno-' + a.id;
         CSS.highlights.set(name, new Highlight(range));
         annoNames.push(name);
-        rules += '::highlight(' + name + '){color:' + annoBodyColor(a.color) + ';}';
+        rules += '::highlight(' + name + '){color:' + annoBodyColor(a.color, alpha) + ';}';
       }
       var last = boxes[boxes.length - 1], dot = null;
       if (a.dot) {

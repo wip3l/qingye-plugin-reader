@@ -163,6 +163,9 @@ struct VerifyWebPage {
    */
   private isolatedSession: boolean = false;
   private isolatedCookieTargets: string[] = [];
+  /** 插件给的 waitForSelector：页面里出现这个元素就当作验证完成，不用用户再点「完成」。 */
+  private waitSelector: string = '';
+  private waitSelectorTimer: number = -1;
   private browserPayloadToken: string = '';
   private browserPayloadHtml: string = '';
   private browserPayloadBaseUrl: string = '';
@@ -222,6 +225,9 @@ struct VerifyWebPage {
       this.isolatedSession = (AppStorage.get<string>('pendingPluginIsolatedBrowser') || '') === '1';
       AppStorage.setOrCreate('pendingPluginIsolatedBrowser', '');
       if (this.isolatedSession) {
+        this.waitSelector = AppStorage.get<string>('pendingVerificationWaitSelector') || '';
+        AppStorage.setOrCreate('pendingVerificationWaitSelector', '');
+        this.watchWaitSelector();
         const targetsRaw = AppStorage.get<string>('pendingPluginCookieTargets') || '';
         AppStorage.setOrCreate('pendingPluginCookieTargets', '');
         AppStorage.setOrCreate('pluginIsolatedCookies', '');
@@ -271,7 +277,38 @@ struct VerifyWebPage {
     return true;
   }
 
+  private watchWaitSelector(): void {
+    if (!this.waitSelector) return;
+    const script = `(function(){try{return document.querySelector(${JSON.stringify(this.waitSelector)})?'1':'0';}catch(e){return '0';}})()`;
+    let checking = false;
+    this.waitSelectorTimer = setInterval((): void => {
+      if (checking || this.browserAwaitCompleted) return;
+      checking = true;
+      try {
+        this.controller.runJavaScript(script).then((raw: string): void => {
+          checking = false;
+          if (this.normalizeBrowserScriptResult(raw) === '1') {
+            this.stopWaitSelector();
+            this.finishBrowserAwait();
+          }
+        }).catch((): void => {
+          // 网页还没就绪或正在跳转，下次再看。
+          checking = false;
+        });
+      } catch (_) {
+        // 控制器还没挂上网页组件时是同步抛出的。
+        checking = false;
+      }
+    }, 600);
+  }
+
+  private stopWaitSelector(): void {
+    if (this.waitSelectorTimer >= 0) clearInterval(this.waitSelectorTimer);
+    this.waitSelectorTimer = -1;
+  }
+
   aboutToDisappear(): void {
+    this.stopWaitSelector();
     if (this.browserAwaitToken && !this.browserAwaitCompleted) {
       this.publishBrowserAwaitResult('', '网页操作已取消');
     }
@@ -721,6 +758,8 @@ struct VerifyWebPage {
       out[target] = entry;
     }
     AppStorage.setOrCreate('pluginIsolatedCookies', JSON.stringify(out));
+    const info: Record<string, string> = { 'url': this.currentUrl || this.url, 'userAgent': this.browserUserAgent() };
+    AppStorage.setOrCreate('pluginVerifyWebInfo', JSON.stringify(info));
   }
 
   publishBrowserAwaitResult(body: string, error: string): void {

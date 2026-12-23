@@ -5,7 +5,7 @@ import { TtsAudioSession } from './TtsAudioSession';
 import { AudioRatioCue, PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
 import { MimoReadingSession } from './mimo/MimoReadingSession';
 import { MimoUnit } from '../core/mimo/MimoPolicy';
-import { TtsCustomVoices, TtsVoiceOption } from './TtsVoiceModels';
+import { TtsCustomVoices, TtsSpeechContext, TtsVoiceOption } from './TtsVoiceModels';
 import { PlaybackLoudnessGain } from './PlaybackLoudnessGain';
 import { LocalTtsModel } from './localtts/LocalTtsModels';
 import { LocalTtsSelection } from './localtts/LocalTtsSelection';
@@ -24,6 +24,9 @@ export interface TtsReadOptions {
   mimoBookName?: string;
   mimoChapter?: string;
   mimoSourceOffset?: number;
+  /** 正在读的是第几章、章名；交给插件音色，书取自 mimoBook / mimoBookName。 */
+  chapterIndex?: number;
+  chapterTitle?: string;
   /** 多角色朗读用离线音色与自定义音色发声（人物识别仍走 mimo 这条路径，需同时传 mimo: true）。 */
   castVoices?: boolean;
   onFinished?: () => void;
@@ -44,6 +47,12 @@ export interface TtsReadOptions {
   speed?: number;
   /** 指定离线音色，不用当前选中的（音色管理里试听还没添加的说话人用）。 */
   localVoice?: LocalTtsModel;
+  /** 指定自定义音色，不用当前选中的。 */
+  customVoice?: HttpTTS;
+  /** 只用 person / online / language 指定的系统音色，不管当前选中的是什么。 */
+  systemVoiceOnly?: boolean;
+  /** 音调（0.5–2），只对系统音色有效。 */
+  pitch?: number;
   focusBreakOffsets?: number[];
   keepAudioOutputOnFinish?: boolean;
   /**
@@ -210,6 +219,8 @@ export class SystemTtsReader {
   private optionStyle: string | null = null;
   private optionLanguage: string | null = null;
   private optionSpeed: number | null = null;
+  private optionPitch: number = 1;
+  private speechContext: TtsSpeechContext | undefined = undefined;
   // 正在用自定义音色朗读时的那个音色，供中途改倍速（applyLiveSpeed）判断能否就地生效。
   private activeCustomVoice: HttpTTS | null = null;
   private optionFocusBreakOffsets: number[] = [];
@@ -484,13 +495,15 @@ export class SystemTtsReader {
     this.optionStyle = options?.style ?? null;
     this.optionLanguage = options?.language ?? null;
     this.optionSpeed = options?.speed ?? null;
+    this.optionPitch = Math.max(0.5, Math.min(2, options?.pitch || 1));
+    this.speechContext = SystemTtsReader.speechContextOf(options, false);
     this.activeCustomVoice = null;
     this.httpReader.clearLiveSpeed();
     this.optionFocusBreakOffsets = this.normalizeFocusBreakOffsets(options?.focusBreakOffsets, cleanText.length);
     this.keepAudioOutputOnFinish = options?.keepAudioOutputOnFinish === true;
-    const customVoice = this.getCurrentCustomVoice();
+    const customVoice = options?.systemVoiceOnly ? null : (options?.customVoice || this.getCurrentCustomVoice());
     // 选了离线音色时它优先于自定义音色。
-    const localVoice = options?.mimo ? undefined :
+    const localVoice = options?.mimo || options?.systemVoiceOnly || options?.customVoice ? undefined :
       (options?.localVoice || LocalTtsSelection.current());
     const splitChunks = (localVoice || customVoice) ?
       this.splitCustomText(cleanText, SystemTtsReader.CUSTOM_TTS_CHUNK_LENGTH) :
@@ -528,7 +541,7 @@ export class SystemTtsReader {
         book: options.mimoBook || 'preview', bookName: options.mimoBookName || '',
         chapter: options.mimoChapter || 'preview',
         sourceOffset: options.mimoSourceOffset || 0, speed: options.speed || 1,
-        cast: options.castVoices === true, voiceSpeed: this.getTtsSpeed(),
+        cast: options.castVoices === true, voiceSpeed: this.getTtsSpeed(), speechContext: this.speechContext,
         speakText: (value: string): string => this.normalizeChunkForSpeech(value),
         keepOutputOnFinish: this.keepsPcmOutputOnFinish(),
         onTailQueued: (): void => {
@@ -776,6 +789,8 @@ export class SystemTtsReader {
     this.optionStyle = null;
     this.optionLanguage = null;
     this.optionSpeed = null;
+    this.optionPitch = 1;
+    this.speechContext = undefined;
     this.activeCustomVoice = null;
     this.optionFocusBreakOffsets = [];
     this.keepAudioOutputOnFinish = false;
@@ -908,7 +923,7 @@ export class SystemTtsReader {
     // 系统引擎语速只接受 0.5–2；更快的倍数在 completeSystemPcmChunk 里本地变速补上。
     extraParams['speed'] = Math.min(2, this.getTtsSpeed()) as Object;
     extraParams['volume'] = 2 as Object;
-    extraParams['pitch'] = 1 as Object;
+    extraParams['pitch'] = this.optionPitch as Object;
     extraParams['languageContext'] = this.getTtsLanguage() as Object;
     extraParams['audioType'] = 'pcm' as Object;
     extraParams['isBackStage'] = true as Object;
@@ -1140,7 +1155,7 @@ export class SystemTtsReader {
         (durationMs: number): void => {
           if (durationMs > 0) this.currentFocusDuration = durationMs;
           this.emitCurrentCustomChunkFocus(generation);
-        }, this.pageTurnCues(generation, job.chunk, job.index));
+        }, this.pageTurnCues(generation, job.chunk, job.index), this.speechContext);
       if (this.readGeneration !== generation || !this.active) {
         return;
       }
@@ -1234,7 +1249,7 @@ export class SystemTtsReader {
     speakText: string): CustomTtsAudioJob {
     const speed = this.getTtsSpeed();
     const promise = this.aheadOr('custom', this.customAheadVoiceKey(voice), speed, speakText,
-      (): Promise<HttpTtsAudio> => this.httpReader.synthesize(voice, speakText, speed))
+      (): Promise<HttpTtsAudio> => this.httpReader.synthesize(voice, speakText, speed, this.speechContext))
       .then((audio: HttpTtsAudio): CustomTtsAudioResult => {
         if (this.readGeneration !== generation || !this.active) {
           return { error: new Error('自定义音色合成已停止') };
@@ -1374,6 +1389,7 @@ export class SystemTtsReader {
         chapter: options.mimoChapter || 'preview',
         sourceOffset: options.mimoSourceOffset || 0, speed: options.speed || 1,
         cast: options.castVoices === true, voiceSpeed: speed,
+        speechContext: SystemTtsReader.speechContextOf(options, true),
         speakText: (value: string): string => this.normalizeChunkForSpeech(value),
         onFocus: (): void => {}, onAudio: (): void => {}
       });
@@ -1399,7 +1415,8 @@ export class SystemTtsReader {
           this.aheadKey('custom', this.customAheadVoiceKey(customVoice as HttpTTS), speed, speakText);
         if (!ahead.audio.has(key)) {
           const task = localVoice ? LocalTtsEngine.synthesize(localVoice, speakText, speed) :
-            this.httpReader.synthesize(customVoice as HttpTTS, speakText, speed);
+            this.httpReader.synthesize(customVoice as HttpTTS, speakText, speed,
+              SystemTtsReader.speechContextOf(options, true));
           task.catch((): void => { if (ahead.audio.get(key) === task) ahead.audio.delete(key); });
           ahead.audio.set(key, task);
         }
@@ -1408,6 +1425,18 @@ export class SystemTtsReader {
       }
       console.info(`[TTS] next chapter audio prepared ahead: segments=${keys.length}`);
     });
+  }
+
+  private static speechContextOf(options: TtsReadOptions | undefined, prefetch: boolean): TtsSpeechContext | undefined {
+    if (!options || !options.mimoBook) return undefined;
+    const context: TtsSpeechContext = {
+      bookUrl: options.mimoBook,
+      bookName: options.mimoBookName || '',
+      chapterIndex: options.chapterIndex ?? -1,
+      chapterTitle: options.chapterTitle || '',
+      prefetch: prefetch
+    };
+    return context;
   }
 
   private aheadKey(route: string, voice: string, speed: number, speakText: string): string {

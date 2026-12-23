@@ -49,7 +49,10 @@ import {
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
   PluginAudioTrackResolved,
+  PluginAudioTrackSourceUpdate,
   PluginBookContext,
+  PluginBookInfo,
+  PluginChapterText,
   PluginBookmarkItem,
   PluginBottomBarState,
   PluginCastRouteTarget,
@@ -60,7 +63,12 @@ import {
   PluginEyeTurnSummary,
   PluginFileStat,
   PluginHttpRequest,
+  PluginContentTaskState,
+  PluginNetworkState,
+  PluginVerifyWebResult,
+  buildPluginHomeTabId,
   PluginHttpResponse,
+  PluginHttpStream,
   PluginInstallRequest,
   PluginInstallResult,
   PluginManagerRouteOptions,
@@ -76,6 +84,10 @@ import {
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
+  PluginShelfPage,
+  PluginShelfRequest,
+  PluginSocket,
+  PluginSocketOpenSpec,
   PluginSourceExploreFilter,
   PluginSourceExploreMenu,
   PluginSourceInfo,
@@ -83,12 +95,18 @@ import {
   PluginSourceRouteTarget,
   PluginSourceExploreOptions,
   PluginDomainGrantRequest,
+  PluginSourceOpenRequest,
   PluginSourceSearchRequest,
   PluginSourceSummary,
+  PluginSpeechRequest,
+  PluginSpeechStart,
+  PluginSpeechState,
+  PluginSpeechVoice,
   PluginSummary,
   PluginSyncRouteTarget,
   PluginSyncRunResult,
   PluginSyncSummary,
+  PluginTocEntry,
   PluginVerifyWebSpec,
   PluginLoginWebResult,
   PluginLoginWebSpec,
@@ -102,16 +120,23 @@ import { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles } from '../.
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
+import { ReaderHaptics } from '../../utils/ReaderHaptics';
 import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
 import { PluginContentBridge } from './PluginContentBridge';
+import { PluginHttpTransport } from './PluginHttpTransport';
+import { PluginLibraryBridge } from './PluginLibraryBridge';
+import { PluginNetworkWatch } from './PluginNetworkWatch';
 import { PluginPlaybackReporter } from './PluginPlaybackReporter';
+import { PluginReaderSnapshot } from './PluginReaderSession';
 import { PluginReaderSignals } from './PluginReaderSignals';
 import { ReaderPreparedContentCache } from '../reader/ReaderPreparedContentCache';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
 import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
 import { PluginAudioBridge } from './PluginAudioBridge';
+import { PluginSpeechEvent, PluginSpeechSession } from './PluginSpeechSession';
+import { PluginTtsVoiceCache } from './PluginTtsVoiceCache';
 import { PluginCastReadingBridge } from './PluginCastReadingBridge';
 import { PluginCloudSyncBridge } from './PluginCloudSyncBridge';
 import { PluginMimoReadingBridge } from './PluginMimoReadingBridge';
@@ -141,6 +166,7 @@ interface ImageTranscodeTarget {
 
 export class AppPluginHost implements PluginEngineHostPort {
   private static installedInstance: AppPluginHost | null = null;
+  private static lastAnnotationTime: number = 0;
   private static uiAbilityContext: common.UIAbilityContext | null = null;
   private static panelOpenListeners: Set<PanelOpenListener> = new Set();
   /** 正在处理 ui.openPanel 的插件：同一插件一次只处理一个，防 handler 里再打开自己无限推页。 */
@@ -197,6 +223,9 @@ export class AppPluginHost implements PluginEngineHostPort {
     PluginTicketStyleBridge.install();
     PluginManagerBridge.install((pluginId: string, data: Object | null): void => {
       host.postMessageToOpenPanel(pluginId, data);
+    });
+    PluginSpeechSession.install((pluginId: string, event: PluginSpeechEvent): void => {
+      host.postMessageToOpenPanel(pluginId, event);
     });
     PluginAudioBridge.install(
       (): common.UIAbilityContext | null => AppPluginHost.getUiAbilityContext(),
@@ -302,6 +331,17 @@ export class AppPluginHost implements PluginEngineHostPort {
       if (data.byteLength > 0) {
         const copy = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
         await fs.write(fd.fd, copy);
+      }
+    } finally {
+      await fs.close(fd);
+    }
+  }
+
+  async appendFileBytes(absPath: string, data: Uint8Array): Promise<void> {
+    const fd = await fs.open(absPath, fs.OpenMode.CREATE | fs.OpenMode.APPEND | fs.OpenMode.WRITE_ONLY);
+    try {
+      if (data.byteLength > 0) {
+        await fs.write(fd.fd, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
       }
     } finally {
       await fs.close(fd);
@@ -535,7 +575,16 @@ ${spec.host}${reasonLine}
     }
   }
 
+  async openHttpStream(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpStream> {
+    return await PluginHttpTransport.open(pluginId, req);
+  }
+
+  async openWebSocket(pluginId: string, spec: PluginSocketOpenSpec): Promise<PluginSocket> {
+    return await PluginHttpTransport.openSocket(pluginId, spec);
+  }
+
   async httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse> {
+    if (PluginHttpTransport.handles(req)) return await PluginHttpTransport.request(pluginId, req);
     const headers: Record<string, string> = {};
     if (req.headers) {
       for (const k of Object.keys(req.headers)) {
@@ -560,6 +609,9 @@ ${spec.host}${reasonLine}
     }
 
     const timeout = Math.min(Math.max(req.timeoutMs ?? 20000, 1000), 60000);
+    // 可取消的请求单独用一个客户端：cancelAll 只断开它自己，不碰别的插件正在进行的请求。
+    const cancel = req.cancel;
+    const httpClient = cancel ? new HttpClient(20000) : this.httpClient;
     const httpReq: HttpRequest = {
       url: req.url,
       method: req.method || 'GET',
@@ -575,10 +627,20 @@ ${spec.host}${reasonLine}
       useCookieJar: req.useCookieJar !== false,
       maxResponseBytes: req.maxBytes
     };
+    if (!cancel) return await this.sendHttp(httpClient, httpReq, req);
+    httpReq.cancelCheck = (): boolean => cancel.cancelled;
+    const detach = cancel.onCancel((): void => httpClient.cancelAll());
+    try {
+      return await this.sendHttp(httpClient, httpReq, req);
+    } finally {
+      detach();
+    }
+  }
 
+  private async sendHttp(httpClient: HttpClient, httpReq: HttpRequest, req: PluginHttpRequest): Promise<PluginHttpResponse> {
     if (req.truncateOnLimit === true || req.returnPartialOnTimeout === true) {
       const sliceLimit = req.maxBytes && req.maxBytes > 0 ? req.maxBytes : 256 * 1024;
-      const sliceResp = await this.httpClient.executeStreamSlice(
+      const sliceResp = await httpClient.executeStreamSlice(
         httpReq,
         sliceLimit,
         req.returnPartialOnTimeout === true
@@ -613,7 +675,7 @@ ${spec.host}${reasonLine}
     }
 
     if (req.responseType === 'bytes') {
-      const binResp = await this.httpClient.executeBinary(httpReq, req.maxBytes && req.maxBytes > 0 ? req.maxBytes : 20 * 1024 * 1024);
+      const binResp = await httpClient.executeBinary(httpReq, req.maxBytes && req.maxBytes > 0 ? req.maxBytes : 20 * 1024 * 1024);
       if (!binResp.success && binResp.statusCode === 0) {
         throw new Error(binResp.error || '网络请求失败');
       }
@@ -626,7 +688,7 @@ ${spec.host}${reasonLine}
       };
     }
 
-    const resp = await this.httpClient.execute(httpReq);
+    const resp = await httpClient.execute(httpReq);
     if (!resp.success && resp.statusCode === 0) {
       throw new Error(resp.error || '网络请求失败');
     }
@@ -771,32 +833,51 @@ ${spec.host}${reasonLine}
   }
 
   async getActiveBookContext(): Promise<PluginBookContext | null> {
-    const engine = ReadBookEngine.get();
-    const book = engine.book;
-    if (!book) return null;
-    const idx = engine.curIdx;
-    const ch = engine.chapters[idx];
-    return {
-      bookUrl: book.bookUrl,
-      name: book.name,
-      author: book.author,
-      origin: book.origin,
-      chapterIndex: idx,
-      chapterTitle: ch ? ch.title : ''
-    };
+    const snapshot = PluginLibraryBridge.snapshot();
+    return snapshot ? PluginLibraryBridge.contextOf(snapshot) : null;
   }
 
-  async invalidateReaderContent(chapterIndex: number): Promise<boolean> {
-    const engine = ReadBookEngine.get();
-    const book = engine.book;
-    const index = chapterIndex < 0 ? engine.curIdx : chapterIndex;
-    if (!book || index < 0 || index >= engine.chapters.length) return false;
-    PluginContentBridge.invalidateChapter(book.bookUrl, index);
+  async getLastBookContext(allowShelf: boolean): Promise<PluginBookContext | null> {
+    return await PluginLibraryBridge.lastContext(this.context, allowShelf);
+  }
+
+  async getBookToc(bookUrl: string, allowShelf: boolean): Promise<PluginTocEntry[]> {
+    return await PluginLibraryBridge.toc(this.context, bookUrl, allowShelf);
+  }
+
+  async getBookInfo(bookUrl: string, allowShelf: boolean): Promise<PluginBookInfo> {
+    return await PluginLibraryBridge.info(this.context, bookUrl, allowShelf);
+  }
+
+  async getChapterTexts(chapterIndexes: number[]): Promise<PluginChapterText[]> {
+    return await PluginLibraryBridge.chapterTexts(this.context, chapterIndexes);
+  }
+
+  async listShelfBooks(request: PluginShelfRequest): Promise<PluginShelfPage> {
+    return await PluginLibraryBridge.shelf(this.context, request);
+  }
+
+  async openShelfBook(bookUrl: string, chapterIndex: number): Promise<boolean> {
+    return await PluginLibraryBridge.openBook(this.context, bookUrl, chapterIndex);
+  }
+
+  async getContentTask(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null> {
+    const snapshot = PluginLibraryBridge.snapshot();
+    if (!snapshot) return null;
+    return PluginContentBridge.taskState(pluginId, snapshot.book.bookUrl, chapterIndex < 0 ? snapshot.chapterIndex : chapterIndex);
+  }
+
+  async invalidateReaderContent(chapterIndex: number, pluginId: string): Promise<boolean> {
+    const snapshot = PluginLibraryBridge.snapshot();
+    if (!snapshot) return false;
+    const index = chapterIndex < 0 ? snapshot.chapterIndex : chapterIndex;
+    if (index < 0 || index >= snapshot.chapters.length) return false;
+    PluginContentBridge.invalidateChapter(snapshot.book.bookUrl, index, pluginId);
     return true;
   }
 
   async getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]> {
-    const book = ReadBookEngine.get().book;
+    const book = PluginLibraryBridge.snapshot()?.book;
     if (!book) return [];
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
@@ -812,27 +893,58 @@ ${spec.host}${reasonLine}
         color: a.color,
         createdAt: a.updateTime || a.createTime,
         style: a.style,
+        opacity: a.opacity,
+        startOffset: a.start,
+        endOffset: a.end,
+        excerpt: a.excerpt,
+        listed: BookAnnotation.isListed(a),
         own: !!pluginId && a.sourcePluginId === pluginId
       }));
   }
 
   async addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean> {
-    const engine = ReadBookEngine.get();
-    const book = engine.book;
-    if (!book) return false;
+    return (await this.addBookAnnotations([spec], pluginId))[0] !== '';
+  }
+
+  async addBookAnnotations(specs: Record<string, Object | null>[], pluginId: string): Promise<string[]> {
+    const snapshot = PluginLibraryBridge.snapshot();
+    const out: string[] = specs.map((): string => '');
+    if (!snapshot) return out;
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
+    const annotations: BookAnnotation[] = [];
+    const positions: number[] = [];
+    specs.forEach((spec: Record<string, Object | null>, index: number): void => {
+      const annotation = this.annotationFromSpec(spec, snapshot, pluginId);
+      if (!annotation.quote) return;
+      annotations.push(annotation);
+      positions.push(index);
+    });
+    if (annotations.length === 0) return out;
+    const ids = await db.insertBookAnnotations(annotations);
+    ids.forEach((id: number, index: number): void => {
+      if (id > 0) out[positions[index]] = `${id}`;
+    });
+    PluginReaderSignals.emitAnnotationsChanged(snapshot.book.bookUrl);
+    return out;
+  }
+
+  private annotationFromSpec(spec: Record<string, Object | null>, snapshot: PluginReaderSnapshot,
+    pluginId: string): BookAnnotation {
     const ann = new BookAnnotation();
-    ann.bookUrl = book.bookUrl;
-    ann.bookName = book.name;
+    ann.bookUrl = snapshot.book.bookUrl;
+    ann.bookName = snapshot.book.name;
     const rawChapterIdx = spec['chapterIndex'];
-    ann.chapterIndex = typeof rawChapterIdx === 'number'
-      ? rawChapterIdx
-      : engine.curIdx;
-    ann.chapterName = String(spec['chapterTitle'] || engine.chapters[ann.chapterIndex]?.title || '');
+    ann.chapterIndex = typeof rawChapterIdx === 'number' ? rawChapterIdx : snapshot.chapterIndex;
+    ann.chapterName = String(spec['chapterTitle'] || snapshot.chapters[ann.chapterIndex]?.title || '');
     ann.quote = String(spec['selectedText'] || spec['bookText'] || '');
     ann.note = String(spec['noteText'] || spec['content'] || '');
-    ann.color = String(spec['color'] || '#3B82F6');
+    const color = BookAnnotationStyles.parseColor(String(spec['color'] || ''));
+    ann.color = color[0];
+    const rawOpacity = spec['opacity'];
+    ann.opacity = BookAnnotationStyles.normalizeOpacity(typeof rawOpacity === 'number' ? rawOpacity : color[1]);
+    ann.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(spec['underlineWidth']));
+    ann.listed = spec['listed'] !== false;
     ann.style = spec['style'] ? BookAnnotationStyles.normalizeStyle(String(spec['style'])) : BookAnnotationStyles.BACKGROUND;
     // 前后文用来在同样的句子出现多次时认准位置，取紧挨着原文的那一段。
     ann.prefix = String(spec['prefix'] || '').slice(-BookAnnotationAnchor.CONTEXT_LENGTH);
@@ -841,36 +953,36 @@ ${spec.host}${reasonLine}
     const rawStart = spec['startOffset'];
     const rawEnd = spec['endOffset'];
     ann.start = typeof rawStart === 'number' ? rawStart : 0;
-    ann.end = typeof rawEnd === 'number'
-      ? rawEnd
-      : (ann.start + ann.quote.length);
+    ann.end = typeof rawEnd === 'number' ? rawEnd : (ann.start + ann.quote.length);
     ann.excerpt = spec['excerpt'] === true;
-    ann.createTime = Date.now();
+    // 云同步和备份恢复把“同一本书、同一创建时间”当成同一条划线：连着写入的每条都要有自己的时间。
+    AppPluginHost.lastAnnotationTime = Math.max(Date.now(), AppPluginHost.lastAnnotationTime + 1);
+    ann.createTime = AppPluginHost.lastAnnotationTime;
     ann.updateTime = ann.createTime;
-    if (!ann.quote) return false;
-    await db.insertBookAnnotation(ann);
-    PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
-    return true;
+    return ann;
   }
 
   async deleteBookAnnotation(id: string): Promise<boolean> {
-    const book = ReadBookEngine.get().book;
-    if (!book) return false;
-    const numericId = Number(id);
-    if (!Number.isFinite(numericId) || numericId <= 0) return false;
+    return (await this.deleteBookAnnotations([id])) > 0;
+  }
+
+  async deleteBookAnnotations(ids: string[]): Promise<number> {
+    const book = PluginLibraryBridge.snapshot()?.book;
+    if (!book) return 0;
+    const wanted = new Set<string>(ids);
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
-    const existing = await db.getBookAnnotations(book.bookUrl);
-    if (!existing.some((a: BookAnnotation) => a.id === numericId)) {
-      return false;
-    }
-    await db.deleteBookAnnotationsById([numericId]);
+    const matched = (await db.getBookAnnotations(book.bookUrl))
+      .filter((item: BookAnnotation) => wanted.has(`${item.id}`))
+      .map((item: BookAnnotation): number => item.id);
+    if (matched.length === 0) return 0;
+    await db.deleteBookAnnotationsById(matched);
     PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
-    return true;
+    return matched.length;
   }
 
   async getBookBookmarks(): Promise<PluginBookmarkItem[]> {
-    const book = ReadBookEngine.get().book;
+    const book = PluginLibraryBridge.snapshot()?.book;
     if (!book) return [];
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
@@ -888,9 +1000,9 @@ ${spec.host}${reasonLine}
   }
 
   async addBookBookmark(spec: Record<string, Object | null>): Promise<boolean> {
-    const engine = ReadBookEngine.get();
-    const book = engine.book;
-    if (!book) return false;
+    const snapshot = PluginLibraryBridge.snapshot();
+    if (!snapshot) return false;
+    const book = snapshot.book;
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
     const bm = new Bookmark();
@@ -898,10 +1010,11 @@ ${spec.host}${reasonLine}
     bm.bookName = book.name;
     bm.bookAuthor = book.author;
     const rawChapterIdx = spec['chapterIndex'];
-    bm.chapterIndex = typeof rawChapterIdx === 'number' ? rawChapterIdx : engine.curIdx;
-    bm.chapterName = String(spec['chapterTitle'] || engine.chapters[bm.chapterIndex]?.title || '');
+    bm.chapterIndex = typeof rawChapterIdx === 'number' ? rawChapterIdx : snapshot.chapterIndex;
+    bm.chapterName = String(spec['chapterTitle'] || snapshot.chapters[bm.chapterIndex]?.title || '');
     const rawPageIdx = spec['pageIndex'];
-    bm.pageIndex = typeof rawPageIdx === 'number' ? rawPageIdx : engine.curPos;
+    bm.pageIndex = typeof rawPageIdx === 'number' ? rawPageIdx :
+      (ReadBookEngine.get().book === book ? ReadBookEngine.get().curPos : Math.max(0, book.durChapterPos));
     const rawStart = spec['startPos'];
     const rawEnd = spec['endPos'];
     bm.startPos = typeof rawStart === 'number' ? rawStart : 0;
@@ -946,25 +1059,23 @@ ${spec.host}${reasonLine}
       }
       try {
         const res = await PluginRegistry.getInstance().invokePlugin<Object | null>(spec.pluginId, spec.handler,
-          payload, { cpuTimeoutMs: 4000, wallTimeoutMs: 30000 });
+          payload, { cpuTimeoutMs: 4000, wallTimeoutMs: 30000, interactive: spec.background !== true });
         if (res.data && typeof res.data === 'object') initialData = res.data;
       } catch (_) {
         // handler 失败照样打开面板，用调用方给的 data。
       }
     }
-    const resolved: PluginPanelOpenSpec = {
-      pluginId: spec.pluginId,
-      title: spec.title,
-      panelPath: spec.panelPath,
-      initialData: initialData
-    };
-    let handled = false;
-    for (const fn of AppPluginHost.panelOpenListeners) {
-      try {
-        if (fn(resolved) !== false) handled = true;
-      } catch (_) {}
+    spec.initialData = initialData;
+    // 指定全屏或页签面板时不交给当前页的弹层。
+    if (spec.presentation !== 'page' && !spec.tabId) {
+      let handled = false;
+      for (const fn of AppPluginHost.panelOpenListeners) {
+        try {
+          if (fn(spec) !== false) handled = true;
+        } catch (_) {}
+      }
+      if (handled) return;
     }
-    if (handled) return;
     // 后台管道（内容源 handler 等）发起的不兜底推页：不能在用户没点的时候盖住当前页面。
     if (spec.background === true) {
       console.warn('[AppPluginHost] openPanel from background ignored (no subscribed page):', spec.pluginId);
@@ -974,9 +1085,14 @@ ${spec.host}${reasonLine}
     await router.pushUrl({
       url: 'pages/PluginMiniAppPage',
       params: {
-        pluginId: resolved.pluginId,
-        panelPath: resolved.panelPath,
-        panelTitle: resolved.title || '',
+        tabFullId: spec.tabId ? buildPluginHomeTabId(spec.pluginId, spec.tabId) : '',
+        pluginId: spec.pluginId,
+        panelPath: spec.panelPath,
+        panelTitle: spec.title || '',
+        navigationStyle: spec.navigationStyle || 'default',
+        capsule: spec.capsule !== false,
+        statusBar: spec.statusBar || 'auto',
+        backgroundStyle: spec.backgroundStyle || 'opaque',
         initialDataJson: JSON.stringify(initialData ?? {})
       }
     });
@@ -1007,13 +1123,23 @@ ${spec.host}${reasonLine}
   }
 
   async openVerifyWeb(pluginId: string, spec: PluginVerifyWebSpec): Promise<string> {
+    const result = await this.openVerifyWebDetail(pluginId, spec);
+    if (result.error) throw new Error(result.error);
+    return result.html;
+  }
+
+  async openVerifyWebDetail(pluginId: string, spec: PluginVerifyWebSpec): Promise<PluginVerifyWebResult> {
     const handler = NativeSourceInteraction.handler();
     if (!handler) {
       throw new Error('当前环境无法打开网页验证窗口');
     }
     AppStorage.setOrCreate('pendingVerificationCallbackPrefix', spec.callbackUrlPrefix || '');
+    AppStorage.setOrCreate('pendingVerificationWaitSelector', spec.waitForSelector || '');
+    AppStorage.setOrCreate('pluginVerifyWebInfo', '');
     const targets = AppPluginHost.verifyCookieTargets(pluginId, [spec.url]);
     AppPluginHost.beginIsolatedWindow(targets);
+    const result: PluginVerifyWebResult = { completed: false, html: '', finalUrl: '', userAgent: '', cookies: {} };
+    let imported: Map<string, Record<string, string>> = new Map<string, Record<string, string>>();
     try {
       const res = await handler.openBrowser({
         sourceUrl: AppPluginHost.shadowBookSourceUrl(pluginId),
@@ -1021,16 +1147,63 @@ ${spec.host}${reasonLine}
         url: spec.url,
         title: spec.title || '网页验证'
       }, true);
-      if (res.error) {
-        throw new Error(res.error);
-      }
-      return res.body || '';
+      result.completed = !res.error;
+      result.html = res.body || '';
+      if (res.error) result.error = res.error;
     } finally {
       AppStorage.setOrCreate('pendingVerificationCallbackPrefix', '');
+      AppStorage.setOrCreate('pendingVerificationWaitSelector', '');
       // 验证窗口是无痕会话；插件请求用自己的分库，把窗口里得到的 Cookie 记到插件名下，
       // 否则 Cloudflare 放行、站点登录对插件后续请求都不生效。
-      AppPluginHost.endIsolatedWindow(pluginId, targets);
+      imported = AppPluginHost.endIsolatedWindow(pluginId, targets);
     }
+    const seen = imported.get(AppPluginHost.cookieTargetOf(spec.url));
+    if (seen) result.cookies = seen;
+    try {
+      const info = JSON.parse(AppStorage.get<string>('pluginVerifyWebInfo') || '{}') as Record<string, string>;
+      result.finalUrl = info['url'] || '';
+      result.userAgent = info['userAgent'] || '';
+    } catch (_) {}
+    AppStorage.setOrCreate('pluginVerifyWebInfo', '');
+    return result;
+  }
+
+  networkState(): PluginNetworkState {
+    return PluginNetworkWatch.current();
+  }
+
+  haptic(strength: 'light' | 'heavy'): void {
+    if (strength === 'heavy') {
+      ReaderHaptics.uiThud();
+    } else {
+      ReaderHaptics.uiTick();
+    }
+  }
+
+  async speechSpeak(pluginId: string, request: PluginSpeechRequest): Promise<PluginSpeechStart> {
+    return PluginSpeechSession.speak(pluginId, request);
+  }
+
+  speechStop(pluginId: string): boolean {
+    return PluginSpeechSession.stop(pluginId);
+  }
+
+  speechState(pluginId: string): PluginSpeechState {
+    return PluginSpeechSession.state(pluginId);
+  }
+
+  async speechVoices(pluginId: string): Promise<PluginSpeechVoice[]> {
+    return PluginSpeechSession.voices(pluginId);
+  }
+
+  refreshTtsVoices(pluginId: string): boolean {
+    return PluginTtsVoiceCache.refreshPlugin(pluginId);
+  }
+
+  pluginCookieNames(pluginId: string, url: string): string[] {
+    return PluginCookieJars.forPlugin(pluginId).getCookie(url).split(';')
+      .map((pair: string): string => pair.split('=')[0].trim())
+      .filter((name: string): boolean => name.length > 0);
   }
 
   /**
@@ -1366,8 +1539,8 @@ ${spec.host}${reasonLine}
     return PluginSourceAccessBridge.search(this.context, pluginId, request);
   }
 
-  async openPluginSourceBook(pluginId: string, itemId: string): Promise<boolean> {
-    return PluginSourceAccessBridge.openBook(pluginId, itemId);
+  async openPluginSourceBook(pluginId: string, request: PluginSourceOpenRequest): Promise<boolean> {
+    return PluginSourceAccessBridge.openBook(this.context, pluginId, request);
   }
 
   async getSyncSummary(): Promise<PluginSyncSummary> {
@@ -1534,35 +1707,118 @@ ${spec.host}${reasonLine}
     }
 
     try {
-      if (source !== 'file') {
-        // 图库里的 HEIC、或超过上限的大照片：插件收的是 accept 里的格式，宿主转码（必要时缩小）后再交出。
-        const ext = AppPluginHost.extensionOf(name);
-        const accepted = spec.extensions.length === 0 || spec.extensions.includes(ext);
-        const tooLarge = (await AppPluginHost.fileSize(uri)) > spec.maxBytes;
-        if (!accepted || tooLarge) {
-          const target = AppPluginHost.imageTranscodeTarget(spec.extensions, accepted ? ext : '');
-          if (target) {
-            const converted = `${uiCtx.cacheDir}/plugin-pick-${Date.now()}.${target.ext}`;
-            temps.push(converted);
-            await AppPluginHost.transcodeImage(uri, converted, target.mime, tooLarge);
-            uri = converted;
-            const dot = name.lastIndexOf('.');
-            name = `${dot > 0 ? name.slice(0, dot) : name}.${target.ext}`;
-          }
-        }
-      }
-      if (spec.extensions.length > 0) {
-        const ext = AppPluginHost.extensionOf(name);
-        if (!spec.extensions.includes(ext)) {
-          throw new Error(`所选文件类型不受支持，仅允许：${spec.extensions.map((e: string) => `.${e}`).join(' ')}`);
-        }
-      }
-      return await this.readPickedFile(uri, name, spec);
+      return await this.importPicked(uiCtx, uri, name, source, spec, temps);
     } finally {
       for (const temp of temps) {
         await this.removePath(temp).catch(() => {});
       }
     }
+  }
+
+  async pickImportFiles(pluginId: string, spec: PluginPickFileSpec, maxCount: number, maxTotalBytes: number,
+    destOf?: (index: number, name: string) => string): Promise<PluginPickedFile[]> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可弹出系统文件选择器');
+    }
+    let source = spec.source ?? 'file';
+    if (source === 'ask') {
+      const chosen = await AppPluginHost.askPickSource(uiCtx);
+      if (!chosen) return [];
+      source = chosen;
+    }
+    const temps: string[] = [];
+    // 先写到旁边的临时名，全部成功才换成正式名：同名的可能是上一次选好的文件，失败时不能动它。
+    const staged: string[] = [];
+    const dests: string[] = [];
+    let uris: string[] = [];
+    if (source === 'camera') {
+      const shotPath = await AppPluginHost.takePhoto(uiCtx);
+      if (!shotPath) return [];
+      temps.push(shotPath);
+      uris = [shotPath];
+    } else if (source === 'image') {
+      uris = await selectImages(uiCtx, maxCount);
+    } else {
+      const opts = new picker.DocumentSelectOptions();
+      opts.selectMode = picker.DocumentSelectMode.FILE;
+      opts.maxSelectNumber = maxCount;
+      if (spec.extensions.length > 0) {
+        opts.fileSuffixFilters = [`文件|${spec.extensions.map((e: string) => `.${e}`).join(',')}`];
+      }
+      uris = await selectDocuments(uiCtx, opts);
+    }
+    const out: PluginPickedFile[] = [];
+    let total = 0;
+    try {
+      uris = uris.filter((uri: string): boolean => !!uri);
+      if (uris.length > maxCount) throw new Error(`一次最多选 ${maxCount} 个文件，本次选了 ${uris.length} 个`);
+      for (let i = 0; i < uris.length; i++) {
+        const name = source === 'camera' ? `IMG_${AppPluginHost.photoStamp()}.jpg` :
+          AppPluginHost.pickedDisplayName(uris[i]) || (source === 'image' ? 'image.jpg' : 'file');
+        const fileSpec: PluginPickFileSpec = { extensions: spec.extensions, as: spec.as, maxBytes: spec.maxBytes };
+        let picked: PluginPickedFile | null = null;
+        try {
+          picked = await this.importPicked(uiCtx, uris[i], name, source, fileSpec, temps, destOf ? (finalName: string): string => {
+            const dest = destOf(i, finalName);
+            const part = `${dest}.${Date.now()}.part`;
+            dests.push(dest);
+            staged.push(part);
+            return part;
+          } : undefined);
+        } catch (e) {
+          throw new Error(`第 ${i + 1} 个文件「${name}」：${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (!picked) continue;
+        total += picked.size;
+        if (total > maxTotalBytes) {
+          throw new Error(`所选文件合计超过 ${Math.floor(maxTotalBytes / 1024 / 1024)} MiB，请分批选择`);
+        }
+        out.push(picked);
+      }
+      for (let i = 0; i < staged.length; i++) await this.renamePath(staged[i], dests[i]);
+      return out;
+    } catch (e) {
+      // 半途失败不留下一部分：插件拿不到这些文件名，留着只占地方。
+      for (const path of staged) await this.removePath(path).catch(() => {});
+      throw e instanceof Error ? e : new Error(String(e));
+    } finally {
+      for (const temp of temps) {
+        await this.removePath(temp).catch(() => {});
+      }
+    }
+  }
+
+  /** 选中的一个文件：需要时转码、核对类型，再读入内存或复制到 data/。临时文件记进 temps，由调用方删。 */
+  private async importPicked(uiCtx: common.UIAbilityContext, pickedUri: string, pickedName: string, source: string,
+    spec: PluginPickFileSpec, temps: string[], destFor?: (name: string) => string): Promise<PluginPickedFile | null> {
+    let uri = pickedUri;
+    let name = pickedName;
+    if (source !== 'file') {
+      // 图库里的 HEIC、或超过上限的大照片：插件收的是 accept 里的格式，宿主转码（必要时缩小）后再交出。
+      const ext = AppPluginHost.extensionOf(name);
+      const accepted = spec.extensions.length === 0 || spec.extensions.includes(ext);
+      const tooLarge = (await AppPluginHost.fileSize(uri)) > spec.maxBytes;
+      if (!accepted || tooLarge) {
+        const target = AppPluginHost.imageTranscodeTarget(spec.extensions, accepted ? ext : '');
+        if (target) {
+          const converted = `${uiCtx.cacheDir}/plugin-pick-${Date.now()}-${temps.length}.${target.ext}`;
+          temps.push(converted);
+          await AppPluginHost.transcodeImage(uri, converted, target.mime, tooLarge);
+          uri = converted;
+          const dot = name.lastIndexOf('.');
+          name = `${dot > 0 ? name.slice(0, dot) : name}.${target.ext}`;
+        }
+      }
+    }
+    if (spec.extensions.length > 0) {
+      const ext = AppPluginHost.extensionOf(name);
+      if (!spec.extensions.includes(ext)) {
+        throw new Error(`所选文件类型不受支持，仅允许：${spec.extensions.map((e: string) => `.${e}`).join(' ')}`);
+      }
+    }
+    if (destFor) spec.destAbsPath = destFor(name);
+    return await this.readPickedFile(uri, name, spec);
   }
 
   /** accept 全是图片且插件没指定来源时，像网页里的 <input type="file"> 一样让用户挑：图库、拍照或文件。 */
@@ -1961,8 +2217,18 @@ ${spec.host}${reasonLine}
     return PluginAudioBridge.audioPlayerSetSpeed(pluginId, speed);
   }
 
-  async audioPlayerSetTimer(pluginId: string, minutes: number): Promise<PluginAudioPlayerState> {
-    return PluginAudioBridge.audioPlayerSetTimer(pluginId, minutes);
+  async audioPlayerSetTimer(pluginId: string, minutes: number,
+    fadeOutSeconds?: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSetTimer(pluginId, minutes, fadeOutSeconds || 0);
+  }
+
+  async audioPlayerSetVolume(pluginId: string, volume: number): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerSetVolume(pluginId, volume);
+  }
+
+  async audioPlayerUpdateTrackSource(pluginId: string, index: number,
+    update: PluginAudioTrackSourceUpdate): Promise<PluginAudioPlayerState> {
+    return PluginAudioBridge.audioPlayerUpdateTrackSource(pluginId, index, update);
   }
 
   async audioPlayerGetState(pluginId: string): Promise<PluginAudioPlayerState> {

@@ -35,6 +35,7 @@ vm.runInContext(
     '\n' +
     compile(readEtsModule('host/PluginHostPort.ts')) +
     compile(readEtsModule('host/PluginFileCache.ts')) +
+    compile(readEtsModule('host/PluginNetSessions.ts')) +
     '\n' +
     compile(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = {' +
@@ -698,7 +699,7 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.ok(accessBridge.includes('hasMore: PluginSourceAccessBridge.exploreHasMore('), 'source.explore must return hasMore');
   assert.ok(webview.includes("'ui.openPanel': 1") && webview.includes('openPanel: function(spec)'),
     'HTML panels must expose gesture-gated ui.openPanel');
-  assert.ok(appHost.includes("url: 'pages/PluginMiniAppPage'") && appHost.includes('fn(resolved) !== false'),
+  assert.ok(appHost.includes("url: 'pages/PluginMiniAppPage'") && appHost.includes('fn(spec) !== false'),
     'ui.openPanel must fall back to a full-page panel when nobody handles it');
   assert.ok(miniAppPage.includes('directInitialDataJson'), 'PluginMiniAppPage direct mode must accept initial data');
   assert.ok(pluginManager.includes('this.toolPanelNav.dispatchBack()') && pluginManager.includes('if (!this.pageVisible) return false;'),
@@ -902,7 +903,7 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   assert.equal((webSrc2.match(/'network\.requestDomain': 1/g) || []).length, 2, 'requestDomain is in both gesture tables');
   const qjsSrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/qjs_guest.cpp'), 'utf8');
   const pySrc2 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/cpp/py_guest.cpp'), 'utf8');
-  assert.ok(qjsSrc2.includes("call('network.requestDomain', meta)") && pySrc2.includes('"http", "network", "parser"'));
+  assert.ok(qjsSrc2.includes("call('network.requestDomain', meta)") && pySrc2.includes('"network", "parser"'));
 }
 
 // ==================== Issue 17：网络轨迹（重定向逐跳、响应头、宿主代发请求） ====================
@@ -1012,7 +1013,7 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
   const hostSrc4 = fs.readFileSync(path.join(projectRoot, 'entry/src/main/ets/core/plugin/AppPluginHost.ets'), 'utf8');
   assert.ok(hostSrc4.includes('if (spec.background === true) {') && hostSrc4.includes('AppPluginHost.panelOpening.has(spec.pluginId)'));
   const guardSrc4 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/host/PluginCapabilityGuard.ts'), 'utf8');
-  assert.ok(guardSrc4.includes("background: options !== undefined && options.interactive === false"));
+  assert.ok(guardSrc4.includes("spec.background = options !== undefined && options.interactive === false"));
   assert.ok(/fetchProtectedBinaryForPlugin\([\s\S]{0,300}const manifest = this\.effectiveManifest\(declaredManifest\);/.test(guardSrc4),
     'package downloads honor runtime domain grants');
   const registrySrc4 = fs.readFileSync(path.join(projectRoot, 'pluginengine/src/main/ets/registry/PluginRegistry.ts'), 'utf8');
@@ -1074,7 +1075,8 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
     storage: { access_token: 'tok', unrelated: 'y' }, storageUrl: 'https://passport.example.com/home'
   };
   let out = JSON.parse((await lcall({ url: 'https://passport.example.com/login', title: '登录\n某站', cookieNames: ['SESSDATA', 'missing'], storageKeys: ['access_token'] })).metaJson);
-  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's1' }, storage: { access_token: 'tok' }, url: 'https://passport.example.com/home' });
+  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's1' }, storage: { access_token: 'tok' }, url: 'https://passport.example.com/home',
+    cookieNamesSeen: ['SESSDATA', 'other_session', 'bili_jct'] }, '没点名的只给名字，不给值');
   assert.equal(specs[0].title, '登录 某站');
   assert.equal(specs[0].pluginName, 'Login');
   assert.deepEqual(JSON.parse(JSON.stringify(specs[0].cookieNames)), ['SESSDATA', 'missing']);
@@ -1087,7 +1089,7 @@ for (const sym of ['ui.openUrl', 'clipboard.read', 'plugin.manage', 'video.playb
     storage: { access_token: 'leak' }, storageUrl: 'https://evil.example.net/'
   };
   out = JSON.parse((await lcall({ url: 'https://passport.example.com/login', cookieNames: ['SESSDATA'], storageKeys: ['access_token'] })).metaJson);
-  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's2' }, storage: {} });
+  assert.deepEqual(out, { completed: true, cookies: { SESSDATA: 's2' }, storage: {}, cookieNamesSeen: ['SESSDATA'] });
   assert.equal(specs.at(-1).title, '登录 · Login', 'host-composed default title');
 
   // 用户关窗口：completed false，带上错误与已有 Cookie；超长值截断

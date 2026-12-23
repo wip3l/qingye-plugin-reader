@@ -212,12 +212,16 @@ import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../componen
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
 import { BoundPluginContribution, PluginExporterContribution, PluginPanelOpenSpec, PluginReaderActionContribution } from '@legado/pluginengine';
 import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView';
-import { PluginPanelNavController } from '../core/plugin/PluginPanelNav';
+import { NAV_STYLE_CUSTOM, PluginPanelNavState } from '../core/plugin/PluginPanelNav';
+import { PluginPanelLayer, PluginPanelStack } from '../core/plugin/PluginPanelStack';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginTtsEvents } from '../core/plugin/PluginTtsEvents';
+import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginReaderSession } from '../core/plugin/PluginReaderSession';
 import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import { ReaderSmoothMotion } from '../core/reader/ReaderSmoothMotion';
@@ -653,11 +657,9 @@ struct ReadBookPage {
   /** 已向插件发过 bookOpen、还没发 bookClose 的书；同页重载（换源、换编码、换目录规则）时据此配对开合事件。 */
   private pluginOpenedBook: Book | null = null;
   @State readerPluginPanelMode: boolean = false;
-  @State readerPluginPanelPluginId: string = '';
-  @State readerPluginPanelPath: string = '';
-  @State readerPluginPanelInitJson: string = '{}';
-  // 阅读页插件面板的返回：返回键先交给面板内部页 / WebView 历史，退无可退才收起弹层（与小程序弹层一致）。
-  private readerPluginPanelNav: PluginPanelNavController = new PluginPanelNavController();
+  // 面板里再开面板时叠一层。返回键先交给最上层的内部页 / WebView 历史，退无可退收起这一层，最后一层收起弹层。
+  @State readerPluginPanels: PluginPanelLayer[] = [];
+  @State readerPluginPanelCapsule: boolean = true;
   private releasePluginPanelSubscription: (() => void) | null = null;
   private releasePluginAnnotationSubscription: (() => void) | null = null;
   private releasePluginContentSubscription: (() => void) | null = null;
@@ -1657,6 +1659,7 @@ struct ReadBookPage {
   @StorageLink('ttsInstalledVoiceKeys') ttsInstalledVoiceKeys: string = '';
   @StorageLink('ttsCustomVoiceId') ttsCustomVoiceId: string = '';
   @StorageLink('ttsCustomVoices') @Watch('onTtsCustomVoicesChanged') ttsCustomVoices: string = '';
+  @StorageProp('pluginTtsVoicesRevision') @Watch('onPluginVoicesChanged') pluginVoicesRevision: number = 0;
   @StorageLink('ttsLocalVoiceId') ttsLocalVoiceId: string = '';
   @StorageProp('localTtsInstalledIds') localTtsInstalledIds: string = '';
   @StorageLink('ttsDisabledVoiceKeys') @Watch('onTtsAvailabilityChanged') ttsDisabledVoiceKeys: string = '';
@@ -2088,7 +2091,11 @@ struct ReadBookPage {
       return true;
     }
     if (this.showReaderCommentPanel) {
-      this.closeReaderCommentPanel();
+      if (this.readerPluginPanelMode) {
+        this.backReaderPluginPanel();
+      } else {
+        this.closeReaderCommentPanel();
+      }
       return true;
     }
     if (this.showGlobalTtsCatalog) {
@@ -2206,7 +2213,9 @@ struct ReadBookPage {
         'bookClose',
         this.pluginOpenedBook,
         this.currentChapterIndex,
-        this.chapters[this.currentChapterIndex]?.title || ''
+        this.chapters[this.currentChapterIndex]?.title || '',
+        this.chapters.length,
+        this.ttsFloatingSessionOwnerId
       );
       this.pluginOpenedBook = null;
     }
@@ -2748,12 +2757,15 @@ struct ReadBookPage {
       // 同页重新加载同一本书（换编码、换目录规则）不再重复发 bookOpen；换源换成了另一本书时先给旧书发 bookClose。
       const previousOpened = this.pluginOpenedBook;
       if (!previousOpened || previousOpened.bookUrl !== this.book?.bookUrl) {
-        if (previousOpened) PluginReaderEventBridge.emit('bookClose', previousOpened, 0, '');
+        if (previousOpened) PluginReaderEventBridge.emit('bookClose', previousOpened, 0, '', 0, this.ttsFloatingSessionOwnerId);
+        PluginReaderSession.engineOpened();
         PluginReaderEventBridge.emit(
           'bookOpen',
           this.book,
           this.currentChapterIndex,
-          this.chapters[this.currentChapterIndex]?.title || ''
+          this.chapters[this.currentChapterIndex]?.title || '',
+          this.chapters.length,
+          this.ttsFloatingSessionOwnerId
         );
         this.pluginOpenedBook = this.book;
         this.pluginStaleChapters.clear();
@@ -3060,7 +3072,8 @@ struct ReadBookPage {
           'chapterChange',
           this.book,
           chapterIndex,
-          this.chapters[chapterIndex]?.title || ''
+          this.chapters[chapterIndex]?.title || '',
+          this.chapters.length
         );
         this.schedulePluginContentRefresh(400);
       }
@@ -5777,15 +5790,19 @@ struct ReadBookPage {
       detents: full ? [SheetSize.LARGE] : [height, SheetSize.LARGE],
       // 使用系统拖动条承接弹层手势；普通 Row 命中区不会自动驱动弹层高度。
       dragBar: true,
-      showClose: this.readerInlinePageMode || this.readerPluginPanelMode,
+      showClose: this.readerInlinePageMode || this.readerPluginPanelMode && this.readerPluginPanelCapsule,
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
       // 底色与评论页一致，拖动到网页尚未铺满的位置时也看不出接缝。
       backgroundColor: this.readerCommentPanelWebBackground(),
       // 圆角跟随主题设置里的“大圆角”，与其它面板、对话框一致；每次打开时读取。
       radius: LengthMetrics.vp(ThemeRuntime.largeRadius()),
       onWillDismiss: (action: DismissSheetAction): void => {
-        if (action.reason === DismissReason.PRESS_BACK && this.readerPluginPanelMode &&
-          this.readerPluginPanelNav.dispatchBack()) {
+        if (this.readerPluginPanelMode && action.reason === DismissReason.PRESS_BACK) {
+          this.backReaderPluginPanel();
+          return;
+        }
+        if (this.readerPluginPanelMode && action.reason === DismissReason.CLOSE_BUTTON) {
+          this.closeReaderPluginPanelLayer();
           return;
         }
         this.closeReaderCommentPanel();
@@ -5800,8 +5817,10 @@ struct ReadBookPage {
 
   /** 评论页（含注入的反色样式）在深浅色下的大致底色，用作网页默认底色与弹层底色。 */
   readerCommentPanelWebBackground(): string {
-    if (this.readerInlinePageMode || this.readerPluginPanelMode) return this.appDarkMode ? '#18191B' : '#FFFFFF';
+    if (this.readerInlinePageMode) return this.appDarkMode ? '#18191B' : '#FFFFFF';
     if (this.readerCommentPanelSurface) return this.readerCommentPanelSurface;
+    // 插件面板默认的底色就是页面底色（--qy-page-bg），还没量到实际颜色时先用它。
+    if (this.readerPluginPanelMode) return ThemeRuntime.pageColor(this.appDarkMode);
     return this.appDarkMode ? '#131313' : '#FFFFFF';
   }
 
@@ -5828,16 +5847,23 @@ struct ReadBookPage {
   readerCommentPanel() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.readerPluginPanelMode) {
-        if (this.readerPluginPanelPluginId && this.readerPluginPanelPath) {
+        ForEach(this.readerPluginPanels, (layer: PluginPanelLayer) => {
           PluginSandboxWebView({
-            pluginId: this.readerPluginPanelPluginId,
-            panelPath: this.readerPluginPanelPath,
-            initialDataJson: this.readerPluginPanelInitJson,
+            pluginId: layer.pluginId,
+            panelPath: layer.panelPath,
+            initialDataJson: layer.initJson,
             darkMode: this.appDarkMode,
-            navController: this.readerPluginPanelNav,
-            onCloseRequest: () => this.closeReaderCommentPanel()
+            navigationStyle: layer.navigationStyle,
+            navController: layer.nav,
+            onCloseRequest: () => this.closeReaderPluginPanelLayer(layer.id),
+            onNavigationChange: (state: PluginPanelNavState): void => this.updateReaderPluginPanelCapsule(layer, state),
+            onSurfaceChange: (color: string): void => {
+              layer.surface = color;
+              if (this.isTopReaderPluginPanel(layer.id)) this.updateReaderCommentPanelSurface(color);
+            }
           })
-        }
+            .visibility(this.isTopReaderPluginPanel(layer.id) ? Visibility.Visible : Visibility.Hidden)
+        }, (layer: PluginPanelLayer): string => `${layer.id}`)
       } else if (this.readerInlinePageMode) {
         if (this.readerInlinePage.html) {
           NativeCommentPageView({ page: this.readerInlinePage, darkMode: this.appDarkMode })
@@ -6940,7 +6966,8 @@ struct ReadBookPage {
         },
         onShowBookmarkActions: (bookmark: Bookmark, globalX: number, globalY: number): void =>
           this.showBookmarkActions(bookmark, globalX, globalY),
-        annotationsProvider: (): BookAnnotation[] => this.readerAnnotations,
+        annotationsProvider: (): BookAnnotation[] =>
+          this.readerAnnotations.filter((item: BookAnnotation) => BookAnnotation.isListed(item)),
         annotationMissing: (annotation: BookAnnotation): boolean => this.isReaderAnnotationMissing(annotation),
         onJumpToAnnotation: (annotation: BookAnnotation): void => {
           this.jumpToReaderAnnotation(annotation);
@@ -10652,7 +10679,7 @@ struct ReadBookPage {
     let complete = true;
     if (PluginContentBridge.hasActiveContentProcessors(this.book)) {
       const plugged = await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex,
-        this.chapters[chapterIndex]?.title || '');
+        this.chapters[chapterIndex]?.title || '', PluginReaderSession.outline(this.chapters, chapterIndex));
       replaced = ReaderActionMarker.limit(plugged.text);
       complete = plugged.complete;
     }
@@ -11132,7 +11159,7 @@ struct ReadBookPage {
     spec.todayMinutes = ReaderChapterEndText.todayMinutes(this.readerTodayReadMs);
     let highlights = 0;
     for (const annotation of this.readerAnnotations) {
-      if (annotation.chapterIndex === chapterIndex) highlights++;
+      if (annotation.chapterIndex === chapterIndex && BookAnnotation.isListed(annotation)) highlights++;
     }
     spec.highlights = highlights;
     if (chapterIndex + 1 < this.chapters.length) {
@@ -13810,6 +13837,11 @@ struct ReadBookPage {
     this.loadTtsVoices();
   }
 
+  onPluginVoicesChanged(): void {
+    this.onTtsCustomVoicesChanged();
+    this.publishTtsFloatingVoices();
+  }
+
   onTtsCustomVoicesChanged(): void {
     this.ttsCustomVoiceOptions = TtsCustomVoices.parse(this.ttsCustomVoices);
     this.ttsSelectedVoiceKey = this.currentTtsVoiceKey();
@@ -13851,6 +13883,9 @@ struct ReadBookPage {
     }
     this.ttsVoicesLoading = true;
     this.ttsVoicesListed = true;
+    PluginTtsVoiceCache.refresh({
+      bookUrl: this.bookUrl, bookName: this.book?.name || '', chapterIndex: this.currentChapterIndex
+    });
     try {
       const voices = await SystemTtsReader.listAvailableVoices();
       this.ttsVoices = TtsVoiceCatalog.applyInstalledOverrides(TtsVoiceCatalog.mergeWithDefault(voices),
@@ -16007,7 +16042,8 @@ struct ReadBookPage {
           'chapterChange',
           this.book,
           targetChapter,
-          this.chapters[targetChapter]?.title || ''
+          this.chapters[targetChapter]?.title || '',
+          this.chapters.length
         );
         this.schedulePluginContentRefresh(400);
       }
@@ -19354,6 +19390,11 @@ struct ReadBookPage {
 
   updateTtsFloatingSession(): void {
     this.recordRecentTts();
+    if (ReaderTtsFloatingSession.isOwner(this.ttsFloatingSessionOwnerId)) {
+      const spoken = this.ttsCrossChapterIndex >= 0 ? this.ttsCrossChapterIndex : this.currentChapterIndex;
+      PluginTtsEvents.update(this.ttsFloatingSessionOwnerId, this.book, spoken, this.getChapterTitle(spoken),
+        this.chapters.length, this.isTtsPaused);
+    }
     if (this.ttsCrossChapterIndex >= 0) {
       // 跨章时正文、句子都属于另一章：只更新标题与暂停状态，面板里的文字留在最后一次同步的样子。
       ReaderTtsFloatingSession.update(this.ttsFloatingSessionOwnerId, this.book?.name || '正在朗读',
@@ -19557,6 +19598,8 @@ struct ReadBookPage {
         mimoBookName: this.book?.name || '',
         mimoChapter: String(this.currentChapterIndex),
         mimoSourceOffset: this.ttsTextStartOffset,
+        chapterIndex: this.currentChapterIndex,
+        chapterTitle: this.getChapterTitle(),
         onTailQueued: (): void => {
           this.prepareTtsNextChapter(token).catch((e: Error) => {
             console.warn('[TTS] prepare next chapter failed:', e?.message || e);
@@ -19785,6 +19828,7 @@ struct ReadBookPage {
     this.clearTtsSleepTimer();
     this.isTtsPaused = false;
     ReaderTtsFloatingSession.clear(this.ttsFloatingSessionOwnerId);
+    PluginTtsEvents.ended(this.ttsFloatingSessionOwnerId);
     this.releaseBackgroundProgressWriterAfterTtsStop();
     if (userCancelled) {
       this.ttsAutoContinue = false;
@@ -20464,6 +20508,8 @@ struct ReadBookPage {
       mimoBookName: this.book?.name || '',
       mimoChapter: String(nextIndex),
       mimoSourceOffset: start,
+      chapterIndex: nextIndex,
+      chapterTitle: this.getChapterTitle(nextIndex),
       person: this.ttsPerson,
       online: this.ttsOnline,
       style: this.ttsStyle,
@@ -20488,6 +20534,7 @@ struct ReadBookPage {
       this.updateTtsFloatingSession();
     } else {
       ReaderTtsFloatingSession.clear(this.ttsFloatingSessionOwnerId);
+      PluginTtsEvents.ended(this.ttsFloatingSessionOwnerId);
     }
     this.releaseBackgroundProgressWriterAfterTtsStop();
     this.updateVolumeKeySubscription();
@@ -23726,15 +23773,42 @@ ${leading}` : leading;
   openReaderPluginPanel(spec: PluginPanelOpenSpec): void {
     this.readerInlinePageSerial++;
     this.readerInlinePageMode = false;
+    const stacked = this.showReaderCommentPanel && this.readerPluginPanelMode;
     this.readerPluginPanelMode = true;
-    this.readerPluginPanelPluginId = spec.pluginId;
-    this.readerPluginPanelPath = spec.panelPath;
-    this.readerPluginPanelInitJson = JSON.stringify(spec.initialData || {});
+    this.readerPluginPanels = PluginPanelStack.open(stacked ? this.readerPluginPanels : [], spec);
+    this.readerPluginPanelCapsule = PluginPanelStack.top(this.readerPluginPanels)?.capsule !== false;
     this.readerCommentPanelTitle = spec.title || '插件面板';
     this.readerCommentPanelLoading = false;
     this.readerCommentPanelError = false;
     this.readerCommentPanelSurface = '';
     this.showReaderCommentPanel = true;
+  }
+
+  isTopReaderPluginPanel(id: number): boolean {
+    return PluginPanelStack.top(this.readerPluginPanels)?.id === id;
+  }
+
+  updateReaderPluginPanelCapsule(layer: PluginPanelLayer, state: PluginPanelNavState): void {
+    if (layer.navigationStyle !== NAV_STYLE_CUSTOM || !state.capsuleSet) return;
+    layer.capsule = state.capsule;
+    if (this.isTopReaderPluginPanel(layer.id)) this.readerPluginPanelCapsule = layer.capsule;
+  }
+
+  backReaderPluginPanel(): void {
+    if (!PluginPanelStack.top(this.readerPluginPanels)?.nav.dispatchBack()) this.closeReaderPluginPanelLayer();
+  }
+
+  /** 收起一层（缺省最上层），露出下面那层；只剩这一层时收起整个弹层。 */
+  closeReaderPluginPanelLayer(id: number = -1): void {
+    if (this.readerPluginPanels.length <= 1) {
+      this.closeReaderCommentPanel();
+      return;
+    }
+    const target = id >= 0 ? id : PluginPanelStack.top(this.readerPluginPanels)?.id;
+    this.readerPluginPanels = this.readerPluginPanels.filter((layer: PluginPanelLayer): boolean => layer.id !== target);
+    const top = PluginPanelStack.top(this.readerPluginPanels);
+    this.readerCommentPanelSurface = top?.surface || '';
+    this.readerPluginPanelCapsule = top?.capsule !== false;
   }
 
   onPluginRegistryChanged(): void {
@@ -23773,8 +23847,11 @@ ${leading}` : leading;
     const raw = this.readerEngine().getCachedContent(chapterIndex);
     if (!raw) return true;
     const loadSerial = this.contentLoadSerial;
+    const signature = PluginContentBridge.activeSignature(this.book);
     const processed = await this.prepareReaderContentRules(raw, chapterIndex);
     if (chapterIndex !== this.currentChapterIndex || loadSerial !== this.contentLoadSerial || !canApply()) return false;
+    // 连着改两个插件设置时，先开始的这次可能后完成：它按旧设置处理，不能盖掉新的。
+    if (signature !== PluginContentBridge.activeSignature(this.book)) return false;
     if (processed === this.content || !processed.trim()) return true;
     this.readerPaginationCache.clear();
     this.adjacentPaginationPreloadSerial++;
@@ -23966,9 +24043,8 @@ ${leading}` : leading;
   resetReaderCommentPanelState(): void {
     this.readerInlinePageSerial++;
     this.readerPluginPanelMode = false;
-    this.readerPluginPanelPluginId = '';
-    this.readerPluginPanelPath = '';
-    this.readerPluginPanelInitJson = '{}';
+    this.readerPluginPanels = [];
+    this.readerPluginPanelCapsule = true;
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();
     this.readerInlinePageError = '';
@@ -24957,6 +25033,8 @@ ${leading}` : leading;
       mark.displayEnd = displayEnd;
       mark.style = range.annotation.style;
       mark.color = BookAnnotationStyles.argb(range.annotation.color);
+      mark.opacity = range.annotation.opacity;
+      mark.lineWidth = range.annotation.lineWidth > 0 ? this.toMeasurePx(range.annotation.lineWidth) : 0;
       mark.noteDot = this.readerAnnotationShowNoteDot && range.annotation.note.trim().length > 0 && end <= length;
       marks.push(mark);
     }
@@ -25083,7 +25161,7 @@ ${leading}` : leading;
     let rangeEnd = trimmed[1];
     // 与已有划线重叠时合并成一条，原有笔记按先后接在一起。
     const overlaps = this.readerAnnotationRangesFor(chapterIndex, source).filter((range: BookAnnotationRange) =>
-      range.end > rangeStart && range.start < rangeEnd);
+      range.end > rangeStart && range.start < rangeEnd && BookAnnotation.isListed(range.annotation));
     const notes: string[] = [];
     let mergedExcerpt = excerpt;
     for (const range of overlaps) {
@@ -25152,8 +25230,20 @@ ${leading}` : leading;
     if (this.hasReaderTextSelection()) return;
     const annotation = this.readerAnnotationById(id);
     if (!annotation) return;
-    this.openReaderAnnotation(annotation, annotation.note.trim() ? ReaderAnnotationLayerMode.BUBBLE :
-      ReaderAnnotationLayerMode.PANEL, false);
+    const openDefault = (): void => this.openReaderAnnotation(annotation, annotation.note.trim() ?
+      ReaderAnnotationLayerMode.BUBBLE : ReaderAnnotationLayerMode.PANEL, false);
+    const book = this.book;
+    if (!book || !PluginReaderEventBridge.handlesAnnotationClick(book, annotation)) {
+      openDefault();
+      return;
+    }
+    const chapterIndex = this.currentChapterIndex;
+    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((handled: boolean): void => {
+      // 等插件答复期间读者翻走了、又选了字或打开了别的面板：不再弹出来打断。
+      if (handled || !this.readerEntryAlive || !this.readerPageVisible || chapterIndex !== this.currentChapterIndex ||
+        this.hasReaderTextSelection() || this.showReaderCommentPanel) return;
+      openDefault();
+    });
   }
 
   openReaderAnnotation(annotation: BookAnnotation, mode: string, focusNote: boolean): void {

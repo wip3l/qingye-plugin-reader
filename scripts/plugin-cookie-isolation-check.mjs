@@ -129,6 +129,15 @@ class MemoryStorage {
   assert.equal(jar.size(), 300);
   assert.ok(!jar.getCookie('https://many.com/').includes('c0='));
   assert.ok(jar.getCookie('https://many.com/').includes('c319='));
+
+  // 调试台只看得到名字：按域名分组，过期的不列。
+  const named = new PluginCookieJar('p', null, () => clock);
+  named.setCookies('https://a.com/', 'sid=secret; Path=/');
+  named.setCookies('https://a.com/x/y', 'sid=other; Path=/x');
+  named.setCookies('https://a.com/', 'tk=1; Path=/');
+  named.setCookies('https://b.com/', 'old=1; Max-Age=1');
+  clock += 2000;
+  assert.equal(JSON.stringify(named.namesByDomain()), JSON.stringify(['a.com：sid、tk']));
 }
 
 // 6. 宿主接线：启动安装端口、卸载清理、验证窗口只导入白名单主机的 Cookie。

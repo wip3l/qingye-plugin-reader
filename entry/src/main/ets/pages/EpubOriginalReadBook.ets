@@ -115,7 +115,10 @@ import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { fileUri } from '../platform/FileUri';
+import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/EpubFixedLayout';
+import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginReaderSession, PluginReaderSnapshot } from '../core/plugin/PluginReaderSession';
 import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 
 /** 本书的文件排版设置与位置（书籍变量）。 */
@@ -204,6 +207,9 @@ class EpubAnnotationMark {
   color: string = '';
   style: string = '';
   dot: boolean = false;
+  /** 不透明度与线宽（0 为默认粗细）。 */
+  o: number = 1;
+  w: number = 0;
 }
 
 /** 网页脚本 selection() 的结果。 */
@@ -387,6 +393,7 @@ struct EpubOriginalReadBookPage {
   @StorageLink('readerInfoBarConfig') @Watch('onReaderChromeChanged') readerInfoBarConfigRaw: string = '';
   /** 与普通阅读页相同：关闭时阅读中显示状态栏，页眉排在状态栏下面；打开时隐藏状态栏。 */
   @StorageProp('readerExtendToStatusBar') @Watch('onReaderChromeChanged') readerExtendToStatusBar: boolean = false;
+  @StorageProp('pluginTtsVoicesRevision') @Watch('onPluginVoicesChanged') pluginVoicesRevision: number = 0;
   @StorageProp('readerHideNavIndicator') @Watch('applySystemBars') readerHideNavIndicator: boolean = false;
   /** 翻页动画与普通阅读页共用（平移、推页、淡入、叠页、仿真、3D 仿真）；这里是当前方向实际用的那份。 */
   @State pageTurnAnimation: number = ReaderPageTurnAnimation.SLIDE;
@@ -502,6 +509,7 @@ struct EpubOriginalReadBookPage {
   private book: Book | null = null;
   private bookUrl: string = '';
   private releasePluginAnnotationSubscription: (() => void) | null = null;
+  private pluginSessionOpen: boolean = false;
   private extractRoot: string = '';
   /** OPF 里的多看扩展：全屏页与“~slim”图。 */
   private duokan: EpubDuokanPackage = new EpubDuokanPackage();
@@ -751,6 +759,7 @@ struct EpubOriginalReadBookPage {
     this.musicUnsubscribe = null;
     this.releasePluginAnnotationSubscription?.();
     this.releasePluginAnnotationSubscription = null;
+    this.closePluginSession();
     EpubAudioPlayer.stop(this.owner);
     this.loadSerial++;
     if (this.readyTimer >= 0) clearTimeout(this.readyTimer);
@@ -950,6 +959,7 @@ struct EpubOriginalReadBookPage {
       const target = await this.initialTarget(book, index);
       if (!this.alive) return;
       this.applyChapterState(index);
+      this.openPluginSession(book);
       this.armReadyTimer(this.frontSlot, this.loadSerial + 1);
       this.loadInto(this.slots[this.frontSlot], index, target);
     } catch (error) {
@@ -1210,6 +1220,8 @@ struct EpubOriginalReadBookPage {
       mark.f = native.length > 0 ? Math.max(0, Math.min(1, (range ? range[0] : annotation.start) / native.length)) : 0;
       mark.color = annotation.color;
       mark.style = annotation.style;
+      mark.o = annotation.opacity;
+      mark.w = annotation.lineWidth;
       mark.dot = this.annotationShowNoteDot && annotation.note.trim().length > 0;
       marks.push(mark);
     }
@@ -1284,7 +1296,8 @@ struct EpubOriginalReadBookPage {
       // 与应用排版相同：和已有划线重叠就合并成一条。
       let start = located[0];
       let end = located[1];
-      const chapterAnnotations = this.annotations.filter((item: BookAnnotation) => item.chapterIndex === chapter);
+      const chapterAnnotations = this.annotations.filter((item: BookAnnotation) =>
+        item.chapterIndex === chapter && BookAnnotation.isListed(item));
       for (const range of BookAnnotationAnchor.resolveAll(chapterAnnotations, native)) {
         if (range.end <= start || range.start >= end) continue;
         overlaps.push(range.annotation);
@@ -1349,8 +1362,18 @@ struct EpubOriginalReadBookPage {
   private openAnnotationById(id: number, bounds: string): void {
     const annotation = this.annotations.find((item: BookAnnotation) => item.id === id);
     if (!annotation || this.menuVisible || this.activePanel) return;
-    this.openAnnotation(annotation, annotation.note.trim() ? ReaderAnnotationLayerMode.BUBBLE :
-      ReaderAnnotationLayerMode.PANEL, false, bounds);
+    const openDefault = (): void => this.openAnnotation(annotation, annotation.note.trim() ?
+      ReaderAnnotationLayerMode.BUBBLE : ReaderAnnotationLayerMode.PANEL, false, bounds);
+    const book = this.book;
+    if (!book || !PluginReaderEventBridge.handlesAnnotationClick(book, annotation)) {
+      openDefault();
+      return;
+    }
+    const chapterIndex = this.chapterIndex;
+    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((handled: boolean): void => {
+      if (handled || !this.alive || chapterIndex !== this.chapterIndex || this.menuVisible || this.activePanel) return;
+      openDefault();
+    });
   }
 
   /** 先向网页要划线的位置再打开弹层。 */
@@ -1990,9 +2013,33 @@ struct EpubOriginalReadBookPage {
     return this.slots[1 - this.frontSlot];
   }
 
+  /** 这一页不经过 ReadBookEngine：自己登记“正在读的书”，插件的阅读接口和阅读事件才认得它。 */
+  private openPluginSession(book: Book): void {
+    if (this.pluginSessionOpen) return;
+    this.pluginSessionOpen = true;
+    PluginReaderSession.enter(this.owner, (): PluginReaderSnapshot | null => {
+      return this.book ? { book: this.book, chapters: this.chapters, chapterIndex: this.chapterIndex } : null;
+    });
+    PluginReaderEventBridge.emit('bookOpen', book, this.chapterIndex, this.chapters[this.chapterIndex]?.title || '',
+      this.chapters.length, this.owner);
+  }
+
+  private closePluginSession(): void {
+    if (!this.pluginSessionOpen) return;
+    this.pluginSessionOpen = false;
+    PluginReaderSession.leave(this.owner, ReadBookEngine.get().book?.bookUrl || '');
+    PluginReaderEventBridge.emit('bookClose', this.book, this.chapterIndex,
+      this.chapters[this.chapterIndex]?.title || '', this.chapters.length, this.owner);
+  }
+
   private applyChapterState(index: number): void {
+    const moved = this.chapterIndex !== index;
     this.chapterIndex = index;
     this.chapterTitle = this.chapterTitleAt(index);
+    if (moved && this.pluginSessionOpen) {
+      PluginReaderEventBridge.emit('chapterChange', this.book, index, this.chapters[index]?.title || '',
+        this.chapters.length);
+    }
     this.fullscreenFront = this.isFullscreenChapter(index);
   }
 
@@ -4424,12 +4471,17 @@ struct EpubOriginalReadBookPage {
     return this.readAloud;
   }
 
+  onPluginVoicesChanged(): void {
+    this.readAloud?.pluginVoicesChanged();
+  }
+
   /** 这一页给朗读的内容与动作：网页正文、高亮翻页、按页算的进度。 */
   private readAloudHost(): EpubReadAloudHost {
     const host: EpubReadAloudHost = {
       context: (): common.UIAbilityContext => this.getUIContext().getHostContext() as common.UIAbilityContext,
       bookUrl: (): string => this.bookUrl,
       bookName: (): string => this.book?.name || this.title,
+      book: (): Book | null => this.book,
       author: (): string => this.book?.author || '',
       chapterIndex: (): number => this.chapterIndex,
       chapterTitles: (): string[] => this.ttsChapterTitles(),
@@ -4957,7 +5009,8 @@ struct EpubOriginalReadBookPage {
       onLoadBookmarks: (): void => { this.loadBookmarks(); },
       onShowBookmarkActions: (bookmark: Bookmark, globalX: number, globalY: number): void =>
         this.openBookmarkActions(bookmark, globalX, globalY),
-      annotationsProvider: (): BookAnnotation[] => this.annotations,
+      annotationsProvider: (): BookAnnotation[] =>
+        this.annotations.filter((item: BookAnnotation) => BookAnnotation.isListed(item)),
       annotationMissing: (annotation: BookAnnotation): boolean => this.isAnnotationMissing(annotation),
       onJumpToAnnotation: (annotation: BookAnnotation): void => {
         this.openAnnotationFromList(annotation);

@@ -436,6 +436,12 @@ export class PluginContentSourceBridge {
     return sb;
   }
 
+  /** 插件直接描述的一本书（字段同 search 返回的条目）→ 搜索结果；缺书名或地址时返回 null。 */
+  static searchBookOf(source: BookSource, raw: Record<string, unknown>): SearchBook | null {
+    const { cs } = PluginContentSourceBridge.requireActiveSource(source);
+    return PluginContentSourceBridge.mapSearchBook(raw, source, cs.mediaType, Boolean(cs.handlers.decodeCover));
+  }
+
   static async search(
     source: BookSource,
     keyword: string,

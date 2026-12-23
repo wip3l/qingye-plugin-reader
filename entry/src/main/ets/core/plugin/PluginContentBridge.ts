@@ -1,7 +1,10 @@
 import { Book, BookSource } from '@legado/sourceengine';
 import {
   BoundPluginContribution,
+  PluginCancelToken,
   PluginContentProcessorContribution,
+  PluginContentTaskState,
+  PluginManifest,
   PluginPanelOpenSpec,
   PluginRegistry,
   pluginReaderContextFields
@@ -14,6 +17,7 @@ import {
   ReaderParagraphInteraction
 } from '../book/ReaderInteractionProvider';
 import { PluginBookScope } from './PluginBookScope';
+import { PluginChapterOutline } from './PluginReaderSession';
 import { PluginReaderSignals } from './PluginReaderSignals';
 
 const PROTECTED_MARKER_RE: RegExp = /\[\[(?:LEGADO_READER_ACTION[^\]]*|LEGADO_EPUB_IMAGE:[^\]]*)\]\]/g;
@@ -69,6 +73,28 @@ class CompositePluginInteractionProvider implements ReaderInteractionProvider {
   }
 }
 
+/** 正在进行的后台补全。换了设置、插件要求重来、或者读者走远了，就通过令牌叫停。 */
+interface ContentTaskRun {
+  pluginId: string;
+  bookUrl: string;
+  chapterIndex: number;
+  signature: string;
+  /** handler 与 payload；插件要求重来时，内容没变就接着跑原来的。 */
+  request: string;
+  token: PluginCancelToken;
+  /** 开始之后插件又要求过重新处理这一章。 */
+  stale: boolean;
+}
+
+/** 补全函数要求再来一轮。 */
+interface ContentTaskStep {
+  handler: string;
+  payload: Record<string, unknown>;
+  delayMs: number;
+  /** 先把已经补上的部分显示出来。 */
+  rerender: boolean;
+}
+
 /** 处理器先交出能显示的正文，剩下的联网工作交给 handler 在后台做，做完宿主重新处理这一章。 */
 interface PluginDeferredTask {
   pluginId: string;
@@ -90,8 +116,22 @@ export class PluginContentBridge {
   private static readonly FAILURE_COOLDOWN_MS: number = 15000;
   private static readonly MAX_FAILURE_ENTRIES: number = 256;
   private static readonly DEFERRED_WALL_TIMEOUT_MS: number = 45000;
+  /** 一次补全最多自动续多少轮、总共多久：给长章翻译留够时间，又不会有插件无休止地跑下去。 */
+  private static readonly MAX_DEFERRED_ROUNDS: number = 30;
+  private static readonly MAX_DEFERRED_TOTAL_MS: number = 20 * 60 * 1000;
+  private static readonly MAX_ROUND_DELAY_MS: number = 30000;
+  /** 续跑途中刷新画面的最短间隔。 */
+  private static readonly RERENDER_INTERVAL_MS: number = 5000;
   /** 正在后台补全的「插件 + 书 + 章」，同一项不重复跑。 */
-  private static deferredRunning: Set<string> = new Set<string>();
+  private static deferredRuns: Map<string, ContentTaskRun> = new Map<string, ContentTaskRun>();
+  /** 每一章最近一次补全的状态，供插件自己的面板查看。 */
+  private static taskStates: Map<string, PluginContentTaskState> = new Map<string, PluginContentTaskState>();
+  private static readonly MAX_TASK_STATES: number = 64;
+  /** 正文交出去之后的附属任务：每个插件排成一队，不占补全的名额。 */
+  private static afterReturnQueues: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  private static afterReturnKeys: Set<string> = new Set<string>();
+  private static readonly AFTER_RETURN_DELAY_MS: number = 200;
+  private static readonly MAX_AFTER_RETURN_PENDING: number = 16;
   /** 补全完成后的那一次重新处理：这次返回的 deferred 不再执行，否则拿不到数据的插件会一直循环。 */
   private static deferredSettled: Set<string> = new Set<string>();
   /** 每个插件同时最多跑几个补全：单插件并发上限是 4，留两个给正文处理和面板，免得它们排队等补全。 */
@@ -157,7 +197,9 @@ export class PluginContentBridge {
       pluginId,
       title: inter.title || rec.manifest.name,
       panelPath: inter.panel,
-      initialData: panelData
+      initialData: panelData,
+      navigationStyle: inter.navigationStyle,
+      capsule: inter.capsule
     };
   }
 
@@ -209,12 +251,14 @@ export class PluginContentBridge {
     content: string,
     book: Book | null,
     chapterIndex: number,
-    chapterTitle: string
+    chapterTitle: string,
+    outline: PluginChapterOutline | null = null
   ): Promise<PluginContentResult> {
     const result = new PluginContentResult();
     result.text = content || '';
     if (!content) return result;
     const deferred: PluginDeferredTask[] = [];
+    const afterReturn: PluginDeferredTask[] = [];
 
     for (const bound of PluginContentBridge.processorsFor(book)) {
       const pluginId = bound.plugin.manifest.id;
@@ -232,6 +276,7 @@ export class PluginContentBridge {
         chapterTitle: chapterTitle || ''
       });
       let task: PluginDeferredTask | null = null;
+      let follow: PluginDeferredTask | null = null;
       try {
         result.text = await PluginContentBridge.transformPreservingMarkers(
           result.text,
@@ -246,7 +291,8 @@ export class PluginContentBridge {
                 bookName: bookFields['bookName'],
                 author: bookFields['author'],
                 chapterIndex,
-                chapterTitle: bookFields['chapterTitle']
+                chapterTitle: bookFields['chapterTitle'],
+                ...PluginContentBridge.outlineFields(bound.plugin.manifest.permissions, outline)
               },
               { cpuTimeoutMs: 4000, wallTimeoutMs: 10000, interactive: false, contentPipeline: true }
             );
@@ -254,6 +300,7 @@ export class PluginContentBridge {
             if (res.data && typeof res.data === 'object') {
               const r = res.data as Record<string, unknown>;
               task = PluginContentBridge.parseDeferred(pluginId, r['deferred']);
+              follow = PluginContentBridge.parseDeferred(pluginId, r['afterReturn']);
               if (typeof r['content'] === 'string') return r['content'];
               if (typeof r['text'] === 'string') return r['text'];
             }
@@ -261,11 +308,12 @@ export class PluginContentBridge {
           }
         );
         PluginContentBridge.failedUntil.delete(failureKey);
-        if (task && !settled) {
+        if (follow) afterReturn.push(follow);
+        if (task) {
           if ((PluginContentBridge.failedUntil.get(PluginContentBridge.deferredKey(failureKey)) || 0) > Date.now()) {
-            // 刚补全失败过：先显示没补全的正文，不缓存，冷却过后再进这一章时重来。
+            // 刚补全失败过：先显示手里有的正文，不缓存，冷却过后再进这一章时重来。
             result.complete = false;
-          } else {
+          } else if (!settled) {
             deferred.push(task);
           }
         }
@@ -280,9 +328,82 @@ export class PluginContentBridge {
       }
     }
     if (deferred.length > 0 && book) {
-      PluginContentBridge.runDeferred(book, chapterIndex, chapterTitle || '', deferred);
+      PluginContentBridge.runDeferred(book, chapterIndex, chapterTitle || '', deferred, outline);
+    }
+    if (book) {
+      for (const follow of afterReturn) {
+        PluginContentBridge.queueAfterReturn(book, chapterIndex, chapterTitle || '', follow, outline);
+      }
     }
     return result;
+  }
+
+  /** 补全与附属任务的入参：插件自己的 payload 加上书与章，章节序号等由宿主说了算。 */
+  private static taskPayload(book: Book, chapterIndex: number, chapterTitle: string, manifest: PluginManifest,
+    payload: Record<string, unknown>, outline: PluginChapterOutline | null): Record<string, unknown> {
+    const fields = pluginReaderContextFields(manifest, {
+      bookUrl: book.bookUrl,
+      bookName: book.name,
+      author: book.author,
+      chapterTitle
+    });
+    return {
+      ...payload,
+      bookUrl: fields['bookUrl'],
+      bookName: fields['bookName'],
+      author: fields['author'],
+      chapterTitle: fields['chapterTitle'],
+      chapterIndex,
+      ...PluginContentBridge.outlineFields(manifest.permissions, outline)
+    };
+  }
+
+  /**
+   * 画划线、写统计、预取下一章这类不影响正文的事：正文交出去之后再做，不占补全机会，做完也不重排。
+   * 同一章已经排着队的不重复排；失败只记日志。
+   */
+  private static queueAfterReturn(book: Book, chapterIndex: number, chapterTitle: string, task: PluginDeferredTask,
+    outline: PluginChapterOutline | null): void {
+    const key = PluginContentBridge.failureKey(task.pluginId, book.bookUrl, chapterIndex);
+    if (PluginContentBridge.afterReturnKeys.has(key) ||
+      PluginContentBridge.afterReturnKeys.size >= PluginContentBridge.MAX_AFTER_RETURN_PENDING) return;
+    PluginContentBridge.afterReturnKeys.add(key);
+    const registry = PluginRegistry.getInstance();
+    const previous = PluginContentBridge.afterReturnQueues.get(task.pluginId) || Promise.resolve();
+    const next = previous.then(async (): Promise<void> => {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, PluginContentBridge.AFTER_RETURN_DELAY_MS);
+      });
+      // 开始执行就让出位置：执行期间正文又变了，可以再排一次。
+      PluginContentBridge.afterReturnKeys.delete(key);
+      const plugin = registry.getPlugin(task.pluginId);
+      if (!plugin || !plugin.enabled) return;
+      try {
+        await registry.invokePlugin<unknown>(task.pluginId, task.handler,
+          PluginContentBridge.taskPayload(book, chapterIndex, chapterTitle, plugin.manifest, task.payload, outline),
+          { cpuTimeoutMs: 2000, wallTimeoutMs: 10000, interactive: false, contentPipeline: true });
+      } catch (err) {
+        registry.appendLog(task.pluginId, 'warn',
+          `afterReturn 执行失败（第 ${chapterIndex + 1} 章，${task.handler}）：${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+    PluginContentBridge.afterReturnQueues.set(task.pluginId, next);
+    next.then((): void => {
+      if (PluginContentBridge.afterReturnQueues.get(task.pluginId) === next) {
+        PluginContentBridge.afterReturnQueues.delete(task.pluginId);
+      }
+    });
+  }
+
+  /** 总章数与前后章名，和章名一样要 bookshelf.read；没有权限时给 0 和空串。 */
+  private static outlineFields(permissions: readonly string[], outline: PluginChapterOutline | null):
+    Record<string, unknown> {
+    const visible = permissions.includes('bookshelf.read') ? outline : null;
+    return {
+      chapterCount: visible ? visible.count : 0,
+      prevChapterTitle: visible ? visible.prevTitle : '',
+      nextChapterTitle: visible ? visible.nextTitle : ''
+    };
   }
 
   private static parseDeferred(pluginId: string, raw: unknown): PluginDeferredTask | null {
@@ -304,46 +425,21 @@ export class PluginContentBridge {
    * 让整条处理链重新跑。补全失败的插件进入冷却，并丢掉缓存的正文，冷却过后再进这一章时重来。
    */
   private static async runDeferred(book: Book, chapterIndex: number, chapterTitle: string,
-    tasks: PluginDeferredTask[]): Promise<void> {
-    const registry = PluginRegistry.getInstance();
+    tasks: PluginDeferredTask[], outline: PluginChapterOutline | null): Promise<void> {
     const settled: string[] = [];
-    let failed = false;
+    let forget = false;
     await Promise.all(tasks.map(async (task: PluginDeferredTask): Promise<void> => {
       const key = PluginContentBridge.failureKey(task.pluginId, book.bookUrl, chapterIndex);
-      const plugin = registry.getPlugin(task.pluginId);
-      if (!plugin || PluginContentBridge.deferredRunning.has(key)) return;
-      PluginContentBridge.deferredRunning.add(key);
-      const fields = pluginReaderContextFields(plugin.manifest, {
-        bookUrl: book.bookUrl,
-        bookName: book.name,
-        author: book.author,
-        chapterTitle
-      });
-      const payload: Record<string, unknown> = { ...task.payload };
-      payload['bookUrl'] = fields['bookUrl'];
-      payload['bookName'] = fields['bookName'];
-      payload['author'] = fields['author'];
-      payload['chapterTitle'] = fields['chapterTitle'];
-      payload['chapterIndex'] = chapterIndex;
-      await PluginContentBridge.acquireDeferred(task.pluginId);
-      try {
-        const res = await registry.invokePlugin<unknown>(task.pluginId, task.handler, payload, {
-          cpuTimeoutMs: 4000,
-          wallTimeoutMs: PluginContentBridge.DEFERRED_WALL_TIMEOUT_MS,
-          interactive: false,
-          contentPipeline: true
-        });
-        // 明确返回 false 表示没有新内容（例如这一章没有评论），不必重排。
-        if (res.data !== false) settled.push(key);
-      } catch (err) {
-        failed = true;
-        PluginContentBridge.markFailed(PluginContentBridge.deferredKey(key));
-        registry.appendLog(task.pluginId, 'warn',
-          `正文补全失败（第 ${chapterIndex + 1} 章，${task.handler}）：${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        PluginContentBridge.releaseDeferred(task.pluginId);
-        PluginContentBridge.deferredRunning.delete(key);
+      const run = PluginContentBridge.startRun(key, book, chapterIndex, task);
+      if (!run) return;
+      const outcome = await PluginContentBridge.runRounds(book, chapterTitle, run, task, outline);
+      if (PluginContentBridge.deferredRuns.get(key) === run) {
+        PluginContentBridge.deferredRuns.delete(key);
+        // 半路停下的这一章没有补全完，不能留着当完整结果；被新的一轮顶替时由新的那轮负责。
+        if (outcome === 'cancelled') forget = true;
       }
+      if (outcome === 'settled' || outcome === 'partial') settled.push(key);
+      if (outcome === 'failed') forget = true;
     }));
     if (PluginContentBridge.deferredSettled.size > PluginContentBridge.MAX_FAILURE_ENTRIES) {
       PluginContentBridge.deferredSettled.clear();
@@ -351,17 +447,182 @@ export class PluginContentBridge {
     for (const key of settled) PluginContentBridge.deferredSettled.add(key);
     if (settled.length > 0) {
       PluginReaderSignals.emitContentInvalidated(book.bookUrl, chapterIndex, true);
-    } else if (failed) {
+    } else if (forget) {
       PluginReaderSignals.emitContentInvalidated(book.bookUrl, chapterIndex, false);
     }
   }
 
-  /** 插件主动要求重新处理某一章：之前失败的冷却不再拦它。 */
-  static invalidateChapter(bookUrl: string, chapterIndex: number): void {
+  /** 已经有一轮在跑：设置没变、插件也没要求重来（或要求了但要做的事没变）就让它继续，否则叫停旧的。 */
+  private static startRun(key: string, book: Book, chapterIndex: number, task: PluginDeferredTask): ContentTaskRun | null {
+    if (!PluginRegistry.getInstance().getPlugin(task.pluginId)) return null;
+    const signature = PluginContentBridge.activeSignature(book);
+    const request = `${task.handler}\n${JSON.stringify(task.payload)}`;
+    const current = PluginContentBridge.deferredRuns.get(key);
+    if (current) {
+      if (current.signature === signature && (!current.stale || current.request === request)) {
+        current.stale = false;
+        return null;
+      }
+      current.token.cancel();
+    }
+    const run: ContentTaskRun = {
+      pluginId: task.pluginId, bookUrl: book.bookUrl, chapterIndex, signature, request, token: new PluginCancelToken(), stale: false
+    };
+    PluginContentBridge.deferredRuns.set(key, run);
+    return run;
+  }
+
+  private static async runRounds(book: Book, chapterTitle: string, run: ContentTaskRun, task: PluginDeferredTask,
+    outline: PluginChapterOutline | null): Promise<'settled' | 'partial' | 'idle' | 'failed' | 'cancelled'> {
+    const registry = PluginRegistry.getInstance();
+    const key = PluginContentBridge.failureKey(run.pluginId, run.bookUrl, run.chapterIndex);
+    const state: PluginContentTaskState = {
+      chapterIndex: run.chapterIndex, phase: 'queued', round: 1, startedAt: Date.now(), updatedAt: Date.now()
+    };
+    const update = (phase: PluginContentTaskState['phase'], error: string = ''): void => {
+      state.phase = phase;
+      state.updatedAt = Date.now();
+      if (error) state.error = error;
+      // 被新的一轮顶替后，旧的不再改状态。
+      if (phase === 'cancelled' && PluginContentBridge.deferredRuns.get(key) !== run) return;
+      PluginContentBridge.rememberTask(key, state);
+    };
+    const place = `第 ${run.chapterIndex + 1} 章，${task.handler}`;
+    let handler = task.handler;
+    let payload = task.payload;
+    let shownAt = Date.now();
+    /** 前面几轮补上了、画面还没跟上。 */
+    let unseen = false;
+    update('queued');
+    for (let round = 1; ; round++) {
+      state.round = round;
+      const plugin = registry.getPlugin(run.pluginId);
+      if (!plugin) return 'cancelled';
+      let step: ContentTaskStep | null = null;
+      let changed = true;
+      await PluginContentBridge.acquireDeferred(run.pluginId);
+      try {
+        if (run.token.cancelled) {
+          update('cancelled');
+          return 'cancelled';
+        }
+        update('running');
+        const res = await registry.invokePlugin<unknown>(run.pluginId, handler, {
+          ...PluginContentBridge.taskPayload(book, run.chapterIndex, chapterTitle, plugin.manifest, payload, outline),
+          round
+        }, {
+          cpuTimeoutMs: 4000,
+          wallTimeoutMs: PluginContentBridge.DEFERRED_WALL_TIMEOUT_MS,
+          interactive: false,
+          contentPipeline: true,
+          cancel: run.token
+        });
+        step = PluginContentBridge.parseStep(res.data, handler, payload, state);
+        // 明确返回 false 表示没有新内容（例如这一章没有评论），不必重排。
+        changed = res.data !== false && !PluginContentBridge.declinesRerender(res.data);
+      } catch (err) {
+        if (!run.token.cancelled) {
+          const message = err instanceof Error ? err.message : String(err);
+          PluginContentBridge.markFailed(PluginContentBridge.deferredKey(key));
+          registry.appendLog(run.pluginId, 'warn', `正文补全失败（${place}，第 ${round} 轮）：${message}`);
+          update('failed', message);
+          // 前面几轮已经补上的先显示出来。
+          return round > 1 ? 'partial' : 'failed';
+        }
+      } finally {
+        PluginContentBridge.releaseDeferred(run.pluginId);
+      }
+      if (run.token.cancelled) {
+        update('cancelled');
+        registry.appendLog(run.pluginId, 'info', `正文补全已停止（${place}，第 ${round} 轮）：读者已离开这一章或设置有变`);
+        return 'cancelled';
+      }
+      if (!step) {
+        update('done');
+        return changed || unseen ? 'settled' : 'idle';
+      }
+      if (round >= PluginContentBridge.MAX_DEFERRED_ROUNDS ||
+        Date.now() - state.startedAt >= PluginContentBridge.MAX_DEFERRED_TOTAL_MS) {
+        const message = `续跑到上限（${round} 轮 / ${Math.round((Date.now() - state.startedAt) / 1000)} 秒）仍未完成`;
+        PluginContentBridge.markFailed(PluginContentBridge.deferredKey(key));
+        registry.appendLog(run.pluginId, 'warn', `正文补全${message}（${place}）`);
+        update('failed', message);
+        return 'partial';
+      }
+      handler = step.handler;
+      payload = step.payload;
+      update('queued');
+      unseen = true;
+      if (step.rerender && Date.now() - shownAt >= PluginContentBridge.RERENDER_INTERVAL_MS) {
+        shownAt = Date.now();
+        unseen = false;
+        PluginReaderSignals.emitContentInvalidated(run.bookUrl, run.chapterIndex, true);
+      }
+      if (step.delayMs > 0) {
+        const wait = new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, step ? step.delayMs : 0);
+        });
+        await run.token.race(wait).catch((): void => {});
+      }
+    }
+  }
+
+  /** `{ done: false }` 才续跑；没写 next 时用原来的函数和 payload 再来一次。 */
+  private static parseStep(raw: unknown, handler: string, payload: Record<string, unknown>,
+    state: PluginContentTaskState): ContentTaskStep | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    if (record['progress'] !== undefined && JSON.stringify(record['progress']).length <= 4096) {
+      state.progress = record['progress'];
+    }
+    if (record['done'] !== false) return null;
+    const next = record['next'] && typeof record['next'] === 'object' ? record['next'] as Record<string, unknown> : {};
+    const nextHandler = typeof next['handler'] === 'string' ? (next['handler'] as string).trim() : '';
+    const nextPayload = next['payload'];
+    const delay = Number(record['delayMs'] ?? 0);
+    return {
+      handler: nextHandler || handler,
+      payload: nextPayload && typeof nextPayload === 'object' && !Array.isArray(nextPayload) ?
+        nextPayload as Record<string, unknown> : payload,
+      delayMs: Number.isFinite(delay) ? Math.min(Math.max(delay, 0), PluginContentBridge.MAX_ROUND_DELAY_MS) : 0,
+      rerender: record['rerender'] === true
+    };
+  }
+
+  private static declinesRerender(raw: unknown): boolean {
+    return !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>)['done'] === true &&
+      (raw as Record<string, unknown>)['rerender'] === false;
+  }
+
+  private static rememberTask(key: string, state: PluginContentTaskState): void {
+    PluginContentBridge.taskStates.delete(key);
+    PluginContentBridge.taskStates.set(key, { ...state });
+    if (PluginContentBridge.taskStates.size > PluginContentBridge.MAX_TASK_STATES) {
+      const oldest = PluginContentBridge.taskStates.keys().next().value as string | undefined;
+      if (oldest !== undefined) PluginContentBridge.taskStates.delete(oldest);
+    }
+  }
+
+  static taskState(pluginId: string, bookUrl: string, chapterIndex: number): PluginContentTaskState | null {
+    return PluginContentBridge.taskStates.get(PluginContentBridge.failureKey(pluginId, bookUrl, chapterIndex)) || null;
+  }
+
+  /** 读者换了章或关了书：停掉离得远的补全。前后各一章留着，那是刚读过或已经预先准备好的。chapterIndex 为 -1 表示关书。 */
+  static readerMoved(bookUrl: string, chapterIndex: number): void {
+    for (const run of Array.from(PluginContentBridge.deferredRuns.values())) {
+      const near = run.bookUrl === bookUrl && chapterIndex >= 0 && Math.abs(run.chapterIndex - chapterIndex) <= 1;
+      if (!near && (run.bookUrl === bookUrl || chapterIndex >= 0)) run.token.cancel();
+    }
+  }
+
+  /** 插件主动要求重新处理某一章：之前失败的冷却不再拦它；它自己正在跑的补全等新结果出来再决定要不要换掉。 */
+  static invalidateChapter(bookUrl: string, chapterIndex: number, pluginId: string = ''): void {
     const suffix = `|${bookUrl}|${chapterIndex}`;
     for (const key of Array.from(PluginContentBridge.failedUntil.keys())) {
       if (key.endsWith(suffix)) PluginContentBridge.failedUntil.delete(key);
     }
+    const run = pluginId ? PluginContentBridge.deferredRuns.get(PluginContentBridge.failureKey(pluginId, bookUrl, chapterIndex)) : undefined;
+    if (run) run.stale = true;
     PluginReaderSignals.emitContentInvalidated(bookUrl, chapterIndex, true);
   }
 

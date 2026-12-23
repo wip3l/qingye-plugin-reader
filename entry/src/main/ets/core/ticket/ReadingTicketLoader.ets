@@ -70,7 +70,7 @@ export class ReadingTicketLoader {
     await appDb.init(context);
     const mark = await appDb.getBookMark(workKey);
     if (!mark) return;
-    const annotations = book.bookUrl ? await appDb.getBookAnnotations(book.bookUrl) : [];
+    const annotations = book.bookUrl ? await appDb.getListedBookAnnotations(book.bookUrl) : [];
     const coverSource = mark.coverUrl || book.coverUrl || '';
     const coverFile = await BookCoverCache.localCoverFile(context, coverSource);
     await TicketKeepsake.save(context, workKey, coverSource, coverFile, ReadingTicketLoader.pickQuote(annotations),
@@ -188,7 +188,7 @@ export class ReadingTicketLoader {
     const keepsake = await TicketKeepsake.get(context, mark.workKey);
     ReadingTicketLoader.applyKeepsakeCover(ticket, keepsake);
     if (mark.bookUrl) {
-      const annotations = await appDb.getBookAnnotations(mark.bookUrl);
+      const annotations = await appDb.getListedBookAnnotations(mark.bookUrl);
       const quote = ReadingTicketLoader.pickQuote(annotations);
       if (quote) ticket.quote = quote;
     }
@@ -228,7 +228,7 @@ export class ReadingTicketLoader {
     back.calendarEndKey = ticket.endDayKey || stats.lastDayKey || ReadingTicketRules.dayKey(Date.now());
     back.calendar = ReadingTicketRules.calendarLevels(days, back.calendarEndKey);
     if (ticket.bookUrl) {
-      const annotations = await appDb.getBookAnnotations(ticket.bookUrl);
+      const annotations = await appDb.getListedBookAnnotations(ticket.bookUrl);
       back.annotationCount = annotations.length;
       back.quote = ReadingTicketLoader.pickQuote(annotations);
     }

@@ -1,6 +1,7 @@
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
+import { ExploreGroupFold } from '../../utils/ExploreGroupFold';
 import { ImmersiveBackButton } from '../ImmersiveBackButton';
 
 /** 面板里的一个分类；key 与发现页频道一致，为 `分类名\n地址`。 */
@@ -38,6 +39,8 @@ export struct ExploreCategorySheet {
   onClose: () => void = (): void => {
   };
   @State keyword: string = '';
+  /** 用户收起 / 展开过的分组，见 ExploreGroupFold。 */
+  @State foldMarks: string[] = [];
   private scroller: Scroller = new Scroller();
 
   build() {
@@ -82,10 +85,10 @@ export struct ExploreCategorySheet {
       Scroll(this.scroller) {
         Column() {
           if (this.recentVisible()) {
-            this.section('最近', this.recentItems())
+            this.section('最近', this.recentItems(), '')
           }
           ForEach(this.sections(), (section: ExploreCategorySection) => {
-            this.section(section.title, section.items)
+            this.section(section.title, section.items, section.key)
           }, (section: ExploreCategorySection): string => `${this.keyword}\u0001${section.key}`)
 
           if (this.keyword && this.sections().length === 0) {
@@ -157,20 +160,44 @@ export struct ExploreCategorySheet {
   }
 
   @Builder
-  section(title: string, items: ExploreCategoryItem[]) {
+  section(title: string, items: ExploreCategoryItem[], groupKey: string) {
     Column() {
-      if (title) {
+      if (title && title !== '最近' && this.foldable()) {
+        Row({ space: AppSpacing.SM }) {
+          Text(title)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text(`${items.length}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(14)
+            .fontColor([this.subTextColor()])
+            .rotate({ angle: this.collapsed(groupKey, items) ? -90 : 0 })
+        }
+        .width('100%')
+        .height(40)
+        .accessibilityText(`${title}，${items.length} 个，${this.collapsed(groupKey, items) ? '已收起' : '已展开'}`)
+        .onClick((): void => {
+          this.foldMarks = ExploreGroupFold.mark(this.foldMarks, groupKey, !this.collapsed(groupKey, items));
+        })
+      } else if (title) {
         Text(title)
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .margin({ top: AppSpacing.MD, bottom: AppSpacing.SM })
       }
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(items, (item: ExploreCategoryItem) => {
-          this.chip(item)
-        }, (item: ExploreCategoryItem): string => `${title}\u0001${item.key}`)
+      if (title === '最近' || !this.foldable() || !this.collapsed(groupKey, items)) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(items, (item: ExploreCategoryItem) => {
+            this.chip(item)
+          }, (item: ExploreCategoryItem): string => `${title}\u0001${item.key}`)
+        }
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -195,6 +222,23 @@ export struct ExploreCategorySheet {
       .accessibilityText(item.title)
       .accessibilitySelected(item.key === this.selectedKey)
       .onClick(() => this.onSelect(item.key))
+  }
+
+  /** 搜索时不收起：结果本来就少，收起来会以为没有匹配。 */
+  foldable(): boolean {
+    return !this.keyword && ExploreGroupFold.enabled(this.items.length, this.groupCount());
+  }
+
+  groupCount(): number {
+    return new Set<string>(this.items.map((item: ExploreCategoryItem): string => item.groupTitle.trim())).size;
+  }
+
+  /** 没点过的分组：当前分类所在的展开，其余收起；当前没有选中的分类时展开第一组。 */
+  collapsed(groupKey: string, items: ExploreCategoryItem[]): boolean {
+    const hasSelected = this.items.some((item: ExploreCategoryItem): boolean => item.key === this.selectedKey);
+    const open = hasSelected ? items.some((item: ExploreCategoryItem): boolean => item.key === this.selectedKey) :
+      this.items.length > 0 && this.items[0].groupTitle.trim() === groupKey;
+    return ExploreGroupFold.collapsed(this.foldMarks, groupKey, !open);
   }
 
   recentVisible(): boolean {

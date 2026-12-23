@@ -35,10 +35,13 @@ const context = vm.createContext({
 });
 vm.runInContext([
   compile(readEtsModule('spec/PluginManifest.ts')),
+  compile(readEtsModule('host/PluginHostPort.ts')),
   'class ReaderInteractionBundle {} class ReaderParagraphInteraction {} class ReaderInteractionProviderRegistry { static register() {} }',
   compile(readEtsModule('core/plugin/PluginReaderSignals.ts')),
   compile(readEtsModule('core/plugin/PluginBookScope.ts')),
+  compile(readEtsModule('core/plugin/PluginReaderSession.ts')),
   compile(readEtsModule('core/plugin/PluginContentBridge.ts')),
+  'class BookAnnotation {}',
   compile(readEtsModule('core/plugin/PluginReaderEventBridge.ts')),
   compile(readEtsModule('core/reader/ReaderReflowAnchor.ts')),
   compile(readEtsModule('core/reader/ReaderPreparedContentCache.ets')),
@@ -49,7 +52,7 @@ const { PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginRea
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 const processor = (id, run, permissions = ['reader.content']) => ({
-  plugin: { manifest: { id, permissions }, settings: {} },
+  plugin: { manifest: { id, permissions }, settings: {}, enabled: true },
   contribution: { id: 'p', handler: 'process' },
   run
 });
@@ -77,8 +80,61 @@ const book = makeBook('book://1');
   invocations.length = 0;
   PluginReaderEventBridge.emit('bookOpen', book, 0, '');
   assert.equal(invocations.length, 0);
-  PluginReaderEventBridge.emit('bookOpen', other, 0, '');
+  PluginReaderEventBridge.emit('bookOpen', other, 0, '', 9);
   assert.equal(invocations.length, 1);
+  // 事件带总章数、递增序号与本次打开的会话号；关闭时带时长。翻页预览退回原章不重复发。
+  const opened = invocations[0].payload;
+  assert.equal(opened.chapterCount, 9);
+  assert.equal('durationMs' in opened, false);
+  PluginReaderEventBridge.emit('chapterChange', other, 1, '', 9);
+  PluginReaderEventBridge.emit('chapterChange', other, 0, '', 9);
+  await new Promise((resolve) => setTimeout(resolve, 340));
+  assert.equal(invocations.length, 1);
+  PluginReaderEventBridge.emit('chapterChange', other, 1, '', 9);
+  await new Promise((resolve) => setTimeout(resolve, 340));
+  now += 7000;
+  PluginReaderEventBridge.emit('bookClose', other, 1, '', 9);
+  assert.equal(invocations.map((item) => item.payload.event).join(), 'bookOpen,chapterChange,bookClose');
+  assert.equal(invocations[2].payload.durationMs, 7000);
+  assert.equal(invocations[2].payload.sessionId, opened.sessionId);
+  assert.ok(invocations[2].payload.seq > invocations[1].payload.seq);
+  // 换排版：新页先打开、旧页后关。旧页的关闭带自己的会话与时长，不停掉新页等着的后台补全。
+  invocations.length = 0;
+  const readerMoved = PluginContentBridge.readerMoved;
+  const moves = [];
+  PluginContentBridge.readerMoved = (url, index) => moves.push(index);
+  PluginReaderEventBridge.emit('bookOpen', other, 3, '', 9, 'old');
+  now += 1000;
+  PluginReaderEventBridge.emit('bookOpen', other, 3, '', 9, 'new');
+  now += 500;
+  PluginReaderEventBridge.emit('bookClose', other, 3, '', 9, 'old');
+  now += 500;
+  PluginReaderEventBridge.emit('bookClose', other, 3, '', 9, 'new');
+  PluginContentBridge.readerMoved = readerMoved;
+  const steps = invocations.map((item) => item.payload);
+  assert.deepEqual([steps[2].sessionId === steps[0].sessionId, steps[2].durationMs], [true, 1500]);
+  assert.deepEqual([steps[3].sessionId === steps[1].sessionId, steps[3].durationMs], [true, 1000]);
+  assert.deepEqual(moves, [3, 3, -1]);
+  // 点划线：只问画线的插件；没声明、本书关掉、返回 false、抛错都回到宿主菜单。
+  registry.getReaderEventListeners = (event) => event === 'annotationClick' ?
+    [{ plugin: processors[0].plugin, contribution: { handler: 'onEvent' } }] : [];
+  const line = { id: 7, sourcePluginId: 'io.test.a', quote: '句子', note: '', style: 'dashed', color: '#112233', start: 1, end: 3,
+    prefix: '', suffix: '', chapterIndex: 2, chapterName: '章' };
+  assert.equal(PluginReaderEventBridge.handlesAnnotationClick(other, line), true);
+  assert.equal(PluginReaderEventBridge.handlesAnnotationClick(book, line), false);
+  assert.equal(PluginReaderEventBridge.handlesAnnotationClick(other, { ...line, sourcePluginId: '' }), false);
+  assert.equal(PluginReaderEventBridge.handlesAnnotationClick(other, { ...line, sourcePluginId: 'io.test.b' }), false);
+  const run = processors[0].run;
+  for (const [answer, handled] of [[true, true], [{ handled: true }, true], [false, false], [undefined, false], ['ok', false]]) {
+    processors[0].run = () => answer;
+    assert.equal(await PluginReaderEventBridge.annotationClick(other, line, 9), handled);
+  }
+  assert.equal(invocations.at(-1).payload.annotationId, '7');
+  assert.equal(invocations.at(-1).options.interactive, true);
+  processors[0].run = () => { throw new Error('boom'); };
+  assert.equal(await PluginReaderEventBridge.annotationClick(other, line, 9), false);
+  assert.equal(logs.splice(0).length, 1);
+  processors[0].run = run;
   PluginBookScope.set(book, 'io.test.b', false);
   assert.equal(PluginContentBridge.hasActiveContentProcessors(book), false);
   PluginBookScope.set(book, 'io.test.a', true);
@@ -96,13 +152,17 @@ const book = makeBook('book://1');
   // 章名只给声明了 bookshelf.read 的插件。
   processors.push(processor('io.test.plain', ({ text }) => `${text}A`));
   processors.push(processor('io.test.ctx', ({ text }) => ({ text: `${text}B` }), ['reader.content', 'bookshelf.read']));
-  const out = await PluginContentBridge.applyContentProcessors('正文', book, 3, '第四章');
+  const out = await PluginContentBridge.applyContentProcessors('正文', book, 3, '第四章',
+    { count: 8, prevTitle: '第三章', nextTitle: '第五章' });
   assert.equal(out.text, '正文AB');
   assert.equal(out.complete, true);
   assert.equal(invocations[0].payload.chapterTitle, '');
   assert.equal(invocations[0].payload.chapterIndex, 3);
   assert.equal(invocations[1].payload.chapterTitle, '第四章');
   assert.equal(invocations[1].payload.bookName, '书');
+  assert.deepEqual([invocations[0].payload.chapterCount, invocations[0].payload.prevChapterTitle], [0, '']);
+  assert.deepEqual([invocations[1].payload.chapterCount, invocations[1].payload.prevChapterTitle, invocations[1].payload.nextChapterTitle],
+    [8, '第三章', '第五章']);
 }
 {
   // 一个插件失败：其余照常，结果标为不完整；冷却期内不再调用它，冷却过后重试成功即恢复完整。
@@ -214,6 +274,165 @@ const book = makeBook('book://1');
   finish();
   await settle();
   assert.equal(fetches().length, base + 3);
+  finish();
+  await settle();
+
+  // 分轮续跑：接着 next 跑，进度可查，跑完只刷新一次；期间重新处理不会另起一份。
+  processors.length = 0;
+  events.length = 0;
+  invocations.length = 0;
+  const rounds = [];
+  let answers = [];
+  processors.push(processor('io.test.rounds', (payload, handler) => {
+    if (handler === 'process') return { text: payload.text, deferred: { handler: 'work', payload: { from: 0 } } };
+    rounds.push({ handler, payload, token: invocations.at(-1).options.cancel });
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'function' ? answer() : answer;
+  }, ['reader.content', 'bookshelf.read']));
+  const state = (chapter) => PluginContentBridge.taskState('io.test.rounds', book.bookUrl, chapter);
+  let resume = null;
+  answers = [{ done: false, next: { payload: { from: 1, chapterIndex: 99 } }, progress: { completed: 1 } },
+    { done: false, next: { handler: 'more', payload: { from: 2 } }, rerender: true },
+    new Promise((resolve) => { resume = resolve; })];
+  await PluginContentBridge.applyContentProcessors('正文', book, 30, '第三十章');
+  await settle();
+  assert.deepEqual(rounds.map((item) => [item.handler, item.payload.from, item.payload.round, item.payload.chapterIndex, item.payload.chapterTitle]),
+    [['work', 0, 1, 30, '第三十章'], ['work', 1, 2, 30, '第三十章'], ['more', 2, 3, 30, '第三十章']]);
+  assert.deepEqual([state(30).phase, state(30).round, state(30).progress.completed], ['running', 3, 1]);
+  assert.equal(events.length, 0, '离上次显示不到 5 秒，先不重排');
+  await PluginContentBridge.applyContentProcessors('正文', book, 30, '');
+  await settle();
+  assert.equal(rounds.length, 3);
+  resume(false);
+  await settle();
+  assert.equal(state(30).phase, 'done');
+  assert.deepEqual(events.splice(0).map((item) => item.refresh), [true], '最后一轮没有新内容，但前面补上的要显示');
+  await PluginContentBridge.applyContentProcessors('正文', book, 30, '');
+  await settle();
+  assert.equal(rounds.length, 3);
+
+  // 续跑中途刷新：满 5 秒才重排，重排时返回的 deferred 不顶替正在跑的。
+  rounds.length = 0;
+  answers = [() => { now += 6000; return { done: false, rerender: true }; }, new Promise((resolve) => { resume = resolve; })];
+  await PluginContentBridge.applyContentProcessors('正文', book, 31, '');
+  await settle();
+  assert.deepEqual(events.splice(0).map((item) => item.refresh), [true]);
+  await PluginContentBridge.applyContentProcessors('正文', book, 31, '');
+  await settle();
+  assert.equal(rounds.length, 2);
+  resume({ done: true, rerender: false });
+  await settle();
+  assert.equal(events.length, 0);
+
+  // 后面的轮次失败：已补上的先显示，结果不缓存，冷却内不再跑。
+  rounds.length = 0;
+  answers = [{ done: false }, new Error('429')];
+  await PluginContentBridge.applyContentProcessors('正文', book, 32, '');
+  await settle();
+  assert.deepEqual(events.splice(0).map((item) => item.refresh), [true]);
+  assert.equal(state(32).phase, 'failed');
+  assert.match(state(32).error, /429/);
+  const partial = await PluginContentBridge.applyContentProcessors('正文', book, 32, '');
+  await settle();
+  assert.equal(partial.complete, false);
+  assert.equal(rounds.length, 2);
+
+  // 无休止的续跑有上限。
+  rounds.length = 0;
+  answers = Array.from({ length: 60 }, () => ({ done: false }));
+  await PluginContentBridge.applyContentProcessors('正文', book, 33, '');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(rounds.length, 30);
+  assert.equal(state(33).phase, 'failed');
+  events.length = 0;
+
+  // 读者走远：叫停并丢掉缓存；相邻章节不受影响；关书时全停。
+  const hold = () => new Promise(() => {});
+  rounds.length = 0;
+  answers = [hold(), hold()];
+  const stopped = [];
+  await PluginContentBridge.applyContentProcessors('正文', book, 40, '');
+  await PluginContentBridge.applyContentProcessors('正文', book, 42, '');
+  await settle();
+  for (const item of rounds) item.token.onCancel(() => stopped.push(item.payload.chapterIndex));
+  PluginContentBridge.readerMoved(book.bookUrl, 41);
+  assert.deepEqual(stopped, []);
+  PluginContentBridge.readerMoved(book.bookUrl, 43);
+  assert.deepEqual(stopped, [40]);
+  PluginContentBridge.readerMoved('book://other', -1);
+  assert.deepEqual(stopped, [40]);
+  PluginContentBridge.readerMoved(book.bookUrl, -1);
+  assert.deepEqual(stopped, [40, 42]);
+
+  // 真的被叫停（请求失败后脚本返回）：不算失败、不进冷却，缓存作废，再进来重新跑。
+  processors.length = 0;
+  let live = null;
+  let runs = 0;
+  let level = 'A';
+  processors.push(processor('io.test.cancel', (payload, handler) => {
+    if (handler === 'process') return { text: payload.text, deferred: { handler: 'work', payload: { level } } };
+    runs++;
+    return new Promise((resolve, reject) => {
+      live = { payload, resolve };
+      invocations.at(-1).options.cancel.onCancel(() => reject(new Error('请求已取消')));
+    });
+  }));
+  await PluginContentBridge.applyContentProcessors('正文', book, 50, '');
+  await settle();
+  PluginContentBridge.readerMoved(book.bookUrl, 60);
+  await settle();
+  assert.deepEqual(events.splice(0), [{ bookUrl: book.bookUrl, chapterIndex: 50, refresh: false }]);
+  assert.equal(PluginContentBridge.taskState('io.test.cancel', book.bookUrl, 50).phase, 'cancelled');
+  assert.equal((await PluginContentBridge.applyContentProcessors('正文', book, 50, '')).complete, true);
+  await settle();
+  assert.equal(runs, 2);
+
+  // 插件要求重来：要做的事没变就接着跑，变了才换掉旧的；旧的退场不影响新的。
+  PluginContentBridge.invalidateChapter(book.bookUrl, 50, 'io.test.cancel');
+  events.length = 0;
+  await PluginContentBridge.applyContentProcessors('正文', book, 50, '');
+  await settle();
+  assert.equal(runs, 2);
+  level = 'B';
+  await PluginContentBridge.applyContentProcessors('正文', book, 50, '');
+  await settle();
+  assert.equal(runs, 2, '没有要求重来时，payload 变了也不顶替');
+  PluginContentBridge.invalidateChapter(book.bookUrl, 50, 'io.test.cancel');
+  events.length = 0;
+  await PluginContentBridge.applyContentProcessors('正文', book, 50, '');
+  await settle();
+  assert.equal(runs, 3);
+  assert.equal(live.payload.level, 'B');
+  assert.deepEqual(events, []);
+  assert.equal(PluginContentBridge.taskState('io.test.cancel', book.bookUrl, 50).phase, 'running');
+  live.resolve(true);
+  await settle();
+  assert.deepEqual(events.splice(0).map((item) => item.refresh), [true]);
+
+  // 附属任务：正文返回后才跑，排着的不重复，不触发重排，失败只记日志。
+  processors.length = 0;
+  logs.length = 0;
+  const after = [];
+  let boom = false;
+  processors.push(processor('io.test.after', (payload, handler) => {
+    if (handler === 'process') return { text: payload.text, afterReturn: { handler: 'draw', payload: { n: 1 } } };
+    after.push(payload);
+    if (boom) throw new Error('boom');
+    return true;
+  }));
+  await PluginContentBridge.applyContentProcessors('正文', book, 5, '');
+  await PluginContentBridge.applyContentProcessors('正文', book, 5, '');
+  await settle();
+  assert.equal(after.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.deepEqual(after.map((item) => [item.n, item.chapterIndex]), [[1, 5]]);
+  boom = true;
+  await PluginContentBridge.applyContentProcessors('正文', book, 5, '');
+  await new Promise((resolve) => setTimeout(resolve, 230));
+  assert.equal(after.length, 2);
+  assert.match(logs.at(-1).message, /afterReturn 执行失败/);
+  assert.equal(events.length, 0);
   release();
 
   // 没有阅读页接手时走兜底清缓存。

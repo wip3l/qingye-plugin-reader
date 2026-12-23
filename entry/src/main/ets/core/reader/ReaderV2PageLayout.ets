@@ -156,6 +156,9 @@ export class ReaderV2AnnotationMark {
   color: number = 0xFF3B82F6;
   /** 有笔记且要显示标记：在划线末端画小圆点（末端不在本页时不画）。 */
   noteDot: boolean = false;
+  opacity: number = 1;
+  /** 线宽（页内像素）；0 为跟随行高的默认粗细。 */
+  lineWidth: number = 0;
 }
 
 export class ReaderV2ActionHitArea {

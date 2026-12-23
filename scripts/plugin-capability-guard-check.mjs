@@ -16,6 +16,7 @@ vm.runInContext(
     '\n' +
     compile(readEtsModule('host/PluginHostPort.ts')) +
     compile(readEtsModule('host/PluginFileCache.ts')) +
+    compile(readEtsModule('host/PluginNetSessions.ts')) +
     '\n' +
     compile(readEtsModule('host/PluginCapabilityGuard.ts')) +
     '\nglobalThis.api = { validatePluginManifest, assertPluginCallPermitted, requiresWebParseGate, PluginHostDispatcher,' +
@@ -738,7 +739,7 @@ const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () =>
 {
   const poolCtx = vm.createContext({ console, setTimeout, clearTimeout });
   vm.runInContext(
-    compile(readEtsModule('runtime/PluginSessionPool.ts')) + '\nglobalThis.PluginSessionPool = PluginSessionPool;',
+    compile(readEtsModule('host/PluginHostPort.ts')) + compile(readEtsModule('runtime/PluginSessionPool.ts')) + '\nglobalThis.PluginSessionPool = PluginSessionPool;',
     poolCtx
   );
   const { PluginSessionPool } = poolCtx;

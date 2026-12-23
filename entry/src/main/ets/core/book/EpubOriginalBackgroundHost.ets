@@ -61,6 +61,7 @@ export class EpubOriginalBackgroundHost implements EpubReadAloudHost {
   context = (): common.UIAbilityContext => this.seed.context as common.UIAbilityContext;
   bookUrl = (): string => this.seed.book?.bookUrl || '';
   bookName = (): string => this.seed.book?.name || '';
+  book = (): Book | null => this.seed.book;
   author = (): string => this.seed.book?.author || '';
   chapterIndex = (): number => this.chapter;
   chapterTitles = (): string[] => this.titles;

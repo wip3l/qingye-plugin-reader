@@ -8,9 +8,11 @@ export type PluginPermission =
   | 'reader.selection'
   | 'reader.content'
   | 'bookshelf.read'
+  | 'bookshelf.list'
   | 'annotations.read'
   | 'annotations.write'
   | 'tts'
+  | 'speech'
   | 'audio.ambient'
   | 'audio.playback'
   | 'video.playback'
@@ -43,9 +45,11 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'reader.selection',
   'reader.content',
   'bookshelf.read',
+  'bookshelf.list',
   'annotations.read',
   'annotations.write',
   'tts',
+  'speech',
   'audio.ambient',
   'audio.playback',
   'video.playback',
@@ -146,6 +150,9 @@ export interface PluginInteractionContribution {
   fetchHandler: string;
   panelHandler?: string;
   panel?: string;
+  /** custom 时可用 capsule: false 去掉弹层右上角的关闭按钮，由面板自己画。 */
+  navigationStyle?: PluginPanelNavigationStyle;
+  capsule?: boolean;
 }
 
 export interface PluginTtsVoiceSpec {
@@ -155,17 +162,36 @@ export interface PluginTtsVoiceSpec {
   outputFormat?: 'pcm16le' | 'mp3' | 'wav';
   sampleRate?: number;
   concurrentRate?: string;
+  gender?: 'male' | 'female';
+  description?: string;
+  /** 音色管理里显示在说明前面的分组名。 */
+  group?: string;
+  /** 暂时不能用：列表里置灰、不可选，但选过它的地方不会被改掉。 */
+  disabled?: boolean;
 }
 
 export interface PluginTtsContribution {
   id: string;
   name: string;
+  /** 写死的音色；声明了 voicesHandler 时可以为空。 */
   voices: PluginTtsVoiceSpec[];
+  /** 运行时列音色的函数；它给出的列表替换 voices。 */
+  voicesHandler?: string;
   outputFormat: 'pcm16le' | 'mp3' | 'wav';
   sampleRate?: number;
   concurrentRate?: string;
   handler: string;
+  /** 合成一段的时限，不写用 PLUGIN_TTS_WALL_TIMEOUT_MS / PLUGIN_TTS_CPU_TIMEOUT_MS。 */
+  wallTimeoutMs?: number;
+  cpuTimeoutMs?: number;
 }
+
+export const PLUGIN_TTS_WALL_TIMEOUT_MS: number = 45000;
+export const PLUGIN_TTS_CPU_TIMEOUT_MS: number = 6000;
+const PLUGIN_TTS_MAX_WALL_TIMEOUT_MS: number = 180000;
+const PLUGIN_TTS_MAX_CPU_TIMEOUT_MS: number = 30000;
+/** 一个插件最多列这么多个音色，多的不要。 */
+export const PLUGIN_TTS_MAX_VOICES: number = 500;
 
 export interface PluginFormatImporterContribution {
   id: string;
@@ -365,7 +391,12 @@ export interface PluginExporterContribution {
   handler: string;
 }
 
-export type PluginReaderEventName = 'bookOpen' | 'chapterChange' | 'bookClose';
+/** annotationClick 只发给画了这条划线的插件，返回 true 表示已处理，宿主不再弹划线菜单。 */
+export type PluginReaderEventName = 'bookOpen' | 'chapterChange' | 'bookClose' | 'annotationClick' |
+  'ttsStart' | 'ttsPause' | 'ttsResume' | 'ttsChapterChange' | 'ttsStop';
+
+const READER_EVENT_NAMES: PluginReaderEventName[] = ['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
+  'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop'];
 
 export interface PluginReaderEventsContribution {
   events: PluginReaderEventName[];
@@ -463,9 +494,11 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['reader.selection', '读取你在正文中选中的文字'],
   ['reader.content', '读取并改写正在阅读的章节正文'],
   ['bookshelf.read', '读取当前书籍的书名、作者、书籍地址与章节名'],
+  ['bookshelf.list', '读取书架上书籍的书名、作者、目录、阅读进度与时长，并替你打开其中一本（不含私密书籍）'],
   ['annotations.read', '读取当前书籍的划线与笔记'],
   ['annotations.write', '在当前书籍中创建划线或笔记'],
   ['tts', '提供朗读音色，接收待朗读的正文'],
+  ['speech', '用你的朗读音色念出插件给的一小段文字（选了在线音色时，文字会发给那个音色的服务）'],
   ['audio.ambient', '在后台播放白噪音或氛围音，可与听书/朗读叠加混音'],
   ['audio.playback', '在后台播放播客或音频队列，并接入系统锁屏播控与悬浮条'],
   ['video.playback', '调用宿主视频播放器全屏播放视频流或本地视频文件'],
@@ -838,6 +871,42 @@ function parseAssets(raw: unknown): PluginAssetHash[] {
   return out;
 }
 
+function ttsTimeout(raw: unknown, least: number, most: number): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ?
+    Math.min(most, Math.max(least, Math.floor(raw))) : undefined;
+}
+
+/** 清单里的 voices 与 voicesHandler 的返回值共用：缺 id 或名称的、id 重复的不要。 */
+export function normalizePluginTtsVoices(raw: unknown): PluginTtsVoiceSpec[] {
+  const out: PluginTtsVoiceSpec[] = [];
+  const seen = new Set<string>();
+  for (const v of Array.isArray(raw) ? raw : []) {
+    if (out.length >= PLUGIN_TTS_MAX_VOICES) break;
+    if (!isRecord(v)) continue;
+    // 过长的 id 截断后就不是插件认得的那个了，整条不要。
+    const id = typeof v['id'] === 'string' ? v['id'].trim() : '';
+    const name = asTrimmedString(v['name'], 100);
+    if (!id || id.length > 512 || !name || seen.has(id)) continue;
+    seen.add(id);
+    const spec: PluginTtsVoiceSpec = { id, name, lang: asTrimmedString(v['lang'], 24) || 'zh-CN' };
+    const fmt = asTrimmedString(v['outputFormat'], 16);
+    if (fmt === 'pcm16le' || fmt === 'mp3' || fmt === 'wav') spec.outputFormat = fmt;
+    if (typeof v['sampleRate'] === 'number' && v['sampleRate'] >= 8000 && v['sampleRate'] <= 96000) {
+      spec.sampleRate = v['sampleRate'];
+    }
+    const rate = asTrimmedString(v['concurrentRate'], 32);
+    if (rate) spec.concurrentRate = rate;
+    if (v['gender'] === 'male' || v['gender'] === 'female') spec.gender = v['gender'];
+    const description = asTrimmedString(v['description'], 120);
+    if (description) spec.description = description;
+    const group = asTrimmedString(v['group'], 40);
+    if (group) spec.group = group;
+    if (v['disabled'] === true) spec.disabled = true;
+    out.push(spec);
+  }
+  return out;
+}
+
 function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContributes {
   if (!isRecord(raw)) return {};
   const result: PluginContributes = {};
@@ -935,12 +1004,21 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     const fetchHandler = asTrimmedString(inter['fetchHandler'], 64);
     if (!fetchHandler) throw new Error('contributes.interaction 必须提供 fetchHandler');
     const panelRaw = asTrimmedString(inter['panel'], 128);
+    const interNav = asTrimmedString(inter['navigationStyle'], 16);
+    if (interNav && interNav !== 'default' && interNav !== 'custom') {
+      throw new Error(`contributes.interaction 的 navigationStyle "${interNav}" 无效（仅支持 default | custom）`);
+    }
+    if (inter['capsule'] === false && interNav !== 'custom') {
+      throw new Error('contributes.interaction 的 capsule 只在 navigationStyle 为 custom 时可用');
+    }
     result.interaction = {
       id: asTrimmedString(inter['id'], 48) || 'default',
       title: asTrimmedString(inter['title'], 40) || '段落互动',
       fetchHandler,
       panelHandler: asTrimmedString(inter['panelHandler'], 64) || undefined,
-      panel: panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined
+      panel: panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined,
+      navigationStyle: interNav === 'custom' ? 'custom' : undefined,
+      capsule: inter['capsule'] === false ? false : undefined
     };
   }
 
@@ -951,28 +1029,10 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     if (!handler || (fmt !== 'pcm16le' && fmt !== 'mp3' && fmt !== 'wav')) {
       throw new Error('contributes.tts 必须提供 handler 与合法 outputFormat (pcm16le | mp3 | wav)');
     }
-    const voicesRaw = Array.isArray(tts['voices']) ? tts['voices'] : [];
-    const voices: PluginTtsVoiceSpec[] = voicesRaw.filter(isRecord).map((v) => {
-      const vFmt = asTrimmedString(v['outputFormat'], 16);
-      const vRate = asTrimmedString(v['concurrentRate'], 32);
-      const spec: PluginTtsVoiceSpec = {
-        id: asTrimmedString(v['id'], 48),
-        name: asTrimmedString(v['name'], 40),
-        lang: asTrimmedString(v['lang'], 24) || 'zh-CN'
-      };
-      if (vFmt === 'pcm16le' || vFmt === 'mp3' || vFmt === 'wav') {
-        spec.outputFormat = vFmt;
-      }
-      if (typeof v['sampleRate'] === 'number' && v['sampleRate'] >= 8000 && v['sampleRate'] <= 96000) {
-        spec.sampleRate = v['sampleRate'];
-      }
-      if (vRate) {
-        spec.concurrentRate = vRate;
-      }
-      return spec;
-    }).filter((v) => v.id.length > 0 && v.name.length > 0);
-    if (voices.length === 0) {
-      throw new Error('contributes.tts 必须声明至少一个音色 voices');
+    const voices = normalizePluginTtsVoices(tts['voices']);
+    const voicesHandler = asTrimmedString(tts['voicesHandler'], 64);
+    if (voices.length === 0 && !voicesHandler) {
+      throw new Error('contributes.tts 必须声明至少一个音色 voices，或用 voicesHandler 在运行时提供');
     }
     const ttsConcurrentRate = asTrimmedString(tts['concurrentRate'], 32);
     result.tts = {
@@ -982,7 +1042,10 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       outputFormat: fmt,
       sampleRate: typeof tts['sampleRate'] === 'number' ? tts['sampleRate'] : 24000,
       concurrentRate: ttsConcurrentRate || undefined,
-      handler
+      handler,
+      voicesHandler: voicesHandler || undefined,
+      wallTimeoutMs: ttsTimeout(tts['wallTimeoutMs'], 5000, PLUGIN_TTS_MAX_WALL_TIMEOUT_MS),
+      cpuTimeoutMs: ttsTimeout(tts['cpuTimeoutMs'], 1000, PLUGIN_TTS_MAX_CPU_TIMEOUT_MS)
     };
   }
 
@@ -1426,10 +1489,11 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     const events: PluginReaderEventName[] = [];
     for (const item of rawEvents) {
       const ev = asTrimmedString(item, 24);
-      if (ev === 'bookOpen' || ev === 'chapterChange' || ev === 'bookClose') {
-        if (!events.includes(ev)) events.push(ev);
+      const known = READER_EVENT_NAMES.find((name) => name === ev);
+      if (known) {
+        if (!events.includes(known)) events.push(known);
       } else if (ev) {
-        throw new Error(`contributes.readerEvents 不支持的事件名 "${ev}"（仅支持 bookOpen / chapterChange / bookClose）`);
+        throw new Error(`contributes.readerEvents 不支持的事件名 "${ev}"（仅支持 ${READER_EVENT_NAMES.join(' / ')}）`);
       }
     }
     if (!handler || events.length === 0) {

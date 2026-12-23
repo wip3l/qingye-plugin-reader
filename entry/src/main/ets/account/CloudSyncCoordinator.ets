@@ -33,7 +33,7 @@ import {
   CloudSyncStateStore
 } from './CloudSyncStateStore';
 import { AppDatabase } from '../model/data/AppDatabase';
-import { BookAnnotation } from '../model/reader/BookAnnotation';
+import { BookAnnotation, BookAnnotationStyles } from '../model/reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../model/book/BookMark';
 import { BookMarkService } from '../core/mark/BookMarkService';
 import { ReadWorkMergeStore } from '../utils/ReadWorkMergeStore';
@@ -154,6 +154,10 @@ class BookAnnotationSyncPayload {
   excerpt: boolean = false;
   /** 创建它的插件；只在有值时带上，用户自己的划线内容不变，升级后不会整批重传。 */
   sourcePluginId?: string;
+  /** 以下三项同样只在不是默认值时带上。 */
+  opacity?: number;
+  lineWidth?: number;
+  listed?: boolean;
   createTime: number = 0;
   updateTime: number = 0;
 }
@@ -2034,6 +2038,9 @@ export class CloudSyncCoordinator {
     payload.note = annotation.note;
     payload.excerpt = annotation.excerpt;
     if (annotation.sourcePluginId) payload.sourcePluginId = annotation.sourcePluginId;
+    if (annotation.opacity !== 1) payload.opacity = annotation.opacity;
+    if (annotation.lineWidth > 0) payload.lineWidth = annotation.lineWidth;
+    if (!annotation.listed) payload.listed = false;
     payload.createTime = annotation.createTime;
     payload.updateTime = annotation.updateTime;
     return payload;
@@ -2055,6 +2062,9 @@ export class CloudSyncCoordinator {
     annotation.note = payload.note || '';
     annotation.excerpt = payload.excerpt === true;
     annotation.sourcePluginId = payload.sourcePluginId || '';
+    annotation.opacity = BookAnnotationStyles.normalizeOpacity(Number(payload.opacity));
+    annotation.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(payload.lineWidth));
+    annotation.listed = payload.listed !== false;
     annotation.createTime = Math.max(0, Math.floor(Number(payload.createTime) || 0));
     annotation.updateTime = Math.max(0, Math.floor(Number(payload.updateTime) || 0));
     return annotation;

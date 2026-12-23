@@ -294,12 +294,21 @@ export class CastVoiceStore {
     return tag;
   }
 
+  /** 插件音色说明了男女声的，当作默认标签；年龄和能不能当旁白插件没说，留给用户标。 */
+  private static pluginTag(voice: HttpTTS, key: string): CastVoiceTag | undefined {
+    const gender = TtsCustomVoices.infoOf(voice)?.gender || '';
+    if (!gender) return undefined;
+    const tag = new CastVoiceTag(); tag.key = key; tag.gender = gender;
+    return tag;
+  }
+
   /** Installed, enabled offline voices followed by enabled custom voices. */
   static voices(): CastVoiceItem[] {
     const library = CastVoiceStore.library();
     const customRaw = AppStorage.get<string>('ttsCustomVoices') || '';
     const stamp = library.revision + '|' + (AppStorage.get<string>(LocalTtsModels.STORAGE_INSTALLED) || '') + '|' +
-      (AppStorage.get<string>('ttsDisabledVoiceKeys') || '');
+      (AppStorage.get<string>('ttsDisabledVoiceKeys') || '') + '|' +
+      (AppStorage.get<number>(TtsCustomVoices.PLUGIN_VOICES_REVISION_KEY) || 0);
     if (CastVoiceStore.itemsCache && CastVoiceStore.itemsStamp === stamp && CastVoiceStore.itemsCustomRaw === customRaw) {
       return CastVoiceStore.itemsCache;
     }
@@ -322,7 +331,8 @@ export class CastVoiceStore {
     try { custom = TtsCustomVoices.parse(customRaw); } catch (_) {}
     for (const voice of custom) {
       if (voice.enabled === false) continue;
-      const item = add(CastVoicePolicy.ref('http', String(voice.id), voice.name || '未命名音色'), '自定义');
+      const ref = CastVoicePolicy.ref('http', String(voice.id), voice.name || '未命名音色');
+      const item = add(ref, '自定义', CastVoiceStore.pluginTag(voice, CastVoicePolicy.key(ref)));
       if (library.undecodable.includes(item.key)) {
         item.unsupported = true; item.reason = '音频无法解码';
       }

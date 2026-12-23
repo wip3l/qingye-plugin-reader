@@ -88,6 +88,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'reader.selection',
   'reader.content',
   'bookshelf.read',
+  'bookshelf.list',
   'annotations.read',
   'annotations.write',
   'secrets',
@@ -112,6 +113,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'clipboard.read',
   'ui.openUrl',
   'tts',
+  'speech',
   'audio.ambient',
   'audio.playback',
   'video.playback'

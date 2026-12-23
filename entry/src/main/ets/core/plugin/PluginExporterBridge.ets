@@ -125,7 +125,7 @@ export class PluginExporterBridge {
 
     let annotations: ExportAnnotationPayload[] | undefined;
     if (bound.contribution.includeAnnotations && bound.plugin.manifest.permissions.includes('annotations.read')) {
-      const rows = await db.getBookAnnotations(book.bookUrl);
+      const rows = await db.getListedBookAnnotations(book.bookUrl);
       annotations = rows.map((a: BookAnnotation): ExportAnnotationPayload => ({
         id: `${a.id}`,
         chapterIndex: a.chapterIndex,

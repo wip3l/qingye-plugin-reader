@@ -6,7 +6,10 @@ import {
   PluginAudioLevelFrame,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
+  PluginAudioResolveReason,
+  PluginAudioResolveRequest,
   PluginAudioTrackResolved,
+  PluginAudioTrackSourceUpdate,
   PluginAudioTrackSummary
 } from '@legado/pluginengine';
 import { avSession } from '../platform/MediaSession';
@@ -35,6 +38,25 @@ export type PluginAudioCoverFetcher = (
   url: string,
   headers?: Record<string, string>
 ) => Promise<Uint8Array>;
+/** 向插件要一条曲目的地址；插件返回错误时抛出带 code 的错误。 */
+export type PluginAudioSourceResolver = (
+  pluginId: string,
+  handler: string,
+  request: PluginAudioResolveRequest
+) => Promise<PluginAudioTrackSourceUpdate>;
+
+export class PluginAudioResolveError extends Error {
+  code: string = '';
+  /** false：停在这一集，不自动跳。登录失效、额度用完这类跳下一集也没用的错误由插件这样声明。 */
+  skip: boolean = true;
+
+  constructor(message: string, code: string = '', skip: boolean = true) {
+    super(message);
+    this.code = code;
+    this.skip = skip;
+  }
+}
+
 export type PluginAudioPanelOpener = (pluginId: string, panel: string, tabId: string, title: string) => void;
 
 /**
@@ -55,6 +77,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private levelListener: PluginAudioLevelListener | null = null;
   private coverFetcher: PluginAudioCoverFetcher | null = null;
   private panelOpener: PluginAudioPanelOpener | null = null;
+  private sourceResolver: PluginAudioSourceResolver | null = null;
   private currentLevel: number = 0;
   private levelSamplingPluginId: string = '';
   private levelSamplingIntervalMs: number = 100;
@@ -74,6 +97,13 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private positionMs: number = 0;
   private durationMs: number = 0;
   private errorText: string = '';
+  private errorCode: string = '';
+  /** 正在向插件要当前这一集的地址。 */
+  private resolving: boolean = false;
+  /** 当前这一集还没交给播放器（在要地址，或要地址时被暂停）：播放器里仍是上一集，不能直接续播。 */
+  private pendingStart: boolean = false;
+  private volume: number = 1;
+  private timerFadeSeconds: number = 0;
   private statusText: string = '';
   private timerMinutes: number = 0;
   private timerTickId: number = -1;
@@ -108,8 +138,10 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     stateListener: PluginAudioStateChangeListener | null = null,
     coverFetcher: PluginAudioCoverFetcher | null = null,
     panelOpener: PluginAudioPanelOpener | null = null,
-    levelListener: PluginAudioLevelListener | null = null
+    levelListener: PluginAudioLevelListener | null = null,
+    sourceResolver: PluginAudioSourceResolver | null = null
   ): void {
+    this.sourceResolver = sourceResolver;
     this.contextProvider = contextProvider;
     this.stateListener = stateListener;
     this.coverFetcher = coverFetcher;
@@ -174,10 +206,13 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       durationMs: this.active ? (this.durationMs > 0 ? this.durationMs : (cur ? cur.durationMs : 0)) : 0,
       speed: this.speed,
       autoNext: this.autoNext,
+      volume: this.volume,
       timerMinutes: this.active ? this.timerMinutes : 0,
       timerRemainingSeconds: this.active ? this.playback.sleepRemainingSeconds() : 0,
+      timerFadeOutSeconds: this.active && this.timerMinutes > 0 ? this.timerFadeSeconds : 0,
       level: this.active && this.publicPlaybackState() === 'playing' ? this.currentLevel : 0,
-      error: this.errorText
+      error: this.errorText,
+      errorCode: this.errorCode
     };
   }
 
@@ -196,6 +231,11 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.showTitle = spec.showTitle || spec.pluginName || '插件音频';
     this.panelPath = spec.panel || '';
     this.tabId = spec.tabId || '';
+    if (prevOwner !== pluginId || !this.active) {
+      this.volume = 1;
+      this.timerFadeSeconds = 0;
+    }
+    this.pendingStart = false;
     this.tracks = spec.tracks.slice();
     this.currentIndex = Math.max(0, Math.min(this.tracks.length - 1, spec.index));
     this.autoNext = spec.autoNext;
@@ -203,6 +243,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.positionMs = Math.max(0, spec.positionMs || 0);
     this.durationMs = this.currentTrack()?.durationMs || 0;
     this.errorText = '';
+    this.errorCode = '';
     this.statusText = '正在缓冲…';
     this.urlFailureSkips = 0;
     this.active = true;
@@ -222,9 +263,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   async pause(pluginId: string): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
-    await this.playback.pause();
-    this.publishDetails();
-    this.updateAvState();
+    await this.pauseCurrent();
     this.notifyPluginState(true);
     return this.getState(pluginId);
   }
@@ -265,13 +304,13 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   async next(pluginId: string): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
-    await this.playTrackAt(this.currentIndex + 1, 0);
+    await this.playTrackAt(this.currentIndex + 1, 0, 1, false, 'next');
     return this.getState(pluginId);
   }
 
   async previous(pluginId: string): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
-    await this.playTrackAt(this.currentIndex - 1, 0, -1);
+    await this.playTrackAt(this.currentIndex - 1, 0, -1, false, 'previous');
     return this.getState(pluginId);
   }
 
@@ -283,7 +322,8 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   async setQueue(pluginId: string, tracks: PluginAudioTrackResolved[], index?: number): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId) || tracks.length === 0) return this.getState(pluginId);
-    const prevTrackId = this.currentTrack()?.id || '';
+    const previous = this.currentTrack();
+    const prevTrackId = previous?.id || '';
     this.tracks = tracks.slice();
     if (index !== undefined) {
       this.currentIndex = Math.max(0, Math.min(this.tracks.length - 1, index));
@@ -292,6 +332,12 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       this.currentIndex = found >= 0 ? found : Math.min(this.currentIndex, this.tracks.length - 1);
     } else {
       this.currentIndex = Math.min(this.currentIndex, this.tracks.length - 1);
+    }
+    // 正在播的这一集已经要到的地址接着用，不必因为换了队列再要一次。
+    const current = this.currentTrack();
+    if (previous && current && current.lazy && !current.source.location && current.id === previous.id) {
+      current.source = previous.source;
+      current.expiresAt = previous.expiresAt;
     }
     this.publishCatalog();
     this.publishDetails();
@@ -307,8 +353,31 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     return this.getState(pluginId);
   }
 
-  async setTimer(pluginId: string, minutes: number): Promise<PluginAudioPlayerState> {
+  async setVolume(pluginId: string, volume: number): Promise<PluginAudioPlayerState> {
     if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
+    this.volume = Math.max(0, Math.min(1, volume));
+    this.playback.setBaseVolume(this.volume);
+    this.notifyPluginState(true);
+    return this.getState(pluginId);
+  }
+
+  /** 换掉某一集的地址。正停在这一集的错误上时，用新地址从原位置接着播。 */
+  async updateTrackSource(pluginId: string, index: number,
+    update: PluginAudioTrackSourceUpdate): Promise<PluginAudioPlayerState> {
+    if (!this.isOwnedBy(pluginId) || index < 0 || index >= this.tracks.length) return this.getState(pluginId);
+    this.applyTrackSource(this.tracks[index], update);
+    if (index === this.currentIndex && this.errorText) {
+      this.clearError();
+      await this.startCurrentTrack(this.positionMs);
+      this.notifyPluginState(true);
+    }
+    return this.getState(pluginId);
+  }
+
+  async setTimer(pluginId: string, minutes: number, fadeOutSeconds: number = 0): Promise<PluginAudioPlayerState> {
+    if (!this.isOwnedBy(pluginId)) return this.getState(pluginId);
+    this.timerFadeSeconds = Math.max(0, fadeOutSeconds);
+    this.playback.setSleepFade(this.timerFadeSeconds);
     this.applyTimer(minutes);
     this.notifyPluginState(true);
     return this.getState(pluginId);
@@ -322,9 +391,10 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   // ---- RemoteAudioPlaybackListener ----
 
   onStateChanged(state: string): void {
-    if (!this.active) return;
+    // 要地址期间播放器里还是上一集，它的状态与进度都与当前这一集无关。
+    if (!this.active || this.pendingStart) return;
     if (state === 'playing') {
-      this.errorText = '';
+      this.clearError();
       this.statusText = '';
       this.urlFailureSkips = 0;
       this.enqueueBackground((): Promise<void> => this.ensureBackground());
@@ -340,7 +410,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   }
 
   onPositionChanged(positionMs: number, durationMs: number): void {
-    if (!this.active) return;
+    if (!this.active || this.pendingStart) return;
     this.positionMs = Math.max(0, positionMs);
     if (durationMs > 0) this.durationMs = durationMs;
     ReaderTtsFloatingSession.updateAudioProgress(OWNER_ID, this.positionMs, this.durationMs);
@@ -356,10 +426,10 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   }
 
   onPlaybackCompleted(): void {
-    if (!this.active) return;
+    if (!this.active || this.pendingStart) return;
     if (this.durationMs > 0) this.positionMs = this.durationMs;
     if (this.autoNext && this.currentIndex < this.tracks.length - 1) {
-      this.playTrackAt(this.currentIndex + 1, 0).catch((error: Error): void => {
+      this.playTrackAt(this.currentIndex + 1, 0, 1, false, 'auto').catch((error: Error): void => {
         console.warn('[PluginAudio] auto next failed:', error.message);
       });
       return;
@@ -371,8 +441,9 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   }
 
   onPlaybackError(message: string): void {
-    if (!this.active) return;
+    if (!this.active || this.pendingStart) return;
     this.resetLevelAndEmitZero();
+    this.errorCode = '';
     this.errorText = message || '音频播放失败';
     this.statusText = this.errorText;
     this.publishDetails();
@@ -468,6 +539,7 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
   private publicPlaybackState(): 'idle' | 'loading' | 'playing' | 'paused' | 'completed' | 'error' {
     if (!this.active) return 'idle';
     if (this.errorText) return 'error';
+    if (this.pendingStart) return this.resolving ? 'loading' : 'paused';
     const st = this.playback.state;
     if (st === 'playing') return 'playing';
     if (st === 'paused') return 'paused';
@@ -486,20 +558,37 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     return this.publicPlaybackState() === 'loading';
   }
 
+  private clearError(): void {
+    this.errorText = '';
+    this.errorCode = '';
+  }
+
   private async toggleInternal(): Promise<void> {
     if (!this.active) return;
-    if (this.playback.state === 'playing') {
-      await this.playback.pause();
-      this.publishDetails();
-      this.updateAvState();
+    if (this.resolving || (!this.pendingStart && this.playback.state === 'playing')) {
+      await this.pauseCurrent();
       return;
     }
     await this.resumeCurrent();
   }
 
-  private async resumeCurrent(): Promise<void> {
+  /** 正在要地址时按暂停：丢掉这次结果，停在这一集，再按播放时重新要。 */
+  private async pauseCurrent(): Promise<void> {
     if (!this.active) return;
-    if (this.errorText || this.playback.state === 'error' || this.playback.state === 'idle') {
+    if (this.resolving) {
+      this.playSerial++;
+      this.resolving = false;
+      this.statusText = '';
+    } else {
+      await this.playback.pause();
+    }
+    this.publishDetails();
+    this.updateAvState();
+  }
+
+  private async resumeCurrent(): Promise<void> {
+    if (!this.active || this.resolving) return;
+    if (this.pendingStart || this.errorText || this.playback.state === 'error' || this.playback.state === 'idle') {
       await this.startCurrentTrack(this.positionMs);
       return;
     }
@@ -513,27 +602,90 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
 
   /** direction：这一集加载失败时往哪边跳（1 下一集，-1 上一集）。viaSkip 为 true 表示本身就是失败后的自动跳集。 */
   private async playTrackAt(index: number, startMs: number, direction: number = 1,
-    viaSkip: boolean = false): Promise<void> {
+    viaSkip: boolean = false, reason: PluginAudioResolveReason = 'jump'): Promise<void> {
     if (!this.active || index < 0 || index >= this.tracks.length) return;
     if (!viaSkip) this.urlFailureSkips = 0;
     this.currentIndex = index;
     this.positionMs = Math.max(0, startMs);
     this.durationMs = this.currentTrack()?.durationMs || 0;
-    this.errorText = '';
+    this.clearError();
     this.statusText = '正在缓冲…';
     ReaderTtsFloatingSession.updateCatalogIndex(OWNER_ID, this.currentIndex);
     this.loadCurrentTrackCover();
     this.publishDetails();
     this.updateAvState();
-    await this.startCurrentTrack(this.positionMs, direction);
+    await this.startCurrentTrack(this.positionMs, direction, reason);
     this.notifyPluginState(true);
   }
 
+  private applyTrackSource(track: PluginAudioTrackResolved, update: PluginAudioTrackSourceUpdate): void {
+    track.source = update.source;
+    track.expiresAt = update.expiresAt;
+    if (update.durationMs) track.durationMs = update.durationMs;
+  }
+
+  /** 向插件要当前这一集的地址。返回 false 表示期间用户切了集、暂停或停止，这次结果作废。 */
+  private async resolveCurrentTrack(track: PluginAudioTrackResolved, serial: number,
+    reason: PluginAudioResolveReason): Promise<boolean> {
+    const lazy = track.lazy;
+    if (!lazy) return true;
+    if (!this.sourceResolver) throw new PluginAudioResolveError('当前环境不支持按需取音频地址');
+    this.pendingStart = true;
+    this.resolving = true;
+    // 上一集不能在等地址时继续出声。
+    if (this.playback.state === 'playing') await this.playback.pause();
+    else await this.playback.abortPendingLoad();
+    if (!this.active || serial !== this.playSerial) return false;
+    this.resetLevelAndEmitZero();
+    this.publishDetails();
+    this.updateAvState();
+    this.notifyPluginState(true);
+    try {
+      const update = await this.sourceResolver(this.ownerPluginId, lazy.handler, {
+        trackId: track.id,
+        index: this.currentIndex,
+        title: track.title,
+        payload: lazy.payload,
+        reason: reason,
+        positionMs: this.positionMs
+      });
+      if (!this.active || serial !== this.playSerial) return false;
+      this.applyTrackSource(track, update);
+      if (update.durationMs) this.durationMs = update.durationMs;
+      return true;
+    } finally {
+      if (serial === this.playSerial) this.resolving = false;
+    }
+  }
+
   /** skipDirection 为 0 时加载失败就停在这一集（如用户对出错的一集点播放重试）。 */
-  private async startCurrentTrack(startMs: number, skipDirection: number = 0): Promise<void> {
+  private async startCurrentTrack(startMs: number, skipDirection: number = 0,
+    reason: PluginAudioResolveReason = 'play'): Promise<void> {
     const track = this.currentTrack();
     if (!this.active || !track) return;
     const serial = ++this.playSerial;
+    this.resolving = false;
+    const expired = track.expiresAt !== undefined && track.expiresAt > 0 && track.expiresAt <= Date.now();
+    // 出过错的懒解析曲目重试时一定重新要地址：旧地址多半已经失效。
+    const retrying = Boolean(this.errorText);
+    let freshSource = !track.lazy;
+    if (track.lazy && (!track.source.location || expired || retrying)) {
+      const why: PluginAudioResolveReason = retrying ? 'retry' : (track.source.location ? 'expired' : reason);
+      this.clearError();
+      this.statusText = '正在获取播放地址…';
+      try {
+        if (!await this.resolveCurrentTrack(track, serial, why)) return;
+        freshSource = true;
+      } catch (error) {
+        if (!this.active || serial !== this.playSerial) return;
+        await this.failCurrentTrack(track, error as Error, skipDirection);
+        return;
+      }
+      startMs = this.positionMs;
+      this.statusText = '正在缓冲…';
+    }
+    this.pendingStart = false;
+    this.playback.setBaseVolume(this.volume);
     const playTarget = track.source.location;
     const emptyHeaders: Record<string, string> = {};
     const headers: Record<string, string> = track.source.kind === 'url'
@@ -553,14 +705,28 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       this.updateAvState();
     } catch (error) {
       if (!this.active || serial !== this.playSerial) return;
-      this.errorText = error instanceof Error ? error.message : String(error);
-      this.statusText = this.errorText;
-      this.publishDetails();
-      this.updateAvState();
-      // 先把这一集的 error 推给插件，插件据此知道哪一集被跳过。
-      this.notifyPluginState(true);
-      if (skipDirection !== 0) await this.skipFailedTrack(track, skipDirection);
+      if (!freshSource) {
+        // 用的是之前要到的地址，可能提前失效了：重新要一次再试，还不行才算失败。
+        track.source = { kind: 'url', location: '' };
+        track.expiresAt = undefined;
+        this.clearError();
+        await this.startCurrentTrack(startMs, skipDirection, 'expired');
+        return;
+      }
+      await this.failCurrentTrack(track, error instanceof Error ? error : new Error(String(error)), skipDirection);
     }
+  }
+
+  private async failCurrentTrack(track: PluginAudioTrackResolved, error: Error, skipDirection: number): Promise<void> {
+    this.errorText = error.message || '音频播放失败';
+    this.errorCode = error instanceof PluginAudioResolveError ? error.code : '';
+    this.statusText = this.errorText;
+    this.publishDetails();
+    this.updateAvState();
+    // 先把这一集的 error 推给插件，插件据此知道哪一集被跳过。
+    this.notifyPluginState(true);
+    if (error instanceof PluginAudioResolveError && !error.skip) return;
+    if (skipDirection !== 0) await this.skipFailedTrack(track, skipDirection);
   }
 
   private async skipFailedTrack(failed: PluginAudioTrackResolved, direction: number): Promise<void> {
@@ -579,14 +745,14 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     if (!this.active) return;
     const clamped = Math.max(0, this.durationMs > 0 ? Math.min(positionMs, this.durationMs) : positionMs);
     this.positionMs = clamped;
-    this.playback.seek(clamped);
+    if (!this.pendingStart) this.playback.seek(clamped);
     ReaderTtsFloatingSession.updateAudioProgress(OWNER_ID, this.positionMs, this.durationMs);
     this.updateAvState();
   }
 
   private seekByInternal(deltaMs: number): void {
     if (!this.active) return;
-    const base = this.playback.positionMs > 0 ? this.playback.positionMs : this.positionMs;
+    const base = !this.pendingStart && this.playback.positionMs > 0 ? this.playback.positionMs : this.positionMs;
     this.seekTo(base + deltaMs);
   }
 
@@ -633,6 +799,8 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
       if (!this.active || left <= 0) {
         this.clearTimerTick();
         this.timerMinutes = 0;
+        // 到点时正好在要下一集的地址：播放器没在响，暂停管不到它，要到地址后不能再开始播。
+        if (this.resolving) this.pauseCurrent().catch((): void => {});
         ReaderTtsFloatingSession.updateTimer(OWNER_ID, 0, 0);
         this.notifyPluginState(true);
         return;
@@ -656,7 +824,11 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     this.clearTimerTick();
     this.stopKeepAlive();
     this.timerMinutes = 0;
-    this.errorText = '';
+    this.timerFadeSeconds = 0;
+    this.volume = 1;
+    this.resolving = false;
+    this.pendingStart = false;
+    this.clearError();
     this.statusText = '';
     this.tracks = [];
     this.currentIndex = 0;
@@ -705,8 +877,8 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
     );
     ReaderTtsFloatingSession.configureControls(
       OWNER_ID,
-      (): void => { this.playTrackAt(this.currentIndex - 1, 0, -1).catch((): void => {}); },
-      (): void => { this.playTrackAt(this.currentIndex + 1, 0).catch((): void => {}); },
+      (): void => { this.playTrackAt(this.currentIndex - 1, 0, -1, false, 'previous').catch((): void => {}); },
+      (): void => { this.playTrackAt(this.currentIndex + 1, 0, 1, false, 'next').catch((): void => {}); },
       (value: number): void => this.applySpeed(value),
       (minutes: number): void => this.applyTimer(minutes)
     );
@@ -939,16 +1111,16 @@ export class PluginAudioSession implements RemoteAudioPlaybackListener {
         if (!this.isPlayingOrLoading()) this.resumeCurrent().catch((): void => {});
       });
       session.on('pause', (): void => {
-        if (this.playback.state === 'playing') this.playback.pause().catch((): void => {});
+        if (this.isPlayingOrLoading()) this.pauseCurrent().catch((): void => {});
       });
       session.on('stop', (): void => {
         this.stopInternal().catch((): void => {});
       });
       session.on('playNext', (): void => {
-        this.playTrackAt(this.currentIndex + 1, 0).catch((): void => {});
+        this.playTrackAt(this.currentIndex + 1, 0, 1, false, 'next').catch((): void => {});
       });
       session.on('playPrevious', (): void => {
-        this.playTrackAt(this.currentIndex - 1, 0, -1).catch((): void => {});
+        this.playTrackAt(this.currentIndex - 1, 0, -1, false, 'previous').catch((): void => {});
       });
       session.on('seek', (time: number): void => this.seekTo(time));
       session.on('fastForward', (time?: number): void => {

@@ -43,6 +43,12 @@ export class TtsVoicePicker {
     this.bookUrl = bookUrl;
   }
 
+  /** 插件给的音色列表变了：重读一遍并重新发布（列表按下标选，两边要同时换）。 */
+  pluginVoicesChanged(): void {
+    this.customOptions = TtsCustomVoices.parse(this.customVoices);
+    this.onListChanged();
+  }
+
   /** 读朗读设置；loadVoices 时再异步取系统音色列表，取到后通知 onListChanged。 */
   async load(loadVoices: boolean = true): Promise<void> {
     try {

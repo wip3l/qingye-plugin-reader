@@ -1,8 +1,15 @@
 import fs from '@ohos.file.fs';
 import { HttpTTS } from '@legado/sourceengine';
-import { PluginRegistry } from '@legado/pluginengine';
+import {
+  PLUGIN_TTS_CPU_TIMEOUT_MS,
+  PLUGIN_TTS_WALL_TIMEOUT_MS,
+  pluginReaderContextFields,
+  PluginRegistry,
+  PluginTtsVoiceSpec
+} from '@legado/pluginengine';
 import { HttpTtsAudio } from '../../utils/HttpTtsReader';
-import { TtsCustomVoices } from '../../utils/TtsVoiceModels';
+import { PluginVoiceInfo, TtsCustomVoices, TtsSpeechContext } from '../../utils/TtsVoiceModels';
+import { PluginTtsVoiceCache } from './PluginTtsVoiceCache';
 
 export const PLUGIN_TTS_URL_PREFIX: string = 'plugin-tts://';
 const MAX_PLUGIN_TTS_TEMP_FILES: number = 64;
@@ -140,8 +147,49 @@ function normalizeTtsFormat(raw: Object | null | undefined): 'pcm16le' | 'wav' |
 }
 
 export class PluginTtsBridge {
+  private static specs: Map<string, PluginTtsVoiceSpec> = new Map<string, PluginTtsVoiceSpec>();
+
   static install(): void {
     TtsCustomVoices.extraVoicesProvider = (): HttpTTS[] => PluginTtsBridge.listPluginVoices();
+    TtsCustomVoices.pluginVoiceInfo = (url: string): PluginVoiceInfo | undefined => {
+      const spec = PluginTtsBridge.specs.get(url);
+      if (!spec) return undefined;
+      const info: PluginVoiceInfo = {
+        gender: spec.gender || '',
+        note: [spec.group || '', spec.description || ''].filter((part: string): boolean => !!part).join(' · ')
+      };
+      return info;
+    };
+  }
+
+  /** 朗读设置里现在选中的音色是这个插件的，返回它的 id，否则为空串。 */
+  static selectedVoiceOf(pluginId: string): string {
+    const selected = (AppStorage.get<string>('ttsCustomVoiceId') || '').trim();
+    if (!selected) return '';
+    for (const bound of PluginRegistry.getInstance().getTtsProviders()) {
+      if (bound.plugin.manifest.id !== pluginId) continue;
+      const spec = PluginTtsVoiceCache.voicesOf(bound)
+        .find((item: PluginTtsVoiceSpec): boolean => String(hashVoiceNumericId(pluginId, item.id)) === selected);
+      return spec ? spec.id : '';
+    }
+    return '';
+  }
+
+  /** 插件自己的某个音色；没有这个音色或它标了停用时返回 undefined。 */
+  static ownVoice(pluginId: string, voiceId: string): HttpTTS | undefined {
+    const id = hashVoiceNumericId(pluginId, voiceId);
+    return PluginTtsBridge.listPluginVoices().find((voice: HttpTTS): boolean => voice.id === id && voice.enabled);
+  }
+
+  /** 是这个插件自己的音色就返回插件认得的 id，否则为空串。 */
+  static ownVoiceIdOf(pluginId: string, voice: HttpTTS): string {
+    const prefix = `${PLUGIN_TTS_URL_PREFIX}${encodeURIComponent(pluginId)}/`;
+    return (voice.url || '').startsWith(prefix) ? decodeURIComponent(voice.url.slice(prefix.length)) : '';
+  }
+
+  /** 插件音色声明的语言；用户自己加的音色没有这一项，返回空串。 */
+  static langOf(voice: HttpTTS): string {
+    return PluginTtsBridge.specs.get(voice.url)?.lang || '';
   }
 
   static isPluginVoice(voice: HttpTTS | null | undefined): boolean {
@@ -150,9 +198,10 @@ export class PluginTtsBridge {
 
   static listPluginVoices(): HttpTTS[] {
     const out: HttpTTS[] = [];
+    PluginTtsBridge.specs.clear();
     for (const bound of PluginRegistry.getInstance().getTtsProviders()) {
       const pluginId = bound.plugin.manifest.id;
-      for (const spec of bound.contribution.voices) {
+      for (const spec of PluginTtsVoiceCache.voicesOf(bound)) {
         const fmt = spec.outputFormat || bound.contribution.outputFormat;
         const v = new HttpTTS();
         v.id = hashVoiceNumericId(pluginId, spec.id);
@@ -162,15 +211,17 @@ export class PluginTtsBridge {
           ? 'audio/pcm'
           : (fmt === 'wav' ? 'audio/wav' : 'audio/mpeg');
         v.concurrentRate = spec.concurrentRate || bound.contribution.concurrentRate || '';
-        v.enabled = true;
+        v.enabled = spec.disabled !== true;
         v.speedMode = 'client';
+        PluginTtsBridge.specs.set(v.url, spec);
         out.push(v);
       }
     }
     return out;
   }
 
-  static async synthesize(voice: HttpTTS, text: string, speed: number): Promise<HttpTtsAudio> {
+  static async synthesize(voice: HttpTTS, text: string, speed: number,
+    context?: TtsSpeechContext): Promise<HttpTtsAudio> {
     const rest = voice.url.slice(PLUGIN_TTS_URL_PREFIX.length);
     const slash = rest.indexOf('/');
     if (slash <= 0) {
@@ -185,17 +236,28 @@ export class PluginTtsBridge {
     if (!bound) {
       throw new Error('朗读音色所属插件未启用');
     }
-    const voiceSpec = bound.contribution.voices.find((v) => v.id === voiceId);
+    const voiceSpec = PluginTtsVoiceCache.voicesOf(bound).find((v) => v.id === voiceId);
+    const request: Record<string, Object> = { 'voiceId': voiceId, 'text': text, 'speed': speed };
+    if (context) {
+      const fields = pluginReaderContextFields(bound.plugin.manifest, {
+        bookUrl: context.bookUrl, bookName: context.bookName, author: '', chapterTitle: context.chapterTitle
+      });
+      request['bookUrl'] = fields['bookUrl'];
+      request['bookName'] = fields['bookName'];
+      request['chapterTitle'] = fields['chapterTitle'];
+      request['chapterIndex'] = context.chapterIndex;
+      request['prefetch'] = context.prefetch;
+    }
 
     const res = await PluginRegistry.getInstance().invokePlugin<Record<string, Object | null>>(
       pluginId,
       bound.contribution.handler,
+      request,
       {
-        voiceId,
-        text,
-        speed
-      },
-      { cpuTimeoutMs: 6000, wallTimeoutMs: 45000, interactive: false }
+        cpuTimeoutMs: bound.contribution.cpuTimeoutMs || PLUGIN_TTS_CPU_TIMEOUT_MS,
+        wallTimeoutMs: bound.contribution.wallTimeoutMs || PLUGIN_TTS_WALL_TIMEOUT_MS,
+        interactive: false
+      }
     );
 
     const audioBytes = res.bytes;

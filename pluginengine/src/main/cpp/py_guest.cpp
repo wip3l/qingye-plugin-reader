@@ -76,6 +76,10 @@ def _with_ttl(meta, options):
 class _EnvNamespace:
     def info(self):
         return _raw_call('env.info', {})
+    def run(self):
+        return _raw_call('env.run', {})
+    def network(self):
+        return _raw_call('env.network', {})
     def sleep(self, ms):
         _qy_sleep(ms)
 
@@ -163,6 +167,10 @@ class _FsNamespace:
         return _raw_call('fs.writeBytes', {'path': str(path)}, data)
     writeBytes = write_bytes
 
+    def append_bytes(self, path, data):
+        return _raw_call('fs.appendBytes', {'path': str(path)}, data)
+    appendBytes = append_bytes
+
     def list(self, path='', recursive=False):
         return _raw_call('fs.list', {'path': str(path), 'recursive': bool(recursive)})
 
@@ -195,9 +203,121 @@ class _NetworkNamespace:
         return _raw_call('network.revokeDomain', {'host': '' if host is None else str(host)})
     revokeDomain = revoke_domain
 
+def _read_meta(handle_id, timeout_ms):
+    meta = {'id': str(handle_id)}
+    if isinstance(timeout_ms, dict):
+        timeout_ms = timeout_ms.get('timeoutMs', timeout_ms.get('timeout_ms'))
+    if timeout_ms is not None:
+        meta['timeoutMs'] = timeout_ms
+    return meta
+
+class _HttpStream:
+    # 宿主在读完时就收回句柄；之后再读由这里直接回答，不算错误。
+    def __init__(self, head, mode):
+        self.id = head['id']
+        self.status = head['status']
+        self.headers = head['headers']
+        self.final_url = head['finalUrl']
+        self.finalUrl = head['finalUrl']
+        self.access_signal = head.get('accessSignal')
+        self.accessSignal = self.access_signal
+        self._mode = mode
+        self._done = False
+    def _empty(self):
+        out = {'done': True, 'timedOut': False, 'status': self.status}
+        if self._mode == 'sse':
+            out['events'] = []
+        elif self._mode == 'bytes':
+            out['bytes'] = b''
+        else:
+            out['text'] = ''
+        return out
+    def read(self, timeout_ms=None):
+        if self._done:
+            return self._empty()
+        res = _raw_call('http.read', _read_meta(self.id, timeout_ms))
+        if self._mode == 'bytes' and 'bytes' not in res:
+            res['bytes'] = b''
+        if 'status' in res:
+            self.status = res['status']
+        if res['done']:
+            self._done = True
+        return res
+    def close(self):
+        self._done = True
+        return _raw_call('http.close', {'id': self.id})
+
+class _HttpBatchStream:
+    def __init__(self, head):
+        self.id = head['id']
+        self.total = head['total']
+        self._done = head['total'] == 0
+    def next(self, timeout_ms=None):
+        if self._done:
+            return {'item': None, 'pending': 0, 'done': True}
+        res = _raw_call('http.batchNext', _read_meta(self.id, timeout_ms))
+        data = res.pop('bytes') if 'bytes' in res else None
+        if res['item'] is not None and data is not None:
+            res['item']['bytes'] = data
+        if res['pending'] == 0:
+            self._done = True
+        return res
+    def cancel(self):
+        self._done = True
+        return _raw_call('http.close', {'id': self.id})
+
+class _WebSocket:
+    def __init__(self, socket_id):
+        self.id = socket_id
+    def send(self, message):
+        return _ws_send(self.id, message)
+    def read(self, timeout_ms=None):
+        return _ws_read(self.id, timeout_ms)
+    def close(self):
+        return _raw_call('ws.close', {'id': self.id})
+
+def _ws_send(socket_id, message):
+    if isinstance(message, bytes):
+        return _raw_call('ws.send', {'id': str(socket_id)}, message)
+    return _raw_call('ws.send', {'id': str(socket_id), 'text': str(message)})
+
+def _ws_read(socket_id, timeout_ms=None):
+    res = _raw_call('ws.read', _read_meta(socket_id, timeout_ms))
+    data = res.pop('bytes') if 'bytes' in res else b''
+    frames = []
+    for frame in res['frames']:
+        if 'text' in frame:
+            frames.append({'text': frame['text']})
+        else:
+            start = frame['offset']
+            frames.append({'bytes': data[start:start + frame['length']]})
+    res['frames'] = frames
+    return res
+
+class _WsNamespace:
+    def open(self, spec):
+        meta = {'url': spec} if isinstance(spec, str) else dict(spec or {})
+        if 'timeout_ms' in meta:
+            meta['timeoutMs'] = meta.pop('timeout_ms')
+        if 'cookie_mode' in meta:
+            meta['cookieMode'] = meta.pop('cookie_mode')
+        if 'cancel_key' in meta:
+            meta['cancelKey'] = meta.pop('cancel_key')
+        return _WebSocket(_raw_call('ws.open', meta)['id'])
+    def send(self, socket_id, message):
+        return _ws_send(socket_id, message)
+    def read(self, socket_id, timeout_ms=None):
+        return _ws_read(socket_id, timeout_ms)
+    def close(self, socket_id):
+        return _raw_call('ws.close', {'id': str(socket_id)})
+
 class _HttpNamespace:
     def _normalize_opts(self, options):
         opts = dict(options) if isinstance(options, dict) else {}
+        if 'cancel_key' in opts and 'cancelKey' not in opts:
+            opts['cancelKey'] = opts.pop('cancel_key')
+        if 'http_version' in opts and 'httpVersion' not in opts:
+            opts['httpVersion'] = opts.pop('http_version')
         if 'max_bytes' in opts and 'maxBytes' not in opts:
             opts['maxBytes'] = opts.pop('max_bytes')
         if 'truncate_on_limit' in opts and 'truncateOnLimit' not in opts:
@@ -244,6 +364,9 @@ class _HttpNamespace:
             interval = options.get('minIntervalMs', options.get('min_interval_ms'))
             if interval is not None:
                 meta['minIntervalMs'] = interval
+            cancel_key = options.get('cancelKey', options.get('cancel_key'))
+            if cancel_key:
+                meta['cancelKey'] = str(cancel_key)
         results = _raw_call('http.batch', meta) or []
         for entry in results:
             if isinstance(entry, dict) and entry.get('bytesBase64'):
@@ -252,6 +375,30 @@ class _HttpNamespace:
                 del entry['bytesBase64']
         return results
     all = batch
+    def batch_stream(self, requests, options=None):
+        meta = self._normalize_opts(options)
+        meta['requests'] = [
+            {'url': item, 'method': 'GET'} if isinstance(item, str) else self._normalize_opts(item)
+            for item in (requests or [])
+        ]
+        return _HttpBatchStream(_raw_call('http.batchOpen', meta))
+    batchStream = batch_stream
+    def stream(self, url, options=None):
+        opts = self._normalize_opts(options)
+        opts['url'] = str(url)
+        body = opts.pop('body') if isinstance(opts.get('body'), bytes) else None
+        return _HttpStream(_raw_call('http.open', opts, body), opts.get('mode') or 'text')
+    def download(self, url, path, options=None):
+        opts = self._normalize_opts(options)
+        opts['url'] = str(url)
+        opts['path'] = str(path)
+        body = opts.pop('body') if isinstance(opts.get('body'), bytes) else None
+        return _raw_call('http.download', opts, body)
+    def cancel(self, cancel_key):
+        return _raw_call('http.cancel', {'cancelKey': str(cancel_key or '')})
+    def cookie_names(self, url):
+        return _raw_call('http.cookieNames', {'url': str(url or '')})
+    cookieNames = cookie_names
     def clear_cookies(self, url=None):
         return _raw_call('http.clearCookies', {'url': str(url)} if url else {})
     clearCookies = clear_cookies
@@ -314,6 +461,27 @@ class _ReaderNamespace:
     def get_book_context(self):
         return _raw_call('reader.getBookContext', {})
     getBookContext = get_book_context
+    def get_last_book_context(self):
+        return _raw_call('reader.getLastBookContext', {})
+    getLastBookContext = get_last_book_context
+    def get_toc(self, book_url='', offset=0, limit=None):
+        meta = {'bookUrl': str(book_url or ''), 'offset': int(offset)}
+        if limit is not None:
+            meta['limit'] = int(limit)
+        return _raw_call('reader.getToc', meta)
+    getToc = get_toc
+    def get_book_info(self, book_url=''):
+        return _raw_call('reader.getBookInfo', {'bookUrl': str(book_url or '')})
+    getBookInfo = get_book_info
+    def get_chapter_text(self, chapter_index):
+        return _raw_call('reader.getChapterText', {'chapterIndex': int(chapter_index)})
+    getChapterText = get_chapter_text
+    def peek_chapters(self, chapter_indexes):
+        return _raw_call('reader.peekChapters', {'chapterIndexes': [int(i) for i in chapter_indexes]})
+    peekChapters = peek_chapters
+    def get_content_task(self, chapter_index=None):
+        return _raw_call('reader.getContentTask', {} if chapter_index is None else {'chapterIndex': int(chapter_index)})
+    getContentTask = get_content_task
     def invalidate_content(self, chapter_index=None):
         if chapter_index is None:
             return _raw_call('reader.invalidateContent', {})
@@ -328,12 +496,31 @@ class _ReaderNamespace:
     def delete_annotation(self, ann_id):
         return _raw_call('reader.deleteAnnotation', {'id': str(ann_id or '')})
     deleteAnnotation = delete_annotation
+    def add_annotations(self, specs):
+        return _raw_call('reader.addAnnotations', {'annotations': list(specs or [])})
+    addAnnotations = add_annotations
+    def delete_annotations(self, ids):
+        return _raw_call('reader.deleteAnnotations', {'ids': [str(i) for i in (ids or [])]})
+    deleteAnnotations = delete_annotations
     def get_bookmarks(self):
         return _raw_call('reader.getBookmarks', {})
     getBookmarks = get_bookmarks
     def add_bookmark(self, spec):
         return _raw_call('reader.addBookmark', spec or {})
     addBookmark = add_bookmark
+
+class _BookshelfNamespace:
+    def list(self, offset=0, limit=100, started_only=False, include_read_time=False):
+        return _raw_call('bookshelf.list', {
+            'offset': int(offset), 'limit': int(limit),
+            'startedOnly': bool(started_only), 'includeReadTime': bool(include_read_time)
+        })
+    def open_book(self, book_url, chapter_index=None):
+        meta = {'bookUrl': str(book_url or '')}
+        if chapter_index is not None:
+            meta['chapterIndex'] = int(chapter_index)
+        return _raw_call('bookshelf.openBook', meta)
+    openBook = open_book
 
 class _SourceNamespace:
     def get_summary(self):
@@ -389,8 +576,15 @@ class _SourceNamespace:
             if val is not None:
                 meta[key] = int(val)
         return _raw_call('source.search', meta)
-    def open_book(self, item_id):
-        return _raw_call('source.openBook', {'itemId': str(item_id or '')})
+    def open_book(self, target, start_read=None, chapter_index=None, chapter_url=None):
+        meta = {'book': target} if isinstance(target, dict) else {'itemId': str(target or '')}
+        if start_read is not None:
+            meta['startRead'] = bool(start_read)
+        if chapter_index is not None:
+            meta['chapterIndex'] = int(chapter_index)
+        if chapter_url is not None:
+            meta['chapterUrl'] = str(chapter_url)
+        return _raw_call('source.openBook', meta)
     openBook = open_book
 
 class _PluginNamespace:
@@ -504,6 +698,33 @@ class _EyeTurnNamespace:
         return _raw_call('eyeTurn.openRoute', {'target': str(target or '')})
     openRoute = open_route
 
+class _SpeechNamespace:
+    def speak(self, text, lang='', rate=1.0, pitch=1.0, voice_id=''):
+        opts = text if isinstance(text, dict) else (lang if isinstance(lang, dict) else None)
+        if opts is not None:
+            text = opts.get('text') if isinstance(text, dict) else text
+            lang = opts.get('lang')
+            rate = opts.get('rate', rate)
+            pitch = opts.get('pitch', pitch)
+            voice_id = opts.get('voiceId', opts.get('voice_id'))
+        res = _raw_call('speech.speak', {'text': str(text or ''), 'lang': str(lang or ''), 'rate': float(rate), 'pitch': float(pitch), 'voiceId': str(voice_id or '')})
+        if res.get('code'):
+            raise RuntimeError(res['code'] + ': ' + str(res.get('message') or ''))
+        return {'id': res['id'], 'voiceId': res.get('voiceId')}
+    def stop(self):
+        return _raw_call('speech.stop', {})
+    def get_state(self):
+        return _raw_call('speech.getState', {})
+    getState = get_state
+    def get_voices(self):
+        return _raw_call('speech.getVoices', {})
+    getVoices = get_voices
+
+class _TtsNamespace:
+    def refresh_voices(self):
+        return _raw_call('tts.refreshVoices', {})
+    refreshVoices = refresh_voices
+
 class _AudioAmbientNamespace:
     def play(self, spec):
         return _raw_call('audio.ambient.play', spec or {})
@@ -564,9 +785,17 @@ class _AudioPlayerNamespace:
     def set_speed(self, speed):
         return _raw_call('audio.player.setSpeed', {'speed': float(speed or 1.0)})
     setSpeed = set_speed
-    def set_timer(self, minutes):
-        return _raw_call('audio.player.setTimer', {'minutes': int(minutes or 0)})
+    def set_timer(self, minutes, fade_out_seconds=0):
+        return _raw_call('audio.player.setTimer', {'minutes': int(minutes or 0), 'fadeOutSeconds': float(fade_out_seconds or 0)})
     setTimer = set_timer
+    def set_volume(self, volume):
+        return _raw_call('audio.player.setVolume', {'volume': float(volume)})
+    setVolume = set_volume
+    def update_track_source(self, index, spec):
+        meta = dict(spec or {})
+        meta['index'] = int(index)
+        return _raw_call('audio.player.updateTrackSource', meta)
+    updateTrackSource = update_track_source
     def get_state(self):
         return _raw_call('audio.player.getState', {})
     getState = get_state
@@ -671,8 +900,20 @@ class _UiNamespace:
         return _raw_call('ui.loginWeb', meta)
     loginWeb = login_web
     def pick_file(self, spec=None):
-        return _raw_call('ui.pickFile', spec or {})
+        res = _raw_call('ui.pickFile', spec or {})
+        if not spec or spec.get('multiple') is not True:
+            return res
+        out = []
+        data = res.get('bytes') or b''
+        for item in res.get('files', []):
+            if 'offset' in item:
+                start = item['offset']
+                item = {'name': item['name'], 'size': item['size'], 'bytes': data[start:start + item['length']]}
+            out.append(item)
+        return out
     pickFile = pick_file
+    def haptic(self, strength='light'):
+        return _raw_call('ui.haptic', {'strength': 'heavy' if strength == 'heavy' else 'light'})
     def save_file(self, spec, data=None):
         return _raw_call('ui.saveFile', spec or {}, data)
     saveFile = save_file
@@ -722,10 +963,12 @@ class _QingyeModule:
     cache = _CacheNamespace()
     fs = _FsNamespace()
     http = _HttpNamespace()
+    ws = _WsNamespace()
     network = _NetworkNamespace()
     parser = _ParserNamespace()
     crypto = _CryptoNamespace()
     reader = _ReaderNamespace()
+    bookshelf = _BookshelfNamespace()
     source = _SourceNamespace()
     plugin = _PluginNamespace()
     sync = _SyncNamespace()
@@ -742,6 +985,8 @@ class _QingyeModule:
     ai_subtitle = aiSubtitle
     eyeTurn = _EyeTurnNamespace()
     eye_turn = eyeTurn
+    speech = _SpeechNamespace()
+    tts = _TtsNamespace()
     audio = _AudioNamespace()
     video = _VideoNamespace()
     ui = _UiNamespace()
@@ -825,15 +1070,15 @@ public:
             pkpy::PyVar clsObj = vm_->_main->attr().try_get("_QingyeModule");
             pkpy::PyVar inst = vm_->call(clsObj);
             for (const char* attrName : {
-                     "raw_call", "sleep", "env", "config", "secrets", "kv", "fs",
-                     "http", "network", "parser", "crypto", "reader", "source", "plugin", "sync",
+                     "raw_call", "sleep", "env", "config", "secrets", "kv", "cache", "fs",
+                     "http", "ws", "network", "parser", "crypto", "reader", "bookshelf", "source", "plugin", "sync",
                      "account", "mimo", "cast",
                      "aiSuperRes", "ai_super_res",
                      "aiColor", "ai_color",
                      "aiTranslate", "ai_translate",
                      "aiSubtitle", "ai_subtitle",
                      "eyeTurn", "eye_turn",
-                     "audio", "video", "ui", "log" }) {
+                     "speech", "tts", "audio", "video", "ui", "log" }) {
                 qyMod->attr().set(attrName, vm_->getattr(inst, attrName));
             }
             pkpy::PyVar wasmNsCls = vm_->_main->attr().try_get("_WasmNamespace");

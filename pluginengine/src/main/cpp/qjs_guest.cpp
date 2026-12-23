@@ -189,11 +189,74 @@ const char* kJsPrelude = R"JS(
     if (options && typeof options === 'object' && typeof options.ttlMs === 'number') meta.ttlMs = options.ttlMs;
     return meta;
   };
+  const binaryBody = (value) => value instanceof Uint8Array || value instanceof ArrayBuffer || ArrayBuffer.isView(value)
+    ? toUint8(value) : undefined;
+  const bytesOf = (value) => value instanceof Uint8Array ? value : new Uint8Array(0);
+  const readMeta = (id, options) => {
+    const meta = { id: String(id) };
+    const wait = options && typeof options === 'object' ? options.timeoutMs : options;
+    if (wait !== undefined && wait !== null) meta.timeoutMs = wait;
+    return meta;
+  };
+  const wsRead = (id, options) => {
+    const res = call('ws.read', readMeta(id, options));
+    const all = bytesOf(res.bytes);
+    const out = { closed: res.closed, frames: res.frames.map((frame) => typeof frame.text === 'string'
+      ? { text: frame.text } : { bytes: all.slice(frame.offset, frame.offset + frame.length) }) };
+    for (const key of ['code', 'reason', 'error']) if (res[key] !== undefined) out[key] = res[key];
+    return out;
+  };
+  const wsSend = (id, message) => typeof message === 'string'
+    ? call('ws.send', { id: String(id), text: message })
+    : call('ws.send', { id: String(id) }, message);
+  // 宿主在读完、取完时就收回句柄；之后再读由这里直接回答，不算错误。
+  const httpStream = (spec) => {
+    const body = binaryBody(spec.body);
+    const meta = Object.assign({}, spec);
+    if (body !== undefined) delete meta.body;
+    const head = call('http.open', meta, body);
+    const mode = meta.mode || 'text';
+    let last = null;
+    return Object.assign({}, head, {
+      read: (options) => {
+        if (last) return last;
+        const res = call('http.read', readMeta(head.id, options));
+        if (mode === 'bytes') res.bytes || Object.defineProperty(res, 'bytes', { value: new Uint8Array(0), enumerable: true });
+        if (res.done) {
+          last = mode === 'sse' ? { done: true, timedOut: false, status: res.status, events: [] }
+            : mode === 'bytes' ? { done: true, timedOut: false, status: res.status, bytes: new Uint8Array(0) }
+              : { done: true, timedOut: false, status: res.status, text: '' };
+        }
+        return res;
+      },
+      close: () => call('http.close', { id: head.id })
+    });
+  };
+  const requestList = (requests) => Array.isArray(requests)
+    ? requests.map((item) => (typeof item === 'string' ? { url: item, method: 'GET' } : (item || {}))) : [];
+  const batchStream = (requests, options) => {
+    const head = call('http.batchOpen', Object.assign({}, options, { requests: requestList(requests) }));
+    let finished = head.total === 0;
+    return {
+      id: head.id,
+      total: head.total,
+      next: (waitOptions) => {
+        if (finished) return { item: null, pending: 0, done: true };
+        const res = call('http.batchNext', readMeta(head.id, waitOptions));
+        if (res.item && res.bytes) res.item.bytes = res.bytes;
+        if (res.pending === 0) finished = true;
+        return { item: res.item, pending: res.pending, done: res.done };
+      },
+      cancel: () => { finished = true; return call('http.close', { id: head.id }); }
+    };
+  };
   const qingye = {
     rawCall: call,
     sleep,
     env: Object.freeze({
       info: () => call('env.info', {}),
+      run: () => call('env.run', {}),
+      network: () => call('env.network', {}),
       sleep
     }),
     config: Object.freeze({
@@ -244,6 +307,7 @@ const char* kJsPrelude = R"JS(
       },
       writeText: (path, text) => call('fs.writeText', { path: String(path), text: String(text ?? '') }),
       writeBytes: (path, bytes) => call('fs.writeBytes', { path: String(path) }, bytes),
+      appendBytes: (path, bytes) => call('fs.appendBytes', { path: String(path) }, bytes),
       list: (path = '', options) => call('fs.list', {
         path: String(path),
         recursive: Boolean(options && typeof options === 'object' && options.recursive === true)
@@ -272,10 +336,8 @@ const char* kJsPrelude = R"JS(
         return call('http.request', Object.assign({}, options, { url: String(url), method: 'POST', body }));
       },
       batch: (requests, options = {}) => {
-        const list = Array.isArray(requests) ? requests.map((item) => (
-          typeof item === 'string' ? { url: item, method: 'GET' } : (item || {})
-        )) : [];
-        const meta = { requests: list };
+        const meta = { requests: requestList(requests) };
+        if (options && typeof options === 'object' && options.cancelKey) meta.cancelKey = String(options.cancelKey);
         if (options && typeof options === 'object' && typeof options.concurrency === 'number') {
           meta.concurrency = options.concurrency;
         }
@@ -294,7 +356,31 @@ const char* kJsPrelude = R"JS(
         });
       },
       all: (requests, options = {}) => qingye.http.batch(requests, options),
+      batchStream: (requests, options = {}) => batchStream(requests, options),
+      stream: (url, options = {}) => httpStream(typeof url === 'string' ? Object.assign({}, options, { url }) : (url || {})),
+      download: (url, path, options = {}) => {
+        const body = binaryBody(options.body);
+        const meta = Object.assign({}, options, { url: String(url), path: String(path) });
+        if (body !== undefined) delete meta.body;
+        return call('http.download', meta, body);
+      },
+      cancel: (cancelKey) => call('http.cancel', { cancelKey: String(cancelKey ?? '') }),
+      cookieNames: (url) => call('http.cookieNames', { url: String(url || '') }),
       clearCookies: (url) => call('http.clearCookies', url ? { url: String(url) } : {})
+    }),
+    ws: Object.freeze({
+      open: (spec) => {
+        const id = call('ws.open', typeof spec === 'string' ? { url: spec } : (spec || {})).id;
+        return {
+          id,
+          send: (message) => wsSend(id, message),
+          read: (options) => wsRead(id, options),
+          close: () => call('ws.close', { id })
+        };
+      },
+      send: wsSend,
+      read: wsRead,
+      close: (id) => call('ws.close', { id: String(id) })
     }),
     parser: Object.freeze({
       css: (html, rule) => call('parser.css', { html: String(html ?? ''), rule: String(rule) }),
@@ -344,13 +430,27 @@ const char* kJsPrelude = R"JS(
     }),
     reader: Object.freeze({
       getBookContext: () => call('reader.getBookContext', {}),
+      getLastBookContext: () => call('reader.getLastBookContext', {}),
+      getToc: (options) => call('reader.getToc', typeof options === 'string' ? { bookUrl: options } : (options || {})),
+      getBookInfo: (options) => call('reader.getBookInfo',
+        typeof options === 'string' ? { bookUrl: options } : (options || {})),
+      getChapterText: (chapterIndex) => call('reader.getChapterText', { chapterIndex }),
+      peekChapters: (chapterIndexes) => call('reader.peekChapters', { chapterIndexes: chapterIndexes || [] }),
+      getContentTask: (chapterIndex) => call('reader.getContentTask',
+        chapterIndex === undefined || chapterIndex === null ? {} : { chapterIndex: Number(chapterIndex) }),
       invalidateContent: (options) => call('reader.invalidateContent',
         typeof options === 'number' ? { chapterIndex: options } : (options || {})),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
       addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
       deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),
+      addAnnotations: (specs) => call('reader.addAnnotations', { annotations: specs || [] }),
+      deleteAnnotations: (ids) => call('reader.deleteAnnotations', { ids: ids || [] }),
       getBookmarks: () => call('reader.getBookmarks', {}),
       addBookmark: (spec) => call('reader.addBookmark', spec || {})
+    }),
+    bookshelf: Object.freeze({
+      list: (options) => call('bookshelf.list', options || {}),
+      openBook: (bookUrl, options) => call('bookshelf.openBook', { ...(options || {}), bookUrl: String(bookUrl ?? '') })
     }),
     source: Object.freeze({
       getSummary: () => call('source.getSummary', {}),
@@ -384,7 +484,8 @@ const char* kJsPrelude = R"JS(
         if (o.timeoutMs !== undefined && o.timeoutMs !== null) meta.timeoutMs = Number(o.timeoutMs);
         return call('source.search', meta);
       },
-      openBook: (itemId) => call('source.openBook', { itemId: String(itemId ?? '') })
+      openBook: (target, options) => call('source.openBook', target && typeof target === 'object'
+        ? { ...(options || {}), book: target } : { ...(options || {}), itemId: String(target ?? '') })
     }),
     plugin: Object.freeze({
       getSummary: () => call('plugin.getSummary', {}),
@@ -443,6 +544,24 @@ const char* kJsPrelude = R"JS(
       getSummary: () => call('eyeTurn.getSummary', {}),
       openRoute: (target) => call('eyeTurn.openRoute', { target: String(target ?? '') })
     }),
+    speech: Object.freeze({
+      speak: (text, options) => {
+        const spec = text && typeof text === 'object' ? text : Object.assign({}, options || {}, { text: String(text ?? '') });
+        const res = call('speech.speak', spec);
+        if (res.code) {
+          const err = new Error(res.message);
+          err.code = res.code;
+          throw err;
+        }
+        return { id: res.id, voiceId: res.voiceId };
+      },
+      stop: () => call('speech.stop', {}),
+      getState: () => call('speech.getState', {}),
+      getVoices: () => call('speech.getVoices', {})
+    }),
+    tts: Object.freeze({
+      refreshVoices: () => call('tts.refreshVoices', {})
+    }),
     audio: Object.freeze({
       ambient: Object.freeze({
         play: (spec) => call('audio.ambient.play', spec || {}),
@@ -476,7 +595,10 @@ const char* kJsPrelude = R"JS(
           return call('audio.player.setQueue', meta);
         },
         setSpeed: (speed) => call('audio.player.setSpeed', { speed: Number(speed || 1) }),
-        setTimer: (minutes) => call('audio.player.setTimer', { minutes: Number(minutes || 0) }),
+        setTimer: (minutes, options) => call('audio.player.setTimer', { minutes: Number(minutes || 0),
+          fadeOutSeconds: Number((options && options.fadeOutSeconds) || 0) }),
+        setVolume: (volume) => call('audio.player.setVolume', { volume: Number(volume) }),
+        updateTrackSource: (index, spec) => call('audio.player.updateTrackSource', { ...(spec || {}), index: Number(index) }),
         getState: () => call('audio.player.getState', {}),
         setLevelSampling: (opts) => {
           const o = opts && typeof opts === 'object' ? opts : { enabled: Boolean(opts) };
@@ -524,7 +646,15 @@ const char* kJsPrelude = R"JS(
       emitSearch: (items) => call('ui.emitSearch', { items: Array.isArray(items) ? items : [] }),
       verifyWeb: (spec) => call('ui.verifyWeb', spec || {}),
       loginWeb: (spec) => call('ui.loginWeb', spec || {}),
-      pickFile: (spec) => call('ui.pickFile', spec || {}),
+      pickFile: (spec) => {
+        const res = call('ui.pickFile', spec || {});
+        if (!spec || spec.multiple !== true) return res;
+        return (res && Array.isArray(res.files) ? res.files : []).map((file) => typeof file.offset !== 'number' ? file : {
+          name: file.name, size: file.size,
+          bytes: res.bytes instanceof Uint8Array ? res.bytes.slice(file.offset, file.offset + file.length) : new Uint8Array(0)
+        });
+      },
+      haptic: (strength) => call('ui.haptic', { strength: strength === 'heavy' ? 'heavy' : 'light' }),
       saveFile: (spec, bytes) => call('ui.saveFile', spec || {}, bytes),
       share: (spec, bytes) => call('ui.share', spec || {}, bytes),
       copyText: (text) => call('ui.copyText', { text: String(text ?? '') }),

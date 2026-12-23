@@ -21,6 +21,106 @@ export interface PluginHttpRequest {
   useCookieJar?: boolean;
   /** true 时若到达 timeoutMs 前已收到响应头或部分字节，正常返回已收片段并标记 timedOut: true。 */
   returnPartialOnTimeout?: boolean;
+  /** '1.1'：强制 HTTP/1.1。 */
+  httpVersion?: '1.1';
+  /** true：不走系统代理，直接连接。 */
+  bypassProxy?: boolean;
+  /** true：不读也不写系统的 HTTP 缓存。 */
+  noStore?: boolean;
+  /** 取消时宿主应立刻断开连接。 */
+  cancel?: PluginCancelToken;
+}
+
+/** 可以提前叫停的请求共用的令牌；取消只生效一次。 */
+export class PluginCancelToken {
+  private listeners: (() => void)[] = [];
+  private flag: boolean = false;
+
+  get cancelled(): boolean {
+    return this.flag;
+  }
+
+  cancel(): void {
+    if (this.flag) return;
+    this.flag = true;
+    const list = this.listeners;
+    this.listeners = [];
+    for (const fn of list) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  }
+
+  /** 已经取消时立即回调。返回值用来撤掉登记。 */
+  onCancel(fn: () => void): () => void {
+    if (this.flag) {
+      fn();
+      return (): void => {};
+    }
+    this.listeners.push(fn);
+    return (): void => {
+      this.listeners = this.listeners.filter((item: () => void): boolean => item !== fn);
+    };
+  }
+
+  /** 等 work，但一取消就不再等。 */
+  async race<T>(work: Promise<T>): Promise<T> {
+    let detach: () => void = (): void => {};
+    const stopped = new Promise<T>((_resolve: (value: T) => void, reject: (reason: Error) => void): void => {
+      detach = this.onCancel((): void => reject(new PluginHttpError('请求已取消', 'CANCELLED')));
+    });
+    // 输掉的一方可能稍后才失败，不能变成未处理的拒绝。
+    work.catch((): void => {});
+    stopped.catch((): void => {});
+    try {
+      return await Promise.race([work, stopped]);
+    } finally {
+      detach();
+    }
+  }
+}
+
+/** 一条边到边读的响应。读到的内容先攒在宿主里，插件来取才交出去。 */
+export interface PluginHttpStream {
+  /** 系统在响应结束前可能不给状态码，那时为 0，读完后再看一次。 */
+  status(): number;
+  headers: Record<string, string>;
+  /** 无法观测时留空。 */
+  finalUrl: string;
+  /** 取现在手里的内容；没有就最多等 timeoutMs，仍没有时返回空数组。读完返回 null，中途断开抛错。 */
+  read(timeoutMs: number, maxBytes: number): Promise<Uint8Array | null>;
+  close(): void;
+}
+
+export interface PluginSocketOpenSpec {
+  url: string;
+  headers?: Record<string, string>;
+  protocols?: string[];
+  connectTimeoutMs: number;
+  useCookieJar: boolean;
+  bypassProxy: boolean;
+  cancel: PluginCancelToken;
+}
+
+export interface PluginSocketFrame {
+  text?: string;
+  bytes?: Uint8Array;
+}
+
+export interface PluginSocketRead {
+  frames: PluginSocketFrame[];
+  closed: boolean;
+  code?: number;
+  reason?: string;
+  error?: string;
+}
+
+export interface PluginSocket {
+  send(data: string | Uint8Array): Promise<void>;
+  /** 取已经收到的帧；没有就最多等 timeoutMs。 */
+  read(timeoutMs: number): Promise<PluginSocketRead>;
+  close(): void;
 }
 
 export type PluginHttpErrorCode = 'TIMEOUT' | 'DNS' | 'CONNECT' | 'TLS' | 'TOO_LARGE' | 'CANCELLED' | 'BLOCKED' |
@@ -96,6 +196,19 @@ export interface PluginAesOptions {
   ivUtf8?: string;
 }
 
+/** 某一章的后台补全现在怎么样了；没有跑过时为 null。 */
+export interface PluginContentTaskState {
+  chapterIndex: number;
+  phase: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** 第几轮，从 1 开始。 */
+  round: number;
+  /** 插件上一轮返回的 progress，原样带回。 */
+  progress?: unknown;
+  startedAt: number;
+  updatedAt: number;
+  error?: string;
+}
+
 export interface PluginBookContext {
   bookUrl: string;
   name: string;
@@ -103,6 +216,85 @@ export interface PluginBookContext {
   origin: string;
   chapterIndex: number;
   chapterTitle: string;
+  /** 目录总章数；目录还没取到时为 0。 */
+  chapterCount?: number;
+  prevChapterTitle?: string;
+  nextChapterTitle?: string;
+  /** 阅读页现在是否开着这本书；false 表示这是刚关掉的那一本。 */
+  open?: boolean;
+}
+
+export interface PluginTocEntry {
+  index: number;
+  title: string;
+  /** 这一章是某一卷的第一章时给出卷名。 */
+  volume?: string;
+  /** 本机有没有正文；本地书恒为 true。 */
+  cached: boolean;
+}
+
+export interface PluginBookInfo {
+  bookUrl: string;
+  name: string;
+  author: string;
+  kind: string;
+  status: string;
+  intro: string;
+  wordCount: string;
+  origin: string;
+  originName: string;
+  isLocal: boolean;
+  /** 本地书的格式（txt、epub、pdf……），网络书为空串。 */
+  format: string;
+  mediaType: string;
+  chapterCount: number;
+  chapterIndex: number;
+  chapterTitle: string;
+  latestChapterTitle: string;
+  /** 以下三项取自 EPUB 文件，其他书为空串。 */
+  isbn: string;
+  language: string;
+  publisher: string;
+}
+
+export interface PluginChapterText {
+  chapterIndex: number;
+  chapterTitle: string;
+  /** 本机没有这一章的正文，或这次返回的总量已满时为 null。 */
+  text: string | null;
+}
+
+export interface PluginShelfRequest {
+  offset: number;
+  limit: number;
+  startedOnly: boolean;
+  includeReadTime: boolean;
+}
+
+export interface PluginShelfBook {
+  bookUrl: string;
+  name: string;
+  author: string;
+  kind: string;
+  status: string;
+  originName: string;
+  isLocal: boolean;
+  mediaType: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  latestChapterTitle: string;
+  started: boolean;
+  reachedLastChapter: boolean;
+  /** 最近一次阅读的时间；没读过为 0。 */
+  lastReadAt: number;
+  readMs?: number;
+}
+
+export interface PluginShelfPage {
+  total: number;
+  hasMore: boolean;
+  books: PluginShelfBook[];
 }
 
 export interface PluginAnnotationItem {
@@ -117,6 +309,13 @@ export interface PluginAnnotationItem {
   style?: string;
   /** 是不是调用方插件自己创建的。 */
   own?: boolean;
+  opacity?: number;
+  startOffset?: number;
+  endOffset?: number;
+  /** 收进了“我的摘录”。 */
+  excerpt?: boolean;
+  /** 出现在划线列表与统计里。 */
+  listed?: boolean;
 }
 
 export interface PluginBookmarkItem {
@@ -138,6 +337,34 @@ export interface PluginPanelOpenSpec {
   handler?: string;
   /** 后台管道（非前台交互）发起：只交给已订阅的页面，不兜底推新页。 */
   background?: boolean;
+  /** 打开清单里声明的首页页签面板，外观按那个页签的清单走。 */
+  tabId?: string;
+  /** auto：阅读页里是半屏弹层，其余场合全屏；page：一律全屏页。 */
+  presentation?: 'auto' | 'page';
+  /** 以下与清单 homeTabs 的同名字段含义一致。 */
+  navigationStyle?: 'default' | 'custom';
+  capsule?: boolean;
+  statusBar?: 'auto' | 'light' | 'dark' | 'hidden';
+  backgroundStyle?: 'opaque' | 'transparent';
+  /** 阅读页弹层里：true 换掉当前面板，否则叠在上面，关掉后回到原来那个。 */
+  replace?: boolean;
+}
+
+export interface PluginNetworkState {
+  online: boolean;
+  type: 'wifi' | 'cellular' | 'ethernet' | 'other' | 'none';
+  /** 按流量计费（手机流量、手机热点）。 */
+  metered: boolean;
+}
+
+/** 验证窗口结束时的情况；cookies 是全部可见 Cookie，守卫按插件点名的过滤。 */
+export interface PluginVerifyWebResult {
+  completed: boolean;
+  html: string;
+  finalUrl: string;
+  userAgent: string;
+  cookies: Record<string, string>;
+  error?: string;
 }
 
 export interface PluginVerifyWebSpec {
@@ -300,6 +527,28 @@ export interface PluginSourceItem {
   coverUrl: string;
   sourceId: string;
   sourceName: string;
+  /** 仅本插件自己的内容源给出：handler 当初返回的 bookUrl，可直接交给自己的 detail / toc。其他书源的地址不给插件。 */
+  bookUrl?: string;
+  /** 仅本插件自己的内容源：清单里声明的内容源 id。 */
+  contentSourceId?: string;
+}
+
+/** source.openBook 直接指定本插件内容源里的一本书时的描述。 */
+export interface PluginSourceBookSpec {
+  /** 清单里声明的内容源 id；只有一个内容源时可为空串。 */
+  contentSourceId: string;
+  /** 与 search / explore 返回条目同样的字段（name、bookUrl、author、coverUrl、mediaType 等）。 */
+  raw: Record<string, unknown>;
+}
+
+export interface PluginSourceOpenRequest {
+  itemId: string;
+  book?: PluginSourceBookSpec;
+  /** 直接进阅读页（有声、视频为播放页），不停在详情页。 */
+  startRead: boolean;
+  /** 从哪一章开始，从 0 数；-1 为没指定。 */
+  chapterIndex: number;
+  chapterUrl: string;
 }
 
 export interface PluginSourceItemPage {
@@ -617,6 +866,13 @@ export interface PluginAudioCoverSpec {
   headers?: Record<string, string>;
 }
 
+/** 播到这一集才向插件要地址：宿主调用 handler，由它返回音源。 */
+export interface PluginAudioLazySource {
+  handler: string;
+  /** 插件随曲目附带的数据，原样传回 handler。 */
+  payload: Record<string, unknown>;
+}
+
 export interface PluginAudioTrackResolved {
   id: string;
   title: string;
@@ -624,8 +880,30 @@ export interface PluginAudioTrackResolved {
   album: string;
   description: string;
   durationMs: number;
+  /** 懒解析曲目在解析前 location 为空串。 */
   source: PluginResolvedAudioSource;
+  lazy?: PluginAudioLazySource;
+  /** 地址的失效时间（毫秒时间戳）；没有或 0 表示不过期。 */
+  expiresAt?: number;
   cover?: PluginAudioCoverSpec;
+}
+
+/** 要地址的缘由，给懒解析 handler 参考。 */
+export type PluginAudioResolveReason = 'play' | 'next' | 'previous' | 'jump' | 'auto' | 'retry' | 'expired';
+
+export interface PluginAudioResolveRequest {
+  trackId: string;
+  index: number;
+  title: string;
+  payload: Record<string, unknown>;
+  reason: PluginAudioResolveReason;
+  positionMs: number;
+}
+
+export interface PluginAudioTrackSourceUpdate {
+  source: PluginResolvedAudioSource;
+  expiresAt?: number;
+  durationMs?: number;
 }
 
 export interface PluginAudioPlaySpec {
@@ -662,11 +940,17 @@ export interface PluginAudioPlayerState {
   durationMs: number;
   speed: number;
   autoNext: boolean;
+  /** 主音频自己的音量（0..1），与系统音量相乘。 */
+  volume?: number;
   timerMinutes: number;
   timerRemainingSeconds: number;
+  /** 定时停止前渐弱的秒数，0 为不渐弱。 */
+  timerFadeOutSeconds?: number;
   /** 当前瞬时归一化电平（0..1）；暂停或空闲时为 0。 */
   level?: number;
   error: string;
+  /** 懒解析 handler 返回的错误码；其他错误为空串。 */
+  errorCode?: string;
 }
 
 export interface PluginVideoDrmSpec {
@@ -746,6 +1030,40 @@ export interface PluginVideoPlayerState {
   errorCode: string;
 }
 
+export interface PluginSpeechRequest {
+  text: string;
+  /** 空串表示不挑语言。 */
+  lang: string;
+  rate: number;
+  pitch: number;
+  /** getVoices 给的 id，或插件自己 tts 音色的 id；空串由宿主选。 */
+  voiceId: string;
+}
+
+export interface PluginSpeechStart {
+  id: string;
+  voiceId?: string;
+  /** 没能开始时给出，如 UNAVAILABLE。 */
+  code?: string;
+  message?: string;
+}
+
+export interface PluginSpeechState {
+  speaking: boolean;
+  id: string;
+}
+
+export interface PluginSpeechVoice {
+  id: string;
+  name: string;
+  /** 用户自己加的在线音色不知道是什么语言，为空串。 */
+  lang: string;
+  gender: string;
+  source: string;
+  /** 用户在朗读设置里选着的。 */
+  current: boolean;
+}
+
 export interface PluginEngineHostPort {
   pluginsRootDir(): string;
   tempRootDir(): string;
@@ -759,6 +1077,8 @@ export interface PluginEngineHostPort {
   readFileText(absPath: string): Promise<string>;
   writeFileBytes(absPath: string, data: Uint8Array): Promise<void>;
   writeFileText(absPath: string, text: string): Promise<void>;
+  /** 追加到文件末尾，文件不存在则新建。 */
+  appendFileBytes?(absPath: string, data: Uint8Array): Promise<void>;
   listDir(absPath: string): Promise<string[]>;
   exists(absPath: string): Promise<boolean>;
   statPath?(absPath: string): Promise<PluginFileStat | null>;
@@ -795,6 +1115,10 @@ export interface PluginEngineHostPort {
 
   // Host capabilities exposed to plugins
   httpRequest(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpResponse>;
+  /** 收到响应头就返回。与 httpRequest 一样不得自行跟随重定向。 */
+  openHttpStream?(pluginId: string, req: PluginHttpRequest): Promise<PluginHttpStream>;
+  /** 握手完成后返回。 */
+  openWebSocket?(pluginId: string, spec: PluginSocketOpenSpec): Promise<PluginSocket>;
   /** 解析域名的全部 IP，供引擎拦截“公网域名指向内网”；不提供时只做字面量检查。 */
   resolveHostAddresses?(host: string): Promise<string[]>;
   cssSelect(html: string, rule: string, all: boolean): Promise<string | string[]>;
@@ -810,11 +1134,26 @@ export interface PluginEngineHostPort {
 
   // Reader & UI hooks
   getActiveBookContext(): Promise<PluginBookContext | null>;
+  /** allowShelf 为 true（插件声明了 bookshelf.list）时，本次启动没开过书就回退到书架里最近读的一本。 */
+  getLastBookContext?(allowShelf: boolean): Promise<PluginBookContext | null>;
+  /** bookUrl 为空指当前书；allowShelf 为 false 时查别的书抛错。 */
+  getBookToc?(bookUrl: string, allowShelf: boolean): Promise<PluginTocEntry[]>;
+  getBookInfo?(bookUrl: string, allowShelf: boolean): Promise<PluginBookInfo>;
+  /** 当前书若干章的已缓存正文，不联网。 */
+  getChapterTexts?(chapterIndexes: number[]): Promise<PluginChapterText[]>;
+  listShelfBooks?(request: PluginShelfRequest): Promise<PluginShelfPage>;
+  openShelfBook?(bookUrl: string, chapterIndex: number): Promise<boolean>;
   /** 让当前书的某一章重新走一遍正文处理；chapterIndex 为 -1 时指当前阅读章节。没有打开书或章节越界返回 false。 */
-  invalidateReaderContent?(chapterIndex: number): Promise<boolean>;
+  invalidateReaderContent?(chapterIndex: number, pluginId: string): Promise<boolean>;
+  /** 本插件在当前书某一章的后台补全状态；chapterIndex 为 -1 时指当前阅读章节。 */
+  getContentTask?(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null>;
   getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]>;
   addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean>;
   deleteBookAnnotation?(id: string): Promise<boolean>;
+  /** 一次写入多条，返回各条的 id；没有原文或没有打开书的为空串。 */
+  addBookAnnotations?(specs: Record<string, Object | null>[], pluginId: string): Promise<string[]>;
+  /** 返回实际删掉的条数。 */
+  deleteBookAnnotations?(ids: string[]): Promise<number>;
   getBookBookmarks?(): Promise<PluginBookmarkItem[]>;
   addBookBookmark?(spec: Record<string, Object | null>): Promise<boolean>;
   showToast(pluginName: string, message: string): void;
@@ -860,7 +1199,7 @@ export interface PluginEngineHostPort {
   explorePluginSource?(pluginId: string, sourceId: string, menuId: string, page: number,
     options?: PluginSourceExploreOptions): Promise<PluginSourceItemPage>;
   searchPluginSources?(pluginId: string, request: PluginSourceSearchRequest): Promise<PluginSourceItemPage>;
-  openPluginSourceBook?(pluginId: string, itemId: string): Promise<boolean>;
+  openPluginSourceBook?(pluginId: string, request: PluginSourceOpenRequest): Promise<boolean>;
 
   // Official cloud sync manager bridge hooks (optional for test mocks)
   getSyncSummary?(): Promise<PluginSyncSummary>;
@@ -898,6 +1237,21 @@ export interface PluginEngineHostPort {
   // Controlled system import/export, share & write-only clipboard hooks (optional for test mocks)
   /** 弹出系统文件选择器让用户选一个文件；用户取消返回 null。 */
   pickImportFile?(pluginId: string, spec: PluginPickFileSpec): Promise<PluginPickedFile | null>;
+  /** 一次选多个（至多 maxCount 个），取消返回空数组；destOf 给出每个文件要存到哪里，不存文件时不传。 */
+  pickImportFiles?(pluginId: string, spec: PluginPickFileSpec, maxCount: number, maxTotalBytes: number,
+    destOf?: (index: number, name: string) => string): Promise<PluginPickedFile[]>;
+  openVerifyWebDetail?(pluginId: string, spec: PluginVerifyWebSpec): Promise<PluginVerifyWebResult>;
+  networkState?(): PluginNetworkState;
+  haptic?(strength: 'light' | 'heavy'): void;
+  /** 念一小段文字：选好音色、开始合成就返回，念完与出错由宿主另行通知面板。 */
+  speechSpeak?(pluginId: string, request: PluginSpeechRequest): Promise<PluginSpeechStart>;
+  speechStop?(pluginId: string): boolean;
+  speechState?(pluginId: string): PluginSpeechState;
+  speechVoices?(pluginId: string): Promise<PluginSpeechVoice[]>;
+  /** 让宿主重新调用插件的 voicesHandler；没有声明时返回 false。 */
+  refreshTtsVoices?(pluginId: string): boolean;
+  /** 插件自己的 Cookie 库里会发往该地址的 Cookie 名。 */
+  pluginCookieNames?(pluginId: string, url: string): string[];
   saveExportFile?(pluginId: string, spec: PluginSaveFileSpec, bytes?: Uint8Array): Promise<boolean>;
   shareContent?(pluginId: string, spec: PluginShareSpec, bytes?: Uint8Array): Promise<boolean>;
   copyToClipboard?(text: string): Promise<boolean>;
@@ -934,7 +1288,10 @@ export interface PluginEngineHostPort {
   audioPlayerJumpTo?(pluginId: string, index: number, positionMs?: number): Promise<PluginAudioPlayerState>;
   audioPlayerSetQueue?(pluginId: string, tracks: PluginAudioTrackResolved[], index?: number): Promise<PluginAudioPlayerState>;
   audioPlayerSetSpeed?(pluginId: string, speed: number): Promise<PluginAudioPlayerState>;
-  audioPlayerSetTimer?(pluginId: string, minutes: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSetTimer?(pluginId: string, minutes: number, fadeOutSeconds?: number): Promise<PluginAudioPlayerState>;
+  audioPlayerSetVolume?(pluginId: string, volume: number): Promise<PluginAudioPlayerState>;
+  audioPlayerUpdateTrackSource?(pluginId: string, index: number,
+    update: PluginAudioTrackSourceUpdate): Promise<PluginAudioPlayerState>;
   audioPlayerGetState?(pluginId: string): Promise<PluginAudioPlayerState>;
   /** 面板按需启停高频音频电平推送（intervalMs 已由能力守卫钳位至 60–1000ms）。 */
   audioPlayerSetLevelSampling?(pluginId: string, enabled: boolean, intervalMs: number): Promise<boolean>;

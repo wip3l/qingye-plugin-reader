@@ -13,7 +13,7 @@ const compile = (source) => stripTypeScriptTypes(source
 
 const context = vm.createContext({ console, setTimeout, clearTimeout, TextEncoder, TextDecoder });
 vm.runInContext([
-  ...['spec/PluginManifest.ts', 'host/PluginHostPort.ts', 'host/PluginFileCache.ts', 'host/PluginCapabilityGuard.ts']
+  ...['spec/PluginManifest.ts', 'host/PluginHostPort.ts', 'host/PluginFileCache.ts', 'host/PluginNetSessions.ts', 'host/PluginCapabilityGuard.ts']
     .map((file) => compile(readEtsModule(file))),
   'globalThis.api = { validatePluginManifest, PluginHostDispatcher, PluginFileCache, pluginHttpErrorCode, isBlockedResolvedAddress, isPrivateIpAddress };'
 ].join('\n'), context);
@@ -247,6 +247,16 @@ function filePort() {
   const mixed = client(Object.assign(memoryPort(), { ...port, resolveHostAddresses: async () => ['198.18.0.7', '192.168.1.2'] }));
   await assert.rejects(mixed.call('http.request', { url: 'https://cdn.example.com/a' }), /192\.168\.1\.2/);
   await assert.rejects(call('http.request', { url: 'http://198.18.0.7/' }));
+}
+
+{
+  // 调试台的键名列表：大的在前，带占用和过期时刻，不含内容。
+  const { call, dispatcher } = client(memoryPort());
+  await call('kv.set', { key: 'small', value: 1 });
+  await call('kv.set', { key: 'big', value: 'x'.repeat(100), ttlMs: 60000 });
+  const listed = await dispatcher.listKvKeys(manifest.id);
+  assert.deepEqual(plain(listed.map((item) => [item.key, item.size, item.expiresAt > Date.now()])), [['big', 102, true], ['small', 1, false]]);
+  assert.ok(!JSON.stringify(listed).includes('xxx'));
 }
 
 console.log('plugin storage check passed');

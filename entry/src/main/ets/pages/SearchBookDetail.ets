@@ -121,6 +121,9 @@ struct SearchBookDetailPage {
   @State pluginExtraEntries: PluginBookExtraEntry[] = [];
   private autoStartRead: boolean = false;
   private autoStartReadTriggered: boolean = false;
+  /** 打开本页的一方指定的章节；-1 与空串表示没指定。 */
+  private requestedChapterIndex: number = -1;
+  private requestedChapterUrl: string = '';
   private readerBookUrl: string = '';
   @State openingReader: boolean = false;
   @State readButtonOnLeft: boolean = false;
@@ -239,6 +242,9 @@ struct SearchBookDetailPage {
       this.pluginExtraEntries = PluginContentSourceBridge.parseBookExtra(this.bookVariable);
       this.promptAddToShelfOnBackFromResult = params['promptAddToShelfOnBack'] === 'true';
       this.autoStartRead = params['autoStartRead'] === 'true';
+      const openChapterIndex = params['openChapterIndex'] || '';
+      this.requestedChapterIndex = /^\d+$/.test(openChapterIndex) ? Number(openChapterIndex) : -1;
+      this.requestedChapterUrl = params['openChapterUrl'] || '';
       this.readerBookUrl = params['readerBookUrl'] || '';
       if (params['initialTab'] === 'mark') this.detailTab = SearchBookDetailPage.TAB_MARK;
       // Both operations initialize/read the same AppDatabase instance. Starting them at the
@@ -3086,8 +3092,55 @@ struct SearchBookDetailPage {
     this.autoStartReadTriggered = true;
     // Let the detail page mount before preparing the transient reader record and routing to ReadBook.
     setTimeout((): void => {
-      this.startRead();
+      if (this.requestedChapterIndex >= 0 || this.requestedChapterUrl) {
+        this.startRequestedChapter();
+      } else {
+        this.startRead();
+      }
     }, 0);
+  }
+
+  /**
+   * 从指定的那一章开始读。目录用已缓存的，没缓存过才联网取；已有目录里找不到这一章时不替换目录
+   * （正文缓存、划线都按章节序号存，换目录要走阅读页的刷新），打开目录让用户自己选。
+   */
+  private async startRequestedChapter(): Promise<void> {
+    try {
+      if (!await this.prepareBookForReading()) return;
+      const db = AppDatabase.getInstance();
+      const book = await db.getBook(this.bookUrl);
+      if (!book) {
+        HdsFeedback.showToast('打开章节失败');
+        return;
+      }
+      let chapters = await db.getBookChapters(book.bookUrl);
+      if (chapters.length === 0) {
+        HdsFeedback.showToast('正在获取目录…');
+        const source = await db.getBookSource(book.origin);
+        if (source) {
+          BookTypeSupport.applyBookType(book, source);
+          chapters = await new WebBookService().getChapterList(source, book, 0, false);
+          for (const chapter of chapters) chapter.bookUrl = book.bookUrl;
+          // 取目录期间目录面板可能已经存过一份，不重复插入。
+          if (chapters.length > 0 && await db.getBookChapterCount(book.bookUrl) === 0) {
+            await db.insertBookChapters(chapters);
+          }
+        }
+      }
+      const url = this.requestedChapterUrl;
+      const byUrl = url ? chapters.find((item: BookChapter): boolean => item.url === url) : undefined;
+      const chapter = byUrl ||
+        chapters.find((item: BookChapter): boolean => item.index === this.requestedChapterIndex);
+      if (chapter) {
+        await this.openChapterFromCatalog(chapter);
+        return;
+      }
+      HdsFeedback.showToast(chapters.length > 0 ? '目录里没有这一章，请手动选择' : '没有取到目录');
+      if (chapters.length > 0) this.openChapterList();
+    } catch (error) {
+      console.error('打开指定章节失败:', error);
+      HdsFeedback.showToast('打开章节失败');
+    }
   }
 
   getTags(): string[] {

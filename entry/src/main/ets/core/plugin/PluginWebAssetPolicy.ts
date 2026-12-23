@@ -21,14 +21,24 @@ export interface ResolvedPluginProxyImage {
 }
 
 const PROXY_IMAGE_SEGMENT: string = '__proxy_image';
-const ALLOWED_PROXY_HEADER_NAMES: ReadonlySet<string> = new Set<string>([
-  'accept',
-  'accept-language',
-  'referer',
-  'origin',
-  'user-agent',
-  'authorization'
-]);
+const MAX_PROXY_HEADERS: number = 12;
+/** 站点自定义头（Version、platform 之类）照发，只拦由网络库掌管的头、会污染对象原型的名字，以及不该写进地址里的 Cookie。 */
+const FORBIDDEN_PROXY_HEADER: RegExp =
+  /^(?:host|connection|content-length|transfer-encoding|keep-alive|upgrade|te|trailer|proxy-.*|sec-.*|__proto__|constructor|prototype|cookie2?)$/i;
+
+function cleanProxyHeaders(raw: Record<string, unknown>): Record<string, string> | undefined {
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const rawKey of Object.keys(raw)) {
+    if (count >= MAX_PROXY_HEADERS) break;
+    const key = rawKey.trim();
+    const value = String(raw[rawKey] ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!value || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || FORBIDDEN_PROXY_HEADER.test(key)) continue;
+    clean[key] = value;
+    count++;
+  }
+  return count > 0 ? clean : undefined;
+}
 
 const MIME_BY_EXT: ReadonlyMap<string, string> = new Map<string, string>([
   ['html', 'text/html; charset=utf-8'],
@@ -61,18 +71,8 @@ export class PluginWebAssetPolicy {
     if (!pluginId || !/^https?:\/\//i.test(trimmed)) return '';
     let out = `${PLUGIN_VIRTUAL_ORIGIN}/${encodeURIComponent(pluginId)}/${PROXY_IMAGE_SEGMENT}?url=${encodeURIComponent(trimmed)}`;
     if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
-      const clean: Record<string, string> = {};
-      let count = 0;
-      for (const k of Object.keys(headers)) {
-        if (count >= 6) break;
-        const lower = k.trim().toLowerCase();
-        const val = String(headers[k] ?? '').replace(/[\r\n\0]/g, '').trim();
-        if (ALLOWED_PROXY_HEADER_NAMES.has(lower) && val) {
-          clean[k.trim()] = val;
-          count++;
-        }
-      }
-      if (count > 0) {
+      const clean = cleanProxyHeaders(headers);
+      if (clean) {
         out += `&headers=${encodeURIComponent(JSON.stringify(clean))}`;
       }
     }
@@ -121,22 +121,11 @@ export class PluginWebAssetPolicy {
     if (!/^https?:\/\//i.test(rawTarget) || rawTarget.length > 4096) return null;
 
     let headers: Record<string, string> | undefined;
-    if (rawHeaders && rawHeaders.length <= 2048) {
+    if (rawHeaders && rawHeaders.length <= 4096) {
       try {
         const parsed = JSON.parse(rawHeaders) as Record<string, unknown>;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const clean: Record<string, string> = {};
-          let count = 0;
-          for (const k of Object.keys(parsed)) {
-            if (count >= 6) break;
-            const lower = k.trim().toLowerCase();
-            const val = String(parsed[k] ?? '').replace(/[\r\n\0]/g, '').trim();
-            if (ALLOWED_PROXY_HEADER_NAMES.has(lower) && val) {
-              clean[k.trim()] = val;
-              count++;
-            }
-          }
-          if (count > 0) headers = clean;
+          headers = cleanProxyHeaders(parsed);
         }
       } catch (_) {
         return null;

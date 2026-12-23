@@ -71,6 +71,8 @@ struct PluginManagerPage {
   @StorageProp('pendingPluginApiInstallNonce') @Watch('checkPendingApiInstall') pendingPluginApiInstallNonce: number = 0;
 
   @State plugins: InstalledPluginRecord[] = [];
+  /** 上一次调用没成功的插件：插件 id → 一句话原因。 */
+  @State pluginFailures: Record<string, string> = {};
   @State customGroups: string[] = [];
   @State selectedCategory: string = 'all';
   @State selectedGroup: string = '__all__';
@@ -288,6 +290,14 @@ struct PluginManagerPage {
 
   private applyRegistrySnapshot(registry: PluginRegistry): void {
     this.plugins = registry.listAll();
+    const failures: Record<string, string> = {};
+    for (const rec of this.plugins) {
+      const last = rec.enabled ? registry.getInvocations(rec.manifest.id).pop() : undefined;
+      if (last && last.error) {
+        failures[rec.manifest.id] = `上次调用 ${last.handler} ${last.timedOut ? '超时' : '失败'}：${last.error}`;
+      }
+    }
+    this.pluginFailures = failures;
     const groups = registry.getCustomGroups();
     this.customGroups = groups;
     const pref = registry.getSortPreference();
@@ -1639,6 +1649,17 @@ struct PluginManagerPage {
         }
       }
       .width('100%')
+
+      if (this.pluginFailures[rec.manifest.id] && !this.reorderMode) {
+        Text(this.pluginFailures[rec.manifest.id])
+          .fontSize(11)
+          .fontColor(ThemeRuntime.dangerColor(this.appDarkMode))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .accessibilityText(`${this.pluginFailures[rec.manifest.id]}，点按查看调试台`)
+          .onClick(() => this.openPluginDebug(rec.manifest.id))
+      }
 
       Row({ space: AppSpacing.SM }) {
         Text(`${rec.manifest.author || rec.manifest.id} · v${rec.manifest.version}`)

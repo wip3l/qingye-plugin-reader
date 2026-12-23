@@ -16,6 +16,23 @@ export class TtsVoiceOption {
   downloadable: boolean = false;
 }
 
+/** 插件音色在界面上的补充说明；HttpTTS 是书源引擎的类型，放不下这些。 */
+export interface PluginVoiceInfo {
+  gender: string;
+  /** 分组与说明，已拼成一行。 */
+  note: string;
+}
+
+/** 正在合成的这段文字属于哪本书、哪一章，交给插件音色用。 */
+export interface TtsSpeechContext {
+  bookUrl: string;
+  bookName: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  /** 为下一章提前合成的，不是正在读的这一章。 */
+  prefetch: boolean;
+}
+
 export class TtsCustomVoiceImportResult {
   voices: HttpTTS[] = [];
   /** 导入的条目合并后的 id，按文件中首次出现的顺序。 */
@@ -29,6 +46,9 @@ export class TtsCustomVoices {
   static readonly PLUGIN_URL_PREFIX: string = 'plugin-tts://';
   /** 启用中的插件提供的音色；由插件桥在启动时设置，插件功能关闭时返回空列表。 */
   static extraVoicesProvider: (() => HttpTTS[]) | null = null;
+  static pluginVoiceInfo: ((url: string) => PluginVoiceInfo | undefined) | null = null;
+  /** AppStorage 键：插件音色列表变了就加一，各处音色列表据此重读。 */
+  static readonly PLUGIN_VOICES_REVISION_KEY: string = 'pluginTtsVoicesRevision';
 
   /** 读出保存的自定义音色，并在末尾接上启用中的插件音色。 */
   static parse(raw: string): HttpTTS[] {
@@ -37,6 +57,22 @@ export class TtsCustomVoices {
 
   static isPluginVoice(voice: HttpTTS | null | undefined): boolean {
     return !!voice && (voice.url || '').startsWith(TtsCustomVoices.PLUGIN_URL_PREFIX);
+  }
+
+  static infoOf(voice: HttpTTS): PluginVoiceInfo | undefined {
+    return TtsCustomVoices.isPluginVoice(voice) && TtsCustomVoices.pluginVoiceInfo ?
+      TtsCustomVoices.pluginVoiceInfo(voice.url) : undefined;
+  }
+
+  /** 音色列表里名称下面那行：来源，插件音色再带上性别、分组与说明。 */
+  static sourceLabel(voice: HttpTTS): string {
+    if (!TtsCustomVoices.isPluginVoice(voice)) return '自定义音色';
+    const info = TtsCustomVoices.infoOf(voice);
+    const parts: string[] = ['插件提供'];
+    if (info?.gender === 'male') parts.push('男声');
+    if (info?.gender === 'female') parts.push('女声');
+    if (info?.note) parts.push(info.note);
+    return parts.join(' · ');
   }
 
   /** 去掉插件音色，只留用户自己的自定义音色；保存和导出前调用。 */
