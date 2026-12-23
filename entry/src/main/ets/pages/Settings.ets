@@ -1,4 +1,5 @@
 import { READER_FONT_SECTION_BODY, READER_FONT_SECTION_LABELS, ReaderFontSettingsEditor } from './ReaderFontSettings';
+import { InstalledPluginRecord, PluginRegistry } from '@legado/pluginengine';
 import { SettingsFocus } from '../utils/SettingsFocus';
 import { MaterialSegmentTabs } from '../components/common/MaterialSegmentTabs';
 import { ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
@@ -171,6 +172,7 @@ struct SettingsPage {
   @StorageLink('readerCommentCard') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
   @StorageProp('readerCommentLine') readerCommentLine: string = ReaderCommentLine.DEFAULT;
   @StorageProp('readerCommentCardFont') readerCommentCardFont: string = '';
+  @StorageProp('readerCommentOpen') readerCommentOpen: string = ReaderCommentCardSettings.OPEN_DEFAULT;
   /** 评论面板高度；拖动滑块时只改本地值，松手才保存。 */
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeight: number = ReaderCommentCardSettings.PANEL_DEFAULT;
   @StorageProp('readerCommentCardSize') readerCommentCardSize: number = ReaderCommentCardSettings.SIZE_DEFAULT;
@@ -881,7 +883,14 @@ struct SettingsPage {
           ReaderCommentCardSettings.chapter(this.readerCommentCard), (index: number) => {
             this.setReaderCommentCard(-1, -1, -1, index);
           }, 'settings_comment_chapter_select')
-        this.commentPanelHeightItem()
+        this.selectItem('评论打开方式', '整屏卡片：上面是原文，下面一条评论一张卡；半屏面板：从底部升起书源的网页',
+          this.commentCardOptions(ReaderCommentCardSettings.OPEN_LABELS), this.readerCommentOpensFull() ? 0 : 1,
+          (index: number) => {
+            this.setReaderCommentOpen(index === 0);
+          }, 'settings_comment_open_select', this.commentPanelHeightShown())
+        if (this.commentPanelHeightShown()) {
+          this.commentPanelHeightItem()
+        }
       }
       .width('calc(100% - 24vp)')
       .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
@@ -2565,6 +2574,24 @@ struct SettingsPage {
   setReaderCommentEntry(entry: number): void {
     if (ReaderCommentCardSettings.entry(this.readerCommentCard) === entry) return;
     this.saveReaderCommentCard(ReaderCommentCardSettings.withEntry(this.readerCommentCard, entry));
+  }
+
+  readerCommentOpensFull(): boolean {
+    return ReaderCommentCardSettings.opensFull(this.readerCommentOpen, this.readerCommentCard);
+  }
+
+  /** 插件的段评面板总是半屏弹层，高度也按这项，装了这类插件时选整屏卡片也留着。 */
+  commentPanelHeightShown(): boolean {
+    return !this.readerCommentOpensFull() || PluginRegistry.getInstance().listEnabled()
+      .some((rec: InstalledPluginRecord): boolean => rec.manifest.contributes.interaction !== undefined);
+  }
+
+  setReaderCommentOpen(full: boolean): void {
+    if (this.readerCommentOpensFull() === full) return;
+    ReaderCommentCardSettings.saveOpen(getContext(this),
+      ReaderCommentCardSettings.withOpen(this.readerCommentOpen, this.readerCommentCard, full)).catch((error: Error) => {
+      console.warn('保存评论打开方式失败:', error);
+    });
   }
 
   setReaderCommentLineTier(tier: string): void {
