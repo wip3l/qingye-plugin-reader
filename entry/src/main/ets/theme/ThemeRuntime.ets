@@ -402,6 +402,14 @@ export class ThemeRuntime {
     return '#FFFFFF';
   }
 
+  /**
+   * 画在强调色实心底上的文字和图标：默认白字，底色太亮（深色模式的浅强调色）时用黑字，规则见 HexColor.onFill()。
+   * 参数传底色本身。
+   */
+  static onFillColor(fillColor: ResourceColor): string {
+    return typeof fillColor === 'string' ? HexColor.onFill(fillColor) : '#FFFFFF';
+  }
+
   /** 弹窗与浮层背后的遮罩。 */
   static scrimColor(darkMode: boolean): string {
     return darkMode ? '#99000000' : '#33000000';
@@ -433,6 +441,37 @@ export class ThemeRuntime {
    */
   static selectedFillColor(darkMode: boolean): string {
     return `#${darkMode ? '1A' : '29'}${ThemeRuntime.accentColor(darkMode).substring(1)}`;
+  }
+
+  /**
+   * 单选、多选小块选中时的底色。平时是淡强调色 tinted，靠色相和灰底分开；强调色是黑、白、灰的主题
+   * （简约、自定义的黑白配色）没有色相可分，改用强调色实心底。文字、图标要一起换成 selectedChipTextColor()。
+   * 带勾的菜单行不用这个，见 selectedMenuRowColor()。
+   */
+  static selectedChipColor(darkMode: boolean, tinted: string = ThemeRuntime.accentSurfaceColor(darkMode)): string {
+    const accent = ThemeRuntime.accentColor(darkMode);
+    return HexColor.isNeutral(accent) ? accent : tinted;
+  }
+
+  /** selectedChipColor() 底上的文字、图标。tinted 是淡强调色底时用的颜色，默认强调色。 */
+  static selectedChipTextColor(darkMode: boolean, tinted: string = ThemeRuntime.accentColor(darkMode)): string {
+    const accent = ThemeRuntime.accentColor(darkMode);
+    return HexColor.isNeutral(accent) ? ThemeRuntime.onFillColor(accent) : tinted;
+  }
+
+  /** selectedChipColor() 底上的次要文字（本数、说明）。tinted 同上，默认次要文字色。 */
+  static selectedChipSubTextColor(darkMode: boolean, tinted: string = ThemeRuntime.subTextColor(darkMode)): string {
+    const accent = ThemeRuntime.accentColor(darkMode);
+    return HexColor.isNeutral(accent) ? HexColor.withOpacity(ThemeRuntime.onFillColor(accent), 0.72) : tinted;
+  }
+
+  /**
+   * 下拉菜单里选中那一行的底色（行尾另有勾）。alphaHex 是有色强调色用的透明度；
+   * 黑、白、灰的强调色叠这么淡看不出来，固定用 10%。
+   */
+  static selectedMenuRowColor(darkMode: boolean, alphaHex: string): string {
+    const accent = ThemeRuntime.accentColor(darkMode);
+    return HexColor.withAlphaHex(accent, HexColor.isNeutral(accent) ? '1A' : alphaHex);
   }
 
   static fontFamily(): string {

@@ -309,14 +309,15 @@ export struct ProgressBarSchemeEditor {
       ForEach(names, (name: string, index: number) => {
         Text(name)
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(index === selected ? this.accentColor : this.subTextColor)
+          .fontColor(index === selected ? ThemeRuntime.selectedChipTextColor(this.appDarkMode, this.accentColor) :
+            this.subTextColor)
           .fontWeight(index === selected ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center)
           .constraintSize({ minWidth: 44 })
           .padding({ left: 8, right: 8 })
           .height(30)
           .borderRadius(15)
-          .backgroundColor(index === selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+          .backgroundColor(index === selected ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
           .accessibilitySelected(index === selected)
           .onClick(() => {
             if (index !== selected) onPick(index);
