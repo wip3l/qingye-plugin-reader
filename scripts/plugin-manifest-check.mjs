@@ -170,6 +170,14 @@ assert.throws(
     contributes: { readerActions: [{ id: 'm', title: 'M', placement: 'menu', handler: 'h' }] }
   });
 
+  // stateHandler 只用于有脚本的菜单动作
+  const stateful = (action, extra = {}) => validatePluginManifest({
+    ...base, permissions: ['reader.selection'], ...extra,
+    contributes: { readerActions: [{ id: 'm', title: 'M', handler: 'h', stateHandler: 's', ...action }] }
+  });
+  assert.equal(stateful({ placement: 'menu' }).contributes.readerActions[0].stateHandler, 's');
+  assert.throws(() => stateful({ placement: 'selection' }), /stateHandler/);
+
   // 阅读上下文按权限裁剪，字段始终存在
   const input = { bookUrl: 'u', bookName: 'n', author: 'a', chapterTitle: 'c', selectedText: 's' };
   const bare = validatePluginManifest({

@@ -7,6 +7,12 @@ export class PluginBookScopeItem {
   name: string = '';
   description: string = '';
   on: boolean = true;
+  /** 会处理正文，可以单独让本章跳过它。 */
+  processes: boolean = false;
+  skipsChapter: boolean = false;
+  /** 会在正文里放段评气泡，可以单独关掉气泡、留着热评卡。 */
+  hasBubbles: boolean = false;
+  bubblesOn: boolean = true;
 }
 
 /**
@@ -16,10 +22,26 @@ export class PluginBookScopeItem {
  */
 export class PluginBookScope {
   static readonly VARIABLE: string = 'pluginsOff';
+  /** 这本书关掉了哪些来源的段评气泡：插件 id，或 source 表示书源自己的。 */
+  static readonly BUBBLES_VARIABLE: string = 'commentBubblesOff';
 
   static disabledIds(book: Book | null | undefined): string[] {
+    return PluginBookScope.ids(book, PluginBookScope.VARIABLE);
+  }
+
+  static hiddenBubbles(book: Book | null | undefined): string[] {
+    return PluginBookScope.ids(book, PluginBookScope.BUBBLES_VARIABLE);
+  }
+
+  static setBubbles(book: Book, source: string, on: boolean): void {
+    const ids = PluginBookScope.hiddenBubbles(book).filter((id: string): boolean => id !== source);
+    if (!on) ids.push(source);
+    book.putVariable(PluginBookScope.BUBBLES_VARIABLE, ids.length > 0 ? JSON.stringify(ids) : '');
+  }
+
+  private static ids(book: Book | null | undefined, variable: string): string[] {
     if (!book) return [];
-    const raw = book.getVariable(PluginBookScope.VARIABLE);
+    const raw = book.getVariable(variable);
     if (!raw) return [];
     try {
       const parsed = JSON.parse(raw) as Object;
@@ -44,22 +66,36 @@ export class PluginBookScope {
     return PluginRegistry.getInstance().listEnabled().some(PluginBookScope.applies);
   }
 
-  static list(book: Book | null): PluginBookScopeItem[] {
+  /** skipped 是当前章暂时跳过的插件。 */
+  static list(book: Book | null, skipped: string[] = []): PluginBookScopeItem[] {
     const disabled = new Set<string>(PluginBookScope.disabledIds(book));
+    const hidden = PluginBookScope.hiddenBubbles(book);
     return PluginRegistry.getInstance().listEnabled().filter(PluginBookScope.applies)
       .map((rec: InstalledPluginRecord): PluginBookScopeItem => {
         const item = new PluginBookScopeItem();
         item.pluginId = rec.manifest.id;
         item.name = rec.manifest.name;
         const contributes = rec.manifest.contributes;
-        item.description = contributes.contentProcessor === undefined ? '接收打开、翻章等阅读事件' :
-          (contributes.readerEvents === undefined ? '处理正文' : '处理正文，接收阅读事件');
+        const roles: string[] = [];
+        if (contributes.contentProcessor !== undefined) roles.push('处理正文');
+        if (PluginBookScope.styles(rec)) roles.push('改变部分正文的样式');
+        if (contributes.readerEvents !== undefined) roles.push(roles.length > 0 ? '接收阅读事件' : '接收打开、翻章等阅读事件');
+        item.description = roles.join('，');
         item.on = !disabled.has(rec.manifest.id);
+        item.processes = contributes.contentProcessor !== undefined;
+        item.skipsChapter = skipped.includes(rec.manifest.id);
+        item.hasBubbles = contributes.interaction !== undefined;
+        item.bubblesOn = !hidden.includes(rec.manifest.id);
         return item;
       });
   }
 
   private static applies(rec: InstalledPluginRecord): boolean {
-    return rec.manifest.contributes.contentProcessor !== undefined || rec.manifest.contributes.readerEvents !== undefined;
+    return rec.manifest.contributes.contentProcessor !== undefined || rec.manifest.contributes.readerEvents !== undefined ||
+      PluginBookScope.styles(rec);
+  }
+
+  private static styles(rec: InstalledPluginRecord): boolean {
+    return rec.manifest.permissions.some((item): boolean => item === 'reader.style');
   }
 }

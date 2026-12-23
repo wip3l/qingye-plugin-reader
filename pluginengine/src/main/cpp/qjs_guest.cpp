@@ -440,22 +440,28 @@ const char* kJsPrelude = R"JS(
         chapterIndex === undefined || chapterIndex === null ? {} : { chapterIndex: Number(chapterIndex) }),
       invalidateContent: (options) => call('reader.invalidateContent',
         typeof options === 'number' ? { chapterIndex: options } : (options || {})),
+      setStyleRules: (rules, options) => call('reader.setStyleRules', { ...(options || {}), rules: rules || [] }),
+      getStyleRules: () => call('reader.getStyleRules', {}),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
       addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
       deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),
       addAnnotations: (specs) => call('reader.addAnnotations', { annotations: specs || [] }),
       deleteAnnotations: (ids) => call('reader.deleteAnnotations', { ids: ids || [] }),
+      updateAnnotation: (id, patch) => call('reader.updateAnnotation', { ...(patch || {}), id: String(id ?? '') }),
+      updateAnnotations: (updates) => call('reader.updateAnnotations', { updates: updates || [] }),
       getBookmarks: () => call('reader.getBookmarks', {}),
       addBookmark: (spec) => call('reader.addBookmark', spec || {})
     }),
     bookshelf: Object.freeze({
       list: (options) => call('bookshelf.list', options || {}),
+      has: (bookUrl) => call('bookshelf.has', { bookUrl: String(bookUrl ?? '') }),
       openBook: (bookUrl, options) => call('bookshelf.openBook', { ...(options || {}), bookUrl: String(bookUrl ?? '') })
     }),
     source: Object.freeze({
       getSummary: () => call('source.getSummary', {}),
       openRoute: (target) => call('source.openRoute', { target: String(target ?? '') }),
       openSearch: (keyword) => call('source.openSearch', { keyword: String(keyword ?? '') }),
+      restore: () => call('source.restore', {}),
       invalidate: (sourceId) => call('source.invalidate',
         sourceId === undefined || sourceId === null || sourceId === '' ? {} : { sourceId: String(sourceId) }),
       list: () => call('source.list', {}),

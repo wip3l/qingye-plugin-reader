@@ -1,4 +1,4 @@
-import { common, Context } from '@kit.AbilityKit';
+import { bundleManager, common, Context } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
@@ -46,6 +46,7 @@ import {
   PluginAmbientAudioState,
   PluginAmbientPlaySpec,
   PluginAnnotationItem,
+  PluginAnnotationUpdate,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
   PluginAudioTrackResolved,
@@ -58,6 +59,7 @@ import {
   PluginCastRouteTarget,
   PluginCastSummary,
   PluginEngineHost,
+  PluginHostVersion,
   PluginEngineHostPort,
   PluginEyeTurnRouteTarget,
   PluginEyeTurnSummary,
@@ -99,6 +101,8 @@ import {
   PluginSourceSearchRequest,
   PluginSourceSummary,
   PluginSpeechRequest,
+  PluginStyleRule,
+  PluginStyleState,
   PluginSpeechStart,
   PluginSpeechState,
   PluginSpeechVoice,
@@ -120,6 +124,7 @@ import { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles } from '../.
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { HuksSecretStore } from '../../utils/HuksSecretStore';
+import { ReaderAnnotationShare } from '../../utils/ReaderAnnotationShare';
 import { ReaderHaptics } from '../../utils/ReaderHaptics';
 import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
@@ -148,6 +153,7 @@ import { PluginTicketStyleBridge } from './PluginTicketStyleBridge';
 import { PluginVideoBridge } from './PluginVideoBridge';
 import { PluginCookieJars } from './PluginCookieJar';
 import { PluginDomainGrants } from './PluginDomainGrants';
+import { PluginStyleRules } from './PluginStyleRules';
 
 /** 返回 false 表示这一页现在接不了（被盖住等），交给下一个订阅者或宿主兜底。 */
 export type PanelOpenListener = (spec: PluginPanelOpenSpec) => boolean | void;
@@ -176,6 +182,10 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   static setUiAbilityContext(context: common.UIAbilityContext | null): void {
     AppPluginHost.uiAbilityContext = context;
+  }
+
+  static async missingSources(manifest: PluginManifest): Promise<string[]> {
+    return await AppPluginHost.installedInstance?.missingShadowSources(manifest) || [];
   }
 
   static getUiAbilityContext(): common.UIAbilityContext | null {
@@ -294,6 +304,16 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   platformName(): 'harmonyos' | 'node' {
     return 'harmonyos';
+  }
+
+  private hostVersionValue: PluginHostVersion | null = null;
+
+  hostVersion(): PluginHostVersion {
+    if (!this.hostVersionValue) {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.hostVersionValue = { name: info.versionName || '', code: info.versionCode || 0 };
+    }
+    return this.hostVersionValue;
   }
 
   isDarkMode(): boolean {
@@ -527,6 +547,20 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async clearPluginCookies(pluginId: string): Promise<void> {
     PluginCookieJars.clearPlugin(pluginId);
+  }
+
+  async setPluginStyleRules(pluginId: string, bookUrl: string, rules: PluginStyleRule[]): Promise<PluginStyleState> {
+    await PluginStyleRules.set(pluginId, bookUrl, rules);
+    return await this.getPluginStyleState(pluginId);
+  }
+
+  async getPluginStyleState(pluginId: string): Promise<PluginStyleState> {
+    const snapshot = PluginLibraryBridge.snapshot();
+    return PluginStyleRules.state(pluginId, snapshot ? snapshot.book : null);
+  }
+
+  async clearPluginStyleRules(pluginId: string): Promise<void> {
+    await PluginStyleRules.clear(pluginId);
   }
 
   async clearPluginCookiesForUrl(pluginId: string, url: string): Promise<void> {
@@ -834,11 +868,12 @@ ${spec.host}${reasonLine}
 
   async getActiveBookContext(): Promise<PluginBookContext | null> {
     const snapshot = PluginLibraryBridge.snapshot();
-    return snapshot ? PluginLibraryBridge.contextOf(snapshot) : null;
+    return snapshot ? await PluginLibraryBridge.withShelf(this.context, PluginLibraryBridge.contextOf(snapshot)) : null;
   }
 
   async getLastBookContext(allowShelf: boolean): Promise<PluginBookContext | null> {
-    return await PluginLibraryBridge.lastContext(this.context, allowShelf);
+    const last = await PluginLibraryBridge.lastContext(this.context, allowShelf);
+    return last ? await PluginLibraryBridge.withShelf(this.context, last) : null;
   }
 
   async getBookToc(bookUrl: string, allowShelf: boolean): Promise<PluginTocEntry[]> {
@@ -861,15 +896,26 @@ ${spec.host}${reasonLine}
     return await PluginLibraryBridge.openBook(this.context, bookUrl, chapterIndex);
   }
 
+  async isBookOnShelf(bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean> {
+    return await PluginLibraryBridge.onShelf(this.context, bookUrl, pluginId, allowAny);
+  }
+
   async getContentTask(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null> {
     const snapshot = PluginLibraryBridge.snapshot();
     if (!snapshot) return null;
     return PluginContentBridge.taskState(pluginId, snapshot.book.bookUrl, chapterIndex < 0 ? snapshot.chapterIndex : chapterIndex);
   }
 
-  async invalidateReaderContent(chapterIndex: number, pluginId: string): Promise<boolean> {
+  async invalidateReaderContent(chapterIndex: number, pluginId: string, loaded: boolean = false): Promise<boolean> {
     const snapshot = PluginLibraryBridge.snapshot();
     if (!snapshot) return false;
+    if (loaded) {
+      const bookUrl = snapshot.book.bookUrl;
+      const targets = new Set<number>(ReaderPreparedContentCache.chapters(bookUrl));
+      targets.add(snapshot.chapterIndex);
+      targets.forEach((index: number): void => PluginContentBridge.invalidateChapter(bookUrl, index, pluginId));
+      return true;
+    }
     const index = chapterIndex < 0 ? snapshot.chapterIndex : chapterIndex;
     if (index < 0 || index >= snapshot.chapters.length) return false;
     PluginContentBridge.invalidateChapter(snapshot.book.bookUrl, index, pluginId);
@@ -896,8 +942,12 @@ ${spec.host}${reasonLine}
         opacity: a.opacity,
         startOffset: a.start,
         endOffset: a.end,
+        prefix: a.prefix,
+        suffix: a.suffix,
+        underlineWidth: a.lineWidth,
         excerpt: a.excerpt,
         listed: BookAnnotation.isListed(a),
+        userEdited: a.userEdited,
         own: !!pluginId && a.sourcePluginId === pluginId
       }));
   }
@@ -937,7 +987,7 @@ ${spec.host}${reasonLine}
     const rawChapterIdx = spec['chapterIndex'];
     ann.chapterIndex = typeof rawChapterIdx === 'number' ? rawChapterIdx : snapshot.chapterIndex;
     ann.chapterName = String(spec['chapterTitle'] || snapshot.chapters[ann.chapterIndex]?.title || '');
-    ann.quote = String(spec['selectedText'] || spec['bookText'] || '');
+    ann.quote = BookAnnotationAnchor.stripMarkers(String(spec['selectedText'] || spec['bookText'] || ''));
     ann.note = String(spec['noteText'] || spec['content'] || '');
     const color = BookAnnotationStyles.parseColor(String(spec['color'] || ''));
     ann.color = color[0];
@@ -947,8 +997,8 @@ ${spec.host}${reasonLine}
     ann.listed = spec['listed'] !== false;
     ann.style = spec['style'] ? BookAnnotationStyles.normalizeStyle(String(spec['style'])) : BookAnnotationStyles.BACKGROUND;
     // 前后文用来在同样的句子出现多次时认准位置，取紧挨着原文的那一段。
-    ann.prefix = String(spec['prefix'] || '').slice(-BookAnnotationAnchor.CONTEXT_LENGTH);
-    ann.suffix = String(spec['suffix'] || '').slice(0, BookAnnotationAnchor.CONTEXT_LENGTH);
+    ann.prefix = AppPluginHost.annotationPrefix(spec['prefix']);
+    ann.suffix = AppPluginHost.annotationSuffix(spec['suffix']);
     ann.sourcePluginId = pluginId;
     const rawStart = spec['startOffset'];
     const rawEnd = spec['endOffset'];
@@ -960,6 +1010,64 @@ ${spec.host}${reasonLine}
     ann.createTime = AppPluginHost.lastAnnotationTime;
     ann.updateTime = ann.createTime;
     return ann;
+  }
+
+  /** 占位符不是正文文字，去掉后再取紧挨着原文的那一段。 */
+  private static annotationPrefix(value: Object | null | undefined): string {
+    return BookAnnotationAnchor.stripMarkers(String(value || '')).slice(-BookAnnotationAnchor.CONTEXT_LENGTH);
+  }
+
+  private static annotationSuffix(value: Object | null | undefined): string {
+    return BookAnnotationAnchor.stripMarkers(String(value || '')).slice(0, BookAnnotationAnchor.CONTEXT_LENGTH);
+  }
+
+  async updateBookAnnotations(updates: PluginAnnotationUpdate[]): Promise<boolean[]> {
+    const book = PluginLibraryBridge.snapshot()?.book;
+    if (!book) return updates.map((): boolean => false);
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const rows = new Map<string, BookAnnotation>();
+    for (const item of await db.getBookAnnotations(book.bookUrl)) rows.set(`${item.id}`, item);
+    const changed = new Map<number, BookAnnotation>();
+    let excerpts = false;
+    const result = updates.map((update: PluginAnnotationUpdate): boolean => {
+      const row = rows.get(update.id);
+      if (!row) return false;
+      excerpts = excerpts || row.excerpt || update.patch['excerpt'] === true;
+      this.patchAnnotation(row, update.patch);
+      changed.set(row.id, row);
+      return true;
+    });
+    if (changed.size === 0) return result;
+    await db.updateBookAnnotations(Array.from(changed.values()));
+    PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
+    if (excerpts) ReaderAnnotationShare.notifyExcerptsChanged();
+    return result;
+  }
+
+  /** 只改 patch 里写了的字段。 */
+  private patchAnnotation(row: BookAnnotation, patch: Record<string, Object | null>): void {
+    const has = (key: string): boolean => patch[key] !== undefined && patch[key] !== null;
+    const quote = has('selectedText') ? BookAnnotationAnchor.stripMarkers(String(patch['selectedText'])) : '';
+    if (quote) row.quote = quote;
+    if (has('noteText')) row.note = String(patch['noteText']);
+    if (has('color')) {
+      const color = BookAnnotationStyles.parseColor(String(patch['color']));
+      row.color = color[0];
+      row.opacity = BookAnnotationStyles.normalizeOpacity(color[1]);
+    }
+    if (typeof patch['opacity'] === 'number') row.opacity = BookAnnotationStyles.normalizeOpacity(patch['opacity'] as number);
+    if (has('underlineWidth')) row.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(patch['underlineWidth']));
+    if (has('style')) row.style = BookAnnotationStyles.normalizeStyle(String(patch['style']));
+    if (has('prefix')) row.prefix = AppPluginHost.annotationPrefix(patch['prefix']);
+    if (has('suffix')) row.suffix = AppPluginHost.annotationSuffix(patch['suffix']);
+    if (typeof patch['startOffset'] === 'number') row.start = Math.max(0, Math.floor(patch['startOffset'] as number));
+    if (typeof patch['endOffset'] === 'number') row.end = Math.floor(patch['endOffset'] as number);
+    else if (quote || typeof patch['startOffset'] === 'number') row.end = row.start + row.quote.length;
+    row.end = Math.max(row.start, row.end);
+    if (typeof patch['excerpt'] === 'boolean') row.excerpt = patch['excerpt'] as boolean;
+    if (typeof patch['listed'] === 'boolean') row.listed = patch['listed'] as boolean;
+    row.updateTime = Math.max(Date.now(), row.updateTime + 1);
   }
 
   async deleteBookAnnotation(id: string): Promise<boolean> {
@@ -1455,6 +1563,28 @@ ${spec.host}${reasonLine}
       await ExploreResultCache.invalidateSources(this.context, changedUrls);
     }
     return changedUrls.length > 0;
+  }
+
+  /** 清单里声明了、书源库里却没有的内容源名称（被用户在书源管理里删了）。 */
+  async missingShadowSources(manifest: PluginManifest): Promise<string[]> {
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const names: string[] = [];
+    for (const entry of getManifestShadowSourceEntries(manifest)) {
+      if (!await db.getBookSource(entry.shadowUrl)) names.push(entry.contribution.name || manifest.name);
+    }
+    return names;
+  }
+
+  async restorePluginSources(pluginId: string): Promise<number> {
+    const registry = PluginRegistry.getInstance();
+    const record = registry.getPlugin(pluginId);
+    if (!record || !record.enabled) return 0;
+    const missing = await this.missingShadowSources(record.manifest);
+    if (missing.length === 0) return 0;
+    await this.syncShadowBookSource(record.manifest, true);
+    registry.notifySourcesChanged();
+    return missing.length;
   }
 
   async removeShadowBookSource(pluginId: string): Promise<void> {

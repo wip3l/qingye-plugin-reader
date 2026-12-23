@@ -10,14 +10,16 @@ import {
   requiresWebParseGate
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
-import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { syncSystemBars } from '../utils/SystemBars';
+import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginDomainGrants } from '../core/plugin/PluginDomainGrants';
+import { PluginStyleRules } from '../core/plugin/PluginStyleRules';
+import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 
 @Entry
 @Component
@@ -25,6 +27,7 @@ struct PluginSettingsPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageProp('webParseNoticeAccepted') webParseNoticeAccepted: boolean = false;
+  @StorageProp('pluginStyleRuleRevision') pluginStyleRuleRevision: number = 0;
   @StorageProp('pluginDomainGrantRevision') pluginDomainGrantRevision: number = 0;
 
   @State pluginId: string = '';
@@ -34,6 +37,9 @@ struct PluginSettingsPage {
   @State secretDrafts: Record<string, string> = {};
   @State secretExistsMap: Record<string, boolean> = {};
   @State runningActionId: string = '';
+  /** 被用户在书源管理里删掉的、本插件提供的书源名称。 */
+  @State missingSources: string[] = [];
+  @State restoringSources: boolean = false;
 
   aboutToAppear(): void {
     this.syncBars();
@@ -44,6 +50,36 @@ struct PluginSettingsPage {
 
   onPageShow(): void {
     this.syncBars();
+    if (this.record) this.loadMissingSources();
+  }
+
+  private async loadMissingSources(): Promise<void> {
+    const rec = this.record;
+    if (!rec) return;
+    try {
+      this.missingSources = await AppPluginHost.missingSources(rec.manifest);
+    } catch (error) {
+      console.warn('读取插件书源状态失败:', error);
+    }
+  }
+
+  private async restoreSources(): Promise<void> {
+    if (this.restoringSources) return;
+    if (!this.record?.enabled) {
+      HdsFeedback.showToast('插件已停用，启用后会自动补回');
+      return;
+    }
+    this.restoringSources = true;
+    try {
+      const count = await PluginEngineHost.port().restorePluginSources?.(this.pluginId) || 0;
+      HdsFeedback.showToast(count > 0 ? `已恢复 ${count} 个书源` : '书源都在，不用恢复');
+      await this.loadMissingSources();
+    } catch (error) {
+      console.warn('恢复插件书源失败:', error);
+      HdsFeedback.showToast('恢复失败，请重试');
+    } finally {
+      this.restoringSources = false;
+    }
   }
 
   private syncBars(): void {
@@ -55,6 +91,7 @@ struct PluginSettingsPage {
     const rec = PluginRegistry.getInstance().getPlugin(this.pluginId) || null;
     this.record = rec;
     if (!rec) return;
+    this.loadMissingSources();
     this.formValues = PluginRegistry.getInstance().getSettings(this.pluginId);
     this.formRevision++;
     const existsNext: Record<string, boolean> = {};
@@ -71,6 +108,11 @@ struct PluginSettingsPage {
   private grantedDomains(): string[] {
     if (this.pluginDomainGrantRevision < 0 || !this.pluginId) return [];
     return PluginDomainGrants.list(this.pluginId);
+  }
+
+  /** 读 pluginStyleRuleRevision 让开关改动后刷新。 */
+  private stylesAllowed(): boolean {
+    return this.pluginStyleRuleRevision >= 0 && PluginStyleRules.allowed(this.pluginId);
   }
 
   private async saveAll(): Promise<void> {
@@ -645,6 +687,38 @@ struct PluginSettingsPage {
         .borderRadius(ThemeRuntime.cardRadius())
         .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
 
+        if (PluginStyleRules.declares(this.record)) {
+          Row({ space: AppSpacing.MD }) {
+            Column({ space: 2 }) {
+              Text('允许改变部分正文的样式')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              Text('只改字重、字号、颜色和缩进；你自己的正则字体规则优先')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            AdaptiveSwitch({
+              isOn: this.stylesAllowed(),
+              selectedColor: ThemeRuntime.accentColor(this.appDarkMode),
+              immersive: false,
+              accessibilityLabel: '允许改变部分正文的样式',
+              onChange: (on: boolean): void => {
+                PluginStyleRules.setAllowed(this.pluginId, on).catch((error: Error): void => {
+                  console.warn('保存插件样式开关失败:', error);
+                });
+              }
+            })
+          }
+          .width('100%')
+          .padding(AppSpacing.LG)
+          .borderRadius(ThemeRuntime.cardRadius())
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+        }
+
         if (requiresWebParseGate(this.record.manifest) && !this.webParseNoticeAccepted) {
           Row({ space: AppSpacing.MD }) {
             Column({ space: 2 }) {
@@ -666,6 +740,36 @@ struct PluginSettingsPage {
               .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
               .onClick(() => {
                 router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
+              })
+          }
+          .width('100%')
+          .padding(AppSpacing.LG)
+          .borderRadius(ThemeRuntime.cardRadius())
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+        }
+
+        if (this.missingSources.length > 0) {
+          Row({ space: AppSpacing.MD }) {
+            Column({ space: 2 }) {
+              Text('有书源被删除')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              Text(`${this.missingSources.join('、')}不在书源列表里，搜索、发现和榜单都用不了它`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Button(this.restoringSources ? '恢复中…' : '恢复书源')
+              .height(32)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.onAccentColor(ThemeRuntime.accentColor(this.appDarkMode)))
+              .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .enabled(!this.restoringSources)
+              .onClick(() => {
+                this.restoreSources();
               })
           }
           .width('100%')

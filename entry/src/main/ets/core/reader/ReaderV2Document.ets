@@ -377,6 +377,23 @@ export class ReaderV2CommentDisplay {
   hotCards: boolean = true;
   /** 本章说入口是否显示（气泡还是卡片由排版决定）。 */
   chapter: boolean = true;
+  /** 单独关掉气泡的来源（SOURCE 是书源，其余是插件 id），处理和 bubbles 关闭时一样，只对这些来源。 */
+  hiddenSources: string[] = [];
+  /** 书源自己的段评。 */
+  static readonly SOURCE: string = 'source';
+  private static readonly PLUGIN_URL_PREFIX: string = 'plugin-interaction://';
+
+  static sourceOf(url: string): string {
+    const prefix = ReaderV2CommentDisplay.PLUGIN_URL_PREFIX;
+    if (!url.startsWith(prefix)) return ReaderV2CommentDisplay.SOURCE;
+    const slash = url.indexOf('/', prefix.length);
+    return url.substring(prefix.length, slash < 0 ? url.length : slash);
+  }
+
+  showsBubble(url: string): boolean {
+    return this.bubbles && (this.hiddenSources.length === 0 ||
+      !this.hiddenSources.includes(ReaderV2CommentDisplay.sourceOf(url || '')));
+  }
 }
 
 export class ReaderV2DocumentParser {
@@ -595,7 +612,7 @@ export class ReaderV2DocumentParser {
     // Other source actions (buttons, links) are not comments and always stay.
     const comment = !!action.preview || /(?:99\+|\d+)\s*$/.test((data.label || '').trim()) ||
       /段评|评论|神评|热评/.test(`${data.label || ''}${data.title || ''}`);
-    if (!comment || comments.bubbles) return ReaderV2DocumentParser.COMMENT_KEEP;
+    if (!comment || comments.showsBubble(data.url)) return ReaderV2DocumentParser.COMMENT_KEEP;
     return !!action.preview && comments.hotCards ? ReaderV2DocumentParser.COMMENT_CARD_ONLY :
       ReaderV2DocumentParser.COMMENT_DROP;
   }

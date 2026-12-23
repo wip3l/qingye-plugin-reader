@@ -5,6 +5,7 @@ import {
   PluginContentProcessorContribution,
   PluginContentTaskState,
   PluginManifest,
+  PluginMarkerOffset,
   PluginPanelOpenSpec,
   PluginRegistry,
   pluginReaderContextFields
@@ -22,6 +23,7 @@ import { PluginReaderSignals } from './PluginReaderSignals';
 
 const PROTECTED_MARKER_RE: RegExp = /\[\[(?:LEGADO_READER_ACTION[^\]]*|LEGADO_EPUB_IMAGE:[^\]]*)\]\]/g;
 const PLUGIN_INTERACTION_URL_PREFIX: string = 'plugin-interaction://';
+const ACTION_MARKER_RE: RegExp = /\[\[LEGADO_READER_ACTION_V3:([^\]]*)\]\]/g;
 
 class CompositePluginInteractionProvider implements ReaderInteractionProvider {
   readonly id: string = 'qingye.plugin.interaction.bridge';
@@ -107,6 +109,8 @@ export class PluginContentResult {
   text: string = '';
   /** 有插件失败、超时或还在冷却中时为 false：text 缺了那一步，不能当成最终结果缓存。 */
   complete: boolean = true;
+  /** 有插件说章首那张图里已经画了章名。 */
+  titleInImage: boolean = false;
 }
 
 export class PluginContentBridge {
@@ -138,6 +142,20 @@ export class PluginContentBridge {
   private static readonly MAX_DEFERRED_PER_PLUGIN: number = 2;
   private static deferredActive: Map<string, number> = new Map<string, number>();
   private static deferredWaiters: Map<string, (() => void)[]> = new Map<string, (() => void)[]>();
+
+  /** 「书 + 章」→ 这一章暂时跳过的插件。只记到关书为止，用来对照处理前的正文。 */
+  private static skipped: Map<string, string[]> = new Map<string, string[]>();
+
+  static skippedIds(bookUrl: string, chapterIndex: number): string[] {
+    return PluginContentBridge.skipped.get(`${bookUrl}|${chapterIndex}`) || [];
+  }
+
+  static setSkipped(bookUrl: string, chapterIndex: number, pluginId: string, skip: boolean): void {
+    const ids = PluginContentBridge.skippedIds(bookUrl, chapterIndex).filter((id: string): boolean => id !== pluginId);
+    if (skip) ids.push(pluginId);
+    if (ids.length > 0) PluginContentBridge.skipped.set(`${bookUrl}|${chapterIndex}`, ids.sort());
+    else PluginContentBridge.skipped.delete(`${bookUrl}|${chapterIndex}`);
+  }
 
   static install(): void {
     if (PluginContentBridge.installed) return;
@@ -260,8 +278,10 @@ export class PluginContentBridge {
     const deferred: PluginDeferredTask[] = [];
     const afterReturn: PluginDeferredTask[] = [];
 
+    const skipped = PluginContentBridge.skippedIds(book?.bookUrl || '', chapterIndex);
     for (const bound of PluginContentBridge.processorsFor(book)) {
       const pluginId = bound.plugin.manifest.id;
+      if (skipped.includes(pluginId)) continue;
       const failureKey = PluginContentBridge.failureKey(pluginId, book?.bookUrl || '', chapterIndex);
       const settled = PluginContentBridge.deferredSettled.delete(failureKey);
       if ((PluginContentBridge.failedUntil.get(failureKey) || 0) > Date.now()) {
@@ -280,13 +300,14 @@ export class PluginContentBridge {
       try {
         result.text = await PluginContentBridge.transformPreservingMarkers(
           result.text,
-          async (plainText: string): Promise<string> => {
+          async (plainText: string, markerOffsets: PluginMarkerOffset[]): Promise<string> => {
             const res = await PluginRegistry.getInstance().invokePlugin<unknown>(
               pluginId,
               bound.contribution.handler,
               {
                 text: plainText,
                 content: plainText,
+                markerOffsets,
                 bookUrl: bookFields['bookUrl'],
                 bookName: bookFields['bookName'],
                 author: bookFields['author'],
@@ -301,6 +322,7 @@ export class PluginContentBridge {
               const r = res.data as Record<string, unknown>;
               task = PluginContentBridge.parseDeferred(pluginId, r['deferred']);
               follow = PluginContentBridge.parseDeferred(pluginId, r['afterReturn']);
+              if (r['titleInImage'] === true) result.titleInImage = true;
               if (typeof r['content'] === 'string') return r['content'];
               if (typeof r['text'] === 'string') return r['text'];
             }
@@ -609,6 +631,11 @@ export class PluginContentBridge {
 
   /** 读者换了章或关了书：停掉离得远的补全。前后各一章留着，那是刚读过或已经预先准备好的。chapterIndex 为 -1 表示关书。 */
   static readerMoved(bookUrl: string, chapterIndex: number): void {
+    if (chapterIndex < 0) {
+      for (const key of Array.from(PluginContentBridge.skipped.keys())) {
+        if (key.startsWith(`${bookUrl}|`)) PluginContentBridge.skipped.delete(key);
+      }
+    }
     for (const run of Array.from(PluginContentBridge.deferredRuns.values())) {
       const near = run.bookUrl === bookUrl && chapterIndex >= 0 && Math.abs(run.chapterIndex - chapterIndex) <= 1;
       if (!near && (run.bookUrl === bookUrl || chapterIndex >= 0)) run.token.cancel();
@@ -626,22 +653,55 @@ export class PluginContentBridge {
     PluginReaderSignals.emitContentInvalidated(bookUrl, chapterIndex, true);
   }
 
+  /**
+   * 插件自己写的互动标记里，只有热评、不要气泡的那种写作 cardOnly: true；阅读器认的是内部写法 c: 1，在这里换过去。
+   * 没写按钮文字又带热评原文的，本来就没有气泡可画，一并按只画卡片处理，免得冒出“打开”气泡。
+   */
+  static normalizeInteractionMarkers(text: string): string {
+    if (!text.includes(encodeURIComponent(PLUGIN_INTERACTION_URL_PREFIX))) return text;
+    return text.replace(ACTION_MARKER_RE, (marker: string, encoded: string): string => {
+      if (!encoded.includes('preview')) return marker;
+      try {
+        const record = JSON.parse(decodeURIComponent(encoded)) as Record<string, Object>;
+        if (!String(record['url'] || '').startsWith(PLUGIN_INTERACTION_URL_PREFIX) || record['c'] === 1 ||
+          !String(record['preview'] || '').trim()) return marker;
+        if (record['cardOnly'] !== true && String(record['label'] || '').trim()) return marker;
+        record['c'] = 1;
+        record['label'] = '热评';
+        delete record['cardOnly'];
+        return `[[LEGADO_READER_ACTION_V3:${encodeURIComponent(JSON.stringify(record))}]]`;
+      } catch (_) {
+        return marker;
+      }
+    });
+  }
+
   /** 宿主标记换成占位符后交给 transformSegment，结果里再换回来；transformSegment 抛错时原样抛出。 */
   static async transformPreservingMarkers(
     input: string,
-    transformSegment: (segment: string) => Promise<string>
+    transformSegment: (segment: string, offsets: PluginMarkerOffset[]) => Promise<string>
   ): Promise<string> {
     const markers: string[] = [];
+    const offsets: PluginMarkerOffset[] = [];
+    let shift = 0;
     const placeholderPrefix = '\uE000QYM_';
     const placeholderSuffix = '_\uE001';
     PROTECTED_MARKER_RE.lastIndex = 0;
-    const masked = input.replace(PROTECTED_MARKER_RE, (match: string): string => {
-      const idx = markers.length;
+    const masked = input.replace(PROTECTED_MARKER_RE, (match: string, start: number): string => {
+      const placeholder = `${placeholderPrefix}${markers.length}${placeholderSuffix}`;
       markers.push(match);
-      return `${placeholderPrefix}${idx}${placeholderSuffix}`;
+      offsets.push({
+        maskedStart: start - shift,
+        maskedEnd: start - shift + placeholder.length,
+        originalStart: start,
+        originalEnd: start + match.length,
+        type: match.startsWith('[[LEGADO_EPUB_IMAGE:') ? 'image' : 'action'
+      });
+      shift += match.length - placeholder.length;
+      return placeholder;
     });
 
-    const transformed = await transformSegment(masked);
+    const transformed = PluginContentBridge.normalizeInteractionMarkers(await transformSegment(masked, offsets));
     if (markers.length === 0) return transformed;
     return transformed.replace(
       /\uE000QYM_(\d+)_\uE001/g,

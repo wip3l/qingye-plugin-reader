@@ -800,7 +800,7 @@ const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () =>
 // 12. reader.invalidateContent：权限、正文处理链内禁用、参数、限流
 {
   const requested = [];
-  const port = { ...mockPortBase(), invalidateReaderContent: async (index) => { requested.push(index); return index < 10; } };
+  const port = { ...mockPortBase(), invalidateReaderContent: async (index, _id, loaded) => { requested.push(loaded ? 'loaded' : index); return index < 10; } };
   const dispatcher = new PluginHostDispatcher(port, () => ({}), async () => {});
   const processorManifest = validatePluginManifest({
     format: 'qyplugin', formatVersion: 1, id: 'io.test.processor', name: 'P', version: '1.0.0', runtime: 'js', main: 'index.js',
@@ -811,12 +811,43 @@ const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () =>
   assert.equal(await run({}), true);
   assert.equal(await run({ chapterIndex: 3 }), true);
   assert.equal(await run({ chapterIndex: 30 }), false);
-  assert.deepEqual(requested, [-1, 3, 30]);
+  assert.equal(await run({ scope: 'loaded' }), true);
+  assert.deepEqual(requested, [-1, 3, 30, 'loaded']);
+  await assert.rejects(run({ scope: 'all' }), /scope/);
   await assert.rejects(run({}, { contentPipeline: true }), /deferred/);
   await assert.rejects(run({ chapterIndex: 1.5 }), /非负整数/);
   await assert.rejects(run({}, undefined, baseManifest), /reader\.content/);
-  for (let i = 0; i < 17; i++) await run({});
+  for (let i = 0; i < 16; i++) await run({});
   await assert.rejects(run({}), /每分钟最多 20 次/);
+}
+
+// 13. reader.setStyleRules：权限、整组检查、正文处理链内禁用
+{
+  const saved = [];
+  const port = { ...mockPortBase(), setPluginStyleRules: async (id, bookUrl, rules) => { saved.push([id, bookUrl, rules]); return { active: true, reason: '', rules: [] }; },
+    getPluginStyleState: async () => ({ active: false, reason: 'noBook', rules: [] }) };
+  const dispatcher = new PluginHostDispatcher(port, () => ({}), async () => {});
+  const manifest = validatePluginManifest({
+    format: 'qyplugin', formatVersion: 1, id: 'io.test.style', name: 'S', version: '1.0.0', runtime: 'js', main: 'index.js',
+    permissions: ['reader.style'], domains: [], contributes: { tools: [{ id: 't', title: 'T', panel: 'assets/t.html' }] }
+  });
+  const run = async (method, meta, options, target = manifest) => JSON.parse(
+    (await dispatcher.dispatch(target, '/tmp/p', method, JSON.stringify(meta), undefined, options)).metaJson);
+  const good = { id: 'a', pattern: '【.+?】', weight: 600, color: '#aabbcc', colorDark: '#112233' };
+  assert.equal((await run('reader.setStyleRules', { rules: [good, { id: 'b', pattern: '^信', indent: 0 }], bookUrl: 'book://1' })).active, true);
+  assert.deepEqual([saved[0][0], saved[0][1], saved[0][2][0].color, saved[0][2][1].indent], ['io.test.style', 'book://1', '#AABBCC', 0]);
+  await run('reader.setStyleRules', { rules: [] });
+  assert.deepEqual([saved[1][1], saved[1][2].length], ['', 0]);
+  for (const [rules, expected] of [['x', /规则数组/], [[good, good], /重复/], [[{ ...good, id: '中' }], /id 只能/],
+    [[{ ...good, pattern: '(' }], /正则写错/], [[{ ...good, pattern: 'a'.repeat(301) }], /最多 300/], [[{ ...good, weight: 50 }], /weight/],
+    [[{ ...good, sizeScale: 3 }], /sizeScale/], [[{ ...good, color: 'red' }], /#RRGGBB/], [[{ id: 'a', pattern: 'x' }], /没有写任何样式/],
+    [[{ id: 'a', pattern: 'x', weight: 600, colorDark: '#112233' }], /浅色/], [Array.from({ length: 21 }, (_, i) => ({ ...good, id: `r${i}` })), /最多 20 条/]]) {
+    await assert.rejects(run('reader.setStyleRules', { rules }), expected);
+  }
+  assert.equal(saved.length, 2, '有一条不对就整组不存');
+  await assert.rejects(run('reader.setStyleRules', { rules: [good] }, { contentPipeline: true }), /正文处理函数/);
+  await assert.rejects(run('reader.setStyleRules', { rules: [good] }, undefined, baseManifest), /reader\.style/);
+  assert.equal((await run('reader.getStyleRules', {})).reason, 'noBook');
 }
 
 console.log('plugin-capability-guard-check passed');

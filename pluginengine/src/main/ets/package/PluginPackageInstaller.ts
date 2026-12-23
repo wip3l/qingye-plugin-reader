@@ -91,6 +91,7 @@ const RISK_NOTE_PERMISSIONS: PluginPermission[] = [
   'bookshelf.list',
   'annotations.read',
   'annotations.write',
+  'reader.style',
   'secrets',
   'network.lan',
   'webview.verify',

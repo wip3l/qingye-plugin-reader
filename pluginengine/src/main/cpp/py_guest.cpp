@@ -482,11 +482,23 @@ class _ReaderNamespace:
     def get_content_task(self, chapter_index=None):
         return _raw_call('reader.getContentTask', {} if chapter_index is None else {'chapterIndex': int(chapter_index)})
     getContentTask = get_content_task
-    def invalidate_content(self, chapter_index=None):
-        if chapter_index is None:
-            return _raw_call('reader.invalidateContent', {})
-        return _raw_call('reader.invalidateContent', {'chapterIndex': int(chapter_index)})
+    def invalidate_content(self, chapter_index=None, scope=None):
+        meta = {}
+        if chapter_index is not None:
+            meta['chapterIndex'] = int(chapter_index)
+        if scope is not None:
+            meta['scope'] = str(scope)
+        return _raw_call('reader.invalidateContent', meta)
     invalidateContent = invalidate_content
+    def set_style_rules(self, rules, book_url=None):
+        meta = {'rules': list(rules or [])}
+        if book_url is not None:
+            meta['bookUrl'] = str(book_url)
+        return _raw_call('reader.setStyleRules', meta)
+    setStyleRules = set_style_rules
+    def get_style_rules(self):
+        return _raw_call('reader.getStyleRules', {})
+    getStyleRules = get_style_rules
     def get_annotations(self, chapter_index=-1):
         return _raw_call('reader.getAnnotations', {'chapterIndex': int(chapter_index)})
     getAnnotations = get_annotations
@@ -502,6 +514,14 @@ class _ReaderNamespace:
     def delete_annotations(self, ids):
         return _raw_call('reader.deleteAnnotations', {'ids': [str(i) for i in (ids or [])]})
     deleteAnnotations = delete_annotations
+    def update_annotation(self, ann_id, patch):
+        meta = dict(patch or {})
+        meta['id'] = str(ann_id or '')
+        return _raw_call('reader.updateAnnotation', meta)
+    updateAnnotation = update_annotation
+    def update_annotations(self, updates):
+        return _raw_call('reader.updateAnnotations', {'updates': list(updates or [])})
+    updateAnnotations = update_annotations
     def get_bookmarks(self):
         return _raw_call('reader.getBookmarks', {})
     getBookmarks = get_bookmarks
@@ -515,6 +535,8 @@ class _BookshelfNamespace:
             'offset': int(offset), 'limit': int(limit),
             'startedOnly': bool(started_only), 'includeReadTime': bool(include_read_time)
         })
+    def has(self, book_url):
+        return _raw_call('bookshelf.has', {'bookUrl': str(book_url or '')})
     def open_book(self, book_url, chapter_index=None):
         meta = {'bookUrl': str(book_url or '')}
         if chapter_index is not None:
@@ -523,6 +545,8 @@ class _BookshelfNamespace:
     openBook = open_book
 
 class _SourceNamespace:
+    def restore(self):
+        return _raw_call('source.restore', {})
     def get_summary(self):
         return _raw_call('source.getSummary', {})
     getSummary = get_summary

@@ -149,6 +149,11 @@ export class PluginRegistry {
     this.bumpRevision();
   }
 
+  /** 影子书源在登记表之外被补回：让书源、发现等页面重新读一遍。 */
+  notifySourcesChanged(): void {
+    this.bumpRevision();
+  }
+
   private bumpRevision(): void {
     this.revision++;
     for (const fn of this.listeners) {
@@ -672,6 +677,9 @@ export class PluginRegistry {
     } catch (_) {}
     try {
       if (port.clearPluginCookies) await port.clearPluginCookies(pluginId);
+    } catch (_) {}
+    try {
+      if (port.clearPluginStyleRules) await port.clearPluginStyleRules(pluginId);
     } catch (_) {}
     try {
       if (port.setPluginDomainGrants) await port.setPluginDomainGrants(pluginId, []);

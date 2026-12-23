@@ -1,9 +1,10 @@
 import { Book, SourceEventCallback } from '@legado/sourceengine';
+import { PluginShelfEvents } from '../core/plugin/PluginShelfEvents';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { HdsFeedback } from './HdsFeedback';
 
 /**
- * 书籍加入、移出书架时通知书源的事件回调（兼容书源的 eventListener）。
+ * 书籍加入、移出书架时通知书源的事件回调（兼容书源的 eventListener），以及订阅了书架事件的插件。
  *
  * 只在用户自己加入或移除时调用：试读占位、云同步、换源清理这些不是用户对这本书的决定，不通知。
  * 调用不等待结果，回调失败也不影响书架操作；书源脚本给出的提示照常弹出。
@@ -20,6 +21,7 @@ export class SourceShelfEvents {
 
   private static notify(book: Book | null | undefined, event: string): void {
     if (!book || !book.origin) return;
+    PluginShelfEvents.changed(book, event === SourceEventCallback.ADD_BOOK_SHELF);
     SourceShelfEvents.run(book, event).catch((error: Object): void => {
       console.warn('[SourceShelfEvents] failed:', event, error);
     });

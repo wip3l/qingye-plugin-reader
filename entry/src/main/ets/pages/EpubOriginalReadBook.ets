@@ -117,7 +117,10 @@ import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { fileUri } from '../platform/FileUri';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/EpubFixedLayout';
+import { PluginProgressEvents, PluginSavedPosition } from '../core/plugin/PluginProgressEvents';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginAnnotationClickReply, PluginThoughtSheet } from '../core/plugin/PluginThoughtSheet';
+import { ReaderThoughtSheet } from '../components/reader/ReaderThoughtSheet';
 import { PluginReaderSession, PluginReaderSnapshot } from '../core/plugin/PluginReaderSession';
 import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 
@@ -488,6 +491,12 @@ struct EpubOriginalReadBookPage {
   @State zoom: number = 100;
   @State showNotePopup: boolean = false;
   @State showNoteSheet: boolean = false;
+  /** 点了插件画的划线、插件给了想法数据时弹的面板。 */
+  @State showThoughtSheet: boolean = false;
+  @State thoughtExcerpt: boolean = false;
+  private thoughtSheet: PluginThoughtSheet = new PluginThoughtSheet();
+  private thoughtAnnotation: BookAnnotation | null = null;
+  private thoughtBounds: string = '';
   @State noteX: number = 0;
   @State noteY: number = 0;
   @State notePlacement: Placement = Placement.Bottom;
@@ -1370,8 +1379,17 @@ struct EpubOriginalReadBookPage {
       return;
     }
     const chapterIndex = this.chapterIndex;
-    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((handled: boolean): void => {
-      if (handled || !this.alive || chapterIndex !== this.chapterIndex || this.menuVisible || this.activePanel) return;
+    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((reply: PluginAnnotationClickReply): void => {
+      if ((reply.handled && !reply.sheet) || !this.alive || chapterIndex !== this.chapterIndex || this.menuVisible ||
+        this.activePanel) return;
+      if (reply.sheet) {
+        this.thoughtSheet = reply.sheet;
+        this.thoughtAnnotation = annotation;
+        this.thoughtBounds = bounds;
+        this.thoughtExcerpt = annotation.excerpt;
+        this.showThoughtSheet = true;
+        return;
+      }
       openDefault();
     });
   }
@@ -1439,6 +1457,7 @@ struct EpubOriginalReadBookPage {
   }
 
   private async saveAnnotation(annotation: BookAnnotation): Promise<void> {
+    if (annotation.sourcePluginId) annotation.userEdited = true;
     try {
       await appDb.updateBookAnnotation(annotation);
     } catch (error) {
@@ -3909,6 +3928,15 @@ struct EpubOriginalReadBookPage {
       latest.putVariable(READER_FONT_KEY, fontChoice);
       latest.putVariable(READER_FONT_SCOPE_KEY, fontScope);
       await appDb.updateBookReadingProgress(bookUrl, title, index, page, readTime, latest.variable, positionChanged);
+      if (positionChanged) {
+        const source = await this.nativeText(index);
+        const chapter = this.chapters[index];
+        PluginProgressEvents.saved(latest, index, offset, (): PluginSavedPosition => ({
+          chapterIndex: index, chapterTitle: chapter?.title || title, chapterCount: this.chapters.length,
+          chapterUrl: chapter?.url || '', source, offset, title: '', atEnd: count > 0 && page >= count - 1,
+          fraction: Number(spot.fraction) || 0
+        }));
+      }
       if (notify) AppStorage.setOrCreate('shelfUpdateTime', Date.now());
       this.reloadRecentReadCard(this.closing);
     });
@@ -5031,6 +5059,35 @@ struct EpubOriginalReadBookPage {
   }
 
   @Builder
+  thoughtSheetContent() {
+    ReaderThoughtSheet({
+      sheet: this.thoughtSheet,
+      dark: this.darkMode,
+      excerpt: this.thoughtExcerpt,
+      onAction: (action: string): void => this.onThoughtAction(action)
+    })
+  }
+
+  private onThoughtAction(action: string): void {
+    const annotation = this.thoughtAnnotation;
+    if (!annotation) return;
+    if (action === PluginThoughtSheet.COPY) {
+      const copy = annotation.clone();
+      copy.quote = this.thoughtSheet.quote;
+      ReaderAnnotationShare.copy(copy);
+    } else if (action === PluginThoughtSheet.EXCERPT) {
+      annotation.excerpt = !annotation.excerpt;
+      annotation.updateTime = Date.now();
+      this.thoughtExcerpt = annotation.excerpt;
+      this.saveAnnotation(annotation);
+      HdsFeedback.showToast(annotation.excerpt ? '已加入摘录' : '已移出摘录');
+    } else {
+      this.showThoughtSheet = false;
+      this.openAnnotation(annotation, ReaderAnnotationLayerMode.PANEL, action === PluginThoughtSheet.NOTE, this.thoughtBounds);
+    }
+  }
+
+  @Builder
   webSlot(slotId: number) {
     Web({ src: 'about:blank', controller: this.slots[slotId].controller, incognitoMode: true })
       .width('100%')
@@ -5270,6 +5327,14 @@ struct EpubOriginalReadBookPage {
           }, this.notePlacement, this.darkMode, ThemeRuntime.accentColor(this.darkMode), () => {
             this.showNotePopup = false;
           }))
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showThoughtSheet, this.thoughtSheetContent(),
+          this.sheetOptions((): void => { this.showThoughtSheet = false; }))
 
       Column()
         .width(1)

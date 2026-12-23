@@ -1,0 +1,46 @@
+import { Book } from '@legado/sourceengine';
+import { PluginRegistry } from '@legado/pluginengine';
+import { AppDatabase } from '../../model/data/AppDatabase';
+import { PluginReaderEventBridge } from './PluginReaderEventBridge';
+
+/**
+ * 用户把书加入、移出书架，作为 readerEvents 的 shelfAdd / shelfRemove 发给插件。
+ * 跟着 SourceShelfEvents 走，所以云同步、恢复备份、换源清理、试读占位都不算；那边在写库之前就通知，
+ * 这里等书架真的变成那样再发，没保存成功或马上又撤销的不发。
+ */
+export class PluginShelfEvents {
+  private static readonly CONFIRM_DELAYS_MS: number[] = [200, 400, 800, 1600, 3000];
+
+  static changed(book: Book, added: boolean): void {
+    if (!book.bookUrl || book.origin === 'local' || book.isPrivate) return;
+    if (PluginRegistry.getInstance().getReaderEventListeners(added ? 'shelfAdd' : 'shelfRemove').length === 0) return;
+    PluginShelfEvents.confirm(book, added, 0);
+  }
+
+  private static confirm(book: Book, added: boolean, attempt: number): void {
+    if (attempt >= PluginShelfEvents.CONFIRM_DELAYS_MS.length) return;
+    setTimeout((): void => {
+      PluginShelfEvents.check(book, added).then((settled: boolean): void => {
+        if (!settled) PluginShelfEvents.confirm(book, added, attempt + 1);
+      }).catch((error: Error): void => {
+        console.warn('[PluginShelfEvents] 读取书架状态失败:', error);
+      });
+    }, PluginShelfEvents.CONFIRM_DELAYS_MS[attempt]);
+  }
+
+  private static async check(book: Book, added: boolean): Promise<boolean> {
+    const db = AppDatabase.getInstance();
+    const stored = await db.getBook(book.bookUrl);
+    if ((!!stored && !stored.pendingAddToShelf) !== added) return false;
+    const target = stored || book;
+    const chapterUrl = added && PluginReaderEventBridge.hasOwner(target) ?
+      (await db.getBookChapters(book.bookUrl))[target.durChapterIndex]?.url || '' : '';
+    PluginReaderEventBridge.deliver(added ? 'shelfAdd' : 'shelfRemove', target, target.durChapterIndex,
+      target.durChapterTitle, target.totalChapterNum, (pluginId: string): Record<string, Object> => {
+        const extra: Record<string, Object> = { 'origin': target.origin, 'started': Book.hasStartedReading(target) };
+        if (chapterUrl && PluginReaderEventBridge.owns(pluginId, target)) extra['chapterUrl'] = chapterUrl;
+        return extra;
+      });
+    return true;
+  }
+}

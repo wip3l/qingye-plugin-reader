@@ -15,7 +15,7 @@ const timers = new Map(), writes = [];
 const sandbox = vm.createContext({ console, Date, BookContentProgress: { write() {} }, px2vp: n => n / 2,
   LengthMetrics: { vp: n => n }, ScrollAlign: { START: 0 },
   setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id),
-  ReaderProgressCheckpoint: { canWrite: () => owner },
+  ReaderProgressCheckpoint: { canWrite: () => owner }, PluginProgressEvents: { saved() {} },
   ReaderTtsFloatingSession: { isOwner: () => false },
   Book: { hasStartedReading: book => book.getVariable('readStarted') === '1' },
   AppDatabase: { getInstance: () => ({ updateBookReadingProgress: async (...args) => writes.push(args) }) },
@@ -99,7 +99,7 @@ function fixture() {
     reloadRecentReadCardLater() {}, finishReaderInitialOpening() {}, setCurrentPageText() {},
     scheduleReaderContinuousPositionUpdate() {}, ensureReaderContinuousNeighbors() {},
     shouldRenderTtsFocus: () => false, settleCommittedLocalPageTurnForCheckpoint() {},
-    clearReaderPagedProgressSaveTimer() {}, ttsProgressSaveTimerId: -1,
+    clearReaderPagedProgressSaveTimer() {}, ttsProgressSaveTimerId: -1, readerLayoutChapterTitle: () => '',
   });
   r.contentPageEnds = [1800, 3600];
   return { r, book, layout, paragraphs, variable };

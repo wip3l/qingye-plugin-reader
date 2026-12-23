@@ -6,6 +6,7 @@ import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginRegistry } from '@legado/pluginengine';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
 import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginProgressEvents } from '../core/plugin/PluginProgressEvents';
 import { PluginTtsBridge } from '../core/plugin/PluginTtsBridge';
 import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { LocalBookService } from '../core/book/LocalBookService';
@@ -98,6 +99,7 @@ import { SourceErrorState } from '../core/book/SourceErrorState';
 import { PluginCookieJars } from '../core/plugin/PluginCookieJar';
 import { PluginCookiePreferences } from '../core/plugin/PluginCookiePreferences';
 import { PluginDomainGrants } from '../core/plugin/PluginDomainGrants';
+import { PluginStyleRules } from '../core/plugin/PluginStyleRules';
 import { ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
@@ -234,6 +236,7 @@ export default class EntryAbility extends UIAbility {
     // 插件请求（plugin:// 来源）的 Cookie 按插件分库，书源仍用全局 ArkWeb Cookie。
     PluginCookieJars.configure(new PluginCookiePreferences(this.context.getApplicationContext()));
     PluginDomainGrants.configure(this.context.getApplicationContext());
+    PluginStyleRules.configure(this.context.getApplicationContext());
     SourceErrorState.install({ cookies: (sourceUrl: string): SourceCookieJar => PluginCookieJars.forSource(sourceUrl) });
     SourceScriptNotice.setHandler((sourceName: string, message: string): void => {
       HdsFeedback.showToast(sourceName ? `${sourceName}：${message}` : message);
@@ -890,6 +893,7 @@ export default class EntryAbility extends UIAbility {
     // background revision so retained pages do not treat the foreground transition as a settings change.
     AppStorage.setOrCreate<number>('appLifecycleBackgroundRevision', Date.now());
     ReaderProgressCheckpoint.request('ability-background').then(() => {
+      PluginProgressEvents.flush('background');
       // Keep the background upload behind the local checkpoint so it cannot publish a stale page number.
       return CloudSyncCoordinator.syncAutomatically(
         this.context, CloudSyncCoordinator.TRIGGER_BACKGROUND);

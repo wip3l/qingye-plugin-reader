@@ -46,6 +46,7 @@ const VALID_PERMISSIONS = new Set([
   'bookshelf.list',
   'annotations.read',
   'annotations.write',
+  'reader.style',
   'tts',
   'speech',
   'audio.ambient',
@@ -756,7 +757,7 @@ export function validatePluginDirectory(pluginDir) {
     if (contributes.readerEvents && typeof contributes.readerEvents === 'object') {
       const re = contributes.readerEvents;
       const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
-        'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop']);
+        'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove', 'progressSave']);
       const rawEvents = Array.isArray(re.events) ? re.events : [];
       const matched = [];
       for (const ev of rawEvents) {
@@ -790,6 +791,9 @@ export function validatePluginDirectory(pluginDir) {
         }
         if (!act.handler && !act.panel) {
           errors.push(`readerAction "${act.id}" 至少需要指定 handler 或 panel 之一`);
+        }
+        if (act.stateHandler && (act.placement !== 'menu' || manifest.runtime === 'html')) {
+          errors.push(`readerAction "${act.id}" 的 stateHandler 只能用在有脚本的插件的 placement: "menu" 上`);
         }
         if (act.panel && (!isSafeRelPath(act.panel) || !fs.existsSync(path.join(absRoot, act.panel)))) {
           errors.push(`readerActions 面板文件不存在: ${act.panel}`);

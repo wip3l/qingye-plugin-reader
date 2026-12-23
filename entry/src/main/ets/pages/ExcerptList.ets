@@ -458,6 +458,7 @@ struct ExcerptListPage {
       if (this.onShelf(item)) {
         const updated = item.clone();
         updated.excerpt = false;
+        if (updated.sourcePluginId) updated.userEdited = true;
         updated.updateTime = Date.now();
         await appDb.updateBookAnnotation(updated);
       } else {

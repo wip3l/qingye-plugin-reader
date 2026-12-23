@@ -56,6 +56,7 @@ vm.runInContext([
   compile(readEtsModule('utils/ReaderProgressCheckpoint.ets')),
   compile(readEtsModule('core/plugin/PluginReaderSession.ts')),
   compile(readEtsModule('core/plugin/PluginEpubMetadata.ts')),
+  'const PluginReaderEventBridge = { owns: (id, book) => parsePluginShadowSourceUrl(book.origin).pluginId === id };',
   compile(readEtsModule('core/plugin/PluginLibraryBridge.ets')),
   'globalThis.api = { validatePluginManifest, PluginHostDispatcher, PluginReaderSession, PluginEpubMetadata, PluginLibraryBridge, ReaderProgressCheckpoint };'
 ].join('\n'), context);
@@ -187,6 +188,7 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
     version: '1.0.0', runtime: 'js', main: 'index.js', permissions,
     contributes: { readerActions: [{ id: 'a', title: 'A', placement: 'menu', handler: 'h' }] } });
   const calls = [];
+  const asked = [];
   const dispatcher = new PluginHostDispatcher({
     isWebParseEnabled: () => true,
     getActiveBookContext: async () => null,
@@ -194,7 +196,11 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
     getBookToc: async (url, allow) => { calls.push([url, allow]); return makeChapters('T'); },
     getChapterTexts: async (indexes) => indexes.map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
     listShelfBooks: async (request) => request,
-    openShelfBook: async (url, index) => { calls.push([url, index]); return true; }
+    openShelfBook: async (url, index) => { calls.push([url, index]); return true; },
+    platformName: () => 'harmonyos',
+    isDarkMode: () => false,
+    isBookOnShelf: async (url, id, any) => { asked.push([url, id, any]); return true; },
+    restorePluginSources: async (id) => { asked.push(['restore', id]); return 2; }
   });
   const run = async (permissions, method, meta = {}, options = undefined) =>
     JSON.parse((await dispatcher.dispatch(manifest(permissions), '/tmp/p', method, JSON.stringify(meta), undefined, options)).metaJson);
@@ -215,5 +221,26 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal(await run(['bookshelf.list'], 'bookshelf.openBook', { bookUrl: 'a' }), true);
   assert.equal(await run(['bookshelf.list'], 'bookshelf.openBook', { bookUrl: 'a', chapterIndex: 7 }), true);
   assert.deepEqual(calls, [['a', -1], ['a', 7]]);
+  await assert.rejects(run([], 'bookshelf.has', { bookUrl: 'a' }), /bookshelf\.read/);
+  await assert.rejects(run(['bookshelf.read'], 'bookshelf.has', { bookUrl: ' ' }), /bookUrl/);
+  assert.equal(await run(['bookshelf.read'], 'bookshelf.has', { bookUrl: 'a' }, { interactive: false }), true);
+  await run(['bookshelf.read', 'bookshelf.list'], 'bookshelf.has', { bookUrl: 'a' });
+  await assert.rejects(run([], 'source.restore', {}, { interactive: false }), /前台交互/);
+  assert.equal(await run([], 'source.restore'), 2);
+  assert.deepEqual(asked, [['a', 'io.test.library', false], ['a', 'io.test.library', true], ['restore', 'io.test.library']]);
+  const info = await run([], 'env.info');
+  assert.deepEqual([info.capabilities.shelfEvents, info.capabilities.progressEvents, info.capabilities.sourceRestore], [true, true, true]);
+}
+{
+  // 在不在书架上：试读的不算；别的书源的书没有权限时抛错而不是答“不在”；私密书只在正读着时才答。
+  shelf.length = 0;
+  engine.book = null;
+  shelf.push(makeBook('own', { origin: 'plugin://io.test/x' }), makeBook('trial', { origin: 'plugin://io.test/x', pendingAddToShelf: true }),
+    makeBook('other'), makeBook('secret', { isPrivate: true }));
+  const has = (url, any = false) => PluginLibraryBridge.onShelf({}, url, 'io.test', any);
+  assert.deepEqual([await has('own'), await has('trial')], [true, false]);
+  await assert.rejects(has('other'), /bookshelf\.list/);
+  await assert.rejects(has('nowhere'), /bookshelf\.list/);
+  assert.deepEqual([await has('other', true), await has('nowhere', true), await has('secret', true)], [true, false, false]);
 }
 console.log('plugin-library-check passed');

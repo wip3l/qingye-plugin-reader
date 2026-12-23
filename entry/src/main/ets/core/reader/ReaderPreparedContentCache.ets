@@ -86,6 +86,17 @@ export class ReaderPreparedContentCache {
     ReaderPreparedContentCache.forgetPrefix(`${bookUrl}|${chapterIndex}_`);
   }
 
+  /** 这本书缓存着哪些章（含正在准备的）。 */
+  static chapters(bookUrl: string): number[] {
+    const prefix = `${bookUrl}|`;
+    const result = new Set<number>();
+    for (const key of Array.from(ReaderPreparedContentCache.entries.keys())
+      .concat(Array.from(ReaderPreparedContentCache.pending.keys()))) {
+      if (key.startsWith(prefix)) result.add(Number.parseInt(key.substring(prefix.length), 10));
+    }
+    return Array.from(result).filter((index: number): boolean => index >= 0);
+  }
+
   private static forgetPrefix(prefix: string): void {
     for (const key of Array.from(ReaderPreparedContentCache.pending.keys())) {
       if (key.startsWith(prefix)) ReaderPreparedContentCache.pending.delete(key);

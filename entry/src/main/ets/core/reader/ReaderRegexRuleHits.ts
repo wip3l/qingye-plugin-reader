@@ -132,6 +132,11 @@ export class ReaderRegexRuleHits {
   /** 影子对比时这次 collect 的汇总（collect 之外单独调 ranges 时为空）。 */
   private static shadowTally: ReaderRegexShadowTally | null = null;
 
+  /** 这条正则是不是因为太慢，这次运行里不再用了。 */
+  static isSlow(pattern: string, crossParagraph: boolean): boolean {
+    return ReaderRegexRuleHits.slowPatterns.has(`${crossParagraph ? 'x' : '-'}${pattern}`);
+  }
+
   /** 检查脚本用：清掉“太慢不再用”的记录。 */
   static resetSlowPatterns(): void {
     ReaderRegexRuleHits.slowPatterns.clear();

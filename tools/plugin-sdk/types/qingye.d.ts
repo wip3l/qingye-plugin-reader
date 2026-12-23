@@ -5,7 +5,11 @@
 
 export interface QingyeEnvInfo {
   pluginId: string;
+  /** 插件自己的版本。 */
   version: string;
+  /** 宿主应用的版本名（如 `1.1.8`）与每次发版递增的版本号；旧宿主没有。 */
+  hostVersion?: string;
+  hostBuild?: number;
   platform: 'harmonyos' | 'node';
   darkMode: boolean;
   locale: string;
@@ -82,6 +86,28 @@ export interface QingyeEnvInfo {
     readerChapterText?: boolean;
     /** `qingye.bookshelf`（需 `bookshelf.list`）。 */
     bookshelfList?: boolean;
+    /** `reader.updateAnnotation(s)`，`getAnnotations` 带 `prefix` / `suffix` / `underlineWidth` / `userEdited`。 */
+    annotationUpdate?: boolean;
+    /** `contentProcessor` 入参的 `markerOffsets`；划线原文可以跨过占位符。 */
+    contentOffsetMap?: boolean;
+    /** 互动标记的 `cardOnly`：只画热评卡，不画气泡。 */
+    commentCardOnly?: boolean;
+    /** `readerEvents` 的 `shelfAdd` / `shelfRemove`，书籍上下文里的 `inShelf`，`bookshelf.has`。 */
+    shelfEvents?: boolean;
+    /** `readerEvents` 的 `progressSave`。 */
+    progressEvents?: boolean;
+    /** `source.restore`。 */
+    sourceRestore?: boolean;
+    /** `contentProcessor` 返回的 `titleInImage`。 */
+    titleInImage?: boolean;
+    /** `reader.invalidateContent({ scope: 'loaded' })`。 */
+    invalidateLoaded?: boolean;
+    /** `readerActions` 的 `stateHandler`。 */
+    readerActionState?: boolean;
+    /** `reader.setStyleRules` / `getStyleRules`。 */
+    styleRules?: boolean;
+    /** `annotationClick` 可以返回 `{ sheet }`，由宿主弹「划线想法」面板。 */
+    annotationSheet?: boolean;
   };
 }
 
@@ -343,6 +369,8 @@ export interface QingyeBookContext {
   nextChapterTitle?: string;
   /** 阅读页现在是否开着这本书；false 表示这是刚关掉的那一本。 */
   open?: boolean;
+  /** 已加入书架；试读、还没决定要不要加入的为 false。 */
+  inShelf?: boolean;
 }
 
 export interface QingyeTocOptions {
@@ -449,7 +477,17 @@ export interface QingyeAnnotationItem {
   excerpt?: boolean;
   /** 出现在划线列表与统计里 */
   listed?: boolean;
+  prefix?: string;
+  suffix?: string;
+  /** 线宽（vp）；0 为跟随字号 */
+  underlineWidth?: number;
+  /** 读者改过这条插件画的线（颜色、样式、笔记或摘录）；重画时请保留它 */
+  userEdited?: boolean;
 }
+
+/** `reader.updateAnnotation` 的改动；没写的字段不动。 */
+export type QingyeAnnotationPatch = Pick<QingyeAddAnnotationSpec, 'selectedText' | 'noteText' | 'color' | 'opacity' | 'style' |
+  'underlineWidth' | 'listed' | 'excerpt' | 'startOffset' | 'endOffset' | 'prefix' | 'suffix'>;
 
 export interface QingyeAddAnnotationSpec {
   chapterIndex?: number;
@@ -1587,7 +1625,11 @@ export interface QingyeHostNamespace {
      * 让当前书的某一章重新走一遍正文处理并就地重排（需 `reader.content`，且插件声明了 `contentProcessor`）。
      * 省略 `chapterIndex` 指当前阅读章节；没有打开书、章节越界返回 false。每分钟最多 20 次，正文处理函数里不能调用。
      */
-    invalidateContent(options?: { chapterIndex?: number } | number): boolean;
+    invalidateContent(options?: { chapterIndex?: number; scope?: 'chapter' | 'loaded' } | number): boolean;
+    /** 整组替换本插件的正文样式规则，需 `reader.style`。省略 `bookUrl` 是所有书通用的一组；空数组删除那一组。 */
+    setStyleRules(rules: QingyeStyleRule[], options?: { bookUrl?: string }): QingyeStyleState;
+    /** 规则在打开着的这本书上生效没有。 */
+    getStyleRules(): QingyeStyleState;
     /** 本插件在当前书某一章的后台补全状态（需 `reader.content`）；没跑过时为 null。省略章节指当前阅读章节。 */
     getContentTask(chapterIndex?: number): QingyeContentTaskState | null;
     getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
@@ -1597,11 +1639,17 @@ export interface QingyeHostNamespace {
     addAnnotations(specs: QingyeAddAnnotationSpec[]): (string | null)[];
     /** 返回实际删掉的条数。 */
     deleteAnnotations(ids: string[]): number;
+    /** 改当前书的一条划线，没写的字段不动；没有这条时返回 false。 */
+    updateAnnotation(id: string, patch: QingyeAnnotationPatch): boolean;
+    /** 一次最多 200 条，要么全部写入要么都不写；返回各条是否找到并改了。 */
+    updateAnnotations(updates: ({ id: string } & QingyeAnnotationPatch)[]): boolean[];
     getBookmarks(): QingyeBookmarkItem[];
     addBookmark(spec: QingyeAddBookmarkSpec): boolean;
   };
-  /** 需 `bookshelf.list`。不含私密书籍和还没加入书架的书。 */
+  /** 除 `has` 外需 `bookshelf.list`。不含私密书籍和还没加入书架的书。 */
   readonly bookshelf: {
+    /** 这本书在不在书架上。需 `bookshelf.read`：可问当前书和本插件内容源的书，问别的书另需 `bookshelf.list`，否则抛错。 */
+    has(bookUrl: string): boolean;
     /** 按最近阅读时间倒序。 */
     list(options?: QingyeShelfListOptions): QingyeShelfPage;
     /** 打开书架上的书，仅限用户前台交互；给了 `chapterIndex` 就从那一章开头读。 */
@@ -1625,6 +1673,8 @@ export interface QingyeHostNamespace {
      * 无需权限，后台脚本也可调用，只能刷新本插件 `contentSource(s)` 声明的源；`sourceId` 与宿主注入 handler 的 `sourceId` 相同，省略则刷新全部。
      */
     invalidate(sourceId?: string): boolean;
+    /** 补回用户在书源管理里删掉的、本插件提供的书源，返回补回的个数。无需权限，仅限用户前台交互。 */
+    restore(): number;
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): QingyeSourceInfo[];
     exploreMenus(sourceId: string): QingyeSourceExploreMenu[];
@@ -1813,6 +1863,18 @@ export interface QingyeContentProcessorPayload {
   author: string;
   chapterIndex: number;
   chapterTitle: string;
+  /** 正文里每个占位符的位置，按先后排列；没有占位符时为空数组。 */
+  markerOffsets?: QingyeMarkerOffset[];
+}
+
+/** 一个占位符在收到的文本里的区间，以及还原标记之后的区间（左闭右开）。 */
+export interface QingyeMarkerOffset {
+  maskedStart: number;
+  maskedEnd: number;
+  originalStart: number;
+  originalEnd: number;
+  /** `image` 插图；`action` 段评气泡、热评卡与书内链接 */
+  type: 'image' | 'action';
 }
 
 /** `contentProcessor` 的对象形返回值。 */
@@ -1829,6 +1891,8 @@ export interface QingyeContentProcessorResult {
    * 不占补全机会，做完也不重排。
    */
   afterReturn?: { handler: string; payload?: Record<string, unknown> };
+  /** 正文开头那张图里已经画了章名：图确认能显示时，这一章不再排原生标题。 */
+  titleInImage?: boolean;
 }
 
 /** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
@@ -1924,18 +1988,24 @@ export interface QingyeWebPanelBridge {
     getChapterText(chapterIndex: number): Promise<string | null>;
     peekChapters(chapterIndexes: number[]): Promise<QingyeChapterText[]>;
     /** 见后台版 `reader.invalidateContent`。 */
-    invalidateContent(options?: { chapterIndex?: number } | number): Promise<boolean>;
+    invalidateContent(options?: { chapterIndex?: number; scope?: 'chapter' | 'loaded' } | number): Promise<boolean>;
+    /** 见后台版 `reader.setStyleRules`。 */
+    setStyleRules(rules: QingyeStyleRule[], options?: { bookUrl?: string }): Promise<QingyeStyleState>;
+    getStyleRules(): Promise<QingyeStyleState>;
     getContentTask(chapterIndex?: number): Promise<QingyeContentTaskState | null>;
     getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
     addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
     deleteAnnotation(id: string): Promise<boolean>;
     addAnnotations(specs: QingyeAddAnnotationSpec[]): Promise<(string | null)[]>;
     deleteAnnotations(ids: string[]): Promise<number>;
+    updateAnnotation(id: string, patch: QingyeAnnotationPatch): Promise<boolean>;
+    updateAnnotations(updates: ({ id: string } & QingyeAnnotationPatch)[]): Promise<boolean[]>;
     getBookmarks(): Promise<QingyeBookmarkItem[]>;
     addBookmark(spec: QingyeAddBookmarkSpec): Promise<boolean>;
   };
   readonly bookshelf: {
     list(options?: QingyeShelfListOptions): Promise<QingyeShelfPage>;
+    has(bookUrl: string): Promise<boolean>;
     openBook(bookUrl: string, options?: { chapterIndex?: number }): Promise<boolean>;
   };
   readonly plugin: {
@@ -1954,6 +2024,8 @@ export interface QingyeWebPanelBridge {
      * 无需权限，不要求点击，只能刷新本插件 `contentSource(s)` 声明的源；`sourceId` 与宿主注入 handler 的 `sourceId` 相同，省略则刷新全部。
      */
     invalidate(sourceId?: string): Promise<boolean>;
+    /** 见后台版同名接口；须由用户点击触发。 */
+    restore(): Promise<number>;
     /** 已启用书源列表（需 `source.read`，以下同）。 */
     list(): Promise<QingyeSourceInfo[]>;
     exploreMenus(sourceId: string): Promise<QingyeSourceExploreMenu[]>;
@@ -2183,6 +2255,62 @@ export interface ReaderActionHandlerRequest {
   bookType: 'text' | 'epub' | 'comic' | 'pdf';
 }
 
+/** 正文局部样式；`weight`、`sizeScale`、`indent`、`color`、`highlight` 至少写一项，没写的跟随读者设置。 */
+export interface QingyeStyleRule {
+  /** 本插件内不能重复；字母、数字、`_`、`.`、`-`，最多 64 个字符 */
+  id: string;
+  /** JavaScript 正则，最多 300 个字符，按 `g` 匹配，默认一段一段地配 */
+  pattern: string;
+  /** 一处命中可以跨段落，最多 12 段 */
+  crossParagraph?: boolean;
+  /** 100–900 的整数 */
+  weight?: number;
+  /** 相对正文字号，0.7–1.6 */
+  sizeScale?: number;
+  /** 以命中文字开头的段落的段首缩进字数，0–4 */
+  indent?: number;
+  /** `#RRGGBB`；深色模式没写 `colorDark` 时也用它 */
+  color?: string;
+  colorDark?: string;
+  highlight?: string;
+  highlightDark?: string;
+}
+
+export interface QingyeStyleState {
+  /** 至少有一条正用在打开着的这本书上 */
+  active: boolean;
+  /** `''` 正常；`noBook` 没打开书；`denied` 用户关掉了；`bookOff` 本书停用了插件；`notApplied` 阅读页还没用上，漫画、PDF、文件排版的 EPUB 一直是它 */
+  reason: '' | 'noBook' | 'denied' | 'bookOff' | 'notApplied';
+  /** `slow`：匹配太慢，应用这次运行期间不再用它 */
+  rules: { id: string; active: boolean; reason: '' | 'slow' }[];
+}
+
+/** `readerActions[].stateHandler` 的入参。 */
+export interface ReaderActionStateRequest {
+  actionId: string;
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  bookType: 'text' | 'epub' | 'comic' | 'pdf';
+  /** 第一次问为 false，请直接给手里的缓存；返回 `refresh: true` 后宿主再问一次，这次为 true，可以联网。 */
+  refresh: boolean;
+}
+
+/** 这一项当下的样子；返回 `null` 表示沿用上次的。 */
+export interface ReaderActionStateResponse {
+  /** 省略用清单里的标题，最多 24 字 */
+  title?: string;
+  /** 标题下面的小字，最多 60 字 */
+  subtitle?: string;
+  /** 省略为显示 */
+  visible?: boolean;
+  /** 省略为可点 */
+  enabled?: boolean;
+  refresh?: boolean;
+}
+
 export interface ContentProcessorHandlerRequest {
   text: string;
   content: string;
@@ -2194,6 +2322,7 @@ export interface ContentProcessorHandlerRequest {
   bookName: string;
   author: string;
   bookUrl: string;
+  markerOffsets?: QingyeMarkerOffset[];
 }
 
 export type ContentProcessorHandlerResponse =
@@ -2203,6 +2332,7 @@ export type ContentProcessorHandlerResponse =
     text?: string;
     deferred?: { handler: string; payload?: Record<string, unknown> };
     afterReturn?: { handler: string; payload?: Record<string, unknown> };
+    titleInImage?: boolean;
   };
 
 /** `deferred` 与 `afterReturn` 的 handler 入参：`payload` 里的字段，加上宿主填写的这些。 */
@@ -2421,7 +2551,59 @@ export interface ReaderLifecycleEventRequest {
   durationMs?: number;
 }
 
-/** 点了本插件画的划线。返回 `true` 或 `{ handled: true }` 表示已处理，宿主不再弹划线菜单。 */
+/** 想法或评论。`content` 和 `images` 至少要有一个，否则这条不显示。 */
+export interface AnnotationThought {
+  id?: string | number;
+  author?: string;
+  /** `data:image/...;base64,`，或清单 `domains` 里的 https 地址（需 `network`）；`images` 相同，最多 9 张 */
+  avatar?: string;
+  /** 原样显示，如「3 天前」 */
+  time?: string;
+  content?: string;
+  images?: string[];
+  /** 省略时不显示 */
+  likes?: number;
+  /** 大于 0 且给了 `repliesHandler` 时显示评论入口 */
+  replyCount?: number;
+}
+
+/** 宿主弹的「划线想法」面板。 */
+export interface AnnotationThoughtSheet {
+  /** 默认「划线想法」 */
+  title?: string;
+  /** 如「12 人划线 · 共 30 条想法」 */
+  subtitle?: string;
+  /** 默认是这条划线的原文 */
+  quote?: string;
+  /** 省略时一个动作都不显示 */
+  actions?: ('copy' | 'underline' | 'note' | 'excerpt' | 'listen')[];
+  thoughts: AnnotationThought[];
+  hasMore?: boolean;
+  /** 入参见 `AnnotationThoughtsRequest`，返回 `{ thoughts, hasMore?, state? }` */
+  moreHandler?: string;
+  /** 入参见 `AnnotationThoughtsRequest`，返回 `{ thoughts }`（这条想法的评论） */
+  repliesHandler?: string;
+  /** 原样带给上面两个函数，可放翻页游标 */
+  state?: unknown;
+}
+
+export interface AnnotationThoughtsRequest {
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  annotationId: string;
+  state: unknown;
+  /** 只给 `moreHandler`：已经有多少条 */
+  loaded?: number;
+  /** 只给 `repliesHandler`：想法的 `id` */
+  thoughtId?: string;
+}
+
+export type AnnotationClickEventResponse = boolean | null | { handled?: boolean; sheet?: AnnotationThoughtSheet };
+
+/** 点了本插件画的划线。返回 `true` 或 `{ handled: true }` 表示已处理，宿主不再弹划线菜单；返回 `{ sheet }` 由宿主弹想法面板。 */
 export interface AnnotationClickEventRequest {
   event: 'annotationClick';
   bookUrl: string;
@@ -2462,7 +2644,52 @@ export interface ReaderTtsEventRequest {
   voiceId?: string;
 }
 
-export type ReaderEventHandlerRequest = ReaderLifecycleEventRequest | AnnotationClickEventRequest | ReaderTtsEventRequest;
+/** 用户把书加入、移出书架。本插件内容源的书都会收到，别的书源的书需声明 `bookshelf.list`。 */
+export interface ReaderShelfEventRequest {
+  event: 'shelfAdd' | 'shelfRemove';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  origin: string;
+  /** 读到的章；没读过为 0，用 `started` 区分 */
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  /** 只有 `shelfAdd`、本插件内容源的书、且目录已在本机时才有 */
+  chapterUrl?: string;
+  started: boolean;
+  timestamp: number;
+  seq: number;
+  sessionId?: string;
+}
+
+/** 阅读进度写进本机之后。同一章里最多约 30 秒一次，换章、关书、退到后台马上发。 */
+export interface ReaderProgressEventRequest {
+  event: 'progressSave';
+  reason: 'reading' | 'chapterChange' | 'close' | 'background';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  origin: string;
+  inShelf: boolean;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  /** 只有本插件内容源的书才有 */
+  chapterUrl?: string;
+  /** 章内比例 0–1，读到最后一页为 1 */
+  chapterProgress: number;
+  /** 已读到的字数：不算标题、空白、插图和段评标记，与字号、排版无关 */
+  textOffset: number;
+  /** 这一章的总字数，口径同上；还没有正文时为 0 */
+  textLength: number;
+  timestamp: number;
+  seq: number;
+  sessionId?: string;
+}
+
+export type ReaderEventHandlerRequest = ReaderLifecycleEventRequest | AnnotationClickEventRequest |
+  ReaderTtsEventRequest | ReaderShelfEventRequest | ReaderProgressEventRequest;
 
 /** 音频内容源 `handlers.playback` 的入参。可能重复投递，用 `eventId` 去重；抛错表示没收下，宿主稍后重试。 */
 export interface AudioPlaybackEventHandlerRequest {
@@ -2563,6 +2790,7 @@ export type QingyePluginPermission =
   | 'bookshelf.list'
   | 'annotations.read'
   | 'annotations.write'
+  | 'reader.style'
   | 'tts'
   | 'speech'
   | 'audio.ambient'

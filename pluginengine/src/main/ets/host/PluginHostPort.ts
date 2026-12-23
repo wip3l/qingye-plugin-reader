@@ -222,6 +222,8 @@ export interface PluginBookContext {
   nextChapterTitle?: string;
   /** 阅读页现在是否开着这本书；false 表示这是刚关掉的那一本。 */
   open?: boolean;
+  /** 已加入书架；试读、还没决定要不要加入的为 false。 */
+  inShelf?: boolean;
 }
 
 export interface PluginTocEntry {
@@ -316,6 +318,35 @@ export interface PluginAnnotationItem {
   excerpt?: boolean;
   /** 出现在划线列表与统计里。 */
   listed?: boolean;
+  prefix?: string;
+  suffix?: string;
+  /** 线宽（vp）；0 为跟随字号。 */
+  underlineWidth?: number;
+  /** 读者改过这条插件画的线（颜色、样式、笔记或摘录）。 */
+  userEdited?: boolean;
+}
+
+/** 按 id 改一条划线；patch 里没写的字段不动。 */
+export interface PluginAnnotationUpdate {
+  id: string;
+  patch: Record<string, Object | null>;
+}
+
+/** contentProcessor 入参里一个占位符的位置：在收到的文本里，以及还原标记之后的正文里。 */
+export interface PluginMarkerOffset {
+  maskedStart: number;
+  maskedEnd: number;
+  originalStart: number;
+  originalEnd: number;
+  /** image 插图，action 段评气泡、热评卡与书内链接。 */
+  type: 'image' | 'action';
+}
+
+export interface PluginHostVersion {
+  /** 版本名，如 1.1.8。 */
+  name: string;
+  /** 版本号，每次发版递增。 */
+  code: number;
 }
 
 export interface PluginBookmarkItem {
@@ -1030,6 +1061,37 @@ export interface PluginVideoPlayerState {
   errorCode: string;
 }
 
+/** 插件给正文局部加的样式；没写的项跟随读者设置。 */
+export interface PluginStyleRule {
+  id: string;
+  pattern: string;
+  crossParagraph: boolean;
+  weight?: number;
+  /** 相对正文字号的倍数。 */
+  sizeScale?: number;
+  color?: string;
+  colorDark?: string;
+  highlight?: string;
+  highlightDark?: string;
+  /** 以命中文字开头的段落的段首缩进字符数。 */
+  indent?: number;
+}
+
+export interface PluginStyleRuleState {
+  id: string;
+  active: boolean;
+  /** slow：匹配太慢，这次运行里不再用它。 */
+  reason: string;
+}
+
+export interface PluginStyleState {
+  /** 这些规则正用在打开着的这本书上。 */
+  active: boolean;
+  /** 空串；noBook 没打开书、denied 用户关掉了、bookOff 本书停用了插件、notApplied 阅读页还没用上（漫画、PDF、文件排版不套用）。 */
+  reason: string;
+  rules: PluginStyleRuleState[];
+}
+
 export interface PluginSpeechRequest {
   text: string;
   /** 空串表示不挑语言。 */
@@ -1068,6 +1130,8 @@ export interface PluginEngineHostPort {
   pluginsRootDir(): string;
   tempRootDir(): string;
   platformName(): 'harmonyos' | 'node';
+  /** 宿主应用自己的版本。 */
+  hostVersion?(): PluginHostVersion;
   isDarkMode(): boolean;
   /** 本机是否已确认《在线内容扩展使用须知》，用于放行 requiresWebParseGate(manifest) 的已启用插件。 */
   isWebParseEnabled(): boolean;
@@ -1143,8 +1207,18 @@ export interface PluginEngineHostPort {
   getChapterTexts?(chapterIndexes: number[]): Promise<PluginChapterText[]>;
   listShelfBooks?(request: PluginShelfRequest): Promise<PluginShelfPage>;
   openShelfBook?(bookUrl: string, chapterIndex: number): Promise<boolean>;
+  /** 这本书在不在书架上。allowAny 为 false 时只能问当前书和本插件内容源的书，问别的抛错。 */
+  isBookOnShelf?(bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean>;
+  /** 补回被删掉的本插件书源，返回补回的个数；插件停用时为 0。 */
+  restorePluginSources?(pluginId: string): Promise<number>;
   /** 让当前书的某一章重新走一遍正文处理；chapterIndex 为 -1 时指当前阅读章节。没有打开书或章节越界返回 false。 */
-  invalidateReaderContent?(chapterIndex: number, pluginId: string): Promise<boolean>;
+  /** loaded 为 true 时连同已经处理好、缓存着的其他章一起，chapterIndex 不起作用。 */
+  invalidateReaderContent?(chapterIndex: number, pluginId: string, loaded?: boolean): Promise<boolean>;
+  /** 整组替换本插件的正文样式规则；bookUrl 为空是对所有书通用的那组，空数组删除这一组。 */
+  setPluginStyleRules?(pluginId: string, bookUrl: string, rules: PluginStyleRule[]): Promise<PluginStyleState>;
+  getPluginStyleState?(pluginId: string): Promise<PluginStyleState>;
+  /** 卸载时清掉。 */
+  clearPluginStyleRules?(pluginId: string): Promise<void>;
   /** 本插件在当前书某一章的后台补全状态；chapterIndex 为 -1 时指当前阅读章节。 */
   getContentTask?(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null>;
   getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]>;
@@ -1154,6 +1228,8 @@ export interface PluginEngineHostPort {
   addBookAnnotations?(specs: Record<string, Object | null>[], pluginId: string): Promise<string[]>;
   /** 返回实际删掉的条数。 */
   deleteBookAnnotations?(ids: string[]): Promise<number>;
+  /** 一次改多条，返回各条是否找到并改了。 */
+  updateBookAnnotations?(updates: PluginAnnotationUpdate[]): Promise<boolean[]>;
   getBookBookmarks?(): Promise<PluginBookmarkItem[]>;
   addBookBookmark?(spec: Record<string, Object | null>): Promise<boolean>;
   showToast(pluginName: string, message: string): void;

@@ -202,7 +202,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 32;
+  private readonly SCHEMA_VERSION = 33;
 
   private constructor() {}
 
@@ -715,6 +715,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       { table: 'book_annotations', column: 'opacity', definition: 'opacity REAL DEFAULT 1' },
       { table: 'book_annotations', column: 'lineWidth', definition: 'lineWidth REAL DEFAULT 0' },
       { table: 'book_annotations', column: 'listed', definition: 'listed INTEGER DEFAULT 1' },
+      { table: 'book_annotations', column: 'userEdited', definition: 'userEdited INTEGER DEFAULT 0' },
       { table: 'book_groups', column: 'pinned', definition: 'pinned INTEGER DEFAULT 0' }
     ];
 
@@ -1565,6 +1566,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(source.lineWidth));
     // 旧备份、旧客户端没有这个字段：按列出处理。
     annotation.listed = source.listed !== false && Number(source.listed ?? 1) !== 0;
+    annotation.userEdited = source.userEdited === true;
     annotation.createTime = Math.max(0, Math.floor(Number(source.createTime) || 0));
     annotation.updateTime = Math.max(annotation.createTime, Math.floor(Number(source.updateTime) || 0));
     const predicates = new relationalStore.RdbPredicates('book_annotations');
@@ -1611,6 +1613,24 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_annotations');
     predicates.equalTo('id', annotation.id);
     await this.store.update(this.bookAnnotationBucket(annotation), predicates);
+    CloudSyncChangeTracker.markDataChanged();
+  }
+
+  /** 一次改多条，要么全成要么全不成。 */
+  async updateBookAnnotations(annotations: BookAnnotation[]): Promise<void> {
+    if (!this.store || annotations.length === 0) return;
+    const transaction = await this.store.createTransaction();
+    try {
+      for (const annotation of annotations) {
+        const predicates = new relationalStore.RdbPredicates('book_annotations');
+        predicates.equalTo('id', annotation.id);
+        await transaction.update(this.bookAnnotationBucket(annotation), predicates);
+      }
+      await transaction.commit();
+    } catch (error) {
+      await transaction.rollback();
+      throw error as Error;
+    }
     CloudSyncChangeTracker.markDataChanged();
   }
 
@@ -1694,6 +1714,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       opacity: annotation.opacity,
       lineWidth: annotation.lineWidth,
       listed: annotation.listed ? 1 : 0,
+      userEdited: annotation.userEdited ? 1 : 0,
       createTime: annotation.createTime,
       updateTime: annotation.updateTime
     };
@@ -1725,6 +1746,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.lineWidth = widthIndex >= 0 ? BookAnnotationStyles.normalizeLineWidth(resultSet.getDouble(widthIndex)) : 0;
     const listedIndex = this.columnIndex(resultSet, 'listed');
     annotation.listed = listedIndex < 0 || resultSet.getLong(listedIndex) !== 0;
+    const editedIndex = this.columnIndex(resultSet, 'userEdited');
+    annotation.userEdited = editedIndex >= 0 && resultSet.getLong(editedIndex) === 1;
     annotation.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
     annotation.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
     return annotation;

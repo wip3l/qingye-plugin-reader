@@ -36,18 +36,26 @@ const context = vm.createContext({
 vm.runInContext([
   compile(readEtsModule('spec/PluginManifest.ts')),
   compile(readEtsModule('host/PluginHostPort.ts')),
+  compile(readEtsModule('core/book/ReaderImageMarker.ts')),
+  `class ReaderActionMarker { static findFirst(text) {
+    const hit = /\\[\\[LEGADO_READER_ACTION_V3:([^\\]]*)\\]\\]/.exec(text);
+    return hit ? { start: hit.index, end: hit.index + hit[0].length, data: { title: decodeURIComponent(hit[1]) } } : null; } }`,
+  compile(readEtsModule('core/reader/ReaderTitleImage.ts')),
+  compile(readEtsModule('core/plugin/PluginThoughtSheet.ts')),
+  compile(readEtsModule('core/plugin/PluginReaderActionStates.ts')),
   'class ReaderInteractionBundle {} class ReaderParagraphInteraction {} class ReaderInteractionProviderRegistry { static register() {} }',
   compile(readEtsModule('core/plugin/PluginReaderSignals.ts')),
   compile(readEtsModule('core/plugin/PluginBookScope.ts')),
   compile(readEtsModule('core/plugin/PluginReaderSession.ts')),
   compile(readEtsModule('core/plugin/PluginContentBridge.ts')),
-  'class BookAnnotation {}',
+  compile(readEtsModule('model/reader/BookAnnotation.ts')),
+  compile(readEtsModule('core/plugin/PluginProgressEvents.ts')),
   compile(readEtsModule('core/plugin/PluginReaderEventBridge.ts')),
   compile(readEtsModule('core/reader/ReaderReflowAnchor.ts')),
   compile(readEtsModule('core/reader/ReaderPreparedContentCache.ets')),
-  'globalThis.api = { PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent, ReaderPreparedContentCache };'
+  'globalThis.api = { ReaderTitleImage, ReaderImageMarker, PluginReaderActionStates, PluginEngineHost, PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent, ReaderPreparedContentCache };'
 ].join('\n'), context);
-const { PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent,
+const { ReaderTitleImage, ReaderImageMarker, PluginReaderActionStates, PluginEngineHost, PluginBookScope, PluginReaderEventBridge, PluginContentBridge, PluginReaderSignals, ReaderReflowAnchor, ReaderPreparedContent,
   ReaderPreparedContentCache } = context.api;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -127,12 +135,48 @@ const book = makeBook('book://1');
   const run = processors[0].run;
   for (const [answer, handled] of [[true, true], [{ handled: true }, true], [false, false], [undefined, false], ['ok', false]]) {
     processors[0].run = () => answer;
-    assert.equal(await PluginReaderEventBridge.annotationClick(other, line, 9), handled);
+    const reply = await PluginReaderEventBridge.annotationClick(other, line, 9);
+    assert.deepEqual([reply.handled, reply.sheet], [handled, null]);
   }
   assert.equal(invocations.at(-1).payload.annotationId, '7');
   assert.equal(invocations.at(-1).options.interactive, true);
   processors[0].run = () => { throw new Error('boom'); };
-  assert.equal(await PluginReaderEventBridge.annotationClick(other, line, 9), false);
+  assert.equal((await PluginReaderEventBridge.annotationClick(other, line, 9)).handled, false);
+  {
+    // 返回 sheet：宿主画想法面板。字段裁剪、图片只认能访问的网站，更多想法和评论再问插件，state 原样带回。
+    const manifest = processors[0].plugin.manifest;
+    const permissions = manifest.permissions;
+    manifest.permissions = ['reader.content', 'network'];
+    manifest.domains = ['img.example.com', '192.168.1.2'];
+    PluginEngineHost.install({ getPluginDomainGrants: () => ['more.example.com'] });
+    processors[0].run = () => ({ sheet: { subtitle: '9 人划线', actions: ['listen', 'copy', 'rm'], hasMore: true,
+      moreHandler: 'more', repliesHandler: 'replies', state: { page: 1 }, thoughts: [
+        { id: 5, author: '甲', content: '想法', likes: 0, replyCount: 2, avatar: 'https://img.example.com/a.png',
+          images: ['https://more.example.com/b.png', 'https://evil.example.net/c.png', 'http://img.example.com/d.png', 'https://192.168.1.2/e.png',
+            'https://evil.example.net\\@img.example.com/', 'data:image/png;base64,AA=='] },
+        { id: 'x', content: '' }, null, { content: '没有编号', replyCount: 3 }] } });
+    const { handled, sheet } = await PluginReaderEventBridge.annotationClick(other, line, 9);
+    assert.equal(handled, true);
+    assert.deepEqual([sheet.title, sheet.quote, [...sheet.actions]], ['划线想法', '句子', ['copy', 'listen']]);
+    assert.deepEqual([...sheet.thoughts].map((item) => [item.author, item.likes, sheet.canReply(item)]),
+      [['甲', 0, true], ['匿名', -1, false]]);
+    assert.equal(sheet.thoughts[0].avatar, 'https://img.example.com/a.png');
+    assert.deepEqual([...sheet.thoughts[0].images], ['https://more.example.com/b.png', 'data:image/png;base64,AA==']);
+    processors[0].run = (_payload, handler) => handler === 'more' ?
+      { thoughts: [{ content: '第三条' }], hasMore: true, state: { page: 2 } } : { thoughts: [{ content: '评论' }] };
+    assert.deepEqual([(await sheet.more()).length, sheet.thoughts.length, sheet.hasMore], [1, 3, true]);
+    assert.deepEqual([invocations.at(-1).payload.loaded, invocations.at(-1).payload.state.page], [2, 1]);
+    assert.equal((await sheet.replies(sheet.thoughts[0]))[0].content, '评论');
+    assert.deepEqual([invocations.at(-1).payload.thoughtId, invocations.at(-1).payload.state.page,
+      invocations.at(-1).payload.annotationId], ['5', 2, '7']);
+    processors[0].run = () => ({ thoughts: [], hasMore: true });
+    await sheet.more();
+    assert.equal(sheet.hasMore, false, '说还有却没给：不再继续要');
+    manifest.permissions = permissions;
+    logs.splice(0);
+    processors[0].run = () => { throw new Error('boom'); };
+    await PluginReaderEventBridge.annotationClick(other, line, 9);
+  }
   assert.equal(logs.splice(0).length, 1);
   processors[0].run = run;
   PluginBookScope.set(book, 'io.test.b', false);
@@ -484,6 +528,123 @@ const book = makeBook('book://1');
   assert.equal(ReaderReflowAnchor.map(from, 0, '短'), 0);
   assert.equal(ReaderReflowAnchor.map(from, at, ''), 0);
   assert.equal(ReaderReflowAnchor.map(from, from.length, '短'), 1);
+}
+
+{
+  // 占位符对照表：收到的正文里和还原之后的位置一一对得上，没有标记时是空数组。
+  const comment = `[[LEGADO_READER_ACTION_V3:${encodeURIComponent('{"label":"12","url":"https://a"}')}]]`;
+  const image = '[[LEGADO_EPUB_IMAGE:%2Fa%2Fb.png|10x20]]';
+  const input = `头${image}\n甲乙${comment}丙\n丁${comment}`;
+  let seen = null;
+  const output = await PluginContentBridge.transformPreservingMarkers(input, async (text, offsets) => {
+    seen = { text, offsets };
+    return text;
+  });
+  assert.equal(output, input);
+  assert.deepEqual([...seen.offsets].map((item) => item.type), ['image', 'action', 'action']);
+  for (const item of seen.offsets) {
+    assert.match(seen.text.slice(item.maskedStart, item.maskedEnd), /^\uE000QYM_\d+_\uE001$/);
+    assert.match(input.slice(item.originalStart, item.originalEnd), /^\[\[LEGADO_.*\]\]$/);
+  }
+  assert.equal(seen.text.slice(seen.offsets[1].maskedEnd, seen.offsets[1].maskedEnd + 1), '丙');
+  assert.equal(input.slice(seen.offsets[1].originalEnd, seen.offsets[1].originalEnd + 1), '丙');
+  await PluginContentBridge.transformPreservingMarkers('没有标记', async (text, offsets) => {
+    assert.equal(offsets.length, 0);
+    return text;
+  });
+}
+{
+  // 插件写的 cardOnly 换成阅读器认的写法；书源的标记、普通气泡、没有热评原文的都不动。
+  const marker = (data) => `[[LEGADO_READER_ACTION_V3:${encodeURIComponent(JSON.stringify(data))}]]`;
+  const read = (text) => JSON.parse(decodeURIComponent(/V3:([^\]]*)\]\]/.exec(text)[1]));
+  const url = 'plugin-interaction://io.test/p/1';
+  const normalize = (data) => PluginContentBridge.normalizeInteractionMarkers(`字${marker(data)}`);
+  for (const data of [{ label: '', url, preview: '热评', cardOnly: true }, { label: '12', url, preview: '热评', cardOnly: true },
+    { label: '', url, preview: '热评' }]) {
+    const record = read(normalize(data));
+    assert.deepEqual([record.c, record.label, record.preview, record.cardOnly], [1, '热评', '热评', undefined]);
+  }
+  for (const data of [{ label: '12', url, preview: '热评' }, { label: '', url, cardOnly: true },
+    { label: '', url: 'https://a/?x=plugin-interaction://io.test/', preview: '热评', cardOnly: true }]) {
+    assert.equal(normalize(data), `字${marker(data)}`);
+  }
+}
+
+{
+  // 章名在头图里：结果带出来；登记的是图片标记本身，正文开头换了就不算。
+  processors.splice(0);
+  const image = ReaderImageMarker.create ? ReaderImageMarker.create('file:///a.png') :
+    `${ReaderImageMarker.PREFIX}x${ReaderImageMarker.SUFFIX}`;
+  processors.push(processor('io.test.title', ({ text }) => ({ text, titleInImage: true })),
+    processor('io.test.plain', ({ text }) => ({ text: `${text}尾` })));
+  const run = (index) => PluginContentBridge.applyContentProcessors('正文', book, index, '章');
+  assert.equal((await run(1)).titleInImage, true);
+  PluginContentBridge.setSkipped(book.bookUrl, 1, 'io.test.title', true);
+  const skipped = await run(1);
+  assert.deepEqual([skipped.titleInImage, skipped.text], [false, '正文尾'], '本章跳过的插件不再处理这一章');
+  assert.equal((await run(2)).titleInImage, true, '别的章不受影响');
+  PluginContentBridge.readerMoved(book.bookUrl, 3);
+  assert.deepEqual([...PluginContentBridge.skippedIds(book.bookUrl, 1)], ['io.test.title']);
+  PluginContentBridge.readerMoved(book.bookUrl, -1);
+  assert.equal(PluginContentBridge.skippedIds(book.bookUrl, 1).length, 0, '关书后恢复');
+
+  const action = (title) => `[[LEGADO_READER_ACTION_V3:${encodeURIComponent(title)}]]`;
+  assert.equal(ReaderTitleImage.leadingMarker(`${image}\n正文`), image);
+  assert.equal(ReaderTitleImage.leadingMarker(`${action('章评')}\n　　${image}\n正文`), image);
+  for (const text of [`正文\n${image}`, `${image}正文`, `${action('段评')}\n${image}\n正文`, '']) {
+    assert.equal(ReaderTitleImage.leadingMarker(text), '', JSON.stringify(text));
+  }
+  ReaderTitleImage.set('b', 1, image);
+  assert.deepEqual([ReaderTitleImage.has('b', 1), ReaderTitleImage.has('b', 2)], [true, false]);
+  assert.equal(ReaderTitleImage.covers('b', 1, `${image}\n正文`), true);
+  assert.equal(ReaderTitleImage.covers('b', 1, '正文'), false);
+  ReaderTitleImage.set('b', 1, '');
+  assert.equal(ReaderTitleImage.has('b', 1), false);
+
+  // 段评气泡按来源关：存在书里，全部打开时不留变量。
+  PluginBookScope.setBubbles(book, 'source', false);
+  PluginBookScope.setBubbles(book, 'io.test.title', false);
+  assert.deepEqual([...PluginBookScope.hiddenBubbles(book)], ['source', 'io.test.title']);
+  PluginBookScope.setBubbles(book, 'source', true);
+  PluginBookScope.setBubbles(book, 'io.test.title', true);
+  assert.equal(book.getVariable(PluginBookScope.BUBBLES_VARIABLE), '');
+
+  ReaderPreparedContentCache.clear?.();
+  await ReaderPreparedContentCache.get?.('k');
+  assert.equal(typeof ReaderPreparedContentCache.chapters('nothing').length, 'number');
+}
+{
+  // 菜单项状态：先给缓存的，返回 refresh 再问一次；没变不重画，出错沿用上次的。
+  const seen = [];
+  const bound = { plugin: { manifest: { id: 'io.test.menu', permissions: ['bookshelf.read'] } },
+    contribution: { id: 'fav', stateHandler: 'state' }, run: (payload) => {
+      seen.push(payload.refresh);
+      return payload.refresh ? { title: '移出书架', subtitle: '刚同步\n过' } : { title: '加入书架', refresh: true };
+    } };
+  processors.push(bound);
+  const other = { plugin: bound.plugin, contribution: { id: 'plain' } };
+  const at = { book, chapterIndex: 2, chapterTitle: '章', bookType: 'text' };
+  let changes = 0;
+  const refresh = async () => { PluginReaderActionStates.refresh([bound, other], at, () => { changes++; }); await settle(); };
+  assert.deepEqual({ ...PluginReaderActionStates.get(bound, book) }, { title: '', subtitle: '', visible: true, enabled: true });
+  await refresh();
+  assert.deepEqual([seen, changes], [[false, true], 2]);
+  assert.deepEqual({ ...PluginReaderActionStates.get(bound, book) }, { title: '移出书架', subtitle: '刚同步 过', visible: true, enabled: true });
+  assert.equal(PluginReaderActionStates.get(bound, makeBook('book://9')).title, '', '状态按书分开');
+  assert.deepEqual([invocations.at(-1).payload.bookUrl, invocations.at(-1).payload.bookType, invocations.at(-1).options.interactive],
+    ['book://1', 'text', false]);
+  bound.run = () => ({ title: '移出书架', subtitle: '刚同步 过', refresh: false });
+  await refresh();
+  assert.equal(changes, 2, '没变不重画');
+  bound.run = () => null;
+  await refresh();
+  bound.run = () => { throw new Error('断网'); };
+  logs.splice(0);
+  await refresh();
+  assert.deepEqual([changes, logs.length, PluginReaderActionStates.get(bound, book).title], [2, 1, '移出书架']);
+  bound.run = () => ({ visible: false, enabled: false });
+  await refresh();
+  assert.deepEqual({ ...PluginReaderActionStates.get(bound, book) }, { title: '', subtitle: '', visible: false, enabled: false });
 }
 
 console.log('plugin content pipeline check passed');

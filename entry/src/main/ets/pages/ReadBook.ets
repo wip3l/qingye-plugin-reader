@@ -215,8 +215,12 @@ import { PluginSandboxWebView } from '../components/plugin/PluginSandboxWebView'
 import { NAV_STYLE_CUSTOM, PluginPanelNavState } from '../core/plugin/PluginPanelNav';
 import { PluginPanelLayer, PluginPanelStack } from '../core/plugin/PluginPanelStack';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
+import { PluginReaderActionStates } from '../core/plugin/PluginReaderActionStates';
 import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginAnnotationClickReply, PluginThoughtSheet } from '../core/plugin/PluginThoughtSheet';
+import { PluginStyleRules } from '../core/plugin/PluginStyleRules';
+import { ReaderThoughtSheet } from '../components/reader/ReaderThoughtSheet';
 import { PluginTtsEvents } from '../core/plugin/PluginTtsEvents';
 import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
@@ -308,6 +312,7 @@ import { ReaderTextNormalizer } from '../core/reader/ReaderTextNormalizer';
 import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from '../core/reader/ReaderParagraphIndent';
 import { ReaderHorizontalMargin } from '../core/reader/ReaderHorizontalMargin';
 import { ReaderImageSizeResolver } from '../core/reader/ReaderImageSizeResolver';
+import { ReaderTitleImage } from '../core/reader/ReaderTitleImage';
 import { ReaderImageBitmapCache } from '../core/reader/ReaderImageBitmapCache';
 import { ReaderNightImage } from '../core/reader/ReaderNightImage';
 import { ReaderNightImageCache } from '../core/reader/ReaderNightImageCache';
@@ -351,6 +356,7 @@ import { LocalChapterContentLoader } from '../core/book/LocalChapterContentLoade
 import { EpubLinkLocation, EpubLinkTarget } from '../core/book/EpubLinkTarget';
 import { ReaderBookPluginsPanel } from '../components/reader/ReaderBookPluginsPanel';
 import { PluginBookScope, PluginBookScopeItem } from '../core/plugin/PluginBookScope';
+import { PluginProgressEvents, PluginSavedPosition } from '../core/plugin/PluginProgressEvents';
 import { ReaderNoteContent } from '../components/reader/ReaderNoteContent';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -453,6 +459,7 @@ class ReaderPagedSourceMemo {
   chapterIndex: number = -1;
   content: string = '';
   signature: string = '';
+  titleInImage: boolean = false;
   indentMatcher: ReaderParagraphIndentMatcher | null = null;
   source: string = '';
 }
@@ -554,6 +561,7 @@ struct ReadBookPage {
   @StorageProp('mimoVoice') @Watch('onMimoVoiceStateChanged') mimoVoiceState: string = '';
   @StorageProp('mimoConfigured') @Watch('onMimoVoiceStateChanged') mimoConfiguredState: boolean = false;
   @StorageProp('mimoVoicesRevision') @Watch('onMimoVoiceStateChanged') mimoVoicesRevision: number = 0;
+  @StorageProp('pluginStyleRuleRevision') @Watch('onPluginStyleRulesChanged') pluginStyleRuleRevision: number = 0;
   @StorageProp('mimoAnalysisAvailable') @Watch('onMimoVoiceStateChanged') mimoAnalysisState: boolean = false;
   @StorageProp('castVoiceEnabled') @Watch('onMimoVoiceStateChanged') castVoiceEnabledState: boolean = false;
   @StorageProp('castVoiceRevision') @Watch('onMimoVoiceStateChanged') castVoiceRevision: number = 0;
@@ -679,6 +687,11 @@ struct ReadBookPage {
   /** EPUB 注释：短的在点击处弹出，长的（或带图）改用半模态。 */
   @State showReaderNotePopup: boolean = false;
   @State showReaderNoteSheet: boolean = false;
+  /** 点了插件画的划线、插件给了想法数据时弹的面板。 */
+  @State showThoughtSheet: boolean = false;
+  @State thoughtExcerpt: boolean = false;
+  private thoughtSheet: PluginThoughtSheet = new PluginThoughtSheet();
+  private thoughtAnnotation: BookAnnotation | null = null;
   @State readerNoteX: number = 0;
   @State readerNoteY: number = 0;
   @State readerNotePlacement: Placement = Placement.Bottom;
@@ -816,6 +829,12 @@ struct ReadBookPage {
   /** 阅读菜单“本书插件”。 */
   @State @Watch('restoreReaderKeyboardFocus') showReaderBookPlugins: boolean = false;
   @State readerBookPluginItems: PluginBookScopeItem[] = [];
+  @State readerSourceBubblesOn: boolean = true;
+  /** 插件菜单项的标题、副标题或可见性变了就加一，让打开着的菜单重画。 */
+  @State pluginActionStateRevision: number = 0;
+  /** 本书单独关掉段评气泡的来源（见 PluginBookScope.hiddenBubbles），按书记着，不必每次解析书的变量。 */
+  private hiddenBubbleBook: string = '';
+  private hiddenBubbleSources: string[] = [];
   /** 自动翻页的方式（READER_AUTO_SCROLL_MODE_*），跟速度一起记住。 */
   @State readerAutoScrollMode: string = READER_AUTO_SCROLL_MODE_SCROLL;
   /**
@@ -1202,6 +1221,7 @@ struct ReadBookPage {
   private readerNameRulesBook: string = '';
   private readerNameRulesRevision: number = -1;
   private readerNameRulesFontSize: number = -1;
+  private readerNameRulesFontWeight: number = -1;
   private readerNameSignature: string = '';
   private cachedRegexMatchSpecsRules: ReaderRegexFontRule[] | null = null;
   private regexIndentMatcher: ReaderParagraphIndentMatcher | null = null;
@@ -2217,6 +2237,7 @@ struct ReadBookPage {
         this.chapters.length,
         this.ttsFloatingSessionOwnerId
       );
+      PluginStyleRules.left(this.pluginOpenedBook.bookUrl);
       this.pluginOpenedBook = null;
     }
     this.releasePluginPanelSubscription?.();
@@ -5688,6 +5709,13 @@ struct ReadBookPage {
         .height(1)
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showThoughtSheet, this.thoughtSheetContent(), this.thoughtSheetOptions())
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showReaderNoteSheet, this.readerNoteContent(true), this.readerNoteSheetOptions())
 
       if (this.readerEyeTurnCueAllowed()) {
@@ -5992,7 +6020,10 @@ struct ReadBookPage {
         }
         Row() {
           this.readerRoundMenuButton($r('sys.symbol.more'), '更多操作', () => {
-            if (!this.showReaderActionMenu) this.refreshTxtTocRuleMenuLabel();
+            if (!this.showReaderActionMenu) {
+              this.refreshTxtTocRuleMenuLabel();
+              this.refreshPluginActionStates();
+            }
             this.showReaderSourceCard = false;
             this.showReaderActionMenu = !this.showReaderActionMenu;
           })
@@ -7131,8 +7162,7 @@ struct ReadBookPage {
           '替换净化配置',
           () => this.openCurrentReaderReplaceRules(),
           true,
-          PluginBookScope.hasItems() ||
-          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length > 0 ||
+          PluginBookScope.hasItems() || this.visiblePluginMenuActions().length > 0 ||
             PluginExporterBridge.listExporters().length > 0
         )
         if (this.book !== null && this.pluginRegistryRevision >= 0 && PluginBookScope.hasItems()) {
@@ -7143,19 +7173,19 @@ struct ReadBookPage {
           )
         }
         ForEach(
-          PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()),
-          (bound: BoundPluginContribution<PluginReaderActionContribution>, idx: number) => {
+          this.visiblePluginMenuActions(),
+          (bound: BoundPluginContribution<PluginReaderActionContribution>) => {
             this.readerActionMenuItem(
               $r('sys.symbol.puzzle'),
-              bound.contribution.title,
+              PluginReaderActionStates.get(bound, this.book).title || bound.contribution.title,
               () => this.runReaderPluginAction(bound.plugin.manifest.id, bound.contribution.id, ''),
+              PluginReaderActionStates.get(bound, this.book).enabled,
               true,
-              idx + 1 < PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType()).length ||
-                PluginExporterBridge.listExporters().length > 0
+              PluginReaderActionStates.get(bound, this.book).subtitle
             )
           },
           (bound: BoundPluginContribution<PluginReaderActionContribution>) =>
-            `${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}`
+            `${bound.plugin.manifest.id}:${bound.contribution.id}:${this.pluginRegistryRevision}:${this.pluginActionStateRevision}`
         )
         ForEach(
           PluginExporterBridge.listExporters(),
@@ -7183,13 +7213,13 @@ struct ReadBookPage {
 
   @Builder
   readerActionMenuItem(icon: Resource, label: string, action: () => void,
-    enabled: boolean = true, _showDivider: boolean = true) {
+    enabled: boolean = true, _showDivider: boolean = true, subtitle: string = '') {
     // 系统弹出层跟随应用的日夜模式，文字用应用主题色。
     PopupMenuAction(icon, label, ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
       if (!enabled) return;
       this.showReaderActionMenu = false;
       action();
-    }, enabled)
+    }, enabled, '', '', '', subtitle)
   }
 
   onSystemDialogFlagChanged(): void {
@@ -8469,24 +8499,70 @@ struct ReadBookPage {
   readerBookPluginsPanel() {
     ReaderBookPluginsPanel({
       items: this.readerBookPluginItems,
+      sourceBubblesOn: this.readerSourceBubblesOn,
       textColor: this.readerPanelTextColor(), subTextColor: this.readerPanelSubTextColor(),
       accentColor: this.accentColor(),
       controlColor: ThemeRuntime.inputColor(this.isReaderThemeDark()),
       onToggle: (pluginId: string, on: boolean) => this.setReaderBookPlugin(pluginId, on),
+      onSkipChapter: (pluginId: string, skip: boolean) => this.skipReaderChapterPlugin(pluginId, skip),
+      onToggleBubbles: (source: string, on: boolean) =>
+        this.setReaderBubbleSource(source || ReaderV2CommentDisplay.SOURCE, on),
       onClose: () => { this.showReaderBookPlugins = false; }
     })
   }
 
   openReaderBookPlugins(): void {
-    this.readerBookPluginItems = PluginBookScope.list(this.book);
+    this.refreshReaderBookPluginItems();
     this.showReaderBookPlugins = true;
+  }
+
+  private refreshReaderBookPluginItems(): void {
+    this.readerBookPluginItems = PluginBookScope.list(this.book,
+      PluginContentBridge.skippedIds(this.bookUrl, this.currentChapterIndex));
+    this.readerSourceBubblesOn = !PluginBookScope.hiddenBubbles(this.book).includes(ReaderV2CommentDisplay.SOURCE);
+  }
+
+  /** 本章暂时不经过这个插件，就地换成它处理之前的正文；关书后恢复。 */
+  skipReaderChapterPlugin(pluginId: string, skip: boolean): void {
+    if (!this.book) return;
+    const chapterIndex = this.currentChapterIndex;
+    PluginContentBridge.setSkipped(this.bookUrl, chapterIndex, pluginId, skip);
+    this.refreshReaderBookPluginItems();
+    // 必须重新处理，不能用上次缓存的：章名是不是在头图里也是处理时登记的。
+    this.pluginStaleChapters.set(chapterIndex, true);
+    this.schedulePluginContentRefresh(0);
+    if (this.isTtsSpeaking || this.isTtsPaused) HdsFeedback.showToast('停止朗读后生效');
+  }
+
+  /** 本书单独显示或隐藏某一家的段评气泡；全局关掉段评气泡时都不显示。 */
+  setReaderBubbleSource(source: string, on: boolean): void {
+    if (!this.book) return;
+    PluginBookScope.setBubbles(this.book, source, on);
+    this.hiddenBubbleBook = '';
+    this.refreshReaderBookPluginItems();
+    AppDatabase.getInstance().updateBook(this.book, false).catch((error: Error) => {
+      console.warn('保存本书段评气泡开关失败:', error);
+    });
+    if (on && !ReaderCommentCardSettings.bubbles(this.readerCommentCard)) {
+      HdsFeedback.showToast('段评气泡总开关关着，到「设置 › 段评」里打开后才会显示');
+    }
+    this.onReadLayoutChanged();
+  }
+
+  readerHiddenBubbleSources(): string[] {
+    const bookUrl = this.book?.bookUrl || '';
+    if (this.hiddenBubbleBook !== bookUrl) {
+      this.hiddenBubbleBook = bookUrl;
+      this.hiddenBubbleSources = PluginBookScope.hiddenBubbles(this.book);
+    }
+    return this.hiddenBubbleSources;
   }
 
   /** 本书单独开关一个插件：存到书里；会改正文的立即重排本章，停在原处。 */
   setReaderBookPlugin(pluginId: string, on: boolean): void {
     if (!this.book) return;
     PluginBookScope.set(this.book, pluginId, on);
-    this.readerBookPluginItems = PluginBookScope.list(this.book);
+    this.refreshReaderBookPluginItems();
     AppDatabase.getInstance().updateBook(this.book, false).catch((error: Error) => {
       console.warn('保存本书插件开关失败:', error);
     });
@@ -10238,6 +10314,44 @@ struct ReadBookPage {
     }, this.isReaderThemeDark(), this.accentColor());
   }
 
+  thoughtSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: (): void => { this.showThoughtSheet = false; }
+    }, this.isReaderThemeDark(), this.accentColor());
+  }
+
+  @Builder
+  thoughtSheetContent() {
+    ReaderThoughtSheet({
+      sheet: this.thoughtSheet,
+      dark: this.isReaderThemeDark(),
+      excerpt: this.thoughtExcerpt,
+      onAction: (action: string): void => this.onThoughtAction(action)
+    })
+  }
+
+  onThoughtAction(action: string): void {
+    const annotation = this.thoughtAnnotation;
+    if (!annotation) return;
+    if (action === PluginThoughtSheet.COPY) {
+      const copy = annotation.clone();
+      copy.quote = this.thoughtSheet.quote;
+      ReaderAnnotationShare.copy(copy);
+    } else if (action === PluginThoughtSheet.EXCERPT) {
+      annotation.excerpt = !annotation.excerpt;
+      annotation.updateTime = Date.now();
+      this.thoughtExcerpt = annotation.excerpt;
+      this.saveReaderAnnotation(annotation);
+      HdsFeedback.showToast(annotation.excerpt ? '已加入摘录' : '已移出摘录');
+    } else {
+      this.showThoughtSheet = false;
+      this.openReaderAnnotation(annotation, ReaderAnnotationLayerMode.PANEL, action === PluginThoughtSheet.NOTE);
+    }
+  }
+
   /** 注释正文：弹出层跟随应用日夜模式，半模态跟随阅读主题（与其它阅读页半模态一致）。 */
   @Builder
   readerNoteContent(sheet: boolean) {
@@ -10645,7 +10759,8 @@ struct ReadBookPage {
   readerPreparedContentKey(content: string, chapterIndex: number): string {
     return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.readerContentHash(content),
       this.readerReplaceRules.length, this.readerReplaceRulesUpdateTime,
-      `${this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : ''}${PluginContentBridge.activeSignature(this.book)}`);
+      `${this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : ''}${PluginContentBridge.activeSignature(this.book)}` +
+        PluginContentBridge.skippedIds(this.bookUrl, chapterIndex).map((id: string): string => `-${id}`).join(''));
   }
 
   getPreparedReaderContent(content: string, chapterIndex: number): string {
@@ -10677,11 +10792,13 @@ struct ReadBookPage {
       await ReaderContentPreprocessor.apply(content,
         ReaderReplaceRuleStore.rulesForBook(this.readerReplaceRules, this.book), this.book));
     let complete = true;
+    let titleInImage = false;
     if (PluginContentBridge.hasActiveContentProcessors(this.book)) {
       const plugged = await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex,
         this.chapters[chapterIndex]?.title || '', PluginReaderSession.outline(this.chapters, chapterIndex));
       replaced = ReaderActionMarker.limit(plugged.text);
       complete = plugged.complete;
+      titleInImage = plugged.titleInImage;
     }
     // 繁→简在替换净化之后：规则是按原文写的。转换前后等长，按原文记下的进度偏移照常可用。
     if (this.isReaderTextConvertActive()) {
@@ -10695,6 +10812,10 @@ struct ReadBookPage {
     }
     // Comic chapters size their images from the decoded bitmap; probing every file up front only delays opening.
     const processed = this.isReaderComicModeActive() ? replaced : await ReaderImageSizeResolver.annotate(replaced);
+    const titleImage = titleInImage ? ReaderTitleImage.leadingMarker(processed) : '';
+    // 图显示不出来时原生标题要留着，不能两头都没有。
+    ReaderTitleImage.set(this.bookUrl, chapterIndex, titleImage &&
+      await ReaderImageSizeResolver.displayable(ReaderImageMarker.parse(titleImage).source) ? titleImage : '');
     const elapsedMs = Math.max(0, Date.now() - startedAt);
     if (elapsedMs >= CooperativeScheduler.DANGEROUS_OPERATION_MS) {
       console.info(`[ReaderPreprocessor] worker elapsed=${elapsedMs}ms input=${content.length}`);
@@ -14219,6 +14340,11 @@ struct ReadBookPage {
     }
   }
 
+  /** 插件的正文样式规则（或它的开关）变了：和人名上色放在同一组里，真的变了才重新排版。 */
+  onPluginStyleRulesChanged(): void {
+    if (this.refreshReaderNameRules()) this.onReaderFontStyleChanged();
+  }
+
   onMimoVoiceStateChanged(): void {
     this.publishTtsFloatingVoices();
     // 人物档案存一次就发一次：只有人名上色生成的规则真的变了（开关、样式、颜色、新识别的人）才重新排版。
@@ -16304,8 +16430,13 @@ struct ReadBookPage {
       engine.curPos = pageIndex;
       engine.book = this.book;
     }
-    const bookUrl = this.book.bookUrl;
-    const chapterTitle = this.book.durChapterTitle;
+    const savedBook = this.book;
+    const bookUrl = savedBook.bookUrl;
+    const chapterTitle = savedBook.durChapterTitle;
+    const chapterCount = this.chapters.length;
+    const chapterUrl = this.chapters[chapterIndex]?.url || '';
+    const progressSource = chapterIndex === this.currentChapterIndex ? this.pagedContentText : '';
+    const progressTitle = this.readerLayoutChapterTitle(chapterIndex);
     const variable = this.book.variable;
     const syncRelevant = positionChanged && !!this.book.origin && this.book.origin !== 'local';
     const shouldRefreshRecentCard = chapterIndex !== this.lastRecentReadCardChapterIndex;
@@ -16320,6 +16451,13 @@ struct ReadBookPage {
       const db = AppDatabase.getInstance();
       await db.updateBookReadingProgress(
         bookUrl, chapterTitle, chapterIndex, pageIndex, now, variable, syncRelevant);
+      if (positionChanged) {
+        PluginProgressEvents.saved(savedBook, chapterIndex, characterOffset, (): PluginSavedPosition => ({
+          chapterIndex, chapterTitle, chapterCount, chapterUrl, source: progressSource, offset: characterOffset,
+          title: progressTitle, atEnd: progressPageCount > 0 && pageIndex >= progressPageCount - 1,
+          fraction: progressPageCount > 0 ? pageIndex / progressPageCount : 0
+        }));
+      }
       // Page turns are saved frequently, while the retained bookshelf page is still alive underneath the reader.
       // Publishing shelfUpdateTime here would rebuild every hidden shelf card and decode all theme cover fallbacks on
       // every turn. Persist the progress immediately, but notify the shelf only when leaving the reader.
@@ -21027,19 +21165,21 @@ struct ReadBookPage {
       `${this.readerRemovesChapterTitle()}${this.readerVolumeTitle(chapterIndex)}` +
       (bodyHeading !== null ? `b${bodyHeading === '' ? 'c' : 'p'}${stripOrdinal}` : '');
     const body = content || '';
+    const titleInImage = ReaderTitleImage.covers(this.bookUrl, chapterIndex, body);
     for (const memo of this.pagedSourceMemos) {
-      if (memo.chapterIndex === chapterIndex && memo.signature === signature &&
+      if (memo.chapterIndex === chapterIndex && memo.signature === signature && memo.titleInImage === titleInImage &&
         memo.indentMatcher === indentMatcher && memo.content === body) {
         return memo.source;
       }
     }
     const composeBody = stripOrdinal >= 0 ?
       BodyChapterToc.bodyAfterHead(body, stripOrdinal, this.readerBodyTocTitleTest()) : body;
-    const source = this.composePagedSourceText(chapterIndex, composeBody, title, commentsEnabled);
+    const source = this.composePagedSourceText(chapterIndex, composeBody, title, commentsEnabled, titleInImage);
     const memo = new ReaderPagedSourceMemo();
     memo.chapterIndex = chapterIndex;
     memo.content = body;
     memo.signature = signature;
+    memo.titleInImage = titleInImage;
     memo.indentMatcher = indentMatcher;
     memo.source = source;
     this.pagedSourceMemos = [memo].concat(this.pagedSourceMemos.filter((item: ReaderPagedSourceMemo): boolean =>
@@ -21047,7 +21187,8 @@ struct ReadBookPage {
     return source;
   }
 
-  composePagedSourceText(chapterIndex: number, content: string, title: string, commentsEnabled: boolean): string {
+  composePagedSourceText(chapterIndex: number, content: string, title: string, commentsEnabled: boolean,
+    titleInImage: boolean = false): string {
     // Paragraph comments change both measured line width and paragraph grouping. Build pagination from the
     // effective source state: when the source switch is explicitly off, remove only comment actions while
     // retaining images, videos and unrelated source-provided actions.
@@ -21072,8 +21213,8 @@ struct ReadBookPage {
       // 按正文分章把这一章接在上一章后面：章首不排章名，章评入口单独留一行。
       return titleAction ? `${titleAction}\n\n${body}` : body;
     }
-    if (this.readerRemovesChapterTitle()) {
-      // 替换净化里的内置“移除标题”：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
+    if (titleInImage || this.readerRemovesChapterTitle()) {
+      // 章首的图里已经有章名，或开着替换净化里的内置“移除标题”：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
       const leading = titleAction ? `${titleAction}
 
 ${body}` : body;
@@ -21121,7 +21262,7 @@ ${leading}` : leading;
 
   /** 排版时认作章节标题的文字；章首不排章节名时为空，免得正文首段恰好以章节名开头被当成标题。 */
   readerLayoutChapterTitle(chapterIndex: number): string {
-    if (this.readerRemovesChapterTitle()) return '';
+    if (this.readerRemovesChapterTitle() || ReaderTitleImage.has(this.bookUrl, chapterIndex)) return '';
     const bodyHeading = this.readerBodyTocHeading(chapterIndex);
     return bodyHeading !== null ? bodyHeading : this.getChapterTitle(chapterIndex);
   }
@@ -21133,8 +21274,8 @@ ${leading}` : leading;
 
   /** 正则字体规则里另设了段首缩进的那些；规则列表换了才重新编译。没有时返回 null。 */
   readerRegexIndentMatcher(): ReaderParagraphIndentMatcher | null {
-    if (!this.readerRegexFontEnabled) return null;
-    const rules = this.getRegexRules();
+    const rules = this.getEffectiveRegexRules();
+    if (rules.length === 0) return null;
     if (rules !== this.regexIndentMatcherRules || !this.regexIndentMatcher) {
       this.regexIndentMatcherRules = rules;
       this.regexIndentMatcher = new ReaderParagraphIndentMatcher(ReaderRegexFontCodec.indentOverrides(rules));
@@ -23812,6 +23953,7 @@ ${leading}` : leading;
   }
 
   onPluginRegistryChanged(): void {
+    this.onPluginStyleRulesChanged();
     if (this.readerEntryInitializing || !this.readerPageVisible || !this.content) {
       return;
     }
@@ -23977,6 +24119,24 @@ ${leading}` : leading;
     if (this.book && LocalBookService.isPdfBook(this.book)) return 'pdf';
     if (this.book && LocalBookService.formatOf(this.book).toLowerCase() === 'epub') return 'epub';
     return 'text';
+  }
+
+  /** 「更多操作」里的插件项；插件说这会儿不用显示的不列。 */
+  visiblePluginMenuActions(): BoundPluginContribution<PluginReaderActionContribution>[] {
+    if (this.pluginActionStateRevision < 0) return [];
+    return PluginReaderActionBridge.getOverflowMenuActions(this.currentPluginBookType())
+      .filter((bound: BoundPluginContribution<PluginReaderActionContribution>): boolean =>
+        PluginReaderActionStates.get(bound, this.book).visible);
+  }
+
+  refreshPluginActionStates(): void {
+    const bookType = this.currentPluginBookType();
+    PluginReaderActionStates.refresh(PluginReaderActionBridge.getOverflowMenuActions(bookType), {
+      book: this.book,
+      chapterIndex: this.currentChapterIndex,
+      chapterTitle: this.chapters[this.currentChapterIndex]?.title || '',
+      bookType
+    }, (): void => { this.pluginActionStateRevision++; });
   }
 
   runReaderPluginAction(pluginId: string, actionId: string, selectedText: string, chapterIndex: number = -1): void {
@@ -24285,11 +24445,11 @@ ${leading}` : leading;
     return this.cachedEffectiveRegexRules;
   }
 
-  /** 本书人名上色生成的规则（见 ReaderNameStyle）；换了书、人物档案存过、正文字号变了才重读。 */
+  /** 本书人名上色生成的规则（见 ReaderNameStyle）和插件的样式规则（见 PluginStyleRules）；换了书、人物档案存过、正文字号字重变了才重读。 */
   getReaderNameRules(): ReaderRegexFontRule[] {
     const book = this.book?.bookUrl || '';
     if (book !== this.readerNameRulesBook || this.mimoVoicesRevision !== this.readerNameRulesRevision ||
-      this.readerFontSize !== this.readerNameRulesFontSize) {
+      this.readerFontSize !== this.readerNameRulesFontSize || this.readerFontWeight !== this.readerNameRulesFontWeight) {
       this.refreshReaderNameRules();
     }
     return this.readerNameRules;
@@ -24301,6 +24461,7 @@ ${leading}` : leading;
     this.readerNameRulesBook = book;
     this.readerNameRulesRevision = this.mimoVoicesRevision;
     this.readerNameRulesFontSize = this.readerFontSize;
+    this.readerNameRulesFontWeight = this.readerFontWeight;
     let rules: ReaderRegexFontRule[] = [];
     if (book) {
       try {
@@ -24308,6 +24469,9 @@ ${leading}` : leading;
       } catch (error) {
         console.warn('读取本书人名样式失败:', error);
       }
+    }
+    if (this.book) {
+      rules = rules.concat(PluginStyleRules.rulesFor(this.book, this.readerFontSize, this.readerFontWeight));
     }
     const signature = rules.length > 0 ? ReaderRegexFontCodec.encode(rules) : '';
     if (signature === this.readerNameSignature) return false;
@@ -24771,6 +24935,7 @@ ${leading}` : leading;
     display.bubbles = ReaderCommentCardSettings.bubbles(this.readerCommentCard);
     display.hotCards = ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF;
     display.chapter = ReaderCommentCardSettings.chapter(this.readerCommentCard) !== ReaderCommentCardSettings.CHAPTER_OFF;
+    display.hiddenSources = this.readerHiddenBubbleSources();
     return display;
   }
 
@@ -25238,10 +25403,17 @@ ${leading}` : leading;
       return;
     }
     const chapterIndex = this.currentChapterIndex;
-    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((handled: boolean): void => {
+    PluginReaderEventBridge.annotationClick(book, annotation, this.chapters.length).then((reply: PluginAnnotationClickReply): void => {
       // 等插件答复期间读者翻走了、又选了字或打开了别的面板：不再弹出来打断。
-      if (handled || !this.readerEntryAlive || !this.readerPageVisible || chapterIndex !== this.currentChapterIndex ||
+      if ((reply.handled && !reply.sheet) || !this.readerEntryAlive || !this.readerPageVisible || chapterIndex !== this.currentChapterIndex ||
         this.hasReaderTextSelection() || this.showReaderCommentPanel) return;
+      if (reply.sheet) {
+        this.thoughtSheet = reply.sheet;
+        this.thoughtAnnotation = annotation;
+        this.thoughtExcerpt = annotation.excerpt;
+        this.showThoughtSheet = true;
+        return;
+      }
       openDefault();
     });
   }
@@ -25323,6 +25495,7 @@ ${leading}` : leading;
   }
 
   async saveReaderAnnotation(annotation: BookAnnotation): Promise<void> {
+    if (annotation.sourcePluginId) annotation.userEdited = true;
     try {
       const db = AppDatabase.getInstance();
       await db.initWithContext(getContext(this));
@@ -29091,6 +29264,7 @@ ${leading}` : leading;
       `${this.themeRegexEmphasisMode()}_${this.themeRegexBubbleStyleId()}_reader_action_layout_v7`;
     return `${this.readerFontSize}_${this.readerFontWeight}_${this.readerLetterSpacing}_${this.readerTextAlign}_${this.readerLineHeight}_${this.readerParagraphSpacing}_` +
       `${this.readerParagraphIndent}_${this.readerCommentBubbleSize}_${this.readerCommentCard}_` +
+      `${this.readerHiddenBubbleSources().join(',')}_` +
       `${this.readerMarginLeft}_${this.readerMarginRight}_${this.readerMarginTop}_${this.readerMarginBottom}_` +
       `${this.readerBodyFontMode}_${this.readerBodyFontFamily}_${this.getBodyReaderFontFamily()}_` +
       `${this.readerTitleFontSize}_${this.readerTitleFontWeight}_${this.readerTitleFontMode}_${this.readerTitleFontFamily}_` +

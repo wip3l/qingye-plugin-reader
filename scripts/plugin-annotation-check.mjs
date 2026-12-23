@@ -17,27 +17,33 @@ assert.ok(from > 0 && to > from);
 const rows = [];
 const signals = [];
 let transactions = 0;
+let excerptNotices = 0;
 let snapshot = null;
 const context = vm.createContext({
-  console, ReaderInvisibleText: {},
+  console, ReaderInvisibleText: { isInvisible: () => false },
   AppDatabase: { getInstance: () => ({
     initWithContext: async () => {},
     insertBookAnnotations: async (items) => {
       transactions++;
       return items.map((item) => { item.id = rows.length + 1; rows.push(item); return item.id; });
     },
-    getBookAnnotations: async (url) => rows.filter((item) => item.bookUrl === url),
+    getBookAnnotations: async (url) => rows.filter((item) => item.bookUrl === url).map((item) => item.clone()),
+    updateBookAnnotations: async (items) => {
+      transactions++;
+      items.forEach((item) => { rows[rows.findIndex((row) => row.id === item.id)] = item; });
+    },
     deleteBookAnnotationsById: async (ids) => ids.forEach((id) => rows.splice(rows.findIndex((item) => item.id === id), 1))
   }) },
   PluginLibraryBridge: { snapshot: () => snapshot },
+  ReaderAnnotationShare: { notifyExcerptsChanged: () => excerptNotices++ },
   PluginReaderSignals: { emitAnnotationsChanged: (url) => signals.push(url) }
 });
 vm.runInContext([
   compile(readEtsModule('model/reader/BookAnnotation.ts')),
   compile(`class AppPluginHost {\n  context: Object = {};\n  static lastAnnotationTime: number = 0;\n${host.slice(from, to)}}`),
-  'globalThis.api = { BookAnnotation, BookAnnotationStyles, AppPluginHost };'
+  'globalThis.api = { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles, AppPluginHost };'
 ].join('\n'), context);
-const { BookAnnotation, BookAnnotationStyles, AppPluginHost } = context.api;
+const { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles, AppPluginHost } = context.api;
 const color = (text) => Array.from(BookAnnotationStyles.parseColor(text));
 
 assert.deepEqual(color('#aabbcc'), ['#AABBCC', 1]);
@@ -75,4 +81,43 @@ rows.push(Object.assign(new BookAnnotation(), { id: 999, bookUrl: 'other', quote
 assert.equal(await app.deleteBookAnnotations([ids[0], ids[1], '999', 'abc', '']), 2);
 assert.equal(await app.deleteBookAnnotation('999'), false);
 assert.equal(rows.some((item) => item.id === 999), true);
+
+// 改划线：只动写了的字段，笔记和摘录留着；一次写库；别的书、不存在的 id 不动。
+{
+  const target = ids[5];
+  const row = () => rows.find((item) => `${item.id}` === target);
+  Object.assign(row(), { note: '读者写的', excerpt: true, userEdited: true });
+  const before = transactions;
+  assert.deepEqual(Array.from(await app.updateBookAnnotations([
+    { id: target, patch: { style: 'wavy', color: '#11223380', startOffset: 40, prefix: '前\uE000QYM_1_\uE001文' } },
+    { id: '999', patch: { noteText: 'x' } }, { id: 'nope', patch: {} }])), [true, false, false]);
+  assert.equal(transactions, before + 1);
+  assert.equal(excerptNotices, 1);
+  assert.deepEqual([row().style, row().color, Math.round(row().opacity * 100), row().start, row().end, row().prefix],
+    ['wavy', '#112233', 50, 40, 40 + row().quote.length, '前文']);
+  assert.deepEqual([row().note, row().excerpt, row().userEdited, row().listed], ['读者写的', true, true, false]);
+  const time = row().updateTime;
+  await app.updateBookAnnotations([{ id: target, patch: { noteText: '', excerpt: false, listed: true } }]);
+  assert.deepEqual([row().note, row().excerpt, row().listed, row().style], ['', false, true, 'wavy']);
+  assert.ok(row().updateTime > time);
+}
+
+// 定位：原文跨过插图或段评入口、前后文夹着占位符时照样找得到，区间换算回带标记的正文。
+{
+  const mark = '[[LEGADO_READER_ACTION_V3:%7B%22a%22%3A1%7D]]';
+  const image = '[[LEGADO_EPUB_IMAGE:x|10x10]]';
+  const source = `标题\n\n　　他说好。${mark}\n　　她走了，${image}又回来。他说好。${mark}\n　　完。`;
+  const find = (fields) => {
+    const range = BookAnnotationAnchor.resolve(Object.assign(new BookAnnotation(), fields), source);
+    return range && source.substring(range[0], range[1]);
+  };
+  assert.equal(find({ quote: '她走了，又回来。' }), `她走了，${image}又回来。`);
+  assert.equal(find({ quote: '她走了，\uE000QYM_1_\uE001又回来。' }), `她走了，${image}又回来。`);
+  assert.equal(find({ quote: '又回来。' }), '又回来。');
+  assert.equal(find({ quote: '没有这句' }), null);
+  assert.equal(find({ quote: '\uE000QYM_1_\uE001' }), null);
+  const second = BookAnnotationAnchor.resolve(Object.assign(new BookAnnotation(),
+    { quote: '他说好。', prefix: '\uE000QYM_1_\uE001又回来。', suffix: '\uE000QYM_2_\uE001' }), source);
+  assert.equal(second[0], source.lastIndexOf('他说好。'));
+}
 console.log('plugin-annotation-check passed');

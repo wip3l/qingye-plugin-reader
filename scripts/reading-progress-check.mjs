@@ -41,7 +41,7 @@ const context = vm.createContext({
   console, relationalStore: { RdbPredicates: Predicates },
   BookIdentity: { keyOfBook: book => book.bookUrl },
   CloudSyncChangeTracker: { markDataChanged() {} },
-  ReaderProgressCheckpoint: { canWrite: () => true },
+  ReaderProgressCheckpoint: { canWrite: () => true }, PluginProgressEvents: { saved() {} },
   LocalBookService: { isPdfBook: book => book.origin === 'local' && book.getVariable('localFormat') === 'pdf' },
   AppStorage: { setOrCreate() {} },
   READER_PROGRESS_OFFSET_KEY: 'readProgressCharOffsetV2',
@@ -272,7 +272,7 @@ const tests = {
       hasPagedReaderArea: () => true, getCachedReaderPagination: () => ({ complete: false }),
       getShelfLastReadPageText: () => '', getShelfLastReadPageImage: () => '',
       readerPageVisible: true, readerFrontPageCount: () => 0, savedOffsetOnShownPage: () => false,
-      reloadRecentReadCardLater() {}
+      reloadRecentReadCardLater() {}, readerLayoutChapterTitle: () => 'one'
     });
     assert.equal(reader.currentChapterProgressPageCount(), 0);
     await reader.saveReadingProgress();

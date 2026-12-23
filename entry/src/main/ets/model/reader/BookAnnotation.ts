@@ -30,6 +30,8 @@ export class BookAnnotation {
   lineWidth: number = 0;
   /** 插件画的装饰线可以不进划线列表和统计；写了笔记或收进摘录后照常列出，见 isListed。 */
   listed: boolean = true;
+  /** 插件画的线被读者改过（颜色、样式、笔记、摘录）；插件重画时据此保留。 */
+  userEdited: boolean = false;
   createTime: number = 0;
   updateTime: number = 0;
 
@@ -53,6 +55,7 @@ export class BookAnnotation {
     copy.opacity = this.opacity;
     copy.lineWidth = this.lineWidth;
     copy.listed = this.listed;
+    copy.userEdited = this.userEdited;
     copy.createTime = this.createTime;
     copy.updateTime = this.updateTime;
     return copy;
@@ -143,9 +146,60 @@ export class BookAnnotationCompactText {
   offsets: number[] = [];
 }
 
+/** 去掉宿主标记后的正文，以及每一段在原文里的起点。 */
+class BookAnnotationPlainText {
+  source: string = '';
+  text: string = '';
+  /** 依次为 [去标记后的起点, 原文起点]。 */
+  segments: number[][] = [];
+
+  sourceOffset(offset: number): number {
+    let low = 0;
+    let high = this.segments.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (this.segments[middle][0] <= offset) low = middle;
+      else high = middle - 1;
+    }
+    return this.segments[low][1] + offset - this.segments[low][0];
+  }
+}
+
 export class BookAnnotationAnchor {
   static readonly CONTEXT_LENGTH: number = 16;
   private static readonly MAX_CANDIDATES: number = 256;
+  /** 正文里的插图与互动标记，以及插件处理正文时看到的对应占位符。都不是正文文字，找位置时跳过。 */
+  private static readonly MARKER_RE: RegExp = /\[\[LEGADO_[^\]]*\]\]|\uE000QYM_\d+_\uE001/g;
+  private static plainCache: BookAnnotationPlainText | null = null;
+
+  static stripMarkers(value: string): string {
+    return value.replace(BookAnnotationAnchor.MARKER_RE, '');
+  }
+
+  /** 一章里的划线连着定位，只去一次标记。 */
+  private static plainOf(source: string): BookAnnotationPlainText {
+    const cached = BookAnnotationAnchor.plainCache;
+    if (cached && cached.source === source) return cached;
+    const plain = new BookAnnotationPlainText();
+    plain.source = source;
+    const parts: string[] = [];
+    let length = 0;
+    let cursor = 0;
+    const push = (end: number): void => {
+      if (end <= cursor) return;
+      plain.segments.push([length, cursor]);
+      parts.push(source.substring(cursor, end));
+      length += end - cursor;
+    };
+    for (const match of source.matchAll(BookAnnotationAnchor.MARKER_RE)) {
+      push(match.index as number);
+      cursor = (match.index as number) + match[0].length;
+    }
+    push(source.length);
+    plain.text = parts.join('');
+    BookAnnotationAnchor.plainCache = plain;
+    return plain;
+  }
 
   /** 按章节源文本取选中原文和前后文。 */
   static capture(annotation: BookAnnotation, source: string, start: number, end: number): void {
@@ -169,6 +223,23 @@ export class BookAnnotationAnchor {
       source.substring(annotation.start, annotation.end) === quote) {
       return [annotation.start, annotation.end];
     }
+    if (!source.includes('[[LEGADO_') && !quote.includes('\uE000QYM_')) {
+      return BookAnnotationAnchor.search(annotation, source);
+    }
+    // 原文跨过插图、段评入口，或前后文里夹着它们：都去掉标记再比，找到后换算回来。
+    const plain = BookAnnotationAnchor.plainOf(source);
+    const target = annotation.clone();
+    target.quote = BookAnnotationAnchor.stripMarkers(quote);
+    target.prefix = BookAnnotationAnchor.stripMarkers(annotation.prefix);
+    target.suffix = BookAnnotationAnchor.stripMarkers(annotation.suffix);
+    if (!target.quote || !plain.text) return null;
+    target.start = BookAnnotationAnchor.stripMarkers(source.substring(0, Math.max(0, annotation.start))).length;
+    const range = BookAnnotationAnchor.search(target, plain.text);
+    return range ? [plain.sourceOffset(range[0]), plain.sourceOffset(range[1] - 1) + 1] : null;
+  }
+
+  private static search(annotation: BookAnnotation, source: string): number[] | null {
+    const quote = annotation.quote;
     let best = -1;
     let bestScore = -1;
     let bestDistance = Number.MAX_VALUE;

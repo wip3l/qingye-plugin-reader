@@ -614,6 +614,7 @@ ${backgroundRule}body {
     'source.openBook': 1,
     'bookshelf.openBook': 1,
     'source.openSearch': 1,
+    'source.restore': 1,
     'source.setExploreFilter': 1,
     'ui.openPanel': 1,
     'plugin.openRoute': 1,
@@ -882,6 +883,7 @@ ${backgroundRule}body {
   // 需要用户点击才能调用的方法：封装函数里各自检查了，底层 invoke 也得查，否则直接 qingye.invoke 就绕过去了。
   const GESTURE_METHODS = {
     'source.openSearch': 1,
+    'source.restore': 1,
     'source.setExploreFilter': 1,
     'source.openBook': 1,
     'bookshelf.openBook': 1,
@@ -1212,16 +1214,25 @@ ${backgroundRule}body {
       invalidateContent: function(options) {
         return invoke('reader.invalidateContent', typeof options === 'number' ? { chapterIndex: options } : (options || {}));
       },
+      setStyleRules: function(rules, options) {
+        return invoke('reader.setStyleRules', Object.assign({}, options || {}, { rules: rules || [] }));
+      },
+      getStyleRules: function() { return invoke('reader.getStyleRules', {}); },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
       addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
       deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
       addAnnotations: function(specs) { return invoke('reader.addAnnotations', { annotations: specs || [] }); },
       deleteAnnotations: function(ids) { return invoke('reader.deleteAnnotations', { ids: ids || [] }); },
+      updateAnnotation: function(id, patch) {
+        return invoke('reader.updateAnnotation', Object.assign({}, patch || {}, { id: String(id == null ? '' : id) }));
+      },
+      updateAnnotations: function(updates) { return invoke('reader.updateAnnotations', { updates: updates || [] }); },
       getBookmarks: function() { return invoke('reader.getBookmarks', {}); },
       addBookmark: function(spec) { return invoke('reader.addBookmark', spec || {}); }
     }),
     bookshelf: Object.freeze({
       list: function(options) { return invoke('bookshelf.list', options || {}); },
+      has: function(bookUrl) { return invoke('bookshelf.has', { bookUrl: String(bookUrl == null ? '' : bookUrl) }); },
       openBook: function(bookUrl, options) {
         if (!takeGesture('bookshelf.openBook')) {
           return Promise.reject(new Error('bookshelf.openBook 必须在用户点击等交互中调用'));
@@ -1237,6 +1248,12 @@ ${backgroundRule}body {
           return Promise.reject(new Error('source.openSearch 必须在用户点击等交互中调用'));
         }
         return invoke('source.openSearch', { keyword: String(keyword == null ? '' : keyword) });
+      },
+      restore: function() {
+        if (!takeGesture('source.restore')) {
+          return Promise.reject(new Error('source.restore 必须在用户点击等交互中调用'));
+        }
+        return invoke('source.restore', {});
       },
       // 本插件内容源的登录 / 机构状态变了：让宿主丢掉这些源的发现缓存。sourceId 省略时刷新全部内容源。
       invalidate: function(sourceId) {

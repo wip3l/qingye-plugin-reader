@@ -1115,7 +1115,7 @@ struct BookSourcePage {
         .textAlign(TextAlign.Center)
         .margin({ bottom: AppSpacing.LG })
 
-      Text(`确定删除已选择的 ${this.selectedSourceUrls.length} 个书源吗？删除后不可恢复。`)
+      Text(this.batchDeleteMessage())
         .fontSize(AppFontSize.BODY_LARGE)
         .fontColor(this.secondaryTextColor())
         .width('100%')
@@ -1912,7 +1912,9 @@ struct BookSourcePage {
         if (this.sourceFormatFilter === 'all') {
           this.sourceMetadataText(source.sourceFormat === 'native' ? '原生' : '兼容', this.subTextColor())
         }
-        if (source.bookSourceGroup && source.bookSourceGroup !== this.activeSourceGroup) {
+        if (this.sourcePluginName(source)) {
+          this.sourceMetadataText(`插件：${this.sourcePluginName(source)}`, this.subTextColor())
+        } else if (source.bookSourceGroup && source.bookSourceGroup !== this.activeSourceGroup) {
           Text(source.bookSourceGroup)
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.secondaryTextColor())
@@ -2103,7 +2105,7 @@ struct BookSourcePage {
         .width('100%')
         .textAlign(TextAlign.Center)
 
-      Text(`确定删除“${this.actionSourceName()}”吗？删除后不可恢复。`)
+      Text(this.sourceDeleteMessage())
         .fontSize(AppFontSize.BODY)
         .fontColor(this.secondaryTextColor())
         .width('100%')
@@ -5486,6 +5488,28 @@ struct BookSourcePage {
       url: source.sourceFormat === 'native' ? 'pages/NativeSourceEdit' : 'pages/BookSourceEdit',
       params: { bookSourceUrl: source.bookSourceUrl }
     });
+  }
+
+  /** 提供这个书源的插件名；不是插件书源时为空串。 */
+  sourcePluginName(source: BookSource): string {
+    if (!PluginContentSourceBridge.isPluginSource(source)) return '';
+    const pluginId = PluginContentSourceBridge.pluginIdFromSource(source);
+    return PluginRegistry.getInstance().getPlugin(pluginId)?.manifest.name || pluginId;
+  }
+
+  sourceDeleteMessage(): string {
+    const source = this.actionSource();
+    const plugin = source ? this.sourcePluginName(source) : '';
+    return plugin ? `“${this.actionSourceName()}”由插件“${plugin}”提供。删除后搜索、发现和榜单里都没有它了，` +
+      '插件本身仍在；可在插件设置里恢复，重启应用也会补回。只是暂时不用的话，停用它就行。' :
+      `确定删除“${this.actionSourceName()}”吗？删除后不可恢复。`;
+  }
+
+  batchDeleteMessage(): string {
+    const count = this.selectedSourceUrls.length;
+    const plugins = this.selectedSourceUrls.filter((url: string): boolean => url.startsWith('plugin://')).length;
+    return plugins === 0 ? `确定删除已选择的 ${count} 个书源吗？删除后不可恢复。` :
+      `确定删除已选择的 ${count} 个书源吗？其中 ${plugins} 个由插件提供，可在插件设置里恢复；其余删除后不可恢复。`;
   }
 
   actionSourceIsPlugin(): boolean {

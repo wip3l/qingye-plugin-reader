@@ -27,6 +27,7 @@ import {
 import {
   PluginAccountRouteTarget,
   PluginAesOptions,
+  PluginAnnotationUpdate,
   PluginAiColorRouteTarget,
   PluginAiSubtitleRouteTarget,
   PluginAiSuperResRouteTarget,
@@ -68,6 +69,7 @@ import {
   PluginSourceOpenRequest,
   PluginSourceSearchRequest,
   PluginSpeechRequest,
+  PluginStyleRule,
   PluginSyncRouteTarget,
   PluginVideoDrmSpec,
   PluginVideoPlaySpec,
@@ -178,13 +180,18 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['reader.peekChapters', 'reader.content'],
   ['bookshelf.list', 'bookshelf.list'],
   ['bookshelf.openBook', 'bookshelf.list'],
+  ['bookshelf.has', 'bookshelf.read'],
   ['reader.invalidateContent', 'reader.content'],
+  ['reader.setStyleRules', 'reader.style'],
+  ['reader.getStyleRules', 'reader.style'],
   ['reader.getContentTask', 'reader.content'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
   ['reader.deleteAnnotation', 'annotations.write'],
   ['reader.addAnnotations', 'annotations.write'],
   ['reader.deleteAnnotations', 'annotations.write'],
+  ['reader.updateAnnotation', 'annotations.write'],
+  ['reader.updateAnnotations', 'annotations.write'],
   ['reader.getBookmarks', 'annotations.read'],
   ['reader.addBookmark', 'annotations.write'],
   ['ui.verifyWeb', 'webview.verify'],
@@ -288,6 +295,65 @@ const MAX_PLUGIN_TOC_ENTRIES: number = 20000;
 const MAX_PLUGIN_SHELF_PAGE: number = 500;
 const MAX_PLUGIN_PEEK_CHAPTERS: number = 10;
 const MAX_ANNOTATION_BATCH: number = 200;
+const MAX_STYLE_RULES: number = 20;
+const MAX_STYLE_PATTERN: number = 300;
+
+/** 整组检查 reader.setStyleRules 的规则：有一条不对就整组拒绝，原来的继续用。 */
+export function parseStyleRules(raw: unknown): PluginStyleRule[] {
+  if (!Array.isArray(raw)) throw new Error('reader.setStyleRules 需要规则数组');
+  if (raw.length > MAX_STYLE_RULES) throw new Error(`正文样式规则最多 ${MAX_STYLE_RULES} 条`);
+  const ids = new Set<string>();
+  return raw.map((item: unknown, index: number): PluginStyleRule => {
+    const label = `第 ${index + 1} 条样式规则`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${label}必须是对象`);
+    const record = item as Record<string, unknown>;
+    const id = typeof record['id'] === 'string' ? (record['id'] as string).trim() : '';
+    if (!/^[\w.-]{1,64}$/.test(id)) throw new Error(`${label}的 id 只能用字母、数字、下划线、点和短横线，最多 64 个字符`);
+    if (ids.has(id)) throw new Error(`样式规则的 id 重复：${id}`);
+    ids.add(id);
+    const pattern = typeof record['pattern'] === 'string' ? record['pattern'] as string : '';
+    if (!pattern.trim() || pattern.length > MAX_STYLE_PATTERN) {
+      throw new Error(`样式规则 ${id} 的 pattern 不能为空，最多 ${MAX_STYLE_PATTERN} 个字符`);
+    }
+    try {
+      new RegExp(pattern, 'g');
+    } catch (error) {
+      throw new Error(`样式规则 ${id} 的正则写错了：${error instanceof Error ? error.message : String(error)}`);
+    }
+    const rule: PluginStyleRule = { id, pattern, crossParagraph: record['crossParagraph'] === true };
+    const amount = (key: string, min: number, max: number, whole: boolean): number | undefined => {
+      const value = record[key];
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== 'number' || !(value >= min && value <= max) || (whole && !Number.isInteger(value))) {
+        throw new Error(`样式规则 ${id} 的 ${key} 须是 ${min}–${max} 的${whole ? '整数' : '数'}`);
+      }
+      return value;
+    };
+    const color = (key: string): string | undefined => {
+      const value = record[key];
+      if (value === undefined || value === null) return undefined;
+      if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) {
+        throw new Error(`样式规则 ${id} 的 ${key} 须写成 #RRGGBB`);
+      }
+      return value.toUpperCase();
+    };
+    rule.weight = amount('weight', 100, 900, true);
+    rule.sizeScale = amount('sizeScale', 0.7, 1.6, false);
+    rule.indent = amount('indent', 0, 4, true);
+    rule.color = color('color');
+    rule.colorDark = color('colorDark');
+    rule.highlight = color('highlight');
+    rule.highlightDark = color('highlightDark');
+    if ((rule.colorDark && !rule.color) || (rule.highlightDark && !rule.highlight)) {
+      throw new Error(`样式规则 ${id} 只写了深色的颜色，还要写浅色的`);
+    }
+    if (rule.weight === undefined && rule.sizeScale === undefined && rule.indent === undefined && !rule.color &&
+      !rule.highlight) {
+      throw new Error(`样式规则 ${id} 没有写任何样式`);
+    }
+    return rule;
+  });
+}
 
 /** 数字参数取整并夹在范围内；没给或不是数字时用默认值。 */
 export function clampPluginInteger(raw: unknown, fallback: number, min: number, max: number): number {
@@ -1898,6 +1964,13 @@ export function assertPluginCallPermitted(
     normalizePluginSearchKeyword(meta['keyword']);
   }
 
+  if (method === 'source.restore') {
+    // 只补回本插件自己声明的书源；书源是用户删的，要用户点了才能补。
+    if (options && options.interactive === false) {
+      throw new Error('source.restore 仅限用户前台交互时调用');
+    }
+  }
+
   if (method === 'source.invalidate') {
     // 只动本插件自己内容源的宿主缓存，不读任何书源数据，因此不要求权限，后台脚本也可调用。
     resolvePluginContentSourceInvalidateTargets(manifest, meta['sourceId']);
@@ -3022,14 +3095,15 @@ export class PluginHostDispatcher {
   }
 
   /** 每次刷新都要重跑整条处理链并重新排版，限到每分钟 20 次。 */
-  private takeInvalidateQuota(pluginId: string): void {
+  private takeInvalidateQuota(pluginId: string, method: string = 'reader.invalidateContent'): void {
     const now = Date.now();
-    const recent = (this.invalidateTimes.get(pluginId) || []).filter((at: number): boolean => now - at < 60000);
+    const key = `${method}|${pluginId}`;
+    const recent = (this.invalidateTimes.get(key) || []).filter((at: number): boolean => now - at < 60000);
     if (recent.length >= PluginHostDispatcher.MAX_INVALIDATES_PER_MINUTE) {
-      throw new Error(`reader.invalidateContent 每分钟最多 ${PluginHostDispatcher.MAX_INVALIDATES_PER_MINUTE} 次`);
+      throw new Error(`${method} 每分钟最多 ${PluginHostDispatcher.MAX_INVALIDATES_PER_MINUTE} 次`);
     }
     recent.push(now);
-    this.invalidateTimes.set(pluginId, recent);
+    this.invalidateTimes.set(key, recent);
   }
 
   private resolvePluginPath(pluginDir: string, relRaw: string): string {
@@ -3139,11 +3213,14 @@ export class PluginHostDispatcher {
         };
       }
 
-      case 'env.info':
+      case 'env.info': {
+        const hostVersion = this.port.hostVersion?.() || { name: '', code: 0 };
         return {
           metaJson: JSON.stringify({
             pluginId: manifest.id,
             version: manifest.version,
+            hostVersion: hostVersion.name,
+            hostBuild: hostVersion.code,
             platform: this.port.platformName(),
             darkMode: this.port.isDarkMode(),
             locale: 'zh-CN',
@@ -3215,10 +3292,33 @@ export class PluginHostDispatcher {
               // reader.getChapterText / peekChapters
               readerChapterText: Boolean(this.port.getChapterTexts),
               // qingye.bookshelf（需 bookshelf.list）
-              bookshelfList: Boolean(this.port.listShelfBooks)
+              bookshelfList: Boolean(this.port.listShelfBooks),
+              // reader.updateAnnotation(s)，getAnnotations 带 prefix / suffix / underlineWidth / userEdited
+              annotationUpdate: Boolean(this.port.updateBookAnnotations),
+              // readerEvents 的 shelfAdd / shelfRemove，上下文里的 inShelf，bookshelf.has
+              shelfEvents: Boolean(this.port.isBookOnShelf),
+              // readerEvents 的 progressSave
+              progressEvents: true,
+              // contentProcessor 返回的 titleInImage
+              titleInImage: true,
+              // reader.invalidateContent 的 scope: 'loaded'
+              invalidateLoaded: true,
+              // reader.setStyleRules / getStyleRules
+              styleRules: Boolean(this.port.setPluginStyleRules),
+              // annotationClick 返回 { sheet }
+              annotationSheet: true,
+              // readerActions 的 stateHandler
+              readerActionState: true,
+              // source.restore
+              sourceRestore: Boolean(this.port.restorePluginSources),
+              // contentProcessor 入参的 markerOffsets，划线原文可以跨过占位符
+              contentOffsetMap: true,
+              // 互动标记的 cardOnly：只画热评卡，不画气泡
+              commentCardOnly: true
             }
           })
         };
+      }
 
       case 'config.get': {
         const cfg = this.getConfigMap(manifest.id);
@@ -3817,6 +3917,14 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(page) };
       }
 
+      case 'bookshelf.has': {
+        if (!this.port.isBookOnShelf) throw new Error('当前环境不支持读取书架');
+        const target = normalizePluginBookUrl(meta['bookUrl']);
+        if (!target) throw new Error('bookshelf.has 需要 bookUrl');
+        return { metaJson: JSON.stringify(await this.port.isBookOnShelf(target, manifest.id,
+          manifest.permissions.includes('bookshelf.list'))) };
+      }
+
       case 'bookshelf.openBook': {
         if (options && options.interactive === false) {
           throw new Error('bookshelf.openBook 仅限用户前台交互时调用');
@@ -3846,13 +3954,37 @@ export class PluginHostDispatcher {
         if (!Number.isInteger(chapterIndex) || chapterIndex < -1) {
           throw new Error('reader.invalidateContent 的 chapterIndex 必须是非负整数');
         }
+        const scope = meta['scope'];
+        if (scope !== undefined && scope !== null && scope !== 'chapter' && scope !== 'loaded') {
+          throw new Error('reader.invalidateContent 的 scope 只能是 chapter 或 loaded');
+        }
         // 没有正文处理器的插件刷新正文没有意义。
         if (!manifest.contributes.contentProcessor || !this.port.invalidateReaderContent) {
           return { metaJson: 'false' };
         }
         this.takeInvalidateQuota(manifest.id);
-        const accepted = await this.port.invalidateReaderContent(chapterIndex, manifest.id);
+        const accepted = await this.port.invalidateReaderContent(chapterIndex, manifest.id, scope === 'loaded');
         return { metaJson: JSON.stringify(Boolean(accepted)) };
+      }
+
+      case 'reader.setStyleRules': {
+        if (options?.contentPipeline === true) {
+          throw new Error('正文处理函数里不能调用 reader.setStyleRules');
+        }
+        const rules = parseStyleRules(meta['rules']);
+        const target = meta['bookUrl'];
+        if (target !== undefined && target !== null && (typeof target !== 'string' || !target || target.length > 4096)) {
+          throw new Error('reader.setStyleRules 的 bookUrl 必须是书籍地址');
+        }
+        if (!this.port.setPluginStyleRules) throw new Error('当前环境不支持正文样式规则');
+        this.takeInvalidateQuota(manifest.id, 'reader.setStyleRules');
+        return { metaJson: JSON.stringify(await this.port.setPluginStyleRules(manifest.id,
+          typeof target === 'string' ? target : '', rules)) };
+      }
+
+      case 'reader.getStyleRules': {
+        if (!this.port.getPluginStyleState) throw new Error('当前环境不支持正文样式规则');
+        return { metaJson: JSON.stringify(await this.port.getPluginStyleState(manifest.id)) };
       }
 
       case 'reader.getAnnotations': {
@@ -3889,6 +4021,22 @@ export class PluginHostDispatcher {
         if (!this.port.deleteBookAnnotations) throw new Error('当前环境不支持批量删除划线');
         const removed = ids.length > 0 ? await this.port.deleteBookAnnotations(ids) : 0;
         return { metaJson: JSON.stringify(removed) };
+      }
+
+      case 'reader.updateAnnotation':
+      case 'reader.updateAnnotations': {
+        const single = method === 'reader.updateAnnotation';
+        const items = single ? [meta] : (Array.isArray(meta['updates']) ? meta['updates'] as unknown[] : []);
+        if (items.length > MAX_ANNOTATION_BATCH) throw new Error(`一次最多修改 ${MAX_ANNOTATION_BATCH} 条划线`);
+        if (!this.port.updateBookAnnotations) throw new Error('当前环境不支持修改划线');
+        const updates = items.map((item): PluginAnnotationUpdate => {
+          const patch = (item && typeof item === 'object' && !Array.isArray(item) ? { ...item } : {}) as Record<string, Object | null>;
+          const id = String(patch['id'] ?? '');
+          delete patch['id'];
+          return { id, patch };
+        });
+        const changed = updates.length > 0 ? await this.port.updateBookAnnotations(updates) : [];
+        return { metaJson: JSON.stringify(single ? changed[0] === true : changed) };
       }
 
       case 'reader.getBookmarks': {
@@ -4303,6 +4451,11 @@ export class PluginHostDispatcher {
         }
         await this.port.invalidatePluginContentSources(manifest.id, sourceUrls);
         return { metaJson: 'true' };
+      }
+
+      case 'source.restore': {
+        const restored = this.port.restorePluginSources ? await this.port.restorePluginSources(manifest.id) : 0;
+        return { metaJson: JSON.stringify(restored) };
       }
 
       case 'source.list': {

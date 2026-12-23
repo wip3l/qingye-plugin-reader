@@ -41,6 +41,8 @@ export class PluginSpeechSession {
   private static readonly IDLE_RELEASE_MS: number = 30000;
   private static reader: SystemTtsReader | null = null;
   private static post: PluginSpeechPoster = (): void => {};
+  /** 宿主自己的界面（划线想法弹层）也要知道念到哪了。 */
+  private static watcher: ((event: PluginSpeechEvent) => void) | null = null;
   private static owner: string = '';
   private static currentId: string = '';
   private static serial: number = 0;
@@ -61,6 +63,10 @@ export class PluginSpeechSession {
         PluginSpeechSession.end('stopped', '', '', true);
       }
     });
+  }
+
+  static watch(watcher: ((event: PluginSpeechEvent) => void) | null): void {
+    PluginSpeechSession.watcher = watcher;
   }
 
   static async speak(pluginId: string, request: PluginSpeechRequest): Promise<PluginSpeechStart> {
@@ -177,6 +183,7 @@ export class PluginSpeechSession {
       type: 'speech.state', id: PluginSpeechSession.currentId, state, code, message
     };
     PluginSpeechSession.post(PluginSpeechSession.owner, event);
+    PluginSpeechSession.watcher?.(event);
   }
 
   // ---- 选音色 ----

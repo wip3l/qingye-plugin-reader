@@ -158,6 +158,7 @@ class BookAnnotationSyncPayload {
   opacity?: number;
   lineWidth?: number;
   listed?: boolean;
+  userEdited?: boolean;
   createTime: number = 0;
   updateTime: number = 0;
 }
@@ -2041,6 +2042,7 @@ export class CloudSyncCoordinator {
     if (annotation.opacity !== 1) payload.opacity = annotation.opacity;
     if (annotation.lineWidth > 0) payload.lineWidth = annotation.lineWidth;
     if (!annotation.listed) payload.listed = false;
+    if (annotation.userEdited) payload.userEdited = true;
     payload.createTime = annotation.createTime;
     payload.updateTime = annotation.updateTime;
     return payload;
@@ -2065,6 +2067,7 @@ export class CloudSyncCoordinator {
     annotation.opacity = BookAnnotationStyles.normalizeOpacity(Number(payload.opacity));
     annotation.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(payload.lineWidth));
     annotation.listed = payload.listed !== false;
+    annotation.userEdited = payload.userEdited === true;
     annotation.createTime = Math.max(0, Math.floor(Number(payload.createTime) || 0));
     annotation.updateTime = Math.max(0, Math.floor(Number(payload.updateTime) || 0));
     return annotation;

@@ -95,7 +95,7 @@ try {
     'core/reader/ReaderV2Paginator.ets']
     .map(file => compile(read(file))).join('\n') + `
     globalThis.cardApi = { ReaderV2DocumentParser, ReaderV2SpeechText, ReaderV2Paginator, ReaderV2LayoutSnapshot,
-      ReaderV2LayoutInput, ReaderV2CommentCardLayout, ReaderCommentEmoji };`, sandbox);
+      ReaderV2LayoutInput, ReaderV2CommentCardLayout, ReaderCommentEmoji, ReaderV2CommentDisplay };`, sandbox);
   const { ReaderV2DocumentParser: Parser, ReaderV2SpeechText: Speech, ReaderV2Paginator: Paginator,
     ReaderV2LayoutSnapshot: Snapshot, ReaderV2LayoutInput: Input, ReaderV2CommentCardLayout: CardLayout } =
     sandbox.cardApi;
@@ -349,7 +349,8 @@ try {
     .length, 0, 'the bubble mode keeps the 本章说 bubble even with hot cards on');
 
   // 段评气泡、热评卡片、本章说分别关闭：隐藏的入口不进显示文字，也不留下空段。
-  const show = (bubbles, hotCards, chapter) => ({ bubbles, hotCards, chapter });
+  const show = (bubbles, hotCards, chapter, hiddenSources = []) =>
+    Object.assign(new sandbox.cardApi.ReaderV2CommentDisplay(), { bubbles, hotCards, chapter, hiddenSources });
   const mixed = [...source.split('\n'), Marker.create('本章说', 'https://c.example/chapter', '本章说'),
     `　　只有气泡的一段。${bubble(3)}`, `　　${bubble(7)}`,
     `　　书源按钮。${Marker.create('打开', 'https://c.example/button', '打开')}`].join('\n');
@@ -373,6 +374,18 @@ try {
   assert.equal(noBubblePage.fragments.reduce((sum, fragment) => sum + fragment.commentBubbleSegments.length, 0), 1,
     'only the source button keeps a bubble');
   assert.equal(new Set(noBubblePage.actions.map(area => area.actionId)).size, 4, 'three cards and the button are tappable');
+
+  // 按来源关：只去掉那一家的气泡，它的热评卡片和别家的气泡都留着。
+  {
+    const plugin = (id, count) => Marker.create(`段评 ${count}`, `plugin-interaction://${id}/p/1`, '段评');
+    const both = [`　　两家都有。${bubble(3)}${plugin('io.a', 41)}`, `　　另一家。${plugin('io.b', 52)}`].join('\n');
+    const counts = hidden => labels(Parser.parse(both, 0, '标题', [], null, show(true, true, true, hidden)));
+    assert.deepEqual(counts([]), ['3', '41', '52']);
+    assert.deepEqual(counts(['source']), ['41', '52']);
+    assert.deepEqual(counts(['io.a']), ['3', '52']);
+    assert.deepEqual(labels(Parser.parse(mixed, 0, '标题', [], null, show(true, true, true, ['source']))), labels(noBubbles),
+      'hiding the source alone matches turning bubbles off when only the source has any');
+  }
 
   const nothing = Parser.parse(mixed, 0, '标题', [], null, show(false, false, false));
   assert.deepEqual(labels(nothing), ['打开'], 'only non-comment actions remain');

@@ -8,7 +8,8 @@ import { AppFontSize } from '../../theme/AppFontSize';
  */
 @Builder
 export function PopupMenuAction(icon: Resource | undefined, label: string, color: string, action: () => void,
-  enabled: boolean = true, badge: string = '', badgeColor: string = '', minimumMembership: string = '') {
+  enabled: boolean = true, badge: string = '', badgeColor: string = '', minimumMembership: string = '',
+  subtitle: string = '') {
   Row({ space: 10 }) {
     if (icon !== undefined) {
       SymbolGlyph(icon)
@@ -16,17 +17,29 @@ export function PopupMenuAction(icon: Resource | undefined, label: string, color
         .fontColor([color])
         .width(22)
     }
-    Row({ space: 4 }) {
-      Text(label)
-        .fontSize(AppFontSize.BODY_LARGE)
-        .fontColor(color)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .flexShrink(1)
-      if (minimumMembership) {
-        MembershipBadge({ sku: minimumMembership })
+    Column({ space: 2 }) {
+      Row({ space: 4 }) {
+        Text(label)
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(color)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+        if (minimumMembership) {
+          MembershipBadge({ sku: minimumMembership })
+        }
+      }
+      .width('100%')
+      if (subtitle) {
+        Text(subtitle)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(color)
+          .opacity(0.6)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
+    .alignItems(HorizontalAlign.Start)
     .layoutWeight(1)
     if (badge) {
       Text(badge)
@@ -35,8 +48,9 @@ export function PopupMenuAction(icon: Resource | undefined, label: string, color
     }
   }
   .width('100%')
-  .height(44)
-  .padding({ left: 12, right: 12 })
+  .height(subtitle ? 'auto' : 44)
+  .constraintSize({ minHeight: 44 })
+  .padding({ left: 12, right: 12, top: subtitle ? 6 : 0, bottom: subtitle ? 6 : 0 })
   .borderRadius(ImmersiveMaterialRuntime.POPUP_MENU_RADIUS - ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   .stateStyles({
     normal: {

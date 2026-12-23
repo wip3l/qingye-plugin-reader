@@ -1,14 +1,18 @@
 import { Book } from '@legado/sourceengine';
 import {
   BoundPluginContribution,
+  PluginManifest,
   PluginReaderEventName,
   PluginReaderEventsContribution,
   PluginRegistry,
+  parsePluginShadowSourceUrl,
   pluginReaderContextFields
 } from '@legado/pluginengine';
 import { BookAnnotation } from '../../model/reader/BookAnnotation';
+import { PluginAnnotationClickReply, PluginThoughtSheet } from './PluginThoughtSheet';
 import { PluginBookScope } from './PluginBookScope';
 import { PluginContentBridge } from './PluginContentBridge';
+import { PluginProgressEvents } from './PluginProgressEvents';
 import { PluginReaderSession } from './PluginReaderSession';
 
 /** 一个阅读页从 bookOpen 到 bookClose。 */
@@ -35,6 +39,8 @@ export class PluginReaderEventBridge {
   private static annotationClickPending: boolean = false;
   private static readonly ANNOTATION_CLICK_TIMEOUT_MS: number = 8000;
   private static readonly CHAPTER_DEBOUNCE_MS: number = 300;
+  /** 插件多半要在这些事件里联网同步，墙钟放宽。 */
+  private static readonly SYNC_EVENTS: PluginReaderEventName[] = ['shelfAdd', 'shelfRemove', 'progressSave'];
 
   /** owner 是发事件的阅读页，bookOpen 与 bookClose 按它配对。 */
   static emit(
@@ -83,10 +89,12 @@ export class PluginReaderEventBridge {
       };
       PluginReaderEventBridge.openSessions.push(session);
       PluginReaderEventBridge.lastSession = session;
+      PluginProgressEvents.opened(book.bookUrl, chapterIndex);
       PluginReaderEventBridge.dispatchNow(event, book, chapterIndex, chapterTitle, chapterCount);
       return;
     }
     PluginReaderSession.markClosed(book.bookUrl);
+    PluginProgressEvents.closed(book.bookUrl);
     const session = PluginReaderEventBridge.takeSession(book.bookUrl, owner);
     if (PluginReaderSession.isOpen(book.bookUrl)) {
       // 这本书在另一个阅读页里还开着：它等着的后台补全、记下的位置都不动，只报这一次关闭。
@@ -94,6 +102,21 @@ export class PluginReaderEventBridge {
       return;
     }
     PluginReaderEventBridge.dispatchNow(event, book, chapterIndex, chapterTitle, chapterCount, session);
+  }
+
+  /** 这本书来自某个插件的内容源。 */
+  static hasOwner(book: Book): boolean {
+    return parsePluginShadowSourceUrl(book.origin).pluginId !== '';
+  }
+
+  static owns(pluginId: string, book: Book): boolean {
+    return parsePluginShadowSourceUrl(book.origin).pluginId === pluginId;
+  }
+
+  /** 书架上的事不只关系到正在读的那本：别人书源的书，要能读书架的插件才收得到。 */
+  private static mayReceive(event: PluginReaderEventName, manifest: PluginManifest, book: Book): boolean {
+    if (event !== 'shelfAdd' && event !== 'shelfRemove') return true;
+    return manifest.permissions.includes('bookshelf.list') || PluginReaderEventBridge.owns(manifest.id, book);
   }
 
   private static sessionOf(bookUrl: string): PluginReaderEventSession | null {
@@ -126,10 +149,10 @@ export class PluginReaderEventBridge {
   }
 
   /** 问插件要不要处理这次点击；返回 false、出错或超时都由宿主照常弹划线菜单。上一次还没答复时直接当作已处理。 */
-  static async annotationClick(book: Book, annotation: BookAnnotation, chapterCount: number): Promise<boolean> {
+  static async annotationClick(book: Book, annotation: BookAnnotation, chapterCount: number): Promise<PluginAnnotationClickReply> {
     const bound = PluginReaderEventBridge.annotationListener(book, annotation);
-    if (!bound) return false;
-    if (PluginReaderEventBridge.annotationClickPending) return true;
+    if (!bound) return new PluginAnnotationClickReply(false);
+    if (PluginReaderEventBridge.annotationClickPending) return new PluginAnnotationClickReply(true);
     PluginReaderEventBridge.annotationClickPending = true;
     try {
       const fields = pluginReaderContextFields(bound.plugin.manifest, {
@@ -158,11 +181,15 @@ export class PluginReaderEventBridge {
           suffix: annotation.suffix
         }, { cpuTimeoutMs: 2000, wallTimeoutMs: PluginReaderEventBridge.ANNOTATION_CLICK_TIMEOUT_MS, interactive: true });
       const data = res.data as Record<string, unknown> | boolean | null;
-      return data === true || (!!data && typeof data === 'object' && data['handled'] === true);
+      const record = !!data && typeof data === 'object' ? data : null;
+      const sheet = PluginThoughtSheet.parse(annotation.sourcePluginId, record ? record['sheet'] : null, annotation.quote, {
+        ...fields, chapterIndex: annotation.chapterIndex, annotationId: `${annotation.id}`
+      });
+      return new PluginAnnotationClickReply(sheet !== null || data === true || (!!record && record['handled'] === true), sheet);
     } catch (error) {
       PluginRegistry.getInstance().appendLog(annotation.sourcePluginId, 'warn',
         `annotationClick 处理失败，已改弹划线菜单：${error instanceof Error ? error.message : String(error)}`);
-      return false;
+      return new PluginAnnotationClickReply(false);
     } finally {
       PluginReaderEventBridge.annotationClickPending = false;
     }
@@ -195,7 +222,8 @@ export class PluginReaderEventBridge {
     const reg = PluginRegistry.getInstance();
     const disabled = PluginBookScope.disabledIds(book);
     const listeners = reg.getReaderEventListeners(event)
-      .filter((bound): boolean => !disabled.includes(bound.plugin.manifest.id));
+      .filter((bound): boolean => !disabled.includes(bound.plugin.manifest.id) &&
+        PluginReaderEventBridge.mayReceive(event, bound.plugin.manifest, book));
     if (listeners.length === 0) return;
 
     const timestamp = Date.now();
@@ -228,7 +256,8 @@ export class PluginReaderEventBridge {
         bound.plugin.manifest.id,
         bound.contribution.handler,
         payload,
-        { cpuTimeoutMs: 1000, wallTimeoutMs: 10000, interactive: false }
+        { cpuTimeoutMs: 1000, wallTimeoutMs: PluginReaderEventBridge.SYNC_EVENTS.includes(event) ? 20000 : 10000,
+          interactive: false }
       ).catch(() => {
         // 生命周期事件采用尽力投递策略，异常仅记录在插件运行指标/日志中，不干扰阅读体验。
       });

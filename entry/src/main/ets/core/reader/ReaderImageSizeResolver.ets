@@ -1,4 +1,5 @@
 import fs from '@ohos.file.fs';
+import util from '@ohos.util';
 import { fileUri } from '../../platform/FileUri';
 import image from '@ohos.multimedia.image';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
@@ -64,6 +65,40 @@ export class ReaderImageSizeResolver {
       cursor = text.indexOf(ReaderImageMarker.PREFIX, end);
     }
     return copied === 0 ? text : result + text.substring(copied);
+  }
+
+  /** 这张图是不是真能显示：本机文件和内联图片读一次图片头，网络图一律不算。 */
+  static async displayable(source: string): Promise<boolean> {
+    const inline = /^data:image\/[\w.+-]+;base64,/i.exec((source || '').trim());
+    if (inline) return await ReaderImageSizeResolver.decodes((source || '').trim().substring(inline[0].length));
+    const path = ReaderImageSizeResolver.localPath(source);
+    if (!path) return false;
+    let size = ReaderImageSizeResolver.cache.get(path);
+    // 读取失败的记录不能信：插件可能刚把这张图写好。
+    if (!size || size[0] <= 0) {
+      size = await ReaderImageSizeResolver.probe(path);
+      ReaderImageSizeResolver.remember(path, size);
+    }
+    return size[0] > 0 && size[1] > 0;
+  }
+
+  private static async decodes(base64: string): Promise<boolean> {
+    let source: image.ImageSource | null = null;
+    try {
+      const bytes = await new util.Base64Helper().decode(base64);
+      source = image.createImageSource(bytes.buffer as ArrayBuffer);
+      const info = await source.getImageInfo();
+      return info.size.width > 0 && info.size.height > 0;
+    } catch (_) {
+      return false;
+    } finally {
+      if (source) {
+        try {
+          await source.release();
+        } catch (_) {
+        }
+      }
+    }
   }
 
   private static localPath(source: string): string {

@@ -22,6 +22,7 @@ import { LocalChapterContentLoader } from '../book/LocalChapterContentLoader';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { ReaderContentPreprocessor } from '../concurrency/ReaderContentPreprocessor';
 import { PluginEpubMetadata, PluginEpubMetadataFields } from './PluginEpubMetadata';
+import { PluginReaderEventBridge } from './PluginReaderEventBridge';
 import { PluginReaderSession, PluginReaderSnapshot } from './PluginReaderSession';
 
 const HOST_MARKER_RE: RegExp = /\[\[LEGADO_[^\]]*\]\]/g;
@@ -53,6 +54,24 @@ export class PluginLibraryBridge {
       nextChapterTitle: outline.nextTitle,
       open: PluginReaderSession.isOpen(book.bookUrl)
     };
+  }
+
+  static async withShelf(context: Context, item: PluginBookContext): Promise<PluginBookContext> {
+    const stored = await (await PluginLibraryBridge.db(context)).getBook(item.bookUrl);
+    item.inShelf = !!stored && !stored.pendingAddToShelf;
+    return item;
+  }
+
+  static async onShelf(context: Context, bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean> {
+    const current = PluginLibraryBridge.snapshot()?.book.bookUrl === bookUrl;
+    const stored = await (await PluginLibraryBridge.db(context)).getBook(bookUrl);
+    if (current) return !!stored && !stored.pendingAddToShelf;
+    if (stored && PluginReaderEventBridge.owns(pluginId, stored)) return PluginLibraryBridge.isVisible(stored);
+    if (!allowAny) {
+      // 不说“不在书架上”，否则拿地址一本本试就能知道书架上有什么。
+      throw new Error('查询其他书源的书需要声明 bookshelf.list 权限');
+    }
+    return !!stored && PluginLibraryBridge.isVisible(stored);
   }
 
   /** 冷启动后还没打开过书时，只有能读书架的插件才从书架里找最近读的一本。 */
