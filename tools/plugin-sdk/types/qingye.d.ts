@@ -2259,9 +2259,9 @@ export interface ReaderActionHandlerRequest {
 export interface QingyeStyleRule {
   /** 本插件内不能重复；字母、数字、`_`、`.`、`-`，最多 64 个字符 */
   id: string;
-  /** JavaScript 正则，最多 300 个字符，按 `g` 匹配，默认一段一段地配 */
+  /** JavaScript 正则，最多 300 个字符，按 `g` 匹配。`^` 不是段首，段首写 `(?<=^|\n)[　 ]*`；`[^】]` 会越过分段，写成 `[^】\n]` */
   pattern: string;
-  /** 一处命中可以跨段落，最多 12 段 */
+  /** 分段对正则就像一个普通字，`.` 也能越过；一处命中最多跨 12 段，不能再用 `\n` 找段首 */
   crossParagraph?: boolean;
   /** 100–900 的整数 */
   weight?: number;
