@@ -48,6 +48,7 @@ import { AppColorModeApplier } from '../utils/AppColorModeApplier';
 import { AppFontSize } from '../theme/AppFontSize';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
+import { WideWindowSheet } from '../utils/WideWindowSheet';
 import { ReaderProgressCheckpoint } from '../utils/ReaderProgressCheckpoint';
 import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { ReaderOpenTrace } from '../utils/ReaderOpenTrace';
@@ -5064,7 +5065,7 @@ struct EpubOriginalReadBookPage {
   }
 
   private ttsCatalogSheetOptions(): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.wideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: TtsCatalogSheet.sheetHeight(this.viewHeight),
       dragBar: false,
       showClose: false,
@@ -5072,7 +5073,12 @@ struct EpubOriginalReadBookPage {
         this.showTtsCatalog = false;
       },
       onWillSpringBackWhenDismiss: (): void => {}
-    }, this.darkMode, ThemeRuntime.accentColor(this.darkMode));
+    }, this.darkMode, ThemeRuntime.accentColor(this.darkMode)));
+  }
+
+  /** 半模态在宽窗口里靠右或限宽，与普通阅读页一致，见 WideWindowSheet。 */
+  private wideSheet(options: SheetOptions): SheetOptions {
+    return WideWindowSheet.apply(options, this.viewWidth, this.viewHeight);
   }
 
   // ---- 界面 ----
@@ -5084,12 +5090,12 @@ struct EpubOriginalReadBookPage {
   }
 
   private sheetOptions(onDisappear: () => void): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.wideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       showClose: false,
       onDisappear: onDisappear
-    }, this.darkMode, ThemeRuntime.accentColor(this.darkMode));
+    }, this.darkMode, ThemeRuntime.accentColor(this.darkMode)));
   }
 
   /** 浮层面板配色与普通阅读页相同的取法（这一页的面板跟随应用日夜模式）。 */
@@ -5156,7 +5162,8 @@ struct EpubOriginalReadBookPage {
 
   @Builder
   noteSheetContent() {
-    ReaderNoteContent({ label: this.noteLabel, blocks: this.noteBlocks, dark: this.darkMode, sheet: true })
+    ReaderNoteContent({ label: this.noteLabel, blocks: this.noteBlocks, dark: this.darkMode, sheet: true,
+      topGap: WideWindowSheet.topGap(this.viewWidth, this.viewHeight) })
   }
 
   @Builder
@@ -5164,6 +5171,7 @@ struct EpubOriginalReadBookPage {
     ReaderThoughtSheet({
       sheet: this.thoughtSheet,
       dark: this.darkMode,
+      topGap: WideWindowSheet.topGap(this.viewWidth, this.viewHeight),
       excerpt: this.thoughtExcerpt,
       onAction: (action: string): void => this.onThoughtAction(action)
     })

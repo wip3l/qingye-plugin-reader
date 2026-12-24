@@ -408,7 +408,12 @@ const sheetContext = vm.createContext({ SheetSize: { LARGE: 'large' }, ScrollSiz
 vm.runInContext(stripTypeScriptTypes(fs.readFileSync(new URL('../entry/src/main/ets/utils/ReaderCommentCardSettings.ets', import.meta.url), 'utf8')
   .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), { mode: 'strip' }) +
   '\nglobalThis.ReaderCommentCardSettings = ReaderCommentCardSettings;', sheetContext);
-const sheetPage = vm.runInContext(stripTypeScriptTypes(`({${method('readerCommentSheetOptions')}})`, { mode: 'strip' }), sheetContext);
+vm.runInContext(stripTypeScriptTypes(fs.readFileSync(new URL('../entry/src/main/ets/utils/WideWindowSheet.ets', import.meta.url), 'utf8')
+  .replace(/^export /gm, ''), { mode: 'strip' }) + '\nglobalThis.WideWindowSheet = WideWindowSheet;' +
+  "\nglobalThis.SheetType = { BOTTOM: 'bottom', SIDE: 'side' };", sheetContext);
+const sheetPage = vm.runInContext(stripTypeScriptTypes(`({${['readerCommentSheetOptions', 'readerWideSheet', 'readerSheetIsWide']
+  .map(method).join(',')}})`, { mode: 'strip' }), sheetContext);
+Object.assign(sheetPage, { pageViewWidth: 392, pageViewHeight: 840, readerInlinePageMode: true, readerPluginPanelMode: false, readerPluginPanelCapsule: true });
 sheetPage.readerCommentPanelWebBackground = () => '#FFFFFF';
 sheetPage.readerCommentPanelHeightSetting = sheetContext.ReaderCommentCardSettings.PANEL_DEFAULT;
 const sheet = sheetPage.readerCommentSheetOptions();
@@ -417,6 +422,18 @@ assert.deepEqual(Array.from(sheet.detents), ['60%', 'large']);
 sheetPage.readerCommentPanelHeightSetting = sheetContext.ReaderCommentCardSettings.PANEL_FULL;
 assert.deepEqual(Array.from(sheetPage.readerCommentSheetOptions().detents), ['large'], 'full-height setting opens the sheet full screen');
 assert.equal(sheet.scrollSizeMode, 'continuous');
+assert.deepEqual([sheet.preferType, sheet.width, sheet.showClose], [undefined, undefined, true], 'phones keep the system bottom sheet');
+Object.assign(sheetPage, { pageViewWidth: 1280, pageViewHeight: 800 });
+const wideSheet = sheetPage.readerCommentSheetOptions();
+assert.deepEqual([wideSheet.preferType, wideSheet.width, wideSheet.showClose], ['side', 440, false],
+  'wide landscape windows use a full-height side panel with its own close button, never the small popup');
+// 插件面板的关闭按钮按它自己的设置，宽窗口也一样。
+Object.assign(sheetPage, { readerInlinePageMode: false, readerPluginPanelMode: true });
+assert.equal(sheetPage.readerCommentSheetOptions().showClose, true);
+sheetPage.readerPluginPanelCapsule = false;
+assert.equal(sheetPage.readerCommentSheetOptions().showClose, false);
+assert.match(source, /if \(this\.readerSheetIsWide\(\) && !this\.readerPluginPanelMode\) \{\s+ReaderCommentSheetHeader\(/,
+  'plugin panels draw their own top, no comment header above them');
 assert.deepEqual(sheet.radius, { vp: 22 }, 'sheet corners follow the theme large radius');
 assert.equal(sheet.onHeightDidChange, undefined, 'whole-sheet height must not be used as Web viewport height');
 const resizeHandler = panel.match(/\.onSizeChange\((\(_oldValue: SizeOptions, newValue: SizeOptions\) => \{[\s\S]*?\n    \})\)/)?.[1];

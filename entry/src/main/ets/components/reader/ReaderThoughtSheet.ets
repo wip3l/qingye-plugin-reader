@@ -17,6 +17,8 @@ export struct ReaderThoughtSheet {
   sheet: PluginThoughtSheet = new PluginThoughtSheet();
   @Prop dark: boolean = false;
   @Prop excerpt: boolean = false;
+  /** 靠右的侧栏没有拖动条，顶部要多留的距离。 */
+  @Prop topGap: number = 0;
   /** copy / underline / note / excerpt；listen 在这里处理。 */
   onAction: (action: string) => void = (_action: string): void => {};
   @State private rows: ThoughtRow[] = [];
@@ -269,6 +271,6 @@ export struct ReaderThoughtSheet {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 20, right: 20, top: 12, bottom: 16 })
+    .padding({ left: 20, right: 20, top: 12 + this.topGap, bottom: 16 })
   }
 }

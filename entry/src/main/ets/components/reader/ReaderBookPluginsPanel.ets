@@ -10,6 +10,8 @@ export struct ReaderBookPluginsPanel {
   @Prop subTextColor: string;
   @Prop accentColor: string;
   @Prop controlColor: string;
+  /** 靠右的侧栏没有拖动条，顶部要多留的距离。 */
+  @Prop topGap: number = 0;
   onToggle: (pluginId: string, on: boolean) => void = (_pluginId: string, _on: boolean): void => {};
   onSkipChapter: (pluginId: string, skip: boolean) => void = (_pluginId: string, _skip: boolean): void => {};
   /** source 是插件 id，空串表示书源自己的。 */
@@ -99,6 +101,6 @@ export struct ReaderBookPluginsPanel {
       }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
     }
     .width('100%').height('100%')
-    .padding({ left: 20, right: 20, top: 12, bottom: 16 })
+    .padding({ left: 20, right: 20, top: 12 + this.topGap, bottom: 16 })
   }
 }
