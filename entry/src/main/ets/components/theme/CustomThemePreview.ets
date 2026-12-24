@@ -74,6 +74,8 @@ export struct CustomThemePreview {
   @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
+  // 已安装主题包的版本号：方案传图、换包时图标包 ID 不变，靠它重新算底栏每一格的键。
+  @StorageProp('installedThemePacksRevision') installedPacksRevision: number = 0;
   // 预览框自己的尺寸：书架实景按真实大小排好再整体缩小，需要知道要填满多大。
   @State boxWidth: number = 0;
   @State boxHeight: number = 0;
@@ -450,6 +452,12 @@ export struct CustomThemePreview {
       tabId === this.selectedTab(), this.previewDark);
   }
 
+  /** 图标换了就重建那一格（见 PluginHomeTabBridge.tabIconKey）。 */
+  tabKey(tabId: string): string {
+    return this.installedPacksRevision >= 0 ?
+      PluginHomeTabBridge.tabIconKey(this.themePack.navigation.iconPackId, tabId, this.previewDark) : tabId;
+  }
+
   navigationTabs(): string[] {
     return HomeTabBarSettingsStore.resolveHomeTabIds(
       this.homeTabBarLayout,
@@ -478,7 +486,7 @@ export struct CustomThemePreview {
           }
         }
         .layoutWeight(1)
-      }, (tabId: string) => `${tabId}_${this.selectedTab()}`)
+      }, (tabId: string) => `${this.tabKey(tabId)}_${this.selectedTab()}`)
     }
     .width('100%')
     .height(this.hidesLabels() ? 40 : 44)

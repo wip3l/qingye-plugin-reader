@@ -173,6 +173,56 @@ assert.ok(bridge.includes("ic_tab_plugin"));
 assert.ok(bridge.includes('listBottomBarCandidateTabs'));
 assert.ok(bridge.includes('getBottomBarState'));
 
+// 4b. 底栏图标键：主题包给页签换了图标，键要跟着变，首页和几处预览才会重建那一格；切换页签时键不变。
+{
+  const icons = new Map();
+  const bridgeCtx = vm.createContext({
+    console,
+    AppStorage: { get: () => undefined },
+    $r: (name) => ({ id: name, type: 20000 }),
+    ThemeAssetRegistry: {
+      pluginTabIcon: (_pack, pluginId, _tab, selected) => icons.get(`${pluginId}|${selected}`) || '',
+      navigationIcon: (_pack, tabId, selected) =>
+        icons.get(`${tabId}|${selected}`) || { id: `${tabId}_${selected}`, type: 20000 }
+    },
+    WebParseSettingsStore: { isNoticeAccepted: () => true },
+    PluginRegistry: { getInstance: () => ({ getRevision: () => 1, getHomeTabs: () => [], isInitialized: () => true }) },
+    HomeTabBarSettingsStore
+  });
+  vm.runInContext(
+    stripImportsAndExports(readEtsModule('spec/PluginManifest.ts')) + '\n' + stripImportsAndExports(bridge) +
+      '\nglobalThis.PluginHomeTabBridge = PluginHomeTabBridge;', bridgeCtx);
+  const keyOf = (tabId) => bridgeCtx.PluginHomeTabBridge.tabIconKey('pack:custom-1', tabId, false);
+  for (const [tabId, slot] of [[pomoId, 'io.qingye.sample.pomodoro'], ['bookshelf', 'bookshelf'], ['plugin_hub', 'plugin_hub']]) {
+    const before = keyOf(tabId);
+    assert.equal(keyOf(tabId), before, `${tabId}: same icons keep the same key`);
+    icons.set(`${slot}|false`, 'file://pack/assets/normal.png');
+    const uploaded = keyOf(tabId);
+    assert.notEqual(uploaded, before, `${tabId}: uploading the normal icon must rebuild the cell`);
+    icons.set(`${slot}|true`, 'file://pack/assets/selected.png');
+    const withSelected = keyOf(tabId);
+    assert.notEqual(withSelected, uploaded, `${tabId}: uploading the selected icon must rebuild the cell`);
+    icons.set(`${slot}|false`, 'file://pack/assets/replaced.png');
+    assert.notEqual(keyOf(tabId), withSelected, `${tabId}: replacing an icon must rebuild the cell`);
+  }
+  assert.notEqual(keyOf(pomoId), keyOf(dictId), 'keys stay unique per tab');
+
+  // 五处底栏都读素材包版本号（图标包 ID 在传图时不变），并且拿图标键当 ForEach 的键。
+  for (const [file, keyCall] of [
+    ['pages/Index.ets', '(tabId: string) => this.homeTabIconKey(tabId))'],
+    ['pages/Index.ets', 'ForEach([this.homeTabIconKey(tabId)]'],
+    ['pages/AppearanceSettings.ets', '(tabId: string) => this.previewTabKey(tabId))'],
+    ['pages/HomeTabBarSettings.ets', '(tabId: string) => this.previewTabKey(tabId))'],
+    ['components/theme/ThemeDetailScene.ets', '(tabId: string) => this.tabKey(tabId))'],
+    ['components/theme/CustomThemePreview.ets', '(tabId: string) => `${this.tabKey(tabId)}_${this.selectedTab()}`)']
+  ]) {
+    const source = readProjectFile(`entry/src/main/ets/${file}`);
+    assert.ok(source.includes(keyCall), `${file}: tab bar cells must be keyed by their icons`);
+    assert.ok(source.includes("@StorageProp('installedThemePacksRevision') installedPacksRevision"), `${file}: must follow pack changes`);
+    assert.match(source, /this\.installedPacksRevision >= 0 \?\s+PluginHomeTabBridge\.tabIconKey\(/, `${file}: key must read the pack revision`);
+  }
+}
+
 const indexPage = readProjectFile('entry/src/main/ets/pages/Index.ets');
 assert.ok(indexPage.includes('PluginHomeTabPage'));
 assert.ok(indexPage.includes('PluginHomeTabBridge'));

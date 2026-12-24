@@ -95,6 +95,8 @@ struct Index {
   @StorageProp('homeTabBarLayout') @Watch('onHomeExtraTabChanged') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') @Watch('onHomeExtraTabChanged') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') @Watch('onPluginRegistryChanged') pluginRegistryRevision: number = 0;
+  // 已安装主题包的版本号：方案传图、换包时图标包 ID 不变，靠它重新算底栏每一格的键。
+  @StorageProp('installedThemePacksRevision') installedPacksRevision: number = 0;
   private lastHomeTabKey: string = '';
   /** 我的 › 在线阅读：网页解析关闭时没有发现页签和搜索层，后面的页签各往前挪一位。 */
   @StorageProp('webParseEnabled') @Watch('onWebParseEnabledChanged') webParseEnabled: boolean = false;
@@ -1250,7 +1252,7 @@ struct Index {
           Stack() {
             ForEach(this.homeTabIds(), (tabId: string, index: number) => {
               this.floatingTabItem(tabId, index)
-            }, (tabId: string) => tabId)
+            }, (tabId: string) => this.homeTabIconKey(tabId))
           }
           .width('100%')
           .height('100%')
@@ -2560,10 +2562,13 @@ struct Index {
     Column() {
       Column({ space: AppSpacing.XXS }) {
         Column() {
-          Image(this.navigationIcon(tabId, index))
-            .width(this.navigationHidesLabels() ? 28 : 22)
-            .height(this.navigationHidesLabels() ? 28 : 22)
-            .fillColor(this.currentIndex === index ? this.tabBarActiveColor() : this.tabBarTextColor())
+          // 只套图标这一层：页签内容和它同在一个 TabContent 里，换图标不能连内容一起重建。
+          ForEach([this.homeTabIconKey(tabId)], (_iconKey: string) => {
+            Image(this.navigationIcon(tabId, index))
+              .width(this.navigationHidesLabels() ? 28 : 22)
+              .height(this.navigationHidesLabels() ? 28 : 22)
+              .fillColor(this.currentIndex === index ? this.tabBarActiveColor() : this.tabBarTextColor())
+          }, (iconKey: string) => iconKey)
         }
         .width(this.navigationHidesLabels() ? 30 : 24)
         .height(this.navigationHidesLabels() ? 30 : 24)
@@ -2651,6 +2656,15 @@ struct Index {
       return PluginHomeTabBridge.resolveThemedIcon(iconPackId, tabId, selected, dark);
     }
     return ThemeAssetRegistry.navigationIcon(iconPackId, tabId, selected, dark);
+  }
+
+  /**
+   * 底栏图标换了就重建那一格（见 PluginHomeTabBridge.tabIconKey）。在编辑器里给正在用的方案传图不会重新发布主题，
+   * 首页要自己跟着素材包的版本号换图标。
+   */
+  homeTabIconKey(tabId: string): string {
+    return this.installedPacksRevision >= 0 ?
+      PluginHomeTabBridge.tabIconKey(ThemeRuntime.iconPackId(), tabId, this.appDarkMode) : tabId;
   }
 
   navigationHidesLabels(): boolean {

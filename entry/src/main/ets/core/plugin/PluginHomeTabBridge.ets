@@ -319,6 +319,21 @@ export class PluginHomeTabBridge {
   }
 
   /**
+   * 底栏一格的 ForEach 键：页签 ID 加普通、选中两张图标的地址。主题包给这个页签换了图标，键跟着变，只重建这一格；
+   * 两张都算进去，切换页签时键不变。主题包注册表不是状态变量，调用的组件要先读 installedThemePacksRevision，
+   * 传图、换包之后才会重新算。
+   */
+  static tabIconKey(iconPackId: string, tabId: string, darkMode: boolean): string {
+    const address = (selected: boolean): string => {
+      const icon: ResourceStr = isPluginHomeTabId(tabId) ?
+        PluginHomeTabBridge.resolveThemedIcon(iconPackId, tabId, selected, darkMode) :
+        ThemeAssetRegistry.navigationIcon(iconPackId, tabId, selected, darkMode);
+      return typeof icon === 'string' ? icon : JSON.stringify(icon);
+    };
+    return `${tabId}|${address(false)}|${address(true)}`;
+  }
+
+  /**
    * 为「更多底栏项目」下拉框生成去重标签：标题唯一且不与内置项重名时直接显示短标题，
    * 重名时附带插件名便于区分。
    */

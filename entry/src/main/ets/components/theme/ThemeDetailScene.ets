@@ -126,6 +126,8 @@ export struct ThemeDetailScene {
   @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
+  // 已安装主题包的版本号：方案传图、换包时图标包 ID 不变，靠它重新算底栏每一格的键。
+  @StorageProp('installedThemePacksRevision') installedPacksRevision: number = 0;
   // 书柜布局按书架设置里的书名样式、羊皮纸、摆件、书挡画，和书架一致。
   @StorageProp('bookshelfBookcaseTitleSlip') caseTitleSlip: boolean = true;
   @StorageProp('bookshelfBookcaseTitleStyle') caseTitleStyle: string = 'slip';
@@ -1201,6 +1203,12 @@ export struct ThemeDetailScene {
       tabId === 'bookshelf', this.previewDark);
   }
 
+  /** 图标换了就重建那一格（见 PluginHomeTabBridge.tabIconKey）。 */
+  tabKey(tabId: string): string {
+    return this.installedPacksRevision >= 0 ?
+      PluginHomeTabBridge.tabIconKey(this.themePack.navigation.iconPackId, tabId, this.previewDark) : tabId;
+  }
+
   navigationTabs(): string[] {
     return HomeTabBarSettingsStore.resolveHomeTabIds(
       this.homeTabBarLayout,
@@ -1231,7 +1239,7 @@ export struct ThemeDetailScene {
           }
         }
         .layoutWeight(1)
-      }, (tabId: string) => tabId)
+      }, (tabId: string) => this.tabKey(tabId))
     }
     .width('calc(100% - 48vp)')
     .height(58)

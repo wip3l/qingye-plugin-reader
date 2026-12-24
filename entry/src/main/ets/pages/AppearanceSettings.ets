@@ -38,6 +38,8 @@ struct AppearanceSettingsPage {
   @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
+  // 已安装主题包的版本号：方案传图、换包时图标包 ID 不变，靠它重新算底栏每一格的键。
+  @StorageProp('installedThemePacksRevision') installedPacksRevision: number = 0;
   @StorageProp('footprintLayout') footprintLayoutRaw: string = '';
   @StorageProp('homeTabBarFlatOpacity') homeTabBarFlatOpacity: number = 100;
   @StorageProp('homeTabBarFlatFrosted') homeTabBarFlatFrosted: boolean = false;
@@ -485,6 +487,12 @@ struct AppearanceSettingsPage {
     return ThemeAssetRegistry.navigationIcon(ThemeRuntime.iconPackId(), tabId, false, this.appDarkMode);
   }
 
+  /** 图标换了就重建示意条里那一格（见 PluginHomeTabBridge.tabIconKey）。 */
+  previewTabKey(tabId: string): string {
+    return this.installedPacksRevision >= 0 ?
+      PluginHomeTabBridge.tabIconKey(ThemeRuntime.iconPackId(), tabId, this.appDarkMode) : tabId;
+  }
+
   /** 示意条里垫在底栏下面的几本“书”，颜色取主题强调色的深浅变化，让透明度和磨砂一眼看得出。 */
   previewBlockColors(): string[] {
     const accent = this.accentColor();
@@ -531,7 +539,7 @@ struct AppearanceSettingsPage {
           .layoutWeight(1)
           .height('100%')
           .justifyContent(FlexAlign.Center)
-        }, (tabId: string) => tabId)
+        }, (tabId: string) => this.previewTabKey(tabId))
       }
       .width('100%')
       .height(40)

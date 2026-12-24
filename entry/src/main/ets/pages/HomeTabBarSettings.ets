@@ -32,6 +32,8 @@ struct HomeTabBarSettingsPage {
   @StorageProp('homeTabBarLayout') @Watch('syncFromStore') homeTabBarLayoutRaw: string = '';
   @StorageProp('homeExtraTab') @Watch('syncFromStore') homeExtraTab: string = 'none';
   @StorageProp('pluginRegistryRevision') @Watch('syncFromStore') pluginRegistryRevision: number = 0;
+  // 已安装主题包的版本号：方案传图、换包时图标包 ID 不变，靠它重新算底栏每一格的键。
+  @StorageProp('installedThemePacksRevision') installedPacksRevision: number = 0;
 
   @State items: HomeTabBarSlotEntry[] = [];
 
@@ -139,6 +141,12 @@ struct HomeTabBarSettingsPage {
     return ThemeAssetRegistry.navigationIcon(ThemeRuntime.iconPackId(), tabId, false, this.darkMode);
   }
 
+  /** 图标换了就重建预览里那一格（见 PluginHomeTabBridge.tabIconKey）。 */
+  private previewTabKey(tabId: string): string {
+    return this.installedPacksRevision >= 0 ?
+      PluginHomeTabBridge.tabIconKey(ThemeRuntime.iconPackId(), tabId, this.darkMode) : tabId;
+  }
+
   private subtitleFor(id: string): string {
     if (id === HomeTabBarSettingsStore.TAB_EXPLORE) {
       return this.webParseEnabled ? '内置 · 书源发现与全网搜索' : '内置 · 需先启用在线阅读';
@@ -216,7 +224,7 @@ struct HomeTabBarSettingsPage {
           .layoutWeight(1)
           .height(52)
           .justifyContent(FlexAlign.Center)
-        }, (tabId: string) => tabId)
+        }, (tabId: string) => this.previewTabKey(tabId))
       }
       .width('100%')
       .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
