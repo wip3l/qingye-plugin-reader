@@ -30548,7 +30548,12 @@ ${leading}` : leading;
       `${this.readerExtendToStatusBar}_${this.isLandscapeDoublePageActive()}_${this.readerTypographyCacheIdentity()}_` +
       `${this.readerParagraphCommentPaginationIdentity()}_` +
       `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity(chapterIndex)}` +
-      (ReaderStyleRanges.placedFor(this.bookUrl, chapterIndex, source)?.identity ?? '');
+      this.readerPlacedStyleIdentity(chapterIndex, source);
+  }
+
+  /** 插件给这一章按位置加的样式、段落格式；同样的正文、同样的分页，样式换了画出来也不一样。没有时为空。 */
+  private readerPlacedStyleIdentity(chapterIndex: number, source: string): string {
+    return ReaderStyleRanges.placedFor(this.bookUrl, chapterIndex, source)?.identity ?? '';
   }
 
   readerPaginationSourceHash(source: string): number {
@@ -32931,7 +32936,8 @@ ${leading}` : leading;
       `${this.readerInfoTimeText}_${this.readerInfoBatteryPercent}_${this.currentReaderInfoBarLayoutIdentity()}_` +
       `${this.readerInfoBarSignatureOf(this.readerInfoBarContextOfPage(chapterIndex, pageIndex, source))}_` +
       `${this.getReaderPageContentTopPadding()}_${this.navBarHeight}_${this.readerExtendToStatusBar}_` +
-      `${this.isLandscapeDoublePageActive()}_${this.readerPageImageSignature(chapterIndex, pageIndex)}`;
+      `${this.isLandscapeDoublePageActive()}_${this.readerPageImageSignature(chapterIndex, pageIndex)}_` +
+      this.readerPlacedStyleIdentity(chapterIndex, source);
   }
 
   /**
@@ -33076,7 +33082,8 @@ ${leading}` : leading;
       lease.release();
     }
     const target = this.getLocalPageTurnTargetPageIndex(1);
-    if (target >= 0 && !this.readerLiftSoftCache.get(this.readerLiftUnderKey(this.currentChapterIndex, target))) {
+    if (target >= 0 && !this.readerLiftSoftCache.get(this.readerLiftUnderKey(this.currentChapterIndex, target,
+      this.pagedContentText))) {
       await ReaderRenderFrame.waitIdle(this.getUIContext(), 6, 200);
       if (!valid()) return;
       this.softenReaderLiftUnder(this.currentChapterIndex, target, this.pagedContentText);
@@ -33130,10 +33137,10 @@ ${leading}` : leading;
     return soft;
   }
 
-  private readerLiftUnderKey(chapterIndex: number, pageIndex: number): string {
+  private readerLiftUnderKey(chapterIndex: number, pageIndex: number, source: string): string {
     return `under_${chapterIndex}_${pageIndex}_${this.pageRenderVersion}_${this.themeRevision}_` +
       `${this.readerBackgroundDisplayRevision}_${this.getPageTurnWidth()}_${this.getPageTurnHeight()}_` +
-      `${this.isLandscapeDoublePageActive()}`;
+      `${this.isLandscapeDoublePageActive()}_${this.readerPlacedStyleIdentity(chapterIndex, source)}`;
   }
 
   /** 露出来的那页的模糊：反正是糊的，直接把页面画成四分之一大小再糊，不必先画整页，也不带页眉页脚。 */
@@ -33146,7 +33153,7 @@ ${leading}` : leading;
     const soft = ReaderLiftTurnPainter.soften(bitmap, vp2px(this.getPageTurnWidth()),
       vp2px(this.getPageTurnHeight()), vp2px(1), true);
     bitmap.release().catch((): void => {});
-    if (soft) this.readerLiftSoftCache.put(this.readerLiftUnderKey(chapterIndex, pageIndex), soft);
+    if (soft) this.readerLiftSoftCache.put(this.readerLiftUnderKey(chapterIndex, pageIndex, source), soft);
     return soft;
   }
 
@@ -33858,8 +33865,9 @@ ${leading}` : leading;
       if (backKey) setup.backSoft = this.readerLiftSoftCache.get(backKey) || this.softenReaderLiftPage(backKey, back);
     } else {
       setup.backSoft = this.readerLiftSoftCache.get(this.readerLiftUnderKey(this.pageTurnIncomingChapterIndex,
-        this.pageTurnIncomingPageIndex)) || this.softenReaderLiftUnder(this.pageTurnIncomingChapterIndex,
-        this.pageTurnIncomingPageIndex, this.pageTurnIncomingDocumentSource);
+        this.pageTurnIncomingPageIndex, this.pageTurnIncomingDocumentSource)) ||
+        this.softenReaderLiftUnder(this.pageTurnIncomingChapterIndex, this.pageTurnIncomingPageIndex,
+          this.pageTurnIncomingDocumentSource);
     }
     setup.direction = this.pageSlideDirection;
     setup.width = this.getPageTurnWidth();

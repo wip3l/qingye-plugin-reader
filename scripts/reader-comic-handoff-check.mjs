@@ -39,6 +39,7 @@ const scope = vm.createContext({ console, setTimeout, clearTimeout, ViewPU, Stac
   CanvasRenderingContext2D: class {}, RenderingContextSettings: class {},
   ReaderEmulationFlipPainter: class { clearCorner() {} },
   ReaderEmulationFlipRegion: { BOTTOM: 2 }, ReaderComicRetryRegistry: class {},
+  ReaderLiftTurnStage: class { controller = {}; ready() { return false; } close() {} },
 });
 vm.runInContext(strip(readEtsModule('core/reader/ReaderPageTurnAnimation.ts')), scope);
 vm.runInContext(strip(readEtsModule('core/reader/ReaderComicProcessing.ts')), scope);
@@ -124,4 +125,4 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const dual o
     }
   }
 }
-console.log('Comic compiled handoff: retained builders, both chapter directions, six animations, LTR/RTL and single/dual passed.');
+console.log('Comic compiled handoff: retained builders, both chapter directions, every animation, LTR/RTL and single/dual passed.');

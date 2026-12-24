@@ -158,7 +158,29 @@ try {
   // 阅读页：翻页、滚动、数页三处排版前都填对齐；范围进分页缓存键
   const page = readEtsModule('pages/ReadBook.ets');
   assert.equal(page.match(/this\.applyReaderParagraphAligns\(/g).length, 4);
-  assert.match(page, /ReaderStyleRanges\.placedFor\(this\.bookUrl, chapterIndex, source\)\?\.identity/);
+  const method = (name) => {
+    const start = page.search(new RegExp(`\\n  (?:private )?${name}\\(`));
+    assert.ok(start >= 0, `ReadBook.ets 没有 ${name}`);
+    return page.slice(start, page.indexOf('\n  }', start) + 4);
+  };
+  assert.match(method('buildReaderPaginationCacheKey'), /this\.readerPlacedStyleIdentity\(chapterIndex, source\)/);
+  // “升起”翻页把上一页的贴图留着往回翻时用：正文和分页都没变、只换了样式，也不能再用旧贴图
+  const Keys = vm.runInNewContext(stripTypeScriptTypes(`class Keys {
+    ${['readerPlacedStyleIdentity', 'readerLiftPageKey', 'readerLiftUnderKey'].map(method).join('\n')} }; Keys`),
+  { ReaderStyleRanges: Ranges });
+  const reader = new Proxy(new Keys(), { get: (target, name) => name in target ? target[name] :
+    name === 'bookUrl' ? 'b' : /^(?:get|is|current|should|readerV2Page$|readerPageCurlSnapshotScale|readerNightImageModeActive|readerInfoBar|readerPageImageSignature)/.test(name) ?
+      () => name === 'shouldUseReaderLayoutV2' || (name === 'readerV2Page' && { identity: 'same', annotationStamp: 0 }) : 0 });
+  const keysOf = () => [reader.readerLiftPageKey(3, 0, content), reader.readerLiftUnderKey(3, 0, content)];
+  Ranges.clear();
+  const plain = keysOf();
+  const styled = ['k', 'm'].map((key) => {
+    Ranges.set('b', 3, content, [new Range(key, 0, 1)]);
+    Ranges.place('b', 3, content, content);
+    return keysOf();
+  });
+  for (const index of [0, 1]) assert.equal(new Set([plain, ...styled].map((keys) => keys[index])).size, 3);
+  assert.deepEqual(keysOf(), styled[1], '没变时照样用得上缓存');
 } finally {
   modules.cleanup();
 }
