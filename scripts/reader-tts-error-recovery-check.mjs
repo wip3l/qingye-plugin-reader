@@ -41,7 +41,7 @@ let selected = -1;
 for (const name of ['cancelManualPageTurnTtsResume', 'flushTtsReadPosition', 'clearTtsSleepTimer',
   'releaseBackgroundProgressWriterAfterTtsStop', 'updateVolumeKeySubscription',
   'invalidateTtsFocusSession', 'clearTtsHighlight', 'pauseReaderAutoScroll', 'saveTtsSettings',
-  'clearTtsViewDetached']) {
+  'clearTtsViewDetached', 'settleHeldTts', 'clearTtsSpokenPosition']) {
   host[name] = () => {};
 }
 Object.assign(host, {
@@ -51,6 +51,8 @@ Object.assign(host, {
   ttsMediaSession: () => ({ stopBackgroundRunning: () => backgroundStops++ }),
   isReaderComicModeActive: () => false,
   updateTtsFloatingSession: () => shared.update('reader', 'Book', 'Chapter', host.isTtsPaused),
+  // 从哪一句接着读见 reader-tts-resume-check.mjs。
+  heldTtsResumeOffset: () => -1,
   startTtsReadingFromCurrentPosition: async () => { retries++; },
 });
 context.TtsVoiceCatalog = { customVoiceKey: voice => `custom_${voice.id}`, voiceKey: voice => voice.id,
