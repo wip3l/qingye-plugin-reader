@@ -245,41 +245,83 @@ assert.match(method('pages/BookSource.ets', 'batchSetEnabled'), /ExploreResultCa
 const searchPageSource = read('components/home/SearchPage.ets');
 assert.match(searchPageSource, /@StorageProp\('exploreSourceCacheRevision'\)\s+@Watch\('onSearchSourcesRevisionChanged'\)/);
 assert.match(searchPageSource, /@StorageProp\('bookSourceOrderRevision'\)\s+@Watch\('onSearchSourcesRevisionChanged'\)/);
-const SearchRefresh = compile(`class SearchRefresh { ${['onSearchSourcesRevisionChanged', 'refreshSearchableSourcesIfDirty']
-  .map(n => method('components/home/SearchPage.ets', n)).join('\n')} }; SearchRefresh`);
-const refreshPage = new SearchRefresh();
-refreshPage.hasInitialized = false;
-refreshPage.isActive = false;
-refreshPage.searchableSourcesDirty = false;
-refreshPage.searchableSourcesRefreshing = false;
-let searchReloadCount = 0;
-let searchScopeSyncCount = 0;
-let releaseFirstReload = null;
-refreshPage.loadSearchableSources = async () => {
-  refreshPage.searchableSourcesDirty = false;
-  searchReloadCount++;
-  if (searchReloadCount === 2) {
-    await new Promise(resolve => { releaseFirstReload = resolve; });
+// 搜索页留着的可搜书源：书源在别处启停、导入、改规则或登录之后要重读；没变过就不读库，同时来的几处只读一次。
+{
+  const searchFile = 'components/home/SearchPage.ets';
+  let stored = ['a', 'b'];
+  let revision = 1;
+  let reads = 0;
+  let pause = null;
+  const database = { bookSourceRevision: () => revision, getInstance: () => ({
+    getEnabledBookSourcesForSearch: async () => {
+      reads++;
+      const rows = stored.map(url => ({ bookSourceUrl: url, bookSourceName: url, searchUrl: '/s', searchRule: { bookList: '.i' } }));
+      if (pause) await pause;
+      return rows;
+    } }) };
+  const Page = compile(`class Page { ${['refreshSearchableSources', 'syncSearchableSources', 'loadSearchableSources', 'onSearchSourcesRevisionChanged']
+    .map(n => method(searchFile, n)).join('\n')} }; Page`,
+  { AppDatabase: database, BookSourceGroupStore: { loadOrder: async () => {} }, getContext: () => null, console,
+    SearchCoordinator: Searchable });
+  const page = Object.assign(new Page(), { isActive: true, searchableSources: [], searchableSourcesRevision: -1,
+    searchableSourcesTask: null, searchSourceGroupOrder: [], synced: 0, rebuildSearchSourceIndex() {},
+    migrateLegacySearchSourceSelection() {}, pruneSearchSourceSelection() {}, syncCurrentScopeWithExplore() { this.synced++; } });
+  const urls = () => Array.from(page.searchableSources, source => source.bookSourceUrl).join();
+  await page.refreshSearchableSources();
+  await page.refreshSearchableSources();
+  await page.syncSearchableSources();
+  assert.deepEqual([urls(), reads, page.synced], ['a,b', 1, 0], '没变过就不读库');
+  stored = ['b', 'c'];
+  revision++;
+  await Promise.all([page.syncSearchableSources(), page.refreshSearchableSources()]);
+  assert.deepEqual([urls(), reads, page.synced], ['b,c', 2, 1], '停用的去掉、新导入的加上，当前书源跟着对一次');
+  // 读到一半又变了：这次读到的算旧的，下次用之前再读。
+  let release;
+  pause = new Promise(resolve => { release = resolve; });
+  revision++;
+  const reading = page.refreshSearchableSources();
+  await new Promise(resolve => setImmediate(resolve));
+  stored = ['c'];
+  revision++;
+  release();
+  pause = null;
+  await reading;
+  assert.equal(urls(), 'b,c');
+  await page.refreshSearchableSources();
+  assert.deepEqual([urls(), reads], ['c', 4]);
+  // 装卸插件时搜索页正露着：赶上别处正在读，也要把改动后的补读回来；没露着的不急着读。
+  page.hasInitialized = true;
+  pause = new Promise(resolve => { release = resolve; });
+  const before = page.refreshSearchableSources.call(Object.assign(page, { searchableSourcesRevision: -1 }));
+  await new Promise(resolve => setImmediate(resolve));
+  stored = ['c', 'plugin'];
+  revision++;
+  page.onSearchSourcesRevisionChanged();
+  release();
+  pause = null;
+  await before;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([urls(), reads], ['c,plugin', 6]);
+  page.isActive = false;
+  page.onSearchSourcesRevisionChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 6);
+  await page.refreshSearchableSources();
+  assert.equal(reads, 7, '只调了分组顺序、书源表没变，下次用之前也要重读');
+
+  // 搜索前、搜索页露出来、点开范围菜单都要过一遍；能影响搜索的写入都算变过，校验状态不算。
+  const search = read(searchFile);
+  assert.equal((search.match(/await this\.refreshSearchableSources\(\);/g) || []).length, 4);
+  assert.equal((search.match(/ this\.syncSearchableSources\(\);/g) || []).length, 3);
+  const db = 'model/data/AppDatabase.ts';
+  for (const name of ['insertBookSource', 'updateBookSource', 'deleteBookSource', 'deleteBookSourceForSync', 'updateBookSourceListFields',
+    'updateBookSourceOrders', 'updateBookSourceGroupMembership', 'updateBookSourceVariable', 'updateBookSourceLoginRuntime']) {
+    assert.match(method(db, name), /this\.markBookSourcesChanged\(|AppDatabase\.sourceRevision\+\+/, name);
   }
-};
-refreshPage.syncCurrentScopeWithExplore = () => { searchScopeSyncCount++; };
-refreshPage.onSearchSourcesRevisionChanged();
-assert.equal(refreshPage.searchableSourcesDirty, false, 'ignores revisions before initial load');
-refreshPage.hasInitialized = true;
-refreshPage.onSearchSourcesRevisionChanged();
-assert.equal(refreshPage.searchableSourcesDirty, true);
-assert.equal(searchReloadCount, 0, 'defers reload while search layer is inactive');
-await refreshPage.refreshSearchableSourcesIfDirty();
-assert.equal(searchReloadCount, 1);
-assert.equal(searchScopeSyncCount, 1);
-refreshPage.isActive = true;
-refreshPage.onSearchSourcesRevisionChanged();
-refreshPage.onSearchSourcesRevisionChanged();
-assert.equal(searchReloadCount, 2, 'coalesces overlapping reload requests');
-assert.equal(refreshPage.searchableSourcesDirty, true, 'marks follow-up pass when invalidated mid-load');
-releaseFirstReload();
-await new Promise(resolve => setImmediate(resolve));
-assert.equal(searchReloadCount, 3, 'runs follow-up reload once in-flight load finishes');
-assert.equal(refreshPage.searchableSourcesDirty, false);
-assert.equal(searchScopeSyncCount, 2);
+  assert.doesNotMatch(method(db, 'updateBookSourceValidationStatuses'), /markBookSourcesChanged|sourceRevision/);
+  // 书源管理里启停之后，发现页也要重新加载。
+  for (const name of ['toggleSourceEnabled', 'batchSetEnabled', 'batchSetExploreEnabled']) {
+    assert.match(method('pages/BookSource.ets', name), /ExploreResultCache\.invalidateSources\(/, name);
+  }
+}
 console.log('PASS: recent-update ordering and persistence, current discovery group, declined trials keep playing and are removed after playback, shelf catalog checks fail instead of keeping a partial or missing catalog, plugin/native sources count as searchable and refresh on source revisions');

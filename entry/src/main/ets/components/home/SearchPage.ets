@@ -150,8 +150,6 @@ export struct SearchPage {
   @StorageLink('appDarkButtonColor') appDarkButtonColor: string = '#3F8CFF';
   private coordinator: SearchCoordinator | null = null;
   private hasInitialized: boolean = false;
-  private searchableSourcesDirty: boolean = false;
-  private searchableSourcesRefreshing: boolean = false;
   private shelfStatusVersion: number = 0;
   private shelfSyncRunning: boolean = false;
   private pendingShelfSyncBooks: SearchBook[] = [];
@@ -167,6 +165,9 @@ export struct SearchPage {
   private resultArrivalTracker: ResultArrivalTracker = new ResultArrivalTracker();
   private readonly NO_SOURCE_GROUPS_SELECTED: string = '__NO_SOURCE_GROUPS_SELECTED__';
   private readonly NO_SOURCES_SELECTED: string = '__NO_SOURCES_SELECTED__';
+  /** 可搜书源是照哪一版书源表读的（AppDatabase.bookSourceRevision）；-1 表示还没读成过。 */
+  private searchableSourcesRevision: number = -1;
+  private searchableSourcesTask: Promise<void> | null = null;
   private searchSourceList: BookSource[] = [];
   private searchSourceUrlList: string[] = [];
   private searchSourceUrlSet: Set<string> = new Set<string>();
@@ -198,11 +199,8 @@ export struct SearchPage {
     if (this.isActive) {
       const hasPendingKeyword = !!(AppStorage.get<string>('globalSearchPendingKeyword') || '').trim() ||
         !!(AppStorage.get<string>('singleSourceSearchKeyword') || '');
-      if (this.hasInitialized) {
-        this.refreshSearchableSourcesIfDirty();
-      } else {
-        this.initPage();
-      }
+      if (this.hasInitialized) this.syncSearchableSources();
+      else this.initPage();
       this.refreshSearchShelfStatus();
       this.syncCurrentScopeWithExplore();
       this.consumePendingGlobalSearch();
@@ -262,7 +260,7 @@ export struct SearchPage {
       await db.initWithContext(getContext(this));
       const keywords = await db.getSearchKeywords();
       this.searchHistory = keywords.map(k => k.keyword);
-      await this.loadSearchableSources(db);
+      await this.refreshSearchableSources();
       this.syncCurrentScopeWithExplore();
       const pendingKeyword = AppStorage.get<string>('singleSourceSearchKeyword') || '';
       if (pendingKeyword && this.singleSourceSearchUrl) {
@@ -381,32 +379,44 @@ export struct SearchPage {
     this.sourceGroups = this.searchSourceGroupOrder.slice();
   }
 
+  /**
+   * 书源在别处启停、导入、改规则或登录之后，手里这份就旧了：新书源会被当成不支持搜索，停用的还会去搜。
+   * 用之前先过这里，没变过就不读库；同时来的几处共用一次。
+   */
+  private refreshSearchableSources(): Promise<void> {
+    if (this.searchableSources.length > 0 &&
+      this.searchableSourcesRevision === AppDatabase.bookSourceRevision()) return Promise.resolve();
+    if (!this.searchableSourcesTask) {
+      this.searchableSourcesTask = this.loadSearchableSources().finally((): void => {
+        this.searchableSourcesTask = null;
+      });
+    }
+    return this.searchableSourcesTask;
+  }
+
+  /** 装卸插件、调整书源或分组顺序时：搜索页正露着就马上重读，没露着等下次用之前再读。 */
   onSearchSourcesRevisionChanged(): void {
     if (!this.hasInitialized) return;
-    this.searchableSourcesDirty = true;
-    if (this.isActive) {
-      this.refreshSearchableSourcesIfDirty();
-    }
+    this.searchableSourcesRevision = -1;
+    if (this.isActive) this.syncSearchableSources();
   }
 
-  async refreshSearchableSourcesIfDirty(): Promise<void> {
-    if (this.searchableSourcesRefreshing || !this.searchableSourcesDirty) return;
-    this.searchableSourcesRefreshing = true;
-    try {
-      while (this.searchableSourcesDirty) {
-        await this.loadSearchableSources();
-      }
-      this.syncCurrentScopeWithExplore();
-    } finally {
-      this.searchableSourcesRefreshing = false;
-    }
+  /** 搜索页露出来、点开范围菜单时：书源变过就重读，读完再让“当前书源”跟上发现页。 */
+  private async syncSearchableSources(): Promise<void> {
+    const revision = AppDatabase.bookSourceRevision();
+    if (this.searchableSourcesRevision === revision) return;
+    await this.refreshSearchableSources();
+    // 赶上别处正在读，那次读的可能是改动之前的，补读一次。
+    if (this.searchableSourcesRevision < revision) await this.refreshSearchableSources();
+    if (this.isActive) this.syncCurrentScopeWithExplore();
   }
 
-  async loadSearchableSources(db: AppDatabase = AppDatabase.getInstance()): Promise<void> {
-    this.searchableSourcesDirty = false;
+  async loadSearchableSources(): Promise<void> {
+    // 读的途中又变了的话，记下的是旧版本号，下次用之前会再读。
+    const revision = AppDatabase.bookSourceRevision();
     try {
       await BookSourceGroupStore.loadOrder(getContext(this));
-      const sources = await db.getEnabledBookSourcesForSearch();
+      const sources = await AppDatabase.getInstance().getEnabledBookSourcesForSearch();
       const searchable = sources.filter((source: BookSource): boolean =>
         SearchCoordinator.isSearchableSource(source));
       this.rebuildSearchSourceIndex(searchable);
@@ -414,6 +424,7 @@ export struct SearchPage {
       this.sourceGroups = this.searchSourceGroupOrder.slice();
       this.migrateLegacySearchSourceSelection();
       this.pruneSearchSourceSelection();
+      this.searchableSourcesRevision = revision;
     } catch (e) {
       console.warn('加载可搜索书源失败:', e);
       this.rebuildSearchSourceIndex([]);
@@ -952,6 +963,7 @@ export struct SearchPage {
           this.showSearchHistoryDropdown = false;
           this.hideKeyboard();
           this.showSearchScopeMenu = !this.showSearchScopeMenu;
+          if (this.showSearchScopeMenu) this.syncSearchableSources();
         })
       }
     }
@@ -1095,11 +1107,10 @@ export struct SearchPage {
     return this.isAllSearchSourcesSelected() ? SEARCH_SCOPE_ALL : SEARCH_SCOPE_CUSTOM;
   }
 
-  /** 发现页当前书源能不能搜：书源列表没加载完时先当能搜，选的时候再核对。 */
+  /** 发现页当前书源能不能搜：书源列表没加载完时先当能搜，选的时候再核对。读 searchableSources 是为了重读后跟着刷新。 */
   exploreSourceSearchable(): boolean {
-    return !!this.exploreSourceUrl &&
-      (this.searchableSources.length === 0 || this.searchSourceUrlSet.size === 0 ||
-        this.searchSourceUrlSet.has(this.exploreSourceUrl));
+    return !!this.exploreSourceUrl && (this.searchableSources.length === 0 ||
+      this.searchSourceUrlSet.size === 0 || this.searchSourceUrlSet.has(this.exploreSourceUrl));
   }
 
   currentScopeMenuLabel(): string {
@@ -1664,10 +1675,8 @@ export struct SearchPage {
         }
         targetSources.push(targetSource);
       } else {
-        // 搜索页激活时已加载过书源，这里直接复用，不再每次搜索都从数据库读出全部书源规则。
-        if (this.searchableSources.length === 0 || this.searchableSourcesDirty) {
-          await this.loadSearchableSources(db);
-        }
+        // 搜索页激活时已加载过书源，没变过就直接复用，不再每次搜索都从数据库读出全部书源规则。
+        await this.refreshSearchableSources();
         if (sessionId !== this.searchSessionId) return;
         if (this.isNoSearchSourcesSelected() || this.effectiveSelectedSourceUrls().length === 0) {
           HdsFeedback.showToast('请先在搜索范围中选择书源');
