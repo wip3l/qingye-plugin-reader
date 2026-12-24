@@ -305,7 +305,7 @@ export class EpubOriginalReadAloud {
     this.host.changed();
     await this.mediaSession().startBackgroundRunning();
     if (token !== this.token) return;
-    await this.advance(token);
+    await this.advance(token, true);
   }
 
   private resumeOffset(): number {
@@ -498,7 +498,8 @@ export class EpubOriginalReadAloud {
     await this.advance(token);
   }
 
-  private async advance(token: number): Promise<void> {
+  /** 接着念下一章。chapterCounted：本章念完时按章定时已经算过（停在章末后再点播放），不再多算一章。 */
+  private async advance(token: number, chapterCounted: boolean = false): Promise<void> {
     const next = this.chapter + 1;
     if (next >= this.host.chapterTitles().length) {
       // 最后一章的结尾可能还排在渲染器里，放完再停。
@@ -509,7 +510,7 @@ export class EpubOriginalReadAloud {
       return;
     }
     // 按章定时到数：这一章的结尾放完，翻到下一章开头停住（暂停着），继续时从那里念。
-    const timerEnded = ReaderTtsFloatingSession.finishChapterForTimer(this.ownerId);
+    const timerEnded = !chapterCounted && ReaderTtsFloatingSession.finishChapterForTimer(this.ownerId);
     if (timerEnded) {
       await this.engine?.drainQueuedTail();
       if (token !== this.token) return;

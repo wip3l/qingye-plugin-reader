@@ -1156,6 +1156,12 @@ struct ReadBookPage {
   private ttsSpokenEnd: number = -1;
   /** 停下时这一章已经读完、下一章没取到：再点播放直接进下一章。 */
   private ttsSpokenToChapterEnd: boolean = false;
+  /** 按章定时已经算过、但还没接上下一章的那一章（-1 没有），当时算出的结果和剩下的章数。 */
+  private ttsTimerCountedChapter: number = -1;
+  private ttsTimerCountedEnded: boolean = false;
+  private ttsTimerCountedRemaining: number = 0;
+  /** 停着时点了播放、正在等换章结束。 */
+  private ttsResumeWaiting: boolean = false;
   /** 停下时页面不在屏幕上，还没落到停下的那句：回到屏幕上之前补一次。 */
   private ttsSpokenUnsettled: boolean = false;
   private ttsReadStartedAt: number = 0;
@@ -20190,6 +20196,43 @@ struct ReadBookPage {
     this.ttsSpokenEnd = -1;
     this.ttsSpokenToChapterEnd = false;
     this.ttsSpokenUnsettled = false;
+    this.ttsTimerCountedChapter = -1;
+  }
+
+  /**
+   * 按章定时：本章读完算一章，到数返回 true。等下一章时暂停过的，再点播放会补读最后一句、又读完一次，
+   * 这时沿用上次的结果，不多算一章；中途改过定时的重新算。
+   */
+  private finishTtsChapterForTimer(): boolean {
+    if (this.ttsTimerCountedChapter !== this.currentChapterIndex ||
+      this.ttsTimerCountedRemaining !== ReaderTtsFloatingSession.chapterTimerRemaining()) {
+      this.ttsTimerCountedEnded = ReaderTtsFloatingSession.finishChapterForTimer(this.ttsFloatingSessionOwnerId);
+      this.ttsTimerCountedChapter = this.currentChapterIndex;
+      this.ttsTimerCountedRemaining = ReaderTtsFloatingSession.chapterTimerRemaining();
+    }
+    return this.ttsTimerCountedEnded;
+  }
+
+  /**
+   * 停着的朗读点了播放，现在能不能接着读。换章还没结束时先等它：这时就开读，读完那句时换章还占着，朗读会停在那里
+   * 不出声，下一章没取到时页面也退不回来。按章定时在换章途中到数、这时已经翻到下一章的，仍停在那一章开头。
+   */
+  private async prepareHeldTtsResume(): Promise<boolean> {
+    if (this.ttsChapterSwitching) {
+      if (this.ttsResumeWaiting) return false;
+      const token = this.ttsReadToken;
+      this.ttsResumeWaiting = true;
+      HdsFeedback.showToast('正在换章，换好后接着读');
+      while (this.ttsChapterSwitching && token === this.ttsReadToken && this.isTtsPaused) await sleepMs(50);
+      this.ttsResumeWaiting = false;
+      if (token !== this.ttsReadToken || !this.isTtsPaused) return false;
+    }
+    const timerEnded = this.ttsTimerCountedEnded && this.ttsTimerCountedChapter >= 0 &&
+      this.currentChapterIndex === this.ttsTimerCountedChapter + 1 &&
+      this.ttsTimerCountedRemaining === ReaderTtsFloatingSession.chapterTimerRemaining();
+    if (this.currentChapterIndex !== this.ttsTimerCountedChapter) this.ttsTimerCountedChapter = -1;
+    if (timerEnded) this.holdTtsAtChapterTimerEnd();
+    return !timerEnded;
   }
 
   /** 引擎报出声的一句。迟到的旧回报不往回退。 */
@@ -20263,6 +20306,7 @@ struct ReadBookPage {
     if (this.isReaderComicModeActive()) return;
     // 暂停后翻过页或跳转过：引擎里已经没有暂停着的语音，会话只是挂着（悬浮条等照常显示），继续时走下面从当前位置开读。
     const heldPausedWithoutSpeech = this.isTtsPaused && this.ttsReader?.isSpeaking() !== true;
+    if (heldPausedWithoutSpeech && !await this.prepareHeldTtsResume()) return;
     if (!heldPausedWithoutSpeech && (this.isTtsSpeaking || this.ttsReader?.isSpeaking())) {
       try {
         if (this.isTtsPaused || this.ttsReader?.isPaused()) {
@@ -20296,6 +20340,8 @@ struct ReadBookPage {
       return;
     }
     const pausedOffset = heldPausedWithoutSpeech ? this.heldTtsResumeOffset() : -1;
+    // 从别处重新读起，这一章读完要重新算。
+    if (pausedOffset < 0) this.ttsTimerCountedChapter = -1;
     if (pausedOffset >= 0 && this.ttsSpokenToChapterEnd && this.ttsSpokenChapterIndex === this.currentChapterIndex) {
       await this.resumeTtsIntoNextChapter();
       return;
@@ -21087,7 +21133,9 @@ struct ReadBookPage {
     const chapterIndex = this.ttsSpokenChapterIndex;
     const offset = this.ttsSpokenStart;
     const toChapterEnd = this.ttsSpokenToChapterEnd;
+    const timerCountedChapter = this.ttsTimerCountedChapter;
     this.holdTtsPaused(message);
+    this.ttsTimerCountedChapter = timerCountedChapter;
     if (chapterIndex < 0 || offset < 0) return;
     this.markTtsSpokenPosition(chapterIndex, offset);
     this.ttsSpokenToChapterEnd = toChapterEnd;
@@ -21188,6 +21236,7 @@ struct ReadBookPage {
     this.readerV2TtsSourceEnd = -1;
     this.refreshReaderV2TtsOverlay();
     this.publishTtsHighlightRenderChange();
+    this.ttsTimerCountedChapter = -1;
     this.markTtsSpokenPosition(this.currentChapterIndex, pageStart);
     this.persistTtsReadPosition(pageStart, pageStart);
     this.updateTtsFloatingSession();
@@ -21229,7 +21278,7 @@ struct ReadBookPage {
       return;
     }
     // 按章定时到数：这一章已经读完，翻到下一章开头停住（暂停着），点继续从那里读。
-    const timerEnded = ReaderTtsFloatingSession.finishChapterForTimer(this.ttsFloatingSessionOwnerId);
+    const timerEnded = this.finishTtsChapterForTimer();
     if (timerEnded) {
       await this.ttsReader?.drainQueuedTail();
       if (token !== this.ttsReadToken || !this.ttsAutoContinue) return;

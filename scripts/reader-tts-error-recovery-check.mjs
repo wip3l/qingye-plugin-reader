@@ -9,9 +9,9 @@ const page = read('../entry/src/main/ets/pages/ReadBook.ets');
 const panel = read('../entry/src/main/ets/components/ReaderTtsPlayerPanel.ets');
 const session = read('../entry/src/main/ets/utils/ReaderTtsFloatingSession.ets');
 function method(source, name) {
-  const match = new RegExp(`^  (?:async )?${name}\\(`, 'm').exec(source);
+  const match = new RegExp(`^  (?:private )?(?:async )?${name}\\(`, 'm').exec(source);
   assert.ok(match, name);
-  return source.slice(match.index, source.indexOf('\n  }', match.index) + 4);
+  return source.slice(match.index, source.indexOf('\n  }', match.index) + 4).replace(/^  private /, '  ');
 }
 const storage = new Map();
 const toasts = [];
@@ -32,7 +32,7 @@ vm.runInContext(stripTypeScriptTypes(session.replace(/^import .*;\r?\n/gm, '')
   .replace('export class', 'class')), context);
 const shared = vm.runInContext('ReaderTtsFloatingSession', context);
 const host = vm.runInContext(stripTypeScriptTypes(`({${[
-  'finishTtsReading', 'stopTtsReading', 'toggleTtsReading', 'applyCustomTtsVoice', 'applyTtsVoice'
+  'finishTtsReading', 'stopTtsReading', 'toggleTtsReading', 'prepareHeldTtsResume', 'applyCustomTtsVoice', 'applyTtsVoice'
 ].map(name => method(page, name)).join(',')}})`), context);
 let stops = 0;
 let retries = 0;

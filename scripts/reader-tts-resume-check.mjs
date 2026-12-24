@@ -27,6 +27,7 @@ const toasts = [];
 const sleeps = [];
 let onSleep = () => {};
 let owner = true;
+let timer = 0;
 const context = vm.createContext({
   console: { info() {}, warn() {}, error() {}, log() {} },
   Date, clearTimeout, setTimeout: () => 1,
@@ -38,7 +39,7 @@ const context = vm.createContext({
   ReaderProgressCheckpoint: { releaseBackground() {} },
   PluginTtsEvents: { ended() {}, update() {} },
   ReaderTtsFloatingSession: { isOwner: () => owner, clear() { owner = false; }, updatePosition() {}, update() {},
-    finishChapterForTimer: () => false }
+    chapterTimerRemaining: () => timer, finishChapterForTimer: () => timer > 0 && --timer === 0 }
 });
 vm.runInContext(strip([
   offsets.replace(/^import .*$/gm, '').replace(/^export /gm, ''),
@@ -51,7 +52,8 @@ const NAMES = ['markTtsSpokenPosition', 'clearTtsSpokenPosition', 'noteTtsSpoken
   'isTtsOffsetInView', 'heldTtsResumeOffset', 'hiddenTtsResumeOffset', 'resumeTtsAfterVoiceChange',
   'settleHeldTtsBeforePageShow', 'settleHeldTts', 'toggleTtsReading', 'resumeTtsIntoNextChapter',
   'startTtsReadingFromHeldPosition', 'stopTtsReading', 'stopTtsReaderForChapterSwitch', 'holdTtsPaused',
-  'holdTtsAtSpokenPosition', 'holdTtsAtChapterEnd', 'continueTtsReading', 'enterNextTtsChapter',
+  'holdTtsAtSpokenPosition', 'holdTtsAtChapterEnd', 'holdTtsAtChapterTimerEnd', 'finishTtsChapterForTimer',
+  'prepareHeldTtsResume', 'continueTtsReading', 'enterNextTtsChapter',
   'isTtsReadingAtExpectedEnd', 'advanceTtsReadingToNextChapter', 'restoreTtsSourceChapter',
   'resumeTtsAfterFailedSwitch', 'switchTtsToNextChapter', 'finishTtsReading', 'canPlayNextTtsChapter',
   'canPlayPreviousTtsChapter', 'playNextChapterFromMediaSession', 'playPreviousChapterFromMediaSession',
@@ -67,6 +69,7 @@ const LAST_SENTENCE = CHAPTER.length - SENTENCE.length;
 /** 第 12 章念到第 2600 字；hidden 时页面是熄屏后换章的样子：只有一张占位页，页码 0。 */
 function reader(extra = {}, hidden = true) {
   owner = true;
+  timer = 0;
   toasts.length = 0;
   sleeps.length = 0;
   onSleep = () => {};
@@ -88,6 +91,7 @@ function reader(extra = {}, hidden = true) {
     ttsReadStartedAt: Date.now() - 600000, ttsCrossChapterIndex: -1, readerV2TtsSourceStart: -1,
     quickJumpPausedSpeechChapter: -1, quickJumpPausedSpeechOffset: -1, quickJumpPausedSpeechSource: '',
     ttsSpokenChapterIndex: 11, ttsSpokenStart: 2600, ttsSpokenEnd: 2610, ttsSpokenToChapterEnd: false,
+    ttsTimerCountedChapter: -1, ttsTimerCountedEnded: false, ttsTimerCountedRemaining: 0, ttsResumeWaiting: false,
     ttsSpokenUnsettled: false, readerContinuousVisibleStart: 0, readerContinuousVisibleEnd: 0,
     queuedTail: true, holds: 0, states: [], loads: [], started: [], settled: 0, reachable: () => false,
     ttsReader: { isSpeaking: () => false, isPaused: () => false, stop() {}, shutdown() {}, pause: async () => false,
@@ -246,6 +250,113 @@ assert.equal(host.isTtsPaused, true);
 await host.toggleTtsReading();
 assert.deepEqual(host.started, [[11, 2600]]);
 
+// 换章还没结束就又点了播放：等它结束再读。取到了从下一章开头读，没取到退回原章从那句读；多点几次也只开读一次。
+for (const reachable of [true, false]) {
+  host = reader();
+  const load = host.loadContent;
+  let plays = [];
+  host.loadContent = async (silent, index) => {
+    if (index === 12) {
+      await host.toggleTtsReading();
+      assert.equal(host.isTtsPaused, true);
+      plays = [host.toggleTtsReading(), host.toggleTtsReading()];
+      await Promise.resolve();
+      assert.deepEqual(host.started, [], 'reading must not start while the chapter switch is still running');
+      host.reachable = () => reachable;
+    }
+    return load.call(host, silent, index);
+  };
+  await host.continueTtsReading(5);
+  await Promise.all(plays);
+  assert.deepEqual(host.started, [reachable ? [12, 0] : [11, 2600]]);
+  assert.equal(host.isTtsPaused, false);
+  assert.equal(host.ttsResumeWaiting, false);
+}
+// 停在章末点播放，换章途中暂停又播放：会话还在，接着进下一章。
+host = reader();
+await host.continueTtsReading(5);
+{
+  const load = host.loadContent;
+  let play;
+  host.loadContent = async (silent, index) => {
+    await host.toggleTtsReading();
+    play = host.toggleTtsReading();
+    host.reachable = () => true;
+    return load.call(host, silent, index);
+  };
+  await host.toggleTtsReading();
+  await play;
+  assert.equal(owner, true, 'pausing and playing during one slow switch must not end the session');
+  assert.deepEqual(host.started, [[12, 0]]);
+}
+// 等换章的时候按停止：不再出声。
+host = reader();
+{
+  const load = host.loadContent;
+  let play;
+  host.loadContent = async (silent, index) => {
+    if (index === 12) {
+      await host.toggleTtsReading();
+      play = host.toggleTtsReading();
+      host.stopTtsReading();
+    }
+    return load.call(host, silent, index);
+  };
+  await host.continueTtsReading(5);
+  await play;
+  assert.deepEqual(host.started, []);
+  assert.equal(owner, false);
+}
+
+// 按章定时：等下一章时暂停、再播放，补读完的那句不多算一章；到数的仍停在下一章开头；中途改了定时就重新算。
+const pausedWhileWaiting = async chapters => {
+  host = reader();
+  timer = chapters;
+  onSleep = async () => {
+    if (sleeps.length !== 1) return;
+    await host.toggleTtsReading();
+    host.reachable = () => true;
+  };
+  await host.continueTtsReading(5);
+  await host.toggleTtsReading();
+  assert.deepEqual(host.started, [[11, 2600]]);
+};
+await pausedWhileWaiting(3);
+assert.equal(timer, 2);
+await host.continueTtsReading(host.ttsReadToken);
+assert.equal(timer, 2, 'one chapter must be counted once');
+assert.deepEqual(host.started.at(-1), [12, 0]);
+await host.continueTtsReading(host.ttsReadToken);
+assert.equal(timer, 1, 'the next chapter counts again');
+await pausedWhileWaiting(1);
+await host.continueTtsReading(host.ttsReadToken);
+assert.equal(host.currentChapterIndex, 12);
+assert.equal(host.started.length, 1, 'an expired chapter timer still stops at the next chapter');
+assert.equal(host.isTtsPaused, true);
+await host.toggleTtsReading();
+assert.deepEqual(host.started.at(-1), [12, 0]);
+await pausedWhileWaiting(3);
+timer = 1;
+await host.continueTtsReading(host.ttsReadToken);
+assert.equal(timer, 0);
+assert.equal(host.isTtsPaused, true);
+// 到数时换章途中暂停、下一章已经翻过去：点播放先提示停在这里，再点才读。
+host = reader({ reachable: () => true });
+timer = 1;
+{
+  const load = host.loadContent;
+  host.loadContent = async (silent, index) => {
+    await host.toggleTtsReading();
+    return load.call(host, silent, index);
+  };
+  await host.continueTtsReading(5);
+  await host.toggleTtsReading();
+  assert.deepEqual(host.started, []);
+  assert.equal(toasts.at(-1), '已读完定好的章数，朗读已暂停');
+  await host.toggleTtsReading();
+  assert.deepEqual(host.started, [[12, 0]]);
+}
+
 // 等的时候按停止：不再继续。
 host = reader();
 onSleep = () => { host.stopTtsReading(); host.reachable = () => true; };
@@ -320,6 +431,7 @@ const epubMethods = strip(`({${['toggle', 'resumeIntoNextChapter', 'resumeOffset
   'openChapterOnHost', 'playChapter'].map(name => method(epub, name)).join(',')}})`);
 function epubReader(opens) {
   owner = true;
+  timer = 0;
   toasts.length = 0;
   sleeps.length = 0;
   onSleep = () => {};
@@ -360,6 +472,13 @@ assert.equal(session.paused, true);
 assert.equal(owner, true);
 await session.toggle();
 assert.deepEqual(session.started, [[4, 0]], 'play at the chapter end opens the next chapter');
+// 按章定时：停在章末再点播放，已经算过的这一章不再算。
+session = epubReader([false, false, true]);
+timer = 2;
+await session.onFinished(1);
+await session.toggle();
+assert.equal(timer, 1);
+assert.deepEqual(session.started, [[4, 0]]);
 session = epubReader([false]);
 await session.playChapter(4);
 assert.deepEqual(session.started, [[3, 500]], 'a failed chapter switch resumes at the spoken sentence');
