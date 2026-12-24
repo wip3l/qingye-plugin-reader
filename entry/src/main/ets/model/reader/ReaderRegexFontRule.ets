@@ -1,6 +1,6 @@
 import { ThemeAccessPolicy } from '../../account/ThemeAccessPolicy';
 import { ReaderFontWeight } from '../../core/reader/ReaderFontWeight';
-import { ReaderParagraphIndentOverride } from '../../core/reader/ReaderParagraphIndent';
+import { ReaderParagraphFormat, ReaderParagraphIndentOverride } from '../../core/reader/ReaderParagraphIndent';
 import { HexColor } from '../../utils/HexColor';
 import { isPackThemeId, TITLE_BUBBLE_SAME_AS_EMPHASIS } from '../../theme/share/ThemePackageFormat';
 import { ThemeTitleEmphasisTokens } from '../../theme/ThemeModels';
@@ -54,6 +54,12 @@ export class ReaderRegexFontRule {
   highlightColorEnabled: boolean = false;
   shadowColor: string = '';
   expanded: boolean = true;
+  /** 下面三项只有插件的样式规则（PluginStyleRules）会写，不存进用户的规则。以命中文字开头的段落的对齐。 */
+  paragraphAlign?: string;
+  /** 插件的规则。 */
+  fromPlugin?: boolean;
+  /** 只写了缩进、对齐，不改字的样子。 */
+  paragraphOnly?: boolean;
 }
 
 /**
@@ -168,6 +174,8 @@ export class ReaderRegexFontCodec {
       spec.crossParagraph = rule.regexCrossParagraph;
       spec.dialogue.fixQuotes = rule.dialogueFixQuotes;
       spec.dialogue.skipShort = rule.dialogueSkipShort;
+      spec.late = rule.fromPlugin === true;
+      spec.paragraphOnly = rule.paragraphOnly === true;
       return spec;
     });
   }
@@ -353,17 +361,29 @@ export class ReaderRegexFontCodec {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(4, Math.round(value)) : -1;
   }
 
-  /** 各规则另设的段首缩进，按规则顺序；交给 ReaderParagraphIndentMatcher。 */
+  /** 各规则另设的段首缩进和对齐，按规则顺序；交给 ReaderParagraphIndentMatcher。 */
   static indentOverrides(rules: ReaderRegexFontRule[]): ReaderParagraphIndentOverride[] {
     const result: ReaderParagraphIndentOverride[] = [];
     for (const rule of rules) {
-      if (rule.enabled === false || rule.paragraphIndent < 0 || !ReaderRegexFontCodec.isMatchable(rule) ||
-        !ReaderRegexScope.includesBody(rule.scope)) continue;
+      if (rule.enabled === false || (rule.paragraphIndent < 0 && !rule.paragraphAlign) ||
+        !ReaderRegexFontCodec.isMatchable(rule) || !ReaderRegexScope.includesBody(rule.scope)) continue;
       const item = new ReaderParagraphIndentOverride();
       // 智能对话：段落以引号开头就算。
       item.pattern = ReaderRegexFontCodec.isDialogue(rule) ? ReaderDialogueMatcher.LEADING_PATTERN : rule.pattern;
       item.indent = rule.paragraphIndent;
+      item.align = rule.paragraphAlign ?? '';
+      item.late = rule.fromPlugin === true;
       result.push(item);
+    }
+    return result;
+  }
+
+  /** 插件规则里另设了缩进、对齐的：规则 id → 排法，给按范围点名的段落用。 */
+  static placedFormats(rules: ReaderRegexFontRule[]): Map<string, ReaderParagraphFormat> {
+    const result = new Map<string, ReaderParagraphFormat>();
+    for (const rule of rules) {
+      const format = new ReaderParagraphFormat(rule.paragraphIndent, rule.paragraphAlign ?? '');
+      if (rule.fromPlugin === true && !format.isEmpty()) result.set(rule.id, format);
     }
     return result;
   }

@@ -133,6 +133,8 @@ export class ReaderV2Block {
   titleLead: boolean = false;
   /** 1-6 表示章内小标题，0 表示普通段落。 */
   headingLevel: number = 0;
+  /** 样式规则给这一段另设的对齐：left、center、right；空串跟随全局。 */
+  align: string = '';
   image: ReaderV2ImageRef | null = null;
   /**
    * 整段只有一个带热评原文的入口（书源自带的热评卡），或只有一个本章说入口：开启热评卡片时整段画成卡片，
@@ -198,8 +200,25 @@ export class ReaderV2Document {
       else if (index >= 0) break;
     }
     const block = index >= 0 && index < this.blocks.length ? this.blocks[index] : null;
-    this.dropCapBlock = block && !block.image && !block.card && block.headingLevel === 0 && !block.title ? index : -1;
+    // 居中、靠右的一段没有左边那条线可以靠，不做首字装饰。
+    this.dropCapBlock = block && !block.image && !block.card && block.headingLevel === 0 && !block.title &&
+      block.align !== 'center' && block.align !== 'right' ? index : -1;
     return this.dropCapBlock;
+  }
+
+  /**
+   * 填各段另设的对齐。source 是整章源文本，base 是这份文档在里面的起点：滚动阅读的一块可能从段落中间开始，
+   * 要按整行判断。alignOf 按行首下标和整行文字给出对齐，没有时为空串。
+   */
+  applyParagraphAligns(source: string, base: number, alignOf: (lineStart: number, line: string) => string): void {
+    for (const block of this.blocks) {
+      if (block.title || block.image || block.card) continue;
+      const at = Math.max(0, Math.min(source.length, base + block.sourceStart));
+      const lineStart = at > 0 ? source.lastIndexOf('\n', at - 1) + 1 : 0;
+      const lineEnd = source.indexOf('\n', at);
+      block.align = alignOf(lineStart, source.substring(lineStart, lineEnd < 0 ? source.length : lineEnd));
+    }
+    this.dropCapBlock = -2;
   }
 
   /** 章节标题占几块（不分段 1 块，分段 2 块，没有标题 0）。 */

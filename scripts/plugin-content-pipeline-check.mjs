@@ -47,6 +47,9 @@ vm.runInContext([
   compile(readEtsModule('core/plugin/PluginReaderSignals.ts')),
   compile(readEtsModule('core/plugin/PluginBookScope.ts')),
   compile(readEtsModule('core/plugin/PluginReaderSession.ts')),
+  compile(readEtsModule('core/reader/ReaderInvisibleText.ts')),
+  compile(readEtsModule('core/reader/ReaderParagraphIndent.ts')),
+  compile(readEtsModule('core/reader/ReaderStyleRanges.ts')),
   compile(readEtsModule('core/plugin/PluginContentBridge.ts')),
   compile(readEtsModule('model/reader/BookAnnotation.ts')),
   compile(readEtsModule('core/plugin/PluginProgressEvents.ts')),
@@ -70,6 +73,40 @@ const makeBook = (bookUrl) => {
     getVariable: (key) => variables.get(key) || '', putVariable: (key, value) => variables.set(key, value) };
 };
 const book = makeBook('book://1');
+
+{
+  // 按范围点名样式：位置对着插件返回的文字；要 reader.style；写错的跳过记日志；后面的插件改了文字，位置跟着挪。
+  const permissions = ['reader.content', 'reader.style'];
+  const styled = (text, ranges, extra = {}) => processor('io.test.style', () => ({ text, styleRanges: ranges, ...extra }), permissions);
+  const marker = '[[LEGADO_READER_ACTION_V3:x]]';
+  const show = (result) => {
+    const solid = result.text.replace(/\[\[[^\]]*\]\]|\s/g, '');
+    return Array.from(result.styleRanges, (range) => `${range.ruleKey}=${solid.slice(range.start, range.end)}`);
+  };
+  processors.push(processor('io.test.style', ({ text }) => {
+    const at = text.indexOf('走吧');
+    return { text, styleRanges: [{ id: 'say', start: at, end: at + 3 }, { id: 'say', start: 0, end: 999 }, { id: 'say', start: 3, end: 3 },
+      { id: 7, start: 0, end: 1 }, { id: 'none', start: text.indexOf('\uE000'), end: text.indexOf('\uE001') + 1 }] };
+  }, permissions));
+  const run = () => PluginContentBridge.applyContentProcessors(`他抬起头说。${marker}\n　　走吧！外面的天黑了。`, book, 0, '');
+  assert.deepEqual(show(await run()), ['plugin:io.test.style:say=走吧！']);
+  assert.match(logs.at(-1).message, /3 处/);
+  processors.push(processor('io.test.later', ({ text }) => `前言一句。\n${text.replace('天黑了', '天已经黑了')}`));
+  const moved = await run();
+  assert.ok(moved.text.includes(marker));
+  assert.deepEqual(show(moved), ['plugin:io.test.style:say=走吧！']);
+  processors.length = 0;
+  processors.push(processor('io.test.plain', ({ text }) => ({ text, styleRanges: [{ id: 'a', start: 0, end: 1 }] })));
+  assert.equal((await run()).styleRanges.length, 0);
+  assert.match(logs.at(-1).message, /reader\.style/);
+  processors[0] = styled('甲乙', '坏的');
+  assert.equal((await run()).styleRanges.length, 0);
+  processors[0] = styled('甲'.repeat(3000), Array.from({ length: 2100 }, (_, index) => ({ id: 'a', start: index, end: index + 1 })));
+  assert.equal((await run()).styleRanges.length, 2000);
+  assert.match(logs.at(-1).message, /2000/);
+  processors.length = 0;
+  invocations.length = 0;
+}
 
 {
   // 按书停用：默认全开；关掉后这本书不再调用它、签名随之变化，别的书不受影响，重新打开即恢复。

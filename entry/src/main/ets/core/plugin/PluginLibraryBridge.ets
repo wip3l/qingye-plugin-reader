@@ -12,6 +12,7 @@ import {
   PluginShelfBook,
   PluginShelfPage,
   PluginShelfRequest,
+  PluginTextQuote,
   PluginTocEntry
 } from '@legado/pluginengine';
 import { AccountSessionStore } from '../../account/AccountSessionStore';
@@ -24,6 +25,7 @@ import { EpubDuokanExtensions } from '../book/EpubDuokanExtensions';
 import { LocalBookService } from '../book/LocalBookService';
 import { LocalChapterContentLoader } from '../book/LocalChapterContentLoader';
 import { ReadBookEngine } from '../book/ReadBookEngine';
+import { ReaderQuoteJump, ReaderQuoteTarget } from '../reader/ReaderQuoteJump';
 import { ReaderContentPreprocessor } from '../concurrency/ReaderContentPreprocessor';
 import { readStatsTracker, ReadStatsTracker } from '../stats/ReadStatsTracker';
 import { PluginEpubMetadata, PluginEpubMetadataFields } from './PluginEpubMetadata';
@@ -261,8 +263,24 @@ export class PluginLibraryBridge {
    * 从书架打开一本书；给了 chapterIndex 就从那一章开头读，否则接着上次的位置。
    * 已经有阅读页时换掉它，不再叠一层：叠着的旧页会把自己的位置写回去，返回后也不再存进度。阅读页在最上层时直接换
    * （与桌面卡片换书一样），压在插件整页下面时退回去换。
+   * quote：打开后跳到那一章里的这句话。只有文字书认；正开着的就是这本时不重新载入，由阅读页自己跳过去。
    */
-  static async openBook(context: Context, bookUrl: string, chapterIndex: number): Promise<boolean> {
+  static async openBook(context: Context, bookUrl: string, chapterIndex: number,
+    quote: PluginTextQuote | null = null): Promise<boolean> {
+    // 上一次指定的句子还没跳的，以这次为准。
+    ReaderQuoteJump.cancel();
+    try {
+      const opened = await PluginLibraryBridge.openBookAt(context, bookUrl, chapterIndex, quote);
+      if (!opened) ReaderQuoteJump.cancel();
+      return opened;
+    } catch (error) {
+      ReaderQuoteJump.cancel();
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  private static async openBookAt(context: Context, bookUrl: string, chapterIndex: number,
+    quote: PluginTextQuote | null): Promise<boolean> {
     const db = await PluginLibraryBridge.db(context);
     const overReader = PluginLibraryBridge.readerOnTop();
     const reading = overReader || RecentReadShortcut.hasReaderBelow();
@@ -271,8 +289,22 @@ export class PluginLibraryBridge {
     if (reading) await ReaderProgressCheckpoint.request('plugin-open-book');
     const book = await db.getBook(bookUrl);
     if (!book || !PluginLibraryBridge.isVisible(book)) throw new Error('书架里没有这本书');
-    if (reopening && (chapterIndex < 0 || chapterIndex === book.durChapterIndex)) {
+    const jumping = !!quote && chapterIndex >= 0 && !LocalBookService.isPdfBook(book) &&
+      BookTypeSupport.mediaCategoryOf(book) === BookTypeSupport.CATEGORY_NOVEL;
+    if (quote && jumping) {
+      if (!(await db.getBookChapters(bookUrl))[chapterIndex]) throw new Error('这本书没有这一章');
+      const target = new ReaderQuoteTarget();
+      target.bookUrl = bookUrl;
+      target.chapterIndex = chapterIndex;
+      target.text = quote.text;
+      target.prefix = quote.prefix;
+      target.suffix = quote.suffix;
+      target.startOffset = quote.startOffset;
+      ReaderQuoteJump.request(target);
+    }
+    if (reopening && (jumping || chapterIndex < 0 || chapterIndex === book.durChapterIndex)) {
       if (!overReader) await RecentReadShortcut.openFromPage(bookUrl);
+      if (jumping) ReaderQuoteJump.notify();
       return true;
     }
     let restore: (() => void) | null = null;

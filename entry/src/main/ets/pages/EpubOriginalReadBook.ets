@@ -100,6 +100,7 @@ import { BookCoverResolver } from '../utils/BookCoverResolver';
 import { BookCoverCache } from '../utils/BookCoverCache';
 import { EpubAudioPlayer, EpubAudioState } from '../utils/EpubAudioPlayer';
 import { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles } from '../model/reader/BookAnnotation';
+import { ReaderQuoteJump } from '../core/reader/ReaderQuoteJump';
 import { ReaderAnnotationSettings, ReaderAnnotationSettingsStore } from '../utils/ReaderAnnotationSettingsStore';
 import { ReaderAnnotationLayer, ReaderAnnotationLayerMode } from '../components/reader/ReaderAnnotationLayer';
 import { ReaderAnnotationShare } from '../utils/ReaderAnnotationShare';
@@ -543,6 +544,11 @@ struct EpubOriginalReadBookPage {
   @State linkReturnWhere: string = '';
   @State linkReturnPageText: string = '';
   private linkReturnChapter: number = -1;
+  /** 这一页建起来的时刻：在它之后才要求跳到某句话的，要能返回原处。 */
+  private createdAt: number = Date.now();
+  /** 刚跳到的那句话，浅色标一会儿；不是读者的划线，不进列表也不存。 */
+  private quoteFlash: BookAnnotation | null = null;
+  private quoteFlashTimer: number = -1;
   private linkReturnSpot: EpubOriginalSpot = new EpubOriginalSpot();
   private linkReturnKey: string = '';
   private linkReturnSettleUntil: number = 0;
@@ -722,6 +728,7 @@ struct EpubOriginalReadBookPage {
     this.adoptReadAloud = EpubOriginalReadAloud.detachedFor(this.bookUrl);
     this.adoptReadAloud?.claim();
     ReaderProgressCheckpoint.attach(this.owner, (): Promise<void> => this.saveProgress(), (): string => this.bookUrl);
+    ReaderQuoteJump.subscribe(this.owner, (): void => this.takeQuoteJump());
     // 按键翻页、翻页震感、翻页音效按阅读类型存；直接从书架打开时普通阅读页还没读过。
     ReaderInputScopes.load(this.getUIContext().getHostContext() as Context);
     ReaderPageTurnSound.prepare(this.getUIContext().getHostContext() as Context);
@@ -739,6 +746,7 @@ struct EpubOriginalReadBookPage {
     this.syncInfoBarClock();
     if (this.ready) readStatsTracker.setReadingActive(this.bookUrl);
     this.onShortcut();
+    this.takeQuoteJump();
     this.startHoldingHandTracking();
   }
 
@@ -767,6 +775,8 @@ struct EpubOriginalReadBookPage {
     this.stopHoldingHandTracking();
     this.flushAndSyncProgress();
     this.alive = false;
+    ReaderQuoteJump.unsubscribe(this.owner);
+    if (this.quoteFlashTimer >= 0) clearTimeout(this.quoteFlashTimer);
     if (this.watchRemoteHost) WatchRemoteBridge.detach(this.watchRemoteHost);
     this.themeRevealSerial++;
     this.releaseThemeReveal();
@@ -1220,6 +1230,7 @@ struct EpubOriginalReadBookPage {
     const chapter = slot.chapter;
     const serial = slot.serial;
     const list = this.annotations.filter((annotation: BookAnnotation) => annotation.chapterIndex === chapter);
+    if (this.quoteFlash && this.quoteFlash.chapterIndex === chapter) list.push(this.quoteFlash);
     const native = list.length > 0 ? await this.nativeText(chapter) : '';
     if (!this.alive || slot.chapter !== chapter || slot.serial !== serial) return;
     const marks: EpubAnnotationMark[] = [];
@@ -2682,6 +2693,7 @@ struct EpubOriginalReadBookPage {
     }
     this.schedulePreload();
     this.schedulePrewarm();
+    this.takeQuoteJump();
   }
 
   /**
@@ -3589,6 +3601,77 @@ struct EpubOriginalReadBookPage {
         target.anchor = anchor;
         this.showChapter(index, target, 'fade');
       });
+  }
+
+  /** 插件打开这本书时指定了一句话（bookshelf.openBook 的 quote）：网页排好后跳过去，那句浅色标一会儿。 */
+  private takeQuoteJump(): void {
+    if (!this.alive || !this.visible || !this.ready || this.chapters.length === 0) return;
+    const quote = ReaderQuoteJump.take(this.bookUrl);
+    if (!quote) return;
+    if (quote.chapterIndex >= this.chapters.length) {
+      HdsFeedback.showToast('这句话所在的章节已不在目录里');
+      return;
+    }
+    const serial = ++this.linkJumpSerial;
+    const chapter = quote.chapterIndex;
+    this.nativeText(chapter).then((native: string): void => {
+      if (!this.alive || serial !== this.linkJumpSerial) return;
+      const range = native ? quote.locate(native) : null;
+      if (!range) HdsFeedback.showToast('没在这一章里找到这句话');
+      if (!range && chapter === this.chapterIndex) return;
+      this.activePanel = '';
+      this.menuVisible = false;
+      if (quote.requestedAt > this.createdAt) this.offerLinkReturn();
+      const target = new EpubOriginalTarget();
+      if (range) {
+        const spot = EpubOriginalPosition.spotAt(native, range[0]);
+        target.kind = 'spot';
+        target.snippet = spot.snippet;
+        target.fraction = spot.fraction;
+        this.flashQuote(chapter, native, range);
+      }
+      if (chapter === this.chapterIndex) {
+        this.run(`__legado.goSpot(${JSON.stringify(target.snippet)}, ${target.fraction})`);
+        this.ttsUserMoved();
+        this.refreshAnnotationMarks();
+        return;
+      }
+      this.showChapter(chapter, target, 'fade');
+    }).catch((error: Error): void => {
+      console.warn('[EpubOriginal] quote jump failed:', error);
+    });
+  }
+
+  private flashQuote(chapter: number, native: string, range: number[]): void {
+    const flash = new BookAnnotation();
+    flash.id = -1;
+    flash.chapterIndex = chapter;
+    BookAnnotationAnchor.capture(flash, native, range[0], range[1]);
+    flash.style = BookAnnotationStyles.BACKGROUND;
+    flash.color = BookAnnotationStyles.normalizeColor(ThemeRuntime.accentColor(this.darkMode));
+    this.quoteFlash = flash;
+    if (this.quoteFlashTimer >= 0) clearTimeout(this.quoteFlashTimer);
+    // 换章要先载入网页，比同一章里跳多留一会儿。
+    this.quoteFlashTimer = setTimeout((): void => {
+      this.quoteFlashTimer = -1;
+      this.quoteFlash = null;
+      if (this.alive) this.refreshAnnotationMarks();
+    }, chapter === this.chapterIndex ? 1800 : 3000);
+  }
+
+  /** 从这里跳走前记下原处，显示“返回原处”胶囊；连着跳几次只记第一次。 */
+  private offerLinkReturn(): void {
+    if (this.linkReturnChapter < 0) {
+      const where = this.linkWhereText();
+      this.linkReturnChapter = this.chapterIndex;
+      this.linkReturnSpot = this.spot;
+      this.linkReturnWhere = where[0];
+      this.linkReturnPageText = where[1];
+    }
+    this.linkReturnTurns = 0;
+    this.linkReturnKey = '';
+    this.linkReturnSettleUntil = Date.now() + 800;
+    this.linkReturnVisible = true;
   }
 
   /** 胶囊上的“原处”：章节名与（翻页阅读时）页码。 */

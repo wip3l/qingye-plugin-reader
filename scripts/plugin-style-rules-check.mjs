@@ -28,8 +28,11 @@ Object.assign(sandbox, {
     PluginRegistry: { getInstance: () => ({ listEnabled: () => enabled }) }
   }
 });
+vm.runInContext(compile(readEtsModule('core/reader/ReaderParagraphIndent.ts')), sandbox);
 vm.runInContext(`{
   const { preferences, AppStorage, PluginRegistry, ReaderFontItem, ReaderFontHelper } = styleFake;
+  ${compile(readEtsModule('core/reader/ReaderInvisibleText.ts'))}
+  ${compile(readEtsModule('core/reader/ReaderStyleRanges.ts'))}
   ${compile(readEtsModule('core/plugin/PluginBookScope.ts'))}
   ${compile(readEtsModule('core/plugin/PluginStyleRules.ets'))}
   globalThis.styleApi = { PluginStyleRules, PluginBookScope, codec: ReaderRegexFontCodec, hits: ReaderRegexRuleHits };
@@ -80,6 +83,23 @@ const mine = new Rule();
 mine.pattern = '【警告】';
 const found = hits.collect(codec.matchSpecs([mine, ...Styles.rulesFor(one, 20, 400)]), '一【警告】二【提示】', []);
 assert.deepEqual(Array.from(found, (hit) => [hit.start, hit.ruleIndex]), [[1, 0], [6, 1]]);
+
+// 对齐：居中、靠右没写缩进时不缩进；只改段落的规则不占文字；没写正则的只给按范围点名用
+await Styles.set('io.a', 'book://align', [{ id: 'mid', pattern: '^◇', crossParagraph: false, align: 'center' },
+  { id: 'left', pattern: '^·', crossParagraph: false, align: 'left', weight: 600 },
+  { id: 'sign', pattern: '', crossParagraph: false, align: 'right', indent: 1 }]);
+const aligned = Array.from(Styles.rulesFor(makeBook('book://align'), 20, 400));
+assert.deepEqual(aligned.map((item) => [item.paragraphAlign, item.paragraphIndent, item.paragraphOnly, item.fromPlugin]),
+  [['center', 0, true, true], ['left', -1, false, true], ['right', 1, true, true]]);
+assert.equal(Styles.signatureOf(aligned), 'center,left,right', '只改了对齐也要重排');
+assert.deepEqual(Array.from(codec.indentOverrides(aligned), (item) => [item.pattern, item.indent, item.align, item.late]),
+  [['^◇', 0, 'center', true], ['^·', -1, 'left', true]]);
+assert.deepEqual(Array.from(codec.placedFormats(aligned).entries(), ([id, format]) => [id, format.indent, format.align]),
+  [['plugin:io.a:mid', 0, 'center'], ['plugin:io.a:left', -1, 'left'], ['plugin:io.a:sign', 1, 'right']]);
+assert.deepEqual(Array.from(codec.matchSpecs(aligned), (spec) => [spec.late, spec.paragraphOnly]),
+  [[true, true], [true, false], [true, true]]);
+assert.equal(codec.placedFormats([mine]).size, 0, '用户的规则不能被点名');
+assert.ok(!('paragraphAlign' in JSON.parse(codec.encode([mine])).rules[0]), '不写进用户的规则');
 
 // 选字体：插件只拿到标识；字体删了退回正文字体、其余样式照常，装回来又能用
 storage.set('readerCustomFontsRaw', JSON.stringify({ fonts: [{ familyName: 'old', filePath: '/f/kai.ttf', sourceName: '行楷' },

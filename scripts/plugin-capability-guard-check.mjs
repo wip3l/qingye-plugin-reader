@@ -838,7 +838,12 @@ const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () =>
   assert.deepEqual([saved[0][0], saved[0][1], saved[0][2][0].color, saved[0][2][1].indent], ['io.test.style', 'book://1', '#AABBCC', 0]);
   await run('reader.setStyleRules', { rules: [] });
   assert.deepEqual([saved[1][1], saved[1][2].length], ['', 0]);
-  for (const [rules, expected] of [['x', /规则数组/], [[good, good], /重复/], [[{ ...good, id: '中' }], /id 只能/],
+  // 不写 pattern 的规则只给 styleRanges 用；写了空的仍算漏填
+  await run('reader.setStyleRules', { rules: [{ id: 'sign', align: 'right' }] });
+  assert.deepEqual([saved[2][2][0].pattern, saved[2][2][0].align], ['', 'right']);
+  saved.pop();
+  for (const key of ['styleRuleAlign', 'styleRanges']) assert.equal((await run('env.info', {})).capabilities[key], true);
+  for (const [rules, expected] of [['x', /规则数组/], [[{ ...good, pattern: ' ' }], /pattern 不能为空/], [[{ ...good, align: 'justify' }], /align/], [[good, good], /重复/], [[{ ...good, id: '中' }], /id 只能/],
     [[{ ...good, pattern: '(' }], /正则写错/], [[{ ...good, pattern: 'a'.repeat(301) }], /最多 300/], [[{ ...good, weight: 50 }], /weight/],
     [[{ ...good, sizeScale: 3 }], /sizeScale/], [[{ ...good, color: 'red' }], /#RRGGBB/], [[{ id: 'a', pattern: 'x' }], /没有写任何样式/],
     [[{ id: 'a', pattern: 'x', weight: 600, colorDark: '#112233' }], /浅色/], [Array.from({ length: 21 }, (_, i) => ({ ...good, id: `r${i}` })), /最多 20 条/]]) {

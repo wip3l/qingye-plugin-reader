@@ -2005,8 +2005,7 @@ export class ReaderV2Paginator {
     textStyle: graphicsText.TextStyle, stretchPx: number): graphicsText.ParagraphStyle {
     return {
       textStyle: textStyle,
-      align: block.title ? ReaderV2Paginator.titleTextAlign(snapshot.titleAlignment) :
-        ReaderV2Paginator.textAlign(snapshot.textAlign),
+      align: ReaderV2Paginator.blockTextAlign(block, snapshot),
       textDirection: graphicsText.TextDirection.LTR,
       wordBreak: graphicsText.WordBreak.BREAK_WORD,
       breakStrategy: graphicsText.BreakStrategy.GREEDY,
@@ -2258,6 +2257,14 @@ export class ReaderV2Paginator {
     if (alignment === 'left') return graphicsText.TextAlign.LEFT;
     if (alignment === 'right') return graphicsText.TextAlign.RIGHT;
     return graphicsText.TextAlign.CENTER;
+  }
+
+  private static blockTextAlign(block: ReaderV2Block, snapshot: ReaderV2LayoutSnapshot): graphicsText.TextAlign {
+    if (block.title) return ReaderV2Paginator.titleTextAlign(snapshot.titleAlignment);
+    if (block.align === 'left') return graphicsText.TextAlign.LEFT;
+    if (block.align === 'center') return graphicsText.TextAlign.CENTER;
+    if (block.align === 'right') return graphicsText.TextAlign.RIGHT;
+    return ReaderV2Paginator.textAlign(snapshot.textAlign);
   }
 
   private static textAlign(value: string): graphicsText.TextAlign {
@@ -2706,7 +2713,8 @@ export class ReaderV2Paginator {
     // 这一截之后同一段还有字（页尾那一截、首字旁那一截）：末行补上两端对齐。
     let tail: ReaderV2TailSpacing | null = null;
     let paragraph = plain;
-    if (!current.block.title && ReaderV2Paginator.textAlign(snapshot.textAlign) === graphicsText.TextAlign.JUSTIFY &&
+    if (!current.block.title &&
+      ReaderV2Paginator.blockTextAlign(current.block, snapshot) === graphicsText.TextAlign.JUSTIFY &&
       /\S/.test(current.block.text.substring(sliceEnd))) {
       tail = ReaderV2Paginator.tailSpacing(document, current.block, plain, sliceStart, snapshot);
       if (tail) {

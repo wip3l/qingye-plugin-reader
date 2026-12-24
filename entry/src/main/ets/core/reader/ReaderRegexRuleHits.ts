@@ -10,6 +10,10 @@ export class ReaderRuleMatchSpec {
   nestOthers: boolean = false;
   /** 正则跨段落匹配：分段对正则就像一个普通字，一处命中最多跨 PAIR_MAX_PARAGRAPHS 段。 */
   crossParagraph: boolean = false;
+  /** 插件的规则：排在插件按范围点名的那些（collect 的 placed）之后。 */
+  late: boolean = false;
+  /** 只改段落（缩进、对齐），不改字：不认领文字，别的规则照样能给这段上色。 */
+  paragraphOnly: boolean = false;
   dialogue: ReaderDialogueOptions = new ReaderDialogueOptions();
 }
 
@@ -373,54 +377,68 @@ export class ReaderRegexRuleHits {
     return Date.now() > deadline ? -1 : next;
   }
 
-  /** bubbles 是评论气泡在 text 里的 [起, 止) 区间，按位置排好（ReaderV2Document.bubbleRanges）；找命中时当它们不存在。 */
+  /**
+   * bubbles 是评论气泡在 text 里的 [起, 止) 区间，按位置排好（ReaderV2Document.bubbleRanges）；找命中时当它们不存在。
+   * placed 是插件按范围点名的命中（不靠正则），在用户的规则和人名之后、插件的正则之前认领。
+   */
   static collect(specs: ReaderRuleMatchSpec[], text: string, titles: number[][],
-    bubbles: number[][] = []): ReaderRuleHit[] {
+    bubbles: number[][] = [], placed: ReaderRuleHit[] = []): ReaderRuleHit[] {
     if (bubbles.length > 0) {
       const plain = new ReaderRuleText(text, bubbles);
       return ReaderRegexRuleHits.collect(specs, plain.text, titles.map((range: number[]): number[] =>
-        [plain.fromSource(range[0]), plain.fromSource(range[1])])).map((hit: ReaderRuleHit): ReaderRuleHit =>
-        new ReaderRuleHit(plain.toSource(hit.start, false), plain.toSource(hit.end, true), hit.ruleIndex, hit.overlay));
+        [plain.fromSource(range[0]), plain.fromSource(range[1])]), [], placed.map((hit: ReaderRuleHit): ReaderRuleHit =>
+        new ReaderRuleHit(plain.fromSource(hit.start), plain.fromSource(hit.end), hit.ruleIndex, false)))
+        .map((hit: ReaderRuleHit): ReaderRuleHit =>
+          new ReaderRuleHit(plain.toSource(hit.start, false), plain.toSource(hit.end, true), hit.ruleIndex, hit.overlay));
     }
     const finder = ReaderRegexRuleHits.nativeFinder;
     const tally = finder !== null && finder.mode() === ReaderRegexRuleHits.MODE_SHADOW ?
       new ReaderRegexShadowTally() : null;
     ReaderRegexRuleHits.shadowTally = tally;
     try {
-      return ReaderRegexRuleHits.collectHits(specs, text, titles);
+      return ReaderRegexRuleHits.collectHits(specs, text, titles, placed);
     } finally {
       ReaderRegexRuleHits.shadowTally = null;
       if (finder !== null && tally !== null && tally.rules > 0) finder.summarize(tally, text.length);
     }
   }
 
-  private static collectHits(specs: ReaderRuleMatchSpec[], text: string, titles: number[][]): ReaderRuleHit[] {
+  private static collectHits(specs: ReaderRuleMatchSpec[], text: string, titles: number[][],
+    placed: ReaderRuleHit[]): ReaderRuleHit[] {
     const primaries: ReaderRuleHit[] = [];
     const overlays: ReaderRuleHit[] = [];
-    for (let ruleIndex = 0; ruleIndex < specs.length; ruleIndex++) {
+    const claim = (start: number, end: number, ruleIndex: number): void => {
       const spec = specs[ruleIndex];
-      for (const range of ReaderRegexRuleHits.ranges(spec, text)) {
-        const start = range[0];
-        const end = range[1];
-        if (!ReaderRegexRuleHits.scopeAccepts(spec.scope, start, end, titles)) continue;
-        const first = ReaderRegexRuleHits.firstOverlap(primaries, start);
-        let last = first;
-        while (last < primaries.length && primaries[last].start < end) last++;
-        if (last === first) {
-          primaries.splice(first, 0, new ReaderRuleHit(start, end, ruleIndex, false));
-          continue;
-        }
-        if (spec.nestOthers && ReaderRegexRuleHits.canWrap(primaries, first, last, start, end, specs)) {
-          const inner = primaries.splice(first, last - first, new ReaderRuleHit(start, end, ruleIndex, false));
-          for (const hit of inner) ReaderRegexRuleHits.addOverlay(overlays, hit.start, hit.end, hit.ruleIndex);
-          continue;
-        }
-        const host = primaries[first];
-        if (last === first + 1 && specs[host.ruleIndex].nestOthers && start >= host.start && end <= host.end) {
-          ReaderRegexRuleHits.addOverlay(overlays, start, end, ruleIndex);
-        }
+      if (!spec || spec.paragraphOnly || end <= start ||
+        !ReaderRegexRuleHits.scopeAccepts(spec.scope, start, end, titles)) return;
+      const first = ReaderRegexRuleHits.firstOverlap(primaries, start);
+      let last = first;
+      while (last < primaries.length && primaries[last].start < end) last++;
+      if (last === first) {
+        primaries.splice(first, 0, new ReaderRuleHit(start, end, ruleIndex, false));
+        return;
       }
+      if (spec.nestOthers && ReaderRegexRuleHits.canWrap(primaries, first, last, start, end, specs)) {
+        const inner = primaries.splice(first, last - first, new ReaderRuleHit(start, end, ruleIndex, false));
+        for (const hit of inner) ReaderRegexRuleHits.addOverlay(overlays, hit.start, hit.end, hit.ruleIndex);
+        return;
+      }
+      const host = primaries[first];
+      if (last === first + 1 && specs[host.ruleIndex].nestOthers && start >= host.start && end <= host.end) {
+        ReaderRegexRuleHits.addOverlay(overlays, start, end, ruleIndex);
+      }
+    };
+    let pending = placed;
+    const claimPlaced = (): void => {
+      for (const hit of pending) claim(hit.start, hit.end, hit.ruleIndex);
+      pending = [];
+    };
+    for (let ruleIndex = 0; ruleIndex < specs.length; ruleIndex++) {
+      if (specs[ruleIndex].late) claimPlaced();
+      if (specs[ruleIndex].paragraphOnly) continue;
+      for (const range of ReaderRegexRuleHits.ranges(specs[ruleIndex], text)) claim(range[0], range[1], ruleIndex);
     }
+    claimPlaced();
     const result = primaries.concat(overlays);
     result.sort((left: ReaderRuleHit, right: ReaderRuleHit): number =>
       left.start - right.start || (left.overlay ? 1 : 0) - (right.overlay ? 1 : 0));

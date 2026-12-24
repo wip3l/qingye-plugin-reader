@@ -2,7 +2,7 @@ import { ReaderActionMarker } from '@legado/sourceengine';
 import { EpubNoteLink } from '../book/EpubNoteLink';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
 import { ReaderInvisibleText } from './ReaderInvisibleText';
-import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from './ReaderParagraphIndent';
+import { ReaderParagraphFormat, ReaderParagraphIndent, ReaderParagraphIndentMatcher } from './ReaderParagraphIndent';
 
 /**
  * 章节正文归一化（纯逻辑，不依赖 ArkUI）：换行与空白清理、软换行合并、段首缩进、重复标题剥离。
@@ -294,21 +294,24 @@ export class ReaderTextNormalizer {
   /**
    * matcher 给出按段落开头另设缩进的规则（正则字体规则的“段首缩进”）；没有时所有段落用 indentChars。
    * mergeSoftWraps 与 normalizeChapterBody 的同一个开关：关着时这里也不能把断行接回去。
+   * placedOf 按顺序逐行问一次：插件按范围给这一行点名的排法，没有时返回 null。
    */
   static indentChapterBody(text: string, indentChars: number = ReaderParagraphIndent.DEFAULT,
-    matcher: ReaderParagraphIndentMatcher | null = null, mergeSoftWraps: boolean = true): string {
+    matcher: ReaderParagraphIndentMatcher | null = null, mergeSoftWraps: boolean = true,
+    placedOf: ((line: string) => ReaderParagraphFormat | null) | null = null): string {
     const normalized = ReaderTextNormalizer.normalizeChapterBody(text, '', mergeSoftWraps);
     if (!normalized) {
       return '';
     }
     return normalized
       .split('\n')
-      .map((line: string) => ReaderTextNormalizer.indentLine(line, indentChars, matcher))
+      .map((line: string) => ReaderTextNormalizer.indentLine(line, indentChars, matcher,
+        placedOf ? placedOf(line) : null))
       .join('\n');
   }
 
   static indentLine(line: string, indentChars: number = ReaderParagraphIndent.DEFAULT,
-    matcher: ReaderParagraphIndentMatcher | null = null): string {
+    matcher: ReaderParagraphIndentMatcher | null = null, placed: ReaderParagraphFormat | null = null): string {
     if (!line || line.trim().length === 0) {
       return line;
     }
@@ -319,8 +322,16 @@ export class ReaderTextNormalizer {
     }
     // 缩进前面夹着不可见字符时也要去掉原来的缩进，不然会缩进两次。
     const content = line.replace(ReaderTextNormalizer.LEADING_SPACE, '');
-    const chars = matcher ? matcher.indentFor(ReaderTextNormalizer.ruleLine(content), indentChars) : indentChars;
+    const format = ReaderTextNormalizer.paragraphFormat(content, matcher, placed);
+    const chars = format && format.indent >= 0 ? format.indent : indentChars;
     return `${'　'.repeat(ReaderParagraphIndent.normalize(chars))}${content}`;
+  }
+
+  /** 一段另设的缩进与对齐；line 带不带缩进都行，排版时按缩进后的整行再问一次，结果和缩进那一步相同。 */
+  static paragraphFormat(line: string, matcher: ReaderParagraphIndentMatcher | null,
+    placed: ReaderParagraphFormat | null): ReaderParagraphFormat | null {
+    if (!matcher) return placed;
+    return matcher.formatFor(ReaderTextNormalizer.ruleLine(line.replace(ReaderTextNormalizer.LEADING_SPACE, '')), placed);
   }
 
   /**

@@ -561,10 +561,12 @@ class _BookshelfNamespace:
             'from': start, 'to': end, 'bookUrl': str(book_url or ''), 'offset': int(offset), 'limit': int(limit)
         })
     getReadingSessions = get_reading_sessions
-    def open_book(self, book_url, chapter_index=None):
+    def open_book(self, book_url, chapter_index=None, quote=None):
         meta = {'bookUrl': str(book_url or '')}
         if chapter_index is not None:
             meta['chapterIndex'] = int(chapter_index)
+        if quote is not None:
+            meta['quote'] = quote
         return _raw_call('bookshelf.openBook', meta)
     openBook = open_book
 

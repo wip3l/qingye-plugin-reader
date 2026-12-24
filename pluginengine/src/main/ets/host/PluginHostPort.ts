@@ -1169,6 +1169,7 @@ export interface PluginVideoPlayerState {
 /** 插件给正文局部加的样式；没写的项跟随读者设置。 */
 export interface PluginStyleRule {
   id: string;
+  /** 空串：不靠正则，只用在正文处理函数按范围点名（styleRanges）的地方。 */
   pattern: string;
   crossParagraph: boolean;
   weight?: number;
@@ -1180,8 +1181,19 @@ export interface PluginStyleRule {
   highlightDark?: string;
   /** 以命中文字开头的段落的段首缩进字符数。 */
   indent?: number;
+  /** 以命中文字开头的段落的对齐：left、center、right。居中、靠右又没写 indent 时按不缩进。 */
+  align?: string;
   /** reader.pickFont 给的字体标识；认不出或字体已删时用正文字体，其余样式照常。 */
   fontId?: string;
+}
+
+/** 一章里的一句话，凭原文和前后文找，不靠固定的位置。 */
+export interface PluginTextQuote {
+  text: string;
+  prefix: string;
+  suffix: string;
+  /** 大概在章内哪个字符，同样的话出现几次时挑最近的；-1 不知道。 */
+  startOffset: number;
 }
 
 export interface PluginStyleRuleState {
@@ -1330,7 +1342,8 @@ export interface PluginEngineHostPort {
   listShelfBooks?(request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage>;
   getReadingStats?(request: PluginReadingStatsRequest): Promise<PluginReadingStats>;
   getReadingSessions?(request: PluginReadingSessionsRequest): Promise<PluginReadingSessionPage>;
-  openShelfBook?(bookUrl: string, chapterIndex: number): Promise<boolean>;
+  /** quote 不为空时 chapterIndex 一定给了：打开后跳到这一章里的这句话。 */
+  openShelfBook?(bookUrl: string, chapterIndex: number, quote: PluginTextQuote | null): Promise<boolean>;
   /** 这本书在不在书架上。allowAny 为 false 时只能问当前书和本插件内容源的书，问别的抛错。 */
   isBookOnShelf?(bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean>;
   /** 补回被删掉的本插件书源，返回补回的个数；插件停用时为 0。 */

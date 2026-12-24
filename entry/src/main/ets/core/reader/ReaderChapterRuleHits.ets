@@ -1,5 +1,6 @@
 import { ReadTextSlice } from './ReaderPageModels';
 import { ReaderRuleHit, ReaderRuleMatchSpec } from './ReaderRegexRuleHits';
+import { ReaderPlacedStyleRanges } from './ReaderStyleRanges';
 import { ReaderV2Document } from './ReaderV2Document';
 
 /** 一处整章命中，起止是章节源文本里的位置。 */
@@ -17,6 +18,8 @@ export class ReaderSourceRuleHit {
 export class ReaderChapterRuleHits {
   source: string = '';
   specs: ReaderRuleMatchSpec[] = [];
+  /** 找这些命中时插件按范围点名的那份（ReaderPlacedStyleRanges），没有时为 null。 */
+  placed: ReaderPlacedStyleRanges | null = null;
   hits: ReaderSourceRuleHit[] = [];
 
   static build(document: ReaderV2Document, hits: ReaderRuleHit[], specs: ReaderRuleMatchSpec[]): ReaderChapterRuleHits {

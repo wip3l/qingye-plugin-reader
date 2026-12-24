@@ -12,6 +12,7 @@ import { ReaderRegexFontCodec, ReaderRegexFontRule } from '../../model/reader/Re
 import { ReaderCustomFontData, ReaderCustomFontItem } from '../reader/ReaderSettingsModels';
 import { ReaderFontHelper, ReaderFontItem } from '../../utils/ReaderFontHelper';
 import { ReaderRegexRuleHits } from '../reader/ReaderRegexRuleHits';
+import { ReaderStyleRange } from '../reader/ReaderStyleRanges';
 import { PluginBookScope } from './PluginBookScope';
 
 const STORE_NAME: string = 'qingye_plugin_style_rules_v1';
@@ -193,7 +194,7 @@ export class PluginStyleRules {
   private static convert(pluginId: string, rule: PluginStyleRule, fontSize: number, fontWeight: number,
     fontFamily: string): ReaderRegexFontRule {
     const result = new ReaderRegexFontRule();
-    result.id = `plugin_${pluginId}_${rule.id}`;
+    result.id = ReaderStyleRange.pluginRuleKey(pluginId, rule.id);
     result.name = rule.id;
     result.pattern = rule.pattern;
     result.regexCrossParagraph = rule.crossParagraph;
@@ -204,7 +205,8 @@ export class PluginStyleRules {
       result.fontMode = 'custom';
       result.fontFamily = fontFamily;
     }
-    result.paragraphIndent = rule.indent ?? -1;
+    // 居中、靠右的一段没写缩进时按不缩进：带着段首的空格会偏。
+    result.paragraphIndent = rule.indent ?? (rule.align === 'center' || rule.align === 'right' ? 0 : -1);
     result.emphasisMode = rule.color || rule.highlight ? 'custom' : 'none';
     result.customTextColorEnabled = !!rule.color;
     result.customTextColor = rule.color ?? '';
@@ -212,7 +214,17 @@ export class PluginStyleRules {
     result.customHighlightEnabled = !!rule.highlight;
     result.customHighlightColor = rule.highlight ?? '';
     result.customHighlightColorDark = rule.highlightDark ?? '';
-    return ReaderRegexFontCodec.cloneRule(result);
+    const clean = ReaderRegexFontCodec.cloneRule(result);
+    clean.fromPlugin = true;
+    clean.paragraphAlign = rule.align ?? '';
+    clean.paragraphOnly = rule.weight === undefined && rule.sizeScale === undefined && !rule.color && !rule.highlight &&
+      !fontFamily;
+    return clean;
+  }
+
+  /** 编码规则（ReaderRegexFontCodec.encode）时不带的那几项，接在排版签名后面。 */
+  static signatureOf(rules: ReaderRegexFontRule[]): string {
+    return rules.map((rule: ReaderRegexFontRule): string => rule.paragraphAlign ?? '').join(',');
   }
 
   private static inactiveReason(pluginId: string, book: Book | null): string {

@@ -71,6 +71,7 @@ import {
   PluginSourceSearchRequest,
   PluginSpeechRequest,
   PluginStyleRule,
+  PluginTextQuote,
   PluginSyncRouteTarget,
   PluginVideoDrmSpec,
   PluginVideoPlaySpec,
@@ -309,6 +310,8 @@ const MAX_ANNOTATION_PAGE: number = 500;
 const MAX_ANNOTATION_BATCH: number = 200;
 const MAX_STYLE_RULES: number = 20;
 const MAX_STYLE_PATTERN: number = 300;
+const MAX_QUOTE_CHARS: number = 2000;
+const MAX_QUOTE_CONTEXT: number = 64;
 
 /** 整组检查 reader.setStyleRules 的规则：有一条不对就整组拒绝，原来的继续用。 */
 export function parseStyleRules(raw: unknown): PluginStyleRule[] {
@@ -323,9 +326,12 @@ export function parseStyleRules(raw: unknown): PluginStyleRule[] {
     if (!/^[\w.-]{1,64}$/.test(id)) throw new Error(`${label}的 id 只能用字母、数字、下划线、点和短横线，最多 64 个字符`);
     if (ids.has(id)) throw new Error(`样式规则的 id 重复：${id}`);
     ids.add(id);
-    const pattern = typeof record['pattern'] === 'string' ? record['pattern'] as string : '';
-    if (!pattern.trim() || pattern.length > MAX_STYLE_PATTERN) {
-      throw new Error(`样式规则 ${id} 的 pattern 不能为空，最多 ${MAX_STYLE_PATTERN} 个字符`);
+    // 整个不写 pattern：这条规则只给正文处理函数返回的 styleRanges 用。写了就不能是空的，免得漏填了自己不知道。
+    const rawPattern = record['pattern'];
+    const ranged = rawPattern === undefined || rawPattern === null;
+    const pattern = typeof rawPattern === 'string' ? rawPattern : '';
+    if (!ranged && (!pattern.trim() || pattern.length > MAX_STYLE_PATTERN)) {
+      throw new Error(`样式规则 ${id} 的 pattern 不能为空，最多 ${MAX_STYLE_PATTERN} 个字符；只按 styleRanges 使用的规则不要写 pattern`);
     }
     try {
       new RegExp(pattern, 'g');
@@ -352,6 +358,13 @@ export function parseStyleRules(raw: unknown): PluginStyleRule[] {
     rule.weight = amount('weight', 100, 900, true);
     rule.sizeScale = amount('sizeScale', 0.7, 1.6, false);
     rule.indent = amount('indent', 0, 4, true);
+    const align = record['align'];
+    if (align !== undefined && align !== null) {
+      if (align !== 'left' && align !== 'center' && align !== 'right') {
+        throw new Error(`样式规则 ${id} 的 align 须是 left、center 或 right`);
+      }
+      rule.align = align;
+    }
     rule.color = color('color');
     rule.colorDark = color('colorDark');
     rule.highlight = color('highlight');
@@ -368,8 +381,8 @@ export function parseStyleRules(raw: unknown): PluginStyleRule[] {
       throw new Error(`样式规则 ${id} 只写了深色的颜色，还要写浅色的`);
     }
     // 用户选了“跟随正文”（fontId 为空串）的规则可能再没有别的样式：留着，不因此拒绝整组。
-    if (rule.weight === undefined && rule.sizeScale === undefined && rule.indent === undefined && !rule.color &&
-      !rule.highlight && typeof fontId !== 'string') {
+    if (rule.weight === undefined && rule.sizeScale === undefined && rule.indent === undefined && !rule.align &&
+      !rule.color && !rule.highlight && typeof fontId !== 'string') {
       throw new Error(`样式规则 ${id} 没有写任何样式`);
     }
     return rule;
@@ -381,6 +394,25 @@ export function clampPluginInteger(raw: unknown, fallback: number, min: number, 
   const value = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+/** bookshelf.openBook 的 quote；前后文只留挨着原文的那一截。 */
+export function normalizePluginTextQuote(raw: unknown): PluginTextQuote | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('quote 必须是对象');
+  const record = raw as Record<string, unknown>;
+  const text = typeof record['text'] === 'string' ? (record['text'] as string).trim() : '';
+  if (!text || text.length > MAX_QUOTE_CHARS) throw new Error(`quote.text 不能为空，最多 ${MAX_QUOTE_CHARS} 个字符`);
+  const start = record['startOffset'];
+  if (start !== undefined && start !== null && (typeof start !== 'number' || !Number.isInteger(start) || start < 0)) {
+    throw new Error('quote.startOffset 须是非负整数');
+  }
+  return {
+    text,
+    prefix: typeof record['prefix'] === 'string' ? (record['prefix'] as string).slice(-MAX_QUOTE_CONTEXT) : '',
+    suffix: typeof record['suffix'] === 'string' ? (record['suffix'] as string).slice(0, MAX_QUOTE_CONTEXT) : '',
+    startOffset: typeof start === 'number' ? start : -1
+  };
 }
 
 export function normalizePluginBookUrl(raw: unknown): string {
@@ -3363,6 +3395,12 @@ export class PluginHostDispatcher {
               styleRules: Boolean(this.port.setPluginStyleRules),
               // reader.pickFont 与样式规则的 fontId
               styleRuleFont: Boolean(this.port.pickPluginFont),
+              // 样式规则的 align
+              styleRuleAlign: Boolean(this.port.setPluginStyleRules),
+              // contentProcessor 返回的 styleRanges，样式规则可以不写 pattern
+              styleRanges: Boolean(this.port.setPluginStyleRules),
+              // bookshelf.openBook 的 quote
+              openBookQuote: Boolean(this.port.openShelfBook),
               // annotationClick 返回 { sheet }
               annotationSheet: true,
               // readerActions 的 stateHandler
@@ -4023,7 +4061,9 @@ export class PluginHostDispatcher {
         const rawIndex = meta['chapterIndex'];
         const chapterIndex = rawIndex === undefined || rawIndex === null
           ? -1 : normalizePluginChapterIndexes([rawIndex])[0];
-        return { metaJson: JSON.stringify(Boolean(await this.port.openShelfBook(bookUrl, chapterIndex))) };
+        const quote = normalizePluginTextQuote(meta['quote']);
+        if (quote && chapterIndex < 0) throw new Error('bookshelf.openBook 写了 quote 时还要写 chapterIndex');
+        return { metaJson: JSON.stringify(Boolean(await this.port.openShelfBook(bookUrl, chapterIndex, quote))) };
       }
 
       case 'reader.getContentTask': {

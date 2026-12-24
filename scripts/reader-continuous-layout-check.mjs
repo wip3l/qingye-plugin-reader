@@ -59,7 +59,7 @@ function fixture() {
     buildReaderV2Snapshot: () => { snapshotCalls++; return snapshot; }, readerV2HeadingHints: () => [], readerCommentDisplay: () => null, getChapterTitle: () => '', readerLayoutChapterTitle: () => '',
     buildReaderV2RegexStyles: () => [], toMeasureNonNegativePx: n => n * 2,
     // 滚动阅读的块按整章找强调规则命中；这里没有规则，块自己找。
-    readerContinuousChunkRegexSlices: () => null, readerContinuousRuleHits: new Map(),
+    readerContinuousChunkRegexSlices: () => null, readerContinuousRuleHits: new Map(), applyReaderParagraphAligns() {},
     readerComicPageDataSource: { itemAt: n => n === 0 ?
       { chapterIndex: 0, pageIndex: 0, text: 'first', isPage: () => true } : null },
     isReaderImageOnlyPage: () => false,

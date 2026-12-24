@@ -317,10 +317,12 @@ import {
   ReaderV2HighlightRect
 } from '../core/reader/ReaderPageModels';
 import { ReaderTextNormalizer } from '../core/reader/ReaderTextNormalizer';
-import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from '../core/reader/ReaderParagraphIndent';
+import { ReaderParagraphFormat, ReaderParagraphIndent, ReaderParagraphIndentMatcher } from '../core/reader/ReaderParagraphIndent';
 import { ReaderHorizontalMargin } from '../core/reader/ReaderHorizontalMargin';
 import { ReaderImageSizeResolver } from '../core/reader/ReaderImageSizeResolver';
 import { ReaderTitleImage } from '../core/reader/ReaderTitleImage';
+import { ReaderQuoteJump, ReaderQuoteTarget } from '../core/reader/ReaderQuoteJump';
+import { ReaderPlacedStyleRange, ReaderStyleRange, ReaderStyleRangeMapper, ReaderStyleRanges } from '../core/reader/ReaderStyleRanges';
 import { ReaderImageBitmapCache } from '../core/reader/ReaderImageBitmapCache';
 import { ReaderNightImage } from '../core/reader/ReaderNightImage';
 import { ReaderNightImageCache } from '../core/reader/ReaderNightImageCache';
@@ -471,6 +473,9 @@ class ReaderPagedSourceMemo {
   signature: string = '';
   titleInImage: boolean = false;
   indentMatcher: ReaderParagraphIndentMatcher | null = null;
+  /** 插件按范围点名的样式（ReaderStyleRanges.identity），以及算它们时的规则；没有范围时为空。 */
+  styleRanges: string = '';
+  rangeRules: ReaderRegexFontRule[] | null = null;
   source: string = '';
 }
 
@@ -922,6 +927,9 @@ struct ReadBookPage {
   private readerLinkReturnCheckPending: boolean = false;
   private readerLinkJumpSerial: number = 0;
   private readerLinkJumping: boolean = false;
+  /** 这一页建起来的时刻：在它之后才要求跳到某句话的，是书已经开着时从别处跳过来，要能返回原处。 */
+  private readerEntryCreatedAt: number = Date.now();
+  private readerQuoteJumpTimer: number = -1;
   private readerLinkFlashTimer: number = -1;
   /** 正在全屏查看的插图；null 为没有打开。 */
   @State readerImageViewer: ReaderImageViewerSpec | null = null;
@@ -1930,6 +1938,7 @@ struct ReadBookPage {
     this.readerFormatResolved = true;
     ReaderProgressCheckpoint.attach(this.ttsFloatingSessionOwnerId,
       (): Promise<void> => this.flushReadingProgressCheckpoint(), (): string => this.bookUrl);
+    ReaderQuoteJump.subscribe(this.ttsFloatingSessionOwnerId, (): void => this.awaitReaderQuoteJump(0));
     this.readerPageVisible = true;
     this.readerObservedBackgroundRevision = AppStorage.get<number>('appLifecycleBackgroundRevision') || 0;
     this.applyReaderStatusBarSafeHeight(this.storedStatusBarHeight);
@@ -2000,6 +2009,7 @@ struct ReadBookPage {
         }).catch((error: Error) => {
           console.warn('读取划线失败:', error);
         });
+        this.awaitReaderQuoteJump(0);
     }
     } catch (error) {
       console.error('[ReaderOpen] reader entry initialization failed:', error);
@@ -2038,6 +2048,7 @@ struct ReadBookPage {
     // 页面盖住期间正文处理插件有变动时，回到阅读页补一次重排。
     this.onPluginRegistryChanged();
     this.schedulePluginContentRefresh(400);
+    this.awaitReaderQuoteJump(0);
     this.applyPendingReaderBodyToc();
     this.syncWatchRemoteHost();
     this.readerBrightnessReady = false;
@@ -2431,6 +2442,11 @@ struct ReadBookPage {
     if (this.readerThemeRefreshTimerId >= 0) {
       clearTimeout(this.readerThemeRefreshTimerId);
       this.readerThemeRefreshTimerId = -1;
+    }
+    ReaderQuoteJump.unsubscribe(this.ttsFloatingSessionOwnerId);
+    if (this.readerQuoteJumpTimer >= 0) {
+      clearTimeout(this.readerQuoteJumpTimer);
+      this.readerQuoteJumpTimer = -1;
     }
     this.readerThemeRefreshOffset = -1;
     this.readerBottomInfoBarPendingHeight = 0;
@@ -8242,6 +8258,18 @@ struct ReadBookPage {
   }
 
   async jumpToReaderEpubLink(location: EpubLinkLocation, serial: number): Promise<void> {
+    await this.jumpToReaderPassage(location.chapterIndex, serial, true, (source: string): number[] => {
+      const plain = ReaderActionMarker.strip(LocalBookService.stripEpubImageMarkers(source, true), true);
+      return EpubLinkTarget.locate(plain, location.needle, location.estimate);
+    }, (source: string): number => Math.max(0, Math.min(location.estimate, source.length)));
+  }
+
+  /**
+   * 跳到某一章里的一段文字，浅色闪一下。locate 在排版用的整章源文本里给出 [起, 止)，找不到时起点为负，
+   * 改停在 fallback 给的位置。offerReturn：显示“返回原处”胶囊。返回是否跳了过去。
+   */
+  async jumpToReaderPassage(chapterIndex: number, serial: number, offerReturn: boolean,
+    locate: (source: string) => number[], fallback: (source: string) => number): Promise<boolean> {
     const firstJump = this.readerLinkReturnChapter < 0;
     const originChapter = this.currentChapterIndex;
     const originOffset = firstJump ? this.getReaderStableReflowOffset() : -1;
@@ -8251,30 +8279,95 @@ struct ReadBookPage {
     this.readerLinkJumping = true;
     let jumped = false;
     try {
-      jumped = await this.performReaderQuickJump(location.chapterIndex, -1, -1, false, false,
+      jumped = await this.performReaderQuickJump(chapterIndex, -1, -1, false, false,
         (source: string): number => {
-          const plain = ReaderActionMarker.strip(LocalBookService.stripEpubImageMarkers(source, true), true);
-          range = EpubLinkTarget.locate(plain, location.needle, location.estimate);
+          range = locate(source);
           sourceLength = source.length;
-          return range[0] >= 0 ? range[0] : Math.max(0, Math.min(location.estimate, source.length));
+          return range[0] >= 0 ? range[0] : fallback(source);
         });
     } finally {
       this.readerLinkJumping = false;
     }
-    if (!jumped || serial !== this.readerLinkJumpSerial) return;
-    if (firstJump) {
-      this.readerLinkReturnChapter = originChapter;
-      this.readerLinkReturnOffset = originOffset;
-      this.readerLinkReturnWhere = where[0];
-      this.readerLinkReturnPageText = where[1];
+    if (!jumped) return false;
+    if (serial !== this.readerLinkJumpSerial) return true;
+    if (offerReturn) {
+      if (firstJump) {
+        this.readerLinkReturnChapter = originChapter;
+        this.readerLinkReturnOffset = originOffset;
+        this.readerLinkReturnWhere = where[0];
+        this.readerLinkReturnPageText = where[1];
+      }
+      this.readerLinkReturnTurns = 0;
+      this.readerLinkReturnKey = `${this.currentChapterIndex}:${this.currentPageIndex}`;
+      this.readerLinkReturnSettleUntil = Date.now() + 600;
+      this.readerLinkReturnVisible = true;
     }
-    this.readerLinkReturnTurns = 0;
-    this.readerLinkReturnKey = `${this.currentChapterIndex}:${this.currentPageIndex}`;
-    this.readerLinkReturnSettleUntil = Date.now() + 600;
-    this.readerLinkReturnVisible = true;
     if (range[0] >= 0) {
-      this.flashReaderLinkTarget(location.chapterIndex, range[0], range[1], sourceLength);
+      this.flashReaderLinkTarget(chapterIndex, range[0], range[1], sourceLength);
       if (this.isReaderNovelContinuousScrollModeActive()) this.scrollReaderContinuousToLinkTarget(serial, range[0], 0);
+    }
+    return true;
+  }
+
+  /**
+   * 插件打开这本书时指定了一句话（bookshelf.openBook 的 quote）：等正文排好、手上没有别的跳转时跳过去。
+   * 刚打开时要等首屏和恢复进度，从插件整页退回来时可能正在重排，所以隔一会儿看一次，过期就算了。
+   */
+  awaitReaderQuoteJump(retries: number): void {
+    if (this.readerQuoteJumpTimer >= 0) return;
+    const bookUrl = this.book?.bookUrl || this.bookUrl;
+    if (!this.readerEntryAlive || !this.readerPageVisible || !ReaderQuoteJump.has(bookUrl)) return;
+    const busy = this.readerEntryInitializing || this.isLoading || this.quickJumpBusy || !this.content ||
+      this.chapters.length === 0 || !this.readerInitialPageReady || !this.hasPagedReaderArea() ||
+      this.pendingRestorePageIndex >= 0 || this.readerTypographyRestoreOffset >= 0 || this.isReaderPageMotionActive();
+    if (busy) {
+      this.readerQuoteJumpTimer = setTimeout((): void => {
+        this.readerQuoteJumpTimer = -1;
+        this.awaitReaderQuoteJump(retries);
+      }, 120);
+      return;
+    }
+    const target = ReaderQuoteJump.take(bookUrl);
+    if (!target || this.isReaderComicModeActive()) return;
+    this.jumpToReaderQuote(target, retries).catch((error: Error): void => {
+      console.warn('跳到插件指定的句子失败:', error);
+    });
+  }
+
+  async jumpToReaderQuote(target: ReaderQuoteTarget, retries: number): Promise<void> {
+    if (target.chapterIndex >= this.chapters.length) {
+      HdsFeedback.showToast('这句话所在的章节已不在目录里');
+      return;
+    }
+    this.showToc = false;
+    this.showMenu = false;
+    const serial = ++this.readerLinkJumpSerial;
+    const layout = (): string => `${this.contentLoadSerial}_${this.currentChapterIndex}_` +
+      `${this.readerPaginationViewportIdentity()}_${this.readerTypographyCacheIdentity()}`;
+    const layoutBefore = layout();
+    // 找不到时：正读着这一章就留在原处，否则停在大致位置或章首。
+    const sameChapter = target.chapterIndex === this.currentChapterIndex;
+    const stay = sameChapter ? this.getReaderStableReflowOffset() : 0;
+    const hadReturn = this.readerLinkReturnVisible;
+    let located = false;
+    const jumped = await this.jumpToReaderPassage(target.chapterIndex, serial,
+      target.requestedAt > this.readerEntryCreatedAt, (source: string): number[] => {
+        const range = target.locate(source);
+        located = range !== null;
+        return range ?? [-1, -1];
+      }, (source: string): number => Math.max(0, Math.min(source.length,
+        target.startOffset >= 0 ? target.startOffset : stay)));
+    if (jumped) {
+      if (located) return;
+      HdsFeedback.showToast('没在这一章里找到这句话');
+      // 停在原处没动，不用再给“返回原处”。
+      if (sameChapter && target.startOffset < 0 && !hadReturn) this.closeReaderLinkReturn();
+      return;
+    }
+    // 跳的途中版面变了（刚打开时量尺寸、换设置），这次作废：版面定下来再跳。
+    if (retries < 3 && serial === this.readerLinkJumpSerial && layoutBefore !== layout()) {
+      ReaderQuoteJump.putBack(target);
+      this.awaitReaderQuoteJump(retries + 1);
     }
   }
 
@@ -11062,13 +11155,16 @@ struct ReadBookPage {
         ReaderReplaceRuleStore.rulesForBook(this.readerReplaceRules, this.book), this.book));
     let complete = true;
     let titleInImage = false;
+    let styleRanges: ReaderStyleRange[] = [];
     if (PluginContentBridge.hasActiveContentProcessors(this.book)) {
       const plugged = await PluginContentBridge.applyContentProcessors(replaced, this.book, chapterIndex,
         this.chapters[chapterIndex]?.title || '', PluginReaderSession.outline(this.chapters, chapterIndex));
       replaced = ReaderActionMarker.limit(plugged.text);
       complete = plugged.complete;
       titleInImage = plugged.titleInImage;
+      styleRanges = plugged.styleRanges;
     }
+    const plain = replaced;
     // 繁→简在替换净化之后：规则是按原文写的。转换前后等长，按原文记下的进度偏移照常可用。
     if (this.isReaderTextConvertActive()) {
       try {
@@ -11081,6 +11177,9 @@ struct ReadBookPage {
     }
     // Comic chapters size their images from the decoded bitmap; probing every file up front only delays opening.
     const processed = this.isReaderComicModeActive() ? replaced : await ReaderImageSizeResolver.annotate(replaced);
+    // 点名的位置按“第几个字”记，量图片尺寸不影响；繁简转换前后等长，也不用挪。
+    ReaderStyleRanges.set(this.bookUrl, chapterIndex, processed, this.isReaderComicModeActive() ? [] :
+      (plain.length === replaced.length ? styleRanges : ReaderStyleRangeMapper.follow(plain, replaced, styleRanges)));
     const titleImage = titleInImage ? ReaderTitleImage.leadingMarker(processed) : '';
     // 图显示不出来时原生标题要留着，不能两头都没有。
     ReaderTitleImage.set(this.bookUrl, chapterIndex, titleImage &&
@@ -21548,29 +21647,38 @@ struct ReadBookPage {
       (bodyHeading !== null ? `b${bodyHeading === '' ? 'c' : 'p'}${stripOrdinal}` : '');
     const body = content || '';
     const titleInImage = ReaderTitleImage.covers(this.bookUrl, chapterIndex, body);
+    const styleRanges = ReaderStyleRanges.identity(this.bookUrl, chapterIndex, body);
+    const rangeRules = styleRanges ? this.getEffectiveRegexRules() : null;
     for (const memo of this.pagedSourceMemos) {
       if (memo.chapterIndex === chapterIndex && memo.signature === signature && memo.titleInImage === titleInImage &&
-        memo.indentMatcher === indentMatcher && memo.content === body) {
+        memo.indentMatcher === indentMatcher && memo.styleRanges === styleRanges && memo.rangeRules === rangeRules &&
+        memo.content === body) {
+        if (styleRanges) ReaderStyleRanges.place(this.bookUrl, chapterIndex, body, memo.source);
         return memo.source;
       }
     }
     const composeBody = stripOrdinal >= 0 ?
       BodyChapterToc.bodyAfterHead(body, stripOrdinal, this.readerBodyTocTitleTest()) : body;
-    const source = this.composePagedSourceText(chapterIndex, composeBody, title, commentsEnabled, titleInImage);
+    const source = this.composePagedSourceText(chapterIndex, composeBody, title, commentsEnabled, titleInImage,
+      styleRanges ? body : '');
+    if (styleRanges) ReaderStyleRanges.place(this.bookUrl, chapterIndex, body, source);
     const memo = new ReaderPagedSourceMemo();
     memo.chapterIndex = chapterIndex;
     memo.content = body;
     memo.signature = signature;
     memo.titleInImage = titleInImage;
     memo.indentMatcher = indentMatcher;
+    memo.styleRanges = styleRanges;
+    memo.rangeRules = rangeRules;
     memo.source = source;
     this.pagedSourceMemos = [memo].concat(this.pagedSourceMemos.filter((item: ReaderPagedSourceMemo): boolean =>
       item.chapterIndex !== chapterIndex)).slice(0, 4);
     return source;
   }
 
+  /** rangedContent：插件给这份正文按范围点名了样式时，是登记范围用的那份正文（没有时为空串）。 */
   composePagedSourceText(chapterIndex: number, content: string, title: string, commentsEnabled: boolean,
-    titleInImage: boolean = false): string {
+    titleInImage: boolean = false, rangedContent: string = ''): string {
     // Paragraph comments change both measured line width and paragraph grouping. Build pagination from the
     // effective source state: when the source switch is explicitly off, remove only comment actions while
     // retaining images, videos and unrelated source-provided actions.
@@ -21586,7 +21694,7 @@ struct ReadBookPage {
       this.readerRemovesDuplicateTitle() ? title : '', this.readerMergesSoftWrappedLines());
     const sourceBody = this.readerMergesBrokenParagraphs() ?
       ReaderTextNormalizer.mergeBrokenParagraphs(normalizedBody) : normalizedBody;
-    const body = this.buildIndentedChapterBody(sourceBody);
+    const body = this.buildIndentedChapterBody(sourceBody, chapterIndex, rangedContent);
     if (LocalBookService.hasEpubImageMarkers(body) &&
       !LocalBookService.stripEpubImageMarkers(body).trim()) {
       return body;
@@ -21649,9 +21757,47 @@ ${leading}` : leading;
     return bodyHeading !== null ? bodyHeading : this.getChapterTitle(chapterIndex);
   }
 
-  buildIndentedChapterBody(text: string): string {
+  buildIndentedChapterBody(text: string, chapterIndex: number = -1, rangedContent: string = ''): string {
+    const formats = rangedContent ? ReaderRegexFontCodec.placedFormats(this.getEffectiveRegexRules()) : null;
+    const placed = formats && formats.size > 0 ?
+      ReaderStyleRanges.locate(this.bookUrl, chapterIndex, rangedContent, text) : null;
     return ReaderTextNormalizer.indentChapterBody(text, this.readerParagraphIndent, this.readerRegexIndentMatcher(),
-      this.readerMergesSoftWrappedLines());
+      this.readerMergesSoftWrappedLines(), placed && formats ? placed.lineFormats(formats) : null);
+  }
+
+  /**
+   * 样式规则给各段另设的对齐，排版前填进文档。source 是整章源文本，base 是这份文档在里面的起点
+   * （滚动阅读一次只排一块，块可能从段落中间开始）。
+   */
+  applyReaderParagraphAligns(document: ReaderV2Document, source: string, base: number = 0): void {
+    const rules = this.getEffectiveRegexRules();
+    if (rules.length === 0) return;
+    const matcher = this.readerRegexIndentMatcher();
+    const placed = ReaderStyleRanges.placedFor(this.bookUrl, document.chapterIndex, source);
+    const formats = placed ? placed.paragraphFormats(ReaderRegexFontCodec.placedFormats(rules)) :
+      new Map<number, ReaderParagraphFormat>();
+    if (formats.size === 0 && !(matcher && matcher.hasAlign())) return;
+    document.applyParagraphAligns(source, base, (lineStart: number, line: string): string =>
+      ReaderTextNormalizer.paragraphFormat(line, matcher, formats.get(lineStart) ?? null)?.align ?? '');
+  }
+
+  /** 插件按范围点名的样式在 document 里的位置；document 是 source 整章解析出来的。 */
+  readerPlacedRuleHits(document: ReaderV2Document, source: string): ReaderRuleHit[] {
+    const placed = ReaderStyleRanges.placedFor(this.bookUrl, document.chapterIndex, source);
+    if (!placed) return [];
+    const indexes = new Map<string, number>();
+    this.getEffectiveRegexRules().forEach((rule: ReaderRegexFontRule, index: number): void => {
+      if (rule.fromPlugin === true) indexes.set(rule.id, index);
+    });
+    const hits: ReaderRuleHit[] = [];
+    placed.items.forEach((item: ReaderPlacedStyleRange): void => {
+      const ruleIndex = indexes.get(item.ruleKey);
+      if (ruleIndex === undefined) return;
+      const start = document.displayOffsetForSource(item.start);
+      const end = document.displayOffsetForSource(item.end);
+      if (end > start) hits.push(new ReaderRuleHit(start, end, ruleIndex, false));
+    });
+    return hits;
   }
 
   /** 正则字体规则里另设了段首缩进的那些；规则列表换了才重新编译。没有时返回 null。 */
@@ -24560,7 +24706,11 @@ ${leading}` : leading;
     if (chapterIndex !== this.currentChapterIndex || loadSerial !== this.contentLoadSerial || !canApply()) return false;
     // 连着改两个插件设置时，先开始的这次可能后完成：它按旧设置处理，不能盖掉新的。
     if (signature !== PluginContentBridge.activeSignature(this.book)) return false;
-    if (processed === this.content || !processed.trim()) return true;
+    // 文字没变、只是插件换了一组样式范围，也要重排。
+    const laidOut = this.pagedSourceMemos.find((memo: ReaderPagedSourceMemo): boolean =>
+      memo.chapterIndex === chapterIndex && memo.content === processed);
+    const restyled = !!laidOut && laidOut.styleRanges !== ReaderStyleRanges.identity(this.bookUrl, chapterIndex, processed);
+    if ((processed === this.content && !restyled) || !processed.trim()) return true;
     this.readerPaginationCache.clear();
     this.adjacentPaginationPreloadSerial++;
     this.pageTurnPreviewKey = '';
@@ -25054,7 +25204,7 @@ ${leading}` : leading;
       rule.fontMode = this.readerBodyFontMode;
       rule.fontFamily = this.readerBodyFontFamily;
     }
-    const signature = rules.length > 0 ? ReaderRegexFontCodec.encode(rules) : '';
+    const signature = rules.length > 0 ? ReaderRegexFontCodec.encode(rules) + PluginStyleRules.signatureOf(rules) : '';
     if (signature === this.readerNameSignature) return false;
     this.readerNameSignature = signature;
     this.readerNameRules = rules;
@@ -25080,18 +25230,20 @@ ${leading}` : leading;
    * 正则字体（含智能对话）在显示文本里的命中，按起点排好；判定见 ReaderRegexRuleHits.collect。
    * overlay 的命中落在一条“命中里显示其他规则”的命中之内，只换文字颜色和粗细。
    */
-  getRegexTextSlices(text: string, titleRanges: number[][] = [], bubbles: number[][] = []): ReadTextSlice[] {
+  getRegexTextSlices(text: string, titleRanges: number[][] = [], bubbles: number[][] = [],
+    placed: ReaderRuleHit[] = []): ReadTextSlice[] {
     const displayText = text || '';
     if (this.getEffectiveRegexRules().length === 0) return [];
     // 整章逐条规则跑正则（智能对话逐字扫）都在主线程；同一章会因预排版、跨章、重进而被排好几次，
     // 规则与正文、标题位置都没变时结果相同，记住最近几章。
     const specs = this.getRegexMatchSpecs();
     const rangesKey = titleRanges.concat(bubbles).map((range: number[]): string => `${range[0]}-${range[1]}`).join(',') +
-      `|${titleRanges.length}`;
+      `|${titleRanges.length}|` +
+      placed.map((hit: ReaderRuleHit): string => `${hit.start}-${hit.end}-${hit.ruleIndex}`).join(',');
     for (const memo of this.regexSliceMemos) {
       if (memo.specs === specs && memo.rangesKey === rangesKey && memo.text === displayText) return memo.slices.slice();
     }
-    const slices = this.computeRegexTextSlices(specs, displayText, titleRanges, bubbles);
+    const slices = this.computeRegexTextSlices(specs, displayText, titleRanges, bubbles, placed);
     const memo = new ReaderRegexSliceMemo();
     memo.specs = specs;
     memo.text = displayText;
@@ -25102,9 +25254,9 @@ ${leading}` : leading;
   }
 
   computeRegexTextSlices(specs: ReaderRuleMatchSpec[], displayText: string, titleRanges: number[][],
-    bubbles: number[][]): ReadTextSlice[] {
+    bubbles: number[][], placed: ReaderRuleHit[]): ReadTextSlice[] {
     try {
-      return ReaderRegexRuleHits.collect(specs, displayText, titleRanges, bubbles)
+      return ReaderRegexRuleHits.collect(specs, displayText, titleRanges, bubbles, placed)
         .map((hit: ReaderRuleHit): ReadTextSlice => {
           return {
             text: displayText.substring(hit.start, hit.end),
@@ -25351,8 +25503,9 @@ ${leading}` : leading;
     if (request.sourceStart < 0 || !request.source || this.getEffectiveRegexRules().length === 0) return null;
     try {
       const specs = this.getRegexMatchSpecs();
+      const placed = ReaderStyleRanges.placedFor(this.bookUrl, request.chapter, request.source);
       let chapter = this.readerContinuousRuleHits.get(request.chapter);
-      if (!chapter || chapter.source !== request.source || chapter.specs !== specs) {
+      if (!chapter || chapter.source !== request.source || chapter.specs !== specs || chapter.placed !== placed) {
         const startedAt = Date.now();
         const whole = ReaderV2DocumentParser.parse(request.source, request.chapter,
           this.readerLayoutChapterTitle(request.chapter), this.readerV2HeadingHints(request.chapter),
@@ -25362,7 +25515,9 @@ ${leading}` : leading;
           if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
         }
         chapter = ReaderChapterRuleHits.build(whole,
-          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges, whole.bubbleRanges()), specs);
+          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges, whole.bubbleRanges(),
+            this.readerPlacedRuleHits(whole, request.source)), specs);
+        chapter.placed = placed;
         this.readerContinuousRuleHits.delete(request.chapter);
         this.readerContinuousRuleHits.set(request.chapter, chapter);
         while (this.readerContinuousRuleHits.size > 4) {
@@ -25387,7 +25542,8 @@ ${leading}` : leading;
       if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
     }
     const slices: ReadTextSlice[] = presetSlices ?? (this.getEffectiveRegexRules().length > 0 ?
-      this.getRegexTextSlices(document.displayText, titleRanges, document.bubbleRanges()) : []);
+      this.getRegexTextSlices(document.displayText, titleRanges, document.bubbleRanges(),
+        this.readerPlacedRuleHits(document, document.sourceText)) : []);
     const titleStyles = this.buildReaderV2TitleStyles(document);
     const result: ReaderV2SpanStyleRange[] = titleStyles.slice();
     // Every hit of one rule shares the same resolved style. Resolving the theme emphasis per hit cost
@@ -25559,6 +25715,7 @@ ${leading}` : leading;
     // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
     document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
     document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
+    this.applyReaderParagraphAligns(document, source);
     return ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
   }
 
@@ -28795,6 +28952,11 @@ ${leading}` : leading;
       if (request.index === this.readerContinuousEndsOf(request.chapter).length - 1) {
         document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
       }
+      if (request.sourceStart >= 0 && request.source) {
+        this.applyReaderParagraphAligns(document, request.source, request.sourceStart);
+      } else {
+        this.applyReaderParagraphAligns(document, request.chunk);
+      }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
         this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid,
         (): Promise<void> => this.waitReaderScrollIdleSlot());
@@ -29045,6 +29207,7 @@ ${leading}` : leading;
           this.currentChapterIndex, this.readerLayoutChapterTitle(this.currentChapterIndex),
           this.readerV2HeadingHints(this.currentChapterIndex),
           ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw), this.readerCommentDisplay());
+        this.applyReaderParagraphAligns(document, this.readerContinuousMetricsSource);
         session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
         session.countOnly = true;
         this.readerContinuousMetricsSession = session;
@@ -29980,7 +30143,8 @@ ${leading}` : leading;
       `${this.readerHeaderEnabled}_${this.readerFooterEnabled}_` +
       `${this.readerExtendToStatusBar}_${this.isLandscapeDoublePageActive()}_${this.readerTypographyCacheIdentity()}_` +
       `${this.readerParagraphCommentPaginationIdentity()}_` +
-      `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity(chapterIndex)}`;
+      `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity(chapterIndex)}` +
+      (ReaderStyleRanges.placedFor(this.bookUrl, chapterIndex, source)?.identity ?? '');
   }
 
   readerPaginationSourceHash(source: string): number {

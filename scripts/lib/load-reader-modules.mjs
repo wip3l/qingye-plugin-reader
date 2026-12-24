@@ -48,10 +48,12 @@ const MODULES = [
   'core/reader/ReaderContentSearchMatcher.ts',
   'core/reader/ReaderDialogueMatcher.ts',
   'core/reader/ReaderRegexRuleHits.ts',
+  'core/reader/ReaderStyleRanges.ts',
   'core/reader/ReaderReadingRulerSteps.ts',
   'core/reader/ReaderNamePatterns.ts',
   'core/lan/LanReaderActions.ts',
   'model/reader/BookAnnotation.ts',
+  'core/reader/ReaderQuoteJump.ts',
 ];
 
 export async function loadReaderModules() {

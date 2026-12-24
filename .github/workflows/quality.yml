@@ -44,6 +44,8 @@ jobs:
       - run: node --experimental-strip-types scripts/reader-regex-sample-check.mjs
       - run: node --experimental-strip-types scripts/reader-dialogue-match-check.mjs
       - run: node --experimental-strip-types scripts/reader-rule-comment-bubble-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-style-ranges-check.mjs
+      - run: node --experimental-strip-types scripts/reader-quote-jump-check.mjs
       - run: node --experimental-strip-types scripts/reader-reading-ruler-check.mjs
       - run: node --experimental-strip-types scripts/reader-name-style-check.mjs
       - run: node --experimental-strip-types scripts/reading-stats-check.mjs

@@ -17,6 +17,7 @@ import {
   ReaderInteractionProviderRegistry,
   ReaderParagraphInteraction
 } from '../book/ReaderInteractionProvider';
+import { ReaderSolidText, ReaderStyleRange, ReaderStyleRangeMapper } from '../reader/ReaderStyleRanges';
 import { PluginBookScope } from './PluginBookScope';
 import { PluginChapterOutline } from './PluginReaderSession';
 import { PluginReaderSignals } from './PluginReaderSignals';
@@ -111,6 +112,8 @@ export class PluginContentResult {
   complete: boolean = true;
   /** 有插件说章首那张图里已经画了章名。 */
   titleInImage: boolean = false;
+  /** 各插件按范围点名的样式，位置对着 text。 */
+  styleRanges: ReaderStyleRange[] = [];
 }
 
 export class PluginContentBridge {
@@ -119,6 +122,8 @@ export class PluginContentBridge {
   private static failedUntil: Map<string, number> = new Map<string, number>();
   private static readonly FAILURE_COOLDOWN_MS: number = 15000;
   private static readonly MAX_FAILURE_ENTRIES: number = 256;
+  /** 一个插件一章最多点名多少处样式。 */
+  private static readonly MAX_STYLE_RANGES: number = 2000;
   private static readonly DEFERRED_WALL_TIMEOUT_MS: number = 45000;
   /** 一次补全最多自动续多少轮、总共多久：给长章翻译留够时间，又不会有插件无休止地跑下去。 */
   private static readonly MAX_DEFERRED_ROUNDS: number = 30;
@@ -297,6 +302,8 @@ export class PluginContentBridge {
       });
       let task: PluginDeferredTask | null = null;
       let follow: PluginDeferredTask | null = null;
+      let styled: ReaderStyleRange[] = [];
+      const before = result.text;
       try {
         result.text = await PluginContentBridge.transformPreservingMarkers(
           result.text,
@@ -323,13 +330,17 @@ export class PluginContentBridge {
               task = PluginContentBridge.parseDeferred(pluginId, r['deferred']);
               follow = PluginContentBridge.parseDeferred(pluginId, r['afterReturn']);
               if (r['titleInImage'] === true) result.titleInImage = true;
-              if (typeof r['content'] === 'string') return r['content'];
-              if (typeof r['text'] === 'string') return r['text'];
+              const text = typeof r['content'] === 'string' ? r['content'] as string :
+                (typeof r['text'] === 'string' ? r['text'] as string : plainText);
+              styled = PluginContentBridge.parseStyleRanges(bound.plugin.manifest, r['styleRanges'], text, chapterIndex);
+              return text;
             }
             return plainText;
           }
         );
         PluginContentBridge.failedUntil.delete(failureKey);
+        // 前面插件点的名跟着这次改动挪；同一处文字先处理的插件先算数。
+        result.styleRanges = ReaderStyleRangeMapper.follow(before, result.text, result.styleRanges).concat(styled);
         if (follow) afterReturn.push(follow);
         if (task) {
           if ((PluginContentBridge.failedUntil.get(PluginContentBridge.deferredKey(failureKey)) || 0) > Date.now()) {
@@ -426,6 +437,48 @@ export class PluginContentBridge {
       prevChapterTitle: visible ? visible.prevTitle : '',
       nextChapterTitle: visible ? visible.nextTitle : ''
     };
+  }
+
+  /**
+   * 处理器返回的 styleRanges：位置按它返回的文字（占位符也占位置）算，含起点不含终点。
+   * 写错的那几处跳过并记日志，正文和其余的照常。
+   */
+  private static parseStyleRanges(manifest: PluginManifest, raw: unknown, text: string,
+    chapterIndex: number): ReaderStyleRange[] {
+    if (raw === undefined || raw === null) return [];
+    const warn = (message: string): void => PluginRegistry.getInstance().appendLog(manifest.id, 'warn',
+      `styleRanges（第 ${chapterIndex + 1} 章）${message}`);
+    if (!manifest.permissions.some((item): boolean => item === 'reader.style')) {
+      warn('没有生效：需要声明 reader.style 权限');
+      return [];
+    }
+    if (!Array.isArray(raw)) {
+      warn('没有生效：必须是数组');
+      return [];
+    }
+    const solid = ReaderSolidText.of(text);
+    const result: ReaderStyleRange[] = [];
+    let invalid = 0;
+    for (const item of (raw as unknown[]).slice(0, PluginContentBridge.MAX_STYLE_RANGES)) {
+      const record = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const id = record['id'];
+      const start = record['start'];
+      const end = record['end'];
+      if (typeof id !== 'string' || !id || typeof start !== 'number' || typeof end !== 'number' ||
+        !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > text.length) {
+        invalid++;
+        continue;
+      }
+      const range = new ReaderStyleRange(ReaderStyleRange.pluginRuleKey(manifest.id, id),
+        solid.ordinalAt(start), solid.ordinalAt(end));
+      // 范围里只有空白、图片或段评入口：没有字可以套样式，不算写错。
+      if (range.end > range.start) result.push(range);
+    }
+    if (invalid > 0) warn(`有 ${invalid} 处的 id 或位置不对，已跳过`);
+    if (raw.length > PluginContentBridge.MAX_STYLE_RANGES) {
+      warn(`超过 ${PluginContentBridge.MAX_STYLE_RANGES} 处，后面的没有用上`);
+    }
+    return result;
   }
 
   private static parseDeferred(pluginId: string, raw: unknown): PluginDeferredTask | null {

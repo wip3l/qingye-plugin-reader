@@ -111,6 +111,7 @@ import {
   PluginSpeechRequest,
   PluginStyleRule,
   PluginStyleState,
+  PluginTextQuote,
   PluginSpeechStart,
   PluginSpeechState,
   PluginSpeechVoice,
@@ -934,8 +935,8 @@ ${spec.host}${reasonLine}
     return await PluginLibraryBridge.readingSessions(this.context, request);
   }
 
-  async openShelfBook(bookUrl: string, chapterIndex: number): Promise<boolean> {
-    return await PluginLibraryBridge.openBook(this.context, bookUrl, chapterIndex);
+  async openShelfBook(bookUrl: string, chapterIndex: number, quote: PluginTextQuote | null): Promise<boolean> {
+    return await PluginLibraryBridge.openBook(this.context, bookUrl, chapterIndex, quote);
   }
 
   async isBookOnShelf(bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean> {

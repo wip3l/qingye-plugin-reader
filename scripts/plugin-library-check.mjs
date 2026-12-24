@@ -18,6 +18,7 @@ const coverLoads = { active: 0, peak: 0 };
 const spans = { asked: [], rows: [], flushed: 0, flushFails: false };
 const engine = { book: null, chapters: [], curIdx: 0, curPos: 0 };
 const top = { name: 'Index' };
+const quotes = { pending: null, notified: 0 };
 const shortcut = { opened: [], ok: true, below: false };
 const context = vm.createContext({
   console: { ...console, warn() {} },
@@ -29,7 +30,7 @@ const context = vm.createContext({
   },
   Book: { hasStartedReading: (book) => book.durChapterIndex > 0 || book.durChapterPos > 0 },
   BookChapter: { volumeTitleOf: (chapter) => chapter.volume || '' },
-  BookTypeSupport: { mediaCategoryOf: () => 'novel', isVideo: (book) => book.video === true },
+  BookTypeSupport: { CATEGORY_NOVEL: 'novel', mediaCategoryOf: (book) => book.category || 'novel', isVideo: (book) => book.video === true },
   EncodedSourceUrl: { decode: () => null },
   BookDisplayHelper: { getCoverList: (book) => book.covers || [] },
   BookCoverCache: { prepareCoverFile: async (_context, cover) => {
@@ -59,7 +60,10 @@ const context = vm.createContext({
   ReaderReplaceRuleStore: { load: async () => [], rulesForBook: (rules) => rules },
   ReaderContentPreprocessor: { apply: async (text) => text.replace('广告', '') },
   VideoBookPlayer: { open: async (url, index) => pushed.push({ video: url, index }) },
-  LocalBookService: { ORIGIN: 'local', formatOf: () => 'epub' },
+  LocalBookService: { ORIGIN: 'local', formatOf: () => 'epub', isPdfBook: (book) => book.pdf === true },
+  ReaderQuoteTarget: class {},
+  ReaderQuoteJump: { cancel: () => { quotes.pending = null; }, request: (target) => { quotes.pending = target; },
+    notify: () => { quotes.notified++; } },
   LocalChapterContentLoader: {
     load: async (_book, chapter) => `本地${chapter.title}`,
     readHtmlFile: async (path) => path.endsWith('container.xml') ? 'container' :
@@ -206,6 +210,28 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal(ReaderProgressCheckpoint.canWrite('page'), false);
   assert.deepEqual([flushed, shortcut.opened, plain(pushed)], [3, [], [{ bookUrl: 'b', moved: false, detail: null, undo: false },
     { bookUrl: 'a', moved: false, detail: null, undo: false }, { bookUrl: 'b', moved: true, detail: null, undo: true }]]);
+
+  // 指定了一句话：正开着的就是这本时不改进度、不重新载入，只通知阅读页；别的书照常打开，由新页面来取。
+  const quote = { text: '走吧。', prefix: '他说：', suffix: '', startOffset: 12 };
+  ReaderProgressCheckpoint.attach('page', async () => {}, () => reading);
+  const before = [updated.length, book.durChapterIndex, shortcut.opened.length];
+  assert.equal(await PluginLibraryBridge.openBook({}, 'b', 2, quote), true);
+  assert.deepEqual([updated.length, book.durChapterIndex, shortcut.opened.length], before);
+  assert.deepEqual([quotes.notified, quotes.pending.bookUrl, quotes.pending.chapterIndex, quotes.pending.text, quotes.pending.startOffset],
+    [1, 'b', 2, '走吧。', 12]);
+  assert.equal(ReaderProgressCheckpoint.canWrite('page'), true);
+  await assert.rejects(PluginLibraryBridge.openBook({}, 'b', 9, quote), /没有这一章/);
+  assert.equal(quotes.pending, null, '没打开成就不留着');
+  assert.equal(await PluginLibraryBridge.openBook({}, 'a', 0, quote), true);
+  assert.deepEqual([quotes.notified, quotes.pending.bookUrl], [1, 'a']);
+  await PluginLibraryBridge.openBook({}, 'a', -1);
+  assert.equal(quotes.pending, null, '后一次没指定句子，前一次的作废');
+  for (const kind of [{ pdf: true }, { category: 'comic' }]) {
+    Object.assign(book, { pdf: false, category: '' }, kind);
+    await PluginLibraryBridge.openBook({}, 'b', 2, quote);
+    assert.equal(quotes.pending, null, 'PDF、漫画不认');
+  }
+  Object.assign(book, { pdf: false, category: '' });
   shortcut.below = false;
   ReaderProgressCheckpoint.detach('page');
   top.name = 'Index';
@@ -298,7 +324,7 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
     listAnnotations: async (request, pluginId) => ({ ...request, pluginId }),
     getChapterTexts: async (indexes, url, allow) => (texts.push([url, allow]), indexes).map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
     listShelfBooks: async (request) => request,
-    openShelfBook: async (url, index) => { calls.push([url, index]); return true; },
+    openShelfBook: async (url, index, quote) => { calls.push(quote ? [url, index, quote] : [url, index]); return true; },
     platformName: () => 'harmonyos',
     isDarkMode: () => false,
     isBookOnShelf: async (url, id, any) => { asked.push([url, id, any]); return true; },
@@ -345,6 +371,14 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal(await run(['bookshelf.list'], 'bookshelf.openBook', { bookUrl: 'a' }), true);
   assert.equal(await run(['bookshelf.list'], 'bookshelf.openBook', { bookUrl: 'a', chapterIndex: 7 }), true);
   assert.deepEqual(calls, [['a', -1], ['a', 7]]);
+  const open = (meta) => run(['bookshelf.list'], 'bookshelf.openBook', { bookUrl: 'a', ...meta });
+  await open({ chapterIndex: 3, quote: { text: ' 走吧。 ', prefix: '远'.repeat(80) + '近' } });
+  assert.deepEqual(plain(calls.at(-1)[2]), { text: '走吧。', prefix: '远'.repeat(63) + '近', suffix: '', startOffset: -1 });
+  await assert.rejects(open({ quote: { text: '走吧' } }), /chapterIndex/);
+  await assert.rejects(open({ chapterIndex: 3, quote: { text: ' ' } }), /quote\.text/);
+  await assert.rejects(open({ chapterIndex: 3, quote: '走吧' }), /必须是对象/);
+  await assert.rejects(open({ chapterIndex: 3, quote: { text: '走吧', startOffset: -2 } }), /startOffset/);
+  assert.equal((await run([], 'env.info')).capabilities.openBookQuote, true);
   await assert.rejects(run([], 'bookshelf.has', { bookUrl: 'a' }), /bookshelf\.read/);
   await assert.rejects(run(['bookshelf.read'], 'bookshelf.has', { bookUrl: ' ' }), /bookUrl/);
   assert.equal(await run(['bookshelf.read'], 'bookshelf.has', { bookUrl: 'a' }, { interactive: false }), true);

@@ -108,6 +108,12 @@ export interface QingyeEnvInfo {
     styleRules?: boolean;
     /** `reader.pickFont` 与样式规则的 `fontId`。 */
     styleRuleFont?: boolean;
+    /** 样式规则的 `align`；之前的宿主会忽略它。 */
+    styleRuleAlign?: boolean;
+    /** `contentProcessor` 返回的 `styleRanges`；样式规则可以不写 `pattern`，之前的宿主会因此拒绝整组。 */
+    styleRanges?: boolean;
+    /** `bookshelf.openBook` 的 `quote`。 */
+    openBookQuote?: boolean;
     /** `annotationClick` 可以返回 `{ sheet }`，由宿主弹「划线想法」面板。 */
     annotationSheet?: boolean;
     /** `getChapterText` / `peekChapters` 的 `bookUrl`。 */
@@ -1805,8 +1811,11 @@ export interface QingyeHostNamespace {
     getReadingSessions(options?: QingyeReadingSessionsOptions): QingyeReadingSessionPage;
     /** 按最近阅读时间倒序。 */
     list(options?: QingyeShelfListOptions): QingyeShelfPage;
-    /** 打开书架上的书，仅限用户前台交互；给了 `chapterIndex` 就从那一章开头读。 */
-    openBook(bookUrl: string, options?: { chapterIndex?: number }): boolean;
+    /**
+     * 打开书架上的书，仅限用户前台交互；给了 `chapterIndex` 就从那一章开头读，再给 `quote` 就跳到那一章里的这句话并闪一下。
+     * 返回的是书有没有打开；句子没找到时由宿主提示读者。`quote` 看能力标记 `openBookQuote`，旧宿主忽略它。
+     */
+    openBook(bookUrl: string, options?: QingyeOpenBookOptions): boolean;
   };
   readonly plugin: {
     /** 需 plugin.manage：读取已安装插件的非敏感摘要（不含配置、密钥与私有数据） */
@@ -2046,6 +2055,16 @@ export interface QingyeContentProcessorResult {
   afterReturn?: { handler: string; payload?: Record<string, unknown> };
   /** 正文开头那张图里已经画了章名：图确认能显示时，这一章不再排原生标题。 */
   titleInImage?: boolean;
+  /** 给返回的正文按位置套样式，需 `reader.style`；一章最多 2000 处，写错的那几处跳过。 */
+  styleRanges?: QingyeStyleRange[];
+}
+
+/** 一段文字用哪条样式规则。位置按返回的 `text` 算（UTF-16，占位符也占位置），含 `start` 不含 `end`，可以跨段。 */
+export interface QingyeStyleRange {
+  /** `reader.setStyleRules` 里那条规则的 `id` */
+  id: string;
+  start: number;
+  end: number;
 }
 
 /** HTML 沙箱面板 (`window.qingye`) 异步 RPC 接口 */
@@ -2164,7 +2183,7 @@ export interface QingyeWebPanelBridge {
     has(bookUrl: string): Promise<boolean>;
     getReadingStats(options?: QingyeReadingStatsOptions): Promise<QingyeReadingStats>;
     getReadingSessions(options?: QingyeReadingSessionsOptions): Promise<QingyeReadingSessionPage>;
-    openBook(bookUrl: string, options?: { chapterIndex?: number }): Promise<boolean>;
+    openBook(bookUrl: string, options?: QingyeOpenBookOptions): Promise<boolean>;
   };
   readonly plugin: {
     getSummary(): Promise<QingyePluginSummary>;
@@ -2413,12 +2432,27 @@ export interface ReaderActionHandlerRequest {
   bookType: 'text' | 'epub' | 'comic' | 'pdf';
 }
 
-/** 正文局部样式；`weight`、`sizeScale`、`indent`、`color`、`highlight`、`fontId` 至少写一项，没写的跟随读者设置。 */
+/** `bookshelf.openBook` 的第二个参数。 */
+export interface QingyeOpenBookOptions {
+  chapterIndex?: number;
+  /** 打开后跳到这句话，须同时写 `chapterIndex`；只有文字书认。 */
+  quote?: {
+    /** 原文，最多 2000 个字符；空白、标点略有出入也找得到 */
+    text: string;
+    /** 紧挨着的前后文，同样的话出现几次时用来认是哪一处；`getAnnotations` 给的可以直接传 */
+    prefix?: string;
+    suffix?: string;
+    /** 大概在章内哪个字符，前后文分不出时挑最近的 */
+    startOffset?: number;
+  };
+}
+
+/** 正文局部样式；`weight`、`sizeScale`、`indent`、`align`、`color`、`highlight`、`fontId` 至少写一项，没写的跟随读者设置。 */
 export interface QingyeStyleRule {
   /** 本插件内不能重复；字母、数字、`_`、`.`、`-`，最多 64 个字符 */
   id: string;
-  /** JavaScript 正则，最多 300 个字符，按 `g` 匹配。`^` 不是段首，段首写 `(?<=^|\n)[　 ]*`；`[^】]` 会越过分段，写成 `[^】\n]` */
-  pattern: string;
+  /** JavaScript 正则，最多 300 个字符，按 `g` 匹配。`^` 不是段首，段首写 `(?<=^|\n)[　 ]*`；`[^】]` 会越过分段，写成 `[^】\n]`。不写时这条规则只给 `contentProcessor` 返回的 `styleRanges` 用（能力标记 `styleRanges`） */
+  pattern?: string;
   /** 分段对正则就像一个普通字，`.` 也能越过；一处命中最多跨 12 段，不能再用 `\n` 找段首 */
   crossParagraph?: boolean;
   /** 100–900 的整数 */
@@ -2427,6 +2461,8 @@ export interface QingyeStyleRule {
   sizeScale?: number;
   /** 以命中文字开头的段落的段首缩进字数，0–4 */
   indent?: number;
+  /** 以命中文字开头的段落的对齐；居中、靠右又没写 `indent` 时不缩进。能力标记 `styleRuleAlign` */
+  align?: 'left' | 'center' | 'right';
   /** `#RRGGBB`；深色模式没写 `colorDark` 时也用它 */
   color?: string;
   colorDark?: string;

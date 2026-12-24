@@ -83,7 +83,7 @@ try {
 
   // 阅读页两处都把气泡交给了匹配，缓存的分页结果随之作废。
   const reader = fs.readFileSync(`${projectRoot}/entry/src/main/ets/pages/ReadBook.ets`, 'utf8');
-  assert.ok(reader.includes('titleRanges, whole.bubbleRanges())') && reader.includes('titleRanges, document.bubbleRanges())'));
+  assert.ok(reader.includes('titleRanges, whole.bubbleRanges(),') && reader.includes('titleRanges, document.bubbleRanges(),'));
   assert.ok(!reader.includes('reader_action_layout_v7'));
   console.log('reader-rule-comment-bubble-check: ok');
 } finally {
