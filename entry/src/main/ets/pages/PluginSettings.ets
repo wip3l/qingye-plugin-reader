@@ -694,7 +694,7 @@ struct PluginSettingsPage {
                 .fontSize(AppFontSize.BODY)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-              Text('只改字重、字号、颜色和缩进；你自己的正则字体规则优先')
+              Text('只改字体、字重、字号、颜色和缩进；你自己的正则字体规则优先')
                 .fontSize(AppFontSize.CAPTION)
                 .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
             }

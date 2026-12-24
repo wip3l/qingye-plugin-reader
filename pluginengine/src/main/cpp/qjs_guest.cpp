@@ -442,6 +442,7 @@ const char* kJsPrelude = R"JS(
         typeof options === 'number' ? { chapterIndex: options } : (options || {})),
       setStyleRules: (rules, options) => call('reader.setStyleRules', { ...(options || {}), rules: rules || [] }),
       getStyleRules: () => call('reader.getStyleRules', {}),
+      pickFont: (options) => call('reader.pickFont', options || {}),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
       addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
       deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),

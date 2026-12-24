@@ -7,7 +7,7 @@ import picker from '@ohos.file.picker';
 import connection from '@ohos.net.connection';
 import preferences from '@ohos.data.preferences';
 import zlib from '@ohos.zlib';
-import { router, window } from '@kit.ArkUI';
+import { promptAction, router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
@@ -97,6 +97,8 @@ import {
   PluginSourceRouteTarget,
   PluginSourceExploreOptions,
   PluginDomainGrantRequest,
+  PluginFontChoice,
+  PluginFontPickRequest,
   PluginSourceOpenRequest,
   PluginSourceSearchRequest,
   PluginSourceSummary,
@@ -561,6 +563,31 @@ export class AppPluginHost implements PluginEngineHostPort {
 
   async clearPluginStyleRules(pluginId: string): Promise<void> {
     await PluginStyleRules.clear(pluginId);
+  }
+
+  async pickPluginFont(spec: PluginFontPickRequest): Promise<PluginFontChoice | null> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) return null;
+    const win = await window.getLastWindow(uiCtx);
+    const dark = AppStorage.get<boolean>('appDarkMode') === true;
+    const fonts = PluginStyleRules.installedFonts();
+    const buttons: promptAction.Button[] = [{ text: '跟随正文', color: ThemeRuntime.accentColor(dark) }];
+    for (const font of fonts) buttons.push({ text: font.sourceName, color: ThemeRuntime.accentColor(dark) });
+    const target = spec.label ? `「${spec.label}」` : '它标出的文字';
+    const hint = fonts.length > 0 ? '' : '。还没有导入字体，可以在阅读设置的「阅读字体」里导入';
+    let picked = -1;
+    try {
+      picked = (await ThemedDialog.showActionMenu(win.getUIContext(), {
+        title: `插件「${spec.pluginName}」请你为${target}选一款字体${hint}`,
+        buttons: buttons as [promptAction.Button, promptAction.Button?, promptAction.Button?, promptAction.Button?,
+          promptAction.Button?, promptAction.Button?]
+      }, dark)).index;
+    } catch (_) {
+      return null;
+    }
+    if (picked <= 0 || picked > fonts.length) return picked === 0 ? { fontId: '', name: '跟随正文' } : null;
+    const font = fonts[picked - 1];
+    return { fontId: await PluginStyleRules.rememberFont(spec.pluginId, font), name: font.sourceName };
   }
 
   async clearPluginCookiesForUrl(pluginId: string, url: string): Promise<void> {

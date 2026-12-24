@@ -12,18 +12,24 @@ const compile = (source) => stripTypeScriptTypes(source
 const files = new Map();
 const revisions = [];
 const enabled = [];
+const storage = new Map();
+const missing = new Set();
 Object.assign(sandbox, {
   styleFake: {
     preferences: { getPreferencesSync: () => ({
       getSync: (key, fallback) => files.get(key) ?? fallback, putSync: (key, value) => files.set(key, value),
       hasSync: (key) => files.has(key), deleteSync: (key) => files.delete(key), flush: async () => {}
     }) },
-    AppStorage: { get: () => revisions.length, setOrCreate: (_key, value) => revisions.push(value) },
+    AppStorage: { get: (key) => key === 'readerCustomFontsRaw' ? storage.get(key) : revisions.length,
+      setOrCreate: (_key, value) => revisions.push(value) },
+    ReaderFontItem: class { familyName = ''; filePath = ''; sourceName = ''; },
+    ReaderFontHelper: { normalizeFontFamily: (path) => `Family_${path}`, fontFileExists: (path) => !missing.has(path),
+      resolveDisplayName: (name, path) => name || path },
     PluginRegistry: { getInstance: () => ({ listEnabled: () => enabled }) }
   }
 });
 vm.runInContext(`{
-  const { preferences, AppStorage, PluginRegistry } = styleFake;
+  const { preferences, AppStorage, PluginRegistry, ReaderFontItem, ReaderFontHelper } = styleFake;
   ${compile(readEtsModule('core/plugin/PluginBookScope.ts'))}
   ${compile(readEtsModule('core/plugin/PluginStyleRules.ets'))}
   globalThis.styleApi = { PluginStyleRules, PluginBookScope, codec: ReaderRegexFontCodec, hits: ReaderRegexRuleHits };
@@ -74,6 +80,38 @@ const mine = new Rule();
 mine.pattern = '【警告】';
 const found = hits.collect(codec.matchSpecs([mine, ...Styles.rulesFor(one, 20, 400)]), '一【警告】二【提示】', []);
 assert.deepEqual(Array.from(found, (hit) => [hit.start, hit.ruleIndex]), [[1, 0], [6, 1]]);
+
+// 选字体：插件只拿到标识；字体删了退回正文字体、其余样式照常，装回来又能用
+storage.set('readerCustomFontsRaw', JSON.stringify({ fonts: [{ familyName: 'old', filePath: '/f/kai.ttf', sourceName: '行楷' },
+  { familyName: 'x', filePath: '/f/song.ttf', sourceName: '' }, { filePath: '' }] }));
+const fonts = Styles.installedFonts();
+assert.deepEqual(Array.from(fonts, (font) => font.sourceName), ['行楷', '/f/song.ttf']);
+const kai = await Styles.rememberFont('io.a', fonts[0]);
+assert.equal(await Styles.rememberFont('io.a', fonts[0]), kai, '同一款再选一次还是原来的标识');
+assert.notEqual(await Styles.rememberFont('io.a', fonts[1]), kai);
+assert.ok(!kai.includes('kai.ttf') && !JSON.stringify(Styles.state('io.a', one)).includes('/f/'), '不给路径');
+const verse = { id: 'verse', pattern: '。$', crossParagraph: false, color: '#945723', fontId: kai };
+await Styles.set('io.a', 'book://font', [verse, { ...verse, id: 'other', fontId: 'font_99' }]);
+const fontBook = makeBook('book://font');
+const fontOf = () => Array.from(Styles.rulesFor(fontBook, 20, 400), (item) => [item.fontMode, item.fontFamily, item.customTextColor]);
+const lost = () => Array.from(Styles.state('io.a', fontBook).rules, (item) => [item.active, item.fontMissing]);
+assert.deepEqual(fontOf(), [['custom', 'Family_/f/kai.ttf', '#945723'], ['global', '', '#945723']]);
+assert.deepEqual(lost(), [[true, false], [true, true]]);
+missing.add('/f/kai.ttf');
+assert.deepEqual([fontOf()[0], lost()[0]], [['global', '', '#945723'], [true, true]]);
+missing.clear();
+assert.equal(fontOf()[0][0], 'custom');
+for (let index = 0; index < 45; index++) {
+  await Styles.rememberFont('io.a', { familyName: `Family_${index}`, filePath: `/f/${index}`, sourceName: `${index}` });
+}
+assert.deepEqual([JSON.parse(files.get('io.a')).fonts.length, fontOf()[0][0]], [40, 'custom'], '选得再多，规则在用的那款不丢');
+storage.set('readerCustomFontsRaw', '{坏的');
+assert.deepEqual([Styles.installedFonts().length, fontOf()[0][0]], [0, 'global']);
+
+// 阅读页：没另选字体的跟随正文字体，正文字体或字体列表变了会重取
+const readerSource = readEtsModule('pages/ReadBook.ets');
+assert.match(readerSource, /if \(rule\.fontMode !== 'global'\) continue;\s+rule\.fontMode = this\.readerBodyFontMode;/);
+assert.match(readerSource, /@StorageProp\('readerCustomFontsRaw'\) @Watch\('onPluginStyleRulesChanged'\)/);
 
 for (let index = 0; index < 101; index++) await Styles.set('io.a', `many://${index}`, [{ ...shared[0], id: `m${index}` }]);
 assert.deepEqual([ids(makeBook('many://0')), ids(makeBook('many://100'))], [['system'], ['m100']], '只记最近一百本');

@@ -43,6 +43,7 @@ import {
   PluginCancelToken,
   PluginCastRouteTarget,
   PluginDomainGrantRequest,
+  PluginFontPickRequest,
   PluginEngineHostPort,
   PluginLoginWebResult,
   PluginLoginWebSpec,
@@ -184,6 +185,7 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['reader.invalidateContent', 'reader.content'],
   ['reader.setStyleRules', 'reader.style'],
   ['reader.getStyleRules', 'reader.style'],
+  ['reader.pickFont', 'reader.style'],
   ['reader.getContentTask', 'reader.content'],
   ['reader.getAnnotations', 'annotations.read'],
   ['reader.addAnnotation', 'annotations.write'],
@@ -344,11 +346,20 @@ export function parseStyleRules(raw: unknown): PluginStyleRule[] {
     rule.colorDark = color('colorDark');
     rule.highlight = color('highlight');
     rule.highlightDark = color('highlightDark');
+    const fontId = record['fontId'];
+    // 空串是用户选了“跟随正文”，和没写一样。
+    if (fontId !== undefined && fontId !== null && fontId !== '') {
+      if (typeof fontId !== 'string' || !/^[\w-]{1,64}$/.test(fontId)) {
+        throw new Error(`样式规则 ${id} 的 fontId 须是 reader.pickFont 返回的标识`);
+      }
+      rule.fontId = fontId;
+    }
     if ((rule.colorDark && !rule.color) || (rule.highlightDark && !rule.highlight)) {
       throw new Error(`样式规则 ${id} 只写了深色的颜色，还要写浅色的`);
     }
+    // 用户选了“跟随正文”（fontId 为空串）的规则可能再没有别的样式：留着，不因此拒绝整组。
     if (rule.weight === undefined && rule.sizeScale === undefined && rule.indent === undefined && !rule.color &&
-      !rule.highlight) {
+      !rule.highlight && typeof fontId !== 'string') {
       throw new Error(`样式规则 ${id} 没有写任何样式`);
     }
     return rule;
@@ -1956,6 +1967,12 @@ export function assertPluginCallPermitted(
     }
   }
 
+  if (method === 'reader.pickFont') {
+    if (options && options.interactive === false) {
+      throw new Error('reader.pickFont 仅允许在用户前台交互中调用');
+    }
+  }
+
   if (method === 'source.openSearch') {
     // 只跳转到宿主搜索页、不回传任何书源数据，因此不要求权限；但后台管道不得借此抢占用户界面。
     if (options && options.interactive === false) {
@@ -3305,6 +3322,8 @@ export class PluginHostDispatcher {
               invalidateLoaded: true,
               // reader.setStyleRules / getStyleRules
               styleRules: Boolean(this.port.setPluginStyleRules),
+              // reader.pickFont 与样式规则的 fontId
+              styleRuleFont: Boolean(this.port.pickPluginFont),
               // annotationClick 返回 { sheet }
               annotationSheet: true,
               // readerActions 的 stateHandler
@@ -3985,6 +4004,24 @@ export class PluginHostDispatcher {
       case 'reader.getStyleRules': {
         if (!this.port.getPluginStyleState) throw new Error('当前环境不支持正文样式规则');
         return { metaJson: JSON.stringify(await this.port.getPluginStyleState(manifest.id)) };
+      }
+
+      case 'reader.pickFont': {
+        if (!this.port.pickPluginFont) throw new Error('当前环境不支持选择字体');
+        if (this.interactiveDialogActive) {
+          throw new Error('已有正在进行的系统交互弹窗，请等待完成后重试');
+        }
+        const request: PluginFontPickRequest = {
+          pluginId: manifest.id,
+          pluginName: manifest.name,
+          label: sanitizeUiPromptNote(meta['label'], 20)
+        };
+        this.interactiveDialogActive = true;
+        try {
+          return { metaJson: JSON.stringify(await this.port.pickPluginFont(request)) };
+        } finally {
+          this.interactiveDialogActive = false;
+        }
       }
 
       case 'reader.getAnnotations': {

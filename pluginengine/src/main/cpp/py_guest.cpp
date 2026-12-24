@@ -499,6 +499,9 @@ class _ReaderNamespace:
     def get_style_rules(self):
         return _raw_call('reader.getStyleRules', {})
     getStyleRules = get_style_rules
+    def pick_font(self, label=None):
+        return _raw_call('reader.pickFont', {} if label is None else {'label': str(label)})
+    pickFont = pick_font
     def get_annotations(self, chapter_index=-1):
         return _raw_call('reader.getAnnotations', {'chapterIndex': int(chapter_index)})
     getAnnotations = get_annotations

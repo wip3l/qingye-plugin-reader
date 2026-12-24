@@ -9,6 +9,8 @@ import {
   PluginStyleState
 } from '@legado/pluginengine';
 import { ReaderRegexFontCodec, ReaderRegexFontRule } from '../../model/reader/ReaderRegexFontRule';
+import { ReaderCustomFontData, ReaderCustomFontItem } from '../reader/ReaderSettingsModels';
+import { ReaderFontHelper, ReaderFontItem } from '../../utils/ReaderFontHelper';
 import { ReaderRegexRuleHits } from '../reader/ReaderRegexRuleHits';
 import { PluginBookScope } from './PluginBookScope';
 
@@ -21,10 +23,17 @@ class PluginStyleSet {
   rules: PluginStyleRule[] = [];
 }
 
+/** 用户给这个插件选过的一款字体：插件只拿到 id，字体族名留在这里。 */
+class PluginStyleFont {
+  id: string = '';
+  family: string = '';
+}
+
 class PluginStyleEntry {
   /** 用户在插件设置里关掉时为 false：规则留着，不套用。 */
   allowed: boolean = true;
   sets: PluginStyleSet[] = [];
+  fonts: PluginStyleFont[] = [];
 }
 
 /**
@@ -35,6 +44,7 @@ export class PluginStyleRules {
   /** 规则或开关变了就递增，阅读页据此重新取。 */
   static readonly KEY_REVISION: string = 'pluginStyleRuleRevision';
   private static readonly MAX_BOOKS: number = 100;
+  private static readonly MAX_FONTS: number = 40;
   private static context: Context | null = null;
   private static store: preferences.Preferences | null = null;
   private static cache: Map<string, PluginStyleEntry> = new Map<string, PluginStyleEntry>();
@@ -80,6 +90,52 @@ export class PluginStyleRules {
     await PluginStyleRules.save(pluginId, entry);
   }
 
+  /** 用户导入的字体，按字体设置里的顺序；文件已经不在的不算。 */
+  static installedFonts(): ReaderFontItem[] {
+    const result: ReaderFontItem[] = [];
+    const raw = AppStorage.get<string>('readerCustomFontsRaw') || '';
+    if (!raw.trim()) return result;
+    try {
+      const parsed = JSON.parse(raw) as ReaderCustomFontData | ReaderCustomFontItem[];
+      const source = Array.isArray(parsed) ? parsed as ReaderCustomFontItem[] : ((parsed as ReaderCustomFontData).fonts || []);
+      for (const item of source) {
+        if (!item || !item.filePath || !ReaderFontHelper.fontFileExists(item.filePath)) continue;
+        const font = new ReaderFontItem();
+        font.familyName = ReaderFontHelper.normalizeFontFamily(item.filePath);
+        font.filePath = item.filePath;
+        font.sourceName = ReaderFontHelper.resolveDisplayName(item.sourceName, item.filePath);
+        result.push(font);
+      }
+    } catch (error) {
+      console.warn('[PluginStyleRules] font list unreadable:', error);
+    }
+    return result;
+  }
+
+  /** 记下用户给这个插件选的字体，返回给插件用的标识；同一款再选一次还是原来的标识。 */
+  static async rememberFont(pluginId: string, font: ReaderFontItem): Promise<string> {
+    const entry = PluginStyleRules.entry(pluginId);
+    const known = entry.fonts.find((item: PluginStyleFont): boolean => item.family === font.familyName);
+    if (known) return known.id;
+    const next = new PluginStyleFont();
+    let serial = entry.fonts.length + 1;
+    while (entry.fonts.some((item: PluginStyleFont): boolean => item.id === `font_${serial}`)) serial++;
+    next.id = `font_${serial}`;
+    next.family = font.familyName;
+    if (entry.fonts.length >= PluginStyleRules.MAX_FONTS) {
+      // 满了先丢没有规则在用的；都在用时丢最早选的。
+      const used = new Set<string>();
+      entry.sets.forEach((set: PluginStyleSet): void => set.rules.forEach((rule: PluginStyleRule): void => {
+        if (rule.fontId) used.add(rule.fontId);
+      }));
+      const idle = entry.fonts.findIndex((item: PluginStyleFont): boolean => !used.has(item.id));
+      entry.fonts.splice(Math.max(0, idle), 1);
+    }
+    entry.fonts.push(next);
+    await PluginStyleRules.save(pluginId, entry);
+    return next.id;
+  }
+
   static async clear(pluginId: string): Promise<void> {
     PluginStyleRules.cache.delete(pluginId);
     const prefs = PluginStyleRules.prefs();
@@ -92,9 +148,12 @@ export class PluginStyleRules {
   static state(pluginId: string, book: Book | null): PluginStyleState {
     const bookUrl = book ? book.bookUrl : '';
     const reason = PluginStyleRules.inactiveReason(pluginId, book);
-    const rules = PluginStyleRules.rulesOf(pluginId, bookUrl).map((rule: PluginStyleRule): PluginStyleRuleState => {
+    const own = PluginStyleRules.rulesOf(pluginId, bookUrl);
+    const fonts = PluginStyleRules.fontFamilies(pluginId, own);
+    const rules = own.map((rule: PluginStyleRule): PluginStyleRuleState => {
       const slow = ReaderRegexRuleHits.isSlow(rule.pattern, rule.crossParagraph);
-      return { id: rule.id, active: !reason && !slow, reason: slow ? 'slow' : '' };
+      return { id: rule.id, active: !reason && !slow, reason: slow ? 'slow' : '',
+        fontMissing: !!rule.fontId && !fonts.has(rule.fontId) };
     });
     return { active: !reason && rules.some((item: PluginStyleRuleState): boolean => item.active), reason, rules };
   }
@@ -107,8 +166,10 @@ export class PluginStyleRules {
     for (const rec of PluginRegistry.getInstance().listEnabled()) {
       const pluginId = rec.manifest.id;
       if (!PluginStyleRules.declares(rec) || off.includes(pluginId) || !PluginStyleRules.allowed(pluginId)) continue;
-      for (const rule of PluginStyleRules.rulesOf(pluginId, book.bookUrl)) {
-        result.push(PluginStyleRules.convert(pluginId, rule, fontSize, fontWeight));
+      const rules = PluginStyleRules.rulesOf(pluginId, book.bookUrl);
+      const fonts = PluginStyleRules.fontFamilies(pluginId, rules);
+      for (const rule of rules) {
+        result.push(PluginStyleRules.convert(pluginId, rule, fontSize, fontWeight, fonts.get(rule.fontId ?? '') ?? ''));
       }
     }
     return result;
@@ -118,7 +179,19 @@ export class PluginStyleRules {
     if (PluginStyleRules.appliedBook === bookUrl) PluginStyleRules.appliedBook = '';
   }
 
-  private static convert(pluginId: string, rule: PluginStyleRule, fontSize: number, fontWeight: number): ReaderRegexFontRule {
+  /** 这些规则用到、现在还在的字体：标识 → 字体族名。没有规则写 fontId 时不读字体列表。 */
+  private static fontFamilies(pluginId: string, rules: PluginStyleRule[]): Map<string, string> {
+    const result = new Map<string, string>();
+    if (!rules.some((rule: PluginStyleRule): boolean => !!rule.fontId)) return result;
+    const installed = PluginStyleRules.installedFonts();
+    for (const font of PluginStyleRules.entry(pluginId).fonts) {
+      if (installed.some((item: ReaderFontItem): boolean => item.familyName === font.family)) result.set(font.id, font.family);
+    }
+    return result;
+  }
+
+  private static convert(pluginId: string, rule: PluginStyleRule, fontSize: number, fontWeight: number,
+    fontFamily: string): ReaderRegexFontRule {
     const result = new ReaderRegexFontRule();
     result.id = `plugin_${pluginId}_${rule.id}`;
     result.name = rule.id;
@@ -127,6 +200,10 @@ export class PluginStyleRules {
     result.scope = 'body';
     result.fontSize = fontSize * (rule.sizeScale ?? 1);
     result.fontWeight = rule.weight ?? fontWeight;
+    if (fontFamily) {
+      result.fontMode = 'custom';
+      result.fontFamily = fontFamily;
+    }
     result.paragraphIndent = rule.indent ?? -1;
     result.emphasisMode = rule.color || rule.highlight ? 'custom' : 'none';
     result.customTextColorEnabled = !!rule.color;
@@ -165,6 +242,7 @@ export class PluginStyleRules {
       if (parsed && Array.isArray(parsed.sets)) {
         entry.allowed = parsed.allowed !== false;
         entry.sets = parsed.sets;
+        entry.fonts = Array.isArray(parsed.fonts) ? parsed.fonts : [];
       }
     } catch (error) {
       console.warn('[PluginStyleRules] read failed:', error);

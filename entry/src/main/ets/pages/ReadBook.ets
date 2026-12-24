@@ -579,6 +579,8 @@ struct ReadBookPage {
   @StorageProp('mimoConfigured') @Watch('onMimoVoiceStateChanged') mimoConfiguredState: boolean = false;
   @StorageProp('mimoVoicesRevision') @Watch('onMimoVoiceStateChanged') mimoVoicesRevision: number = 0;
   @StorageProp('pluginStyleRuleRevision') @Watch('onPluginStyleRulesChanged') pluginStyleRuleRevision: number = 0;
+  /** 导入或删掉字体后，插件规则选的字体可能刚能用、也可能没了。 */
+  @StorageProp('readerCustomFontsRaw') @Watch('onPluginStyleRulesChanged') pluginStyleFontsRaw: string = '';
   @StorageProp('mimoAnalysisAvailable') @Watch('onMimoVoiceStateChanged') mimoAnalysisState: boolean = false;
   @StorageProp('castVoiceEnabled') @Watch('onMimoVoiceStateChanged') castVoiceEnabledState: boolean = false;
   @StorageProp('castVoiceRevision') @Watch('onMimoVoiceStateChanged') castVoiceRevision: number = 0;
@@ -1254,6 +1256,7 @@ struct ReadBookPage {
   private readerNameRulesRevision: number = -1;
   private readerNameRulesFontSize: number = -1;
   private readerNameRulesFontWeight: number = -1;
+  private readerNameRulesBodyFont: string = '';
   private readerNameSignature: string = '';
   private cachedRegexMatchSpecsRules: ReaderRegexFontRule[] | null = null;
   private regexIndentMatcher: ReaderParagraphIndentMatcher | null = null;
@@ -25018,7 +25021,8 @@ ${leading}` : leading;
   getReaderNameRules(): ReaderRegexFontRule[] {
     const book = this.book?.bookUrl || '';
     if (book !== this.readerNameRulesBook || this.mimoVoicesRevision !== this.readerNameRulesRevision ||
-      this.readerFontSize !== this.readerNameRulesFontSize || this.readerFontWeight !== this.readerNameRulesFontWeight) {
+      this.readerFontSize !== this.readerNameRulesFontSize || this.readerFontWeight !== this.readerNameRulesFontWeight ||
+      `${this.readerBodyFontMode}_${this.readerBodyFontFamily}` !== this.readerNameRulesBodyFont) {
       this.refreshReaderNameRules();
     }
     return this.readerNameRules;
@@ -25031,6 +25035,7 @@ ${leading}` : leading;
     this.readerNameRulesRevision = this.mimoVoicesRevision;
     this.readerNameRulesFontSize = this.readerFontSize;
     this.readerNameRulesFontWeight = this.readerFontWeight;
+    this.readerNameRulesBodyFont = `${this.readerBodyFontMode}_${this.readerBodyFontFamily}`;
     let rules: ReaderRegexFontRule[] = [];
     if (book) {
       try {
@@ -25041,6 +25046,12 @@ ${leading}` : leading;
     }
     if (this.book) {
       rules = rules.concat(PluginStyleRules.rulesFor(this.book, this.readerFontSize, this.readerFontWeight));
+    }
+    // 没另选字体的跟随正文；规则里的“全局”不是正文，正文单独选过字体时命中的字会变成另一款。
+    for (const rule of rules) {
+      if (rule.fontMode !== 'global') continue;
+      rule.fontMode = this.readerBodyFontMode;
+      rule.fontFamily = this.readerBodyFontFamily;
     }
     const signature = rules.length > 0 ? ReaderRegexFontCodec.encode(rules) : '';
     if (signature === this.readerNameSignature) return false;

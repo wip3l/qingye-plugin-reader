@@ -848,6 +848,28 @@ const mockPortBase = () => ({ isWebParseEnabled: () => true, platformName: () =>
   await assert.rejects(run('reader.setStyleRules', { rules: [good] }, { contentPipeline: true }), /正文处理函数/);
   await assert.rejects(run('reader.setStyleRules', { rules: [good] }, undefined, baseManifest), /reader\.style/);
   assert.equal((await run('reader.getStyleRules', {})).reason, 'noBook');
+
+  // 选字体：须用户点击，同一时间一个弹窗；规则里的 fontId 只收选出来的那种标识，空串等于没写
+  await assert.rejects(run('reader.pickFont', {}), /不支持选择字体/);
+  assert.equal((await run('env.info', {})).capabilities.styleRuleFont, false);
+  const asked = [];
+  let answer = { fontId: 'font_1', name: '行楷' };
+  port.pickPluginFont = async (spec) => { asked.push(spec); await Promise.resolve(); return answer; };
+  assert.equal((await run('env.info', {})).capabilities.styleRuleFont, true);
+  assert.deepEqual(await run('reader.pickFont', { label: ' 诗\n句 ' }), answer);
+  assert.deepEqual({ ...asked[0] }, { pluginId: 'io.test.style', pluginName: 'S', label: '诗 句' });
+  const first = run('reader.pickFont', {});
+  await assert.rejects(run('reader.pickFont', {}), /已有正在进行/);
+  await first;
+  answer = null;
+  assert.equal(await run('reader.pickFont', {}), null);
+  await assert.rejects(run('reader.pickFont', {}, { interactive: false }), /前台交互/);
+  await assert.rejects(run('reader.pickFont', {}, undefined, baseManifest), /reader\.style/);
+  await run('reader.setStyleRules', { rules: [{ id: 'a', pattern: 'x', fontId: 'font_1' }, { id: 'b', pattern: 'y', fontId: '' }] });
+  assert.deepEqual(Array.from(saved.at(-1)[2], (rule) => rule.fontId), ['font_1', undefined]);
+  for (const fontId of ['/data/a.ttf', 7, 'a'.repeat(65)]) {
+    await assert.rejects(run('reader.setStyleRules', { rules: [{ ...good, fontId }] }), /fontId/);
+  }
 }
 
 console.log('plugin-capability-guard-check passed');

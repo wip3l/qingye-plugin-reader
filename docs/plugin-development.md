@@ -319,7 +319,7 @@ my-plugin.qyplugin (ZIP)
 | `bookshelf.list` | `qingye.bookshelf.*`：读取书架列表、阅读进度与时长，打开书架上的书；并让 `reader.getToc` / `getBookInfo` 能查书架上别的书。私密书籍一律不可见 |
 | `annotations.read` | 调用 `qingye.reader.getAnnotations()` 读取当前书籍的划线与笔记 |
 | `annotations.write` | 调用 `qingye.reader.addAnnotation()` 为当前书籍创建划线与笔记 |
-| `reader.style` | `qingye.reader.setStyleRules` / `getStyleRules`：按正则给部分正文加字重、字号、颜色、缩进，不改文字；与 `reader.content` 互不包含，用户可单独关掉 |
+| `reader.style` | `qingye.reader.setStyleRules` / `getStyleRules` / `pickFont`：按正则给部分正文加字体、字重、字号、颜色、缩进，不改文字；与 `reader.content` 互不包含，用户可单独关掉 |
 | `tts` | 注册自定义朗读音色并接收待合成正文 |
 | `speech` | 用用户的朗读音色念一小段文字（`qingye.speech.*`） |
 | `audio.ambient` | 在后台托管最多 4 条循环白噪音/氛围音轨，可与听书/朗读/播客叠加混音（`qingye.audio.ambient.*`） |
@@ -555,10 +555,10 @@ def run_calc(payload):
 | `window.qingye.invoke(method, payload?, bytes?)` | 底层通用 RPC 调用（支持全部宿主方法名，如 `http.request`、`parser.css`、`crypto.hash` 等） |
 
 > [!IMPORTANT]
-> **HTML 面板用户手势门禁**：以下 17 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须由用户点击/触摸触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
-> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`source.restore`、`bookshelf.openBook`、`speech.speak`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`、`ui.verifyWeb`。
+> **HTML 面板用户手势门禁**：以下 18 个会触发系统交互、页面跳转或媒体拉起的接口，在 HTML 面板中**必须由用户点击/触摸触发**（页面初始化、定时器或后台消息回调中直接调用会被拒绝）：
+> `source.openSearch`、`source.setExploreFilter`、`source.openBook`、`source.restore`、`bookshelf.openBook`、`speech.speak`、`ui.pickFile`、`ui.openUrl`、`ui.openPanel`、`ui.readText`、`plugin.openRoute`、`plugin.install`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`reader.pickFont`、`ui.loginWeb`、`ui.verifyWeb`。
 >
-> 其中**打开类**接口——`source.openBook`、`bookshelf.openBook`、`source.restore`、`speech.speak`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`ui.loginWeb`、`ui.verifyWeb`——允许「点击后先做一段异步再打开」：用户真实点按（`click`、手指没有移动的抬起；键盘为非连发的 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点按即作废，下一次打开需要新的点按。滚动、滑动结束不算点按。典型写法：
+> 其中**打开类**接口——`source.openBook`、`bookshelf.openBook`、`source.restore`、`speech.speak`、`source.openSearch`、`source.setExploreFilter`、`ui.openPanel`、`plugin.openRoute`、`video.player.play`、`ui.tabs.openSettings`、`network.requestDomain`、`reader.pickFont`、`ui.loginWeb`、`ui.verifyWeb`——允许「点击后先做一段异步再打开」：用户真实点按（`click`、手指没有移动的抬起；键盘为非连发的 Enter / 空格）后 **10 秒内可调用一次**，调用后这次点按即作废，下一次打开需要新的点按。滚动、滑动结束不算点按。典型写法：
 >
 > ```js
 > card.onclick = async () => {
@@ -653,6 +653,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | 1.1.6 | `source.invalidate` |
 | 1.1.8 | `kv.getMany` / `setMany` / `deleteMany`、`cache.*`、`http.clearCookies`、`reader.invalidateContent`、正文处理的 `deferred` |
 | 1.1.8 之后 | `env.run` / `network`、`http.cancel` / `stream` / `batchStream` / `download` / `cookieNames`、`ws.open`、`fs.appendBytes`、`env.info().hostVersion`、`reader.getLastBookContext` / `getToc` / `getBookInfo` / `getChapterText` / `peekChapters` / `getContentTask` / `addAnnotations` / `deleteAnnotations` / `updateAnnotation` / `updateAnnotations`、正文处理的 `markerOffsets`、`bookshelf.*`、`ui.haptic`、`audio.player.setVolume` / `updateTrackSource`、`speech.*`、`tts.refreshVoices`、`source.restore`、`readerActions` 的 `stateHandler`、正文处理返回的 `titleInImage`、`invalidateContent` 的 `scope`、`reader.setStyleRules` / `getStyleRules`、`annotationClick` 返回的 `sheet`、阅读事件 `annotationClick`、`shelfAdd` / `shelfRemove`、`progressSave` 与 `ttsStart` 等朗读事件 |
+| 1.1.9 之后 | `reader.pickFont` 与样式规则的 `fontId` |
 
 - 运行时判断用 `env.info().capabilities`：1.1.8 及以后新增的能力都有标记，键不存在就是不支持。更早的接口用 `typeof qingye.kv?.deletePrefix === 'function'` 这类写法判断。
 - `manifest.minAppVersion` 目前只是声明，**宿主安装时不检查**，不能靠它挡住旧版本；必须用新接口的插件，请在插件里判断能力并给出提示。
@@ -663,7 +664,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | --- | --- | --- |
 | `qingye.env.network()` | 无 | 当前网络 `{ online, type, metered }`：`type` 为 `wifi` / `cellular` / `ethernet` / `other` / `none`，`metered` 表示按流量计费。大文件预取前先看一眼 |
 | `qingye.env.run()` | 无 | 仅后台脚本。这次调用的 `{ runId, deadlineAt, remainingMs, cancelled }`：长活开始下一段之前看一眼，时间不够或 `cancelled` 为 `true` 就存好进度返回。超时或被取消时，正在进行的网络请求会一并断开 |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.8`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`commentCardOnly`（见 6.4）、`shelfEvents`、`progressEvents`（见 6.13）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.8`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`commentCardOnly`（见 6.4）、`shelfEvents`、`progressEvents`（见 6.13）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -957,7 +958,8 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.reader.invalidateContent({ chapterIndex?, scope? })` | `reader.content` | 让当前书的某一章（省略为当前阅读章节）重新走一遍正文处理并就地重排；`scope: "loaded"` 时连同已经处理好、缓存着的其他章一起（换风格、改选项后前后章保持一致，不会重刷整本书），这时不看 `chapterIndex`，整次算一次调用。返回是否受理（没有打开书、章节越界、插件没有 `contentProcessor` 时为 `false`）。每分钟最多 `20` 次；正文处理函数及其 `deferred` 函数里不能调用。能力标记 `capabilities.readerInvalidateContent` |
 | `qingye.reader.getAnnotations(chapterIndex?)` | `annotations.read` | 默认 `-1` 读取全书；返回 `{ id, chapterIndex, chapterTitle, selectedText, noteText, color, createdAt, style, own, opacity, startOffset, endOffset, excerpt, listed, prefix, suffix, underlineWidth, userEdited }[]`，`own` 表示是本插件创建的，`excerpt` 表示收进了「我的摘录」，`userEdited` 表示读者改过这条插件画的线（颜色、样式、笔记或摘录） |
 | `qingye.reader.setStyleRules(rules, { bookUrl? }?)` | `reader.style` | 整组替换本插件的正文样式规则（见 6.3「局部样式」），返回同 `getStyleRules()`。最多 `20` 条，有一条不对就整组拒绝，原来的继续用；和现有的一样时不重排。每分钟最多 `20` 次，正文处理函数里不能调用 |
-| `qingye.reader.getStyleRules()` | `reader.style` | 规则在打开着的这本书上生效没有：`{ active, reason, rules: [{ id, active, reason }] }` |
+| `qingye.reader.getStyleRules()` | `reader.style` | 规则在打开着的这本书上生效没有：`{ active, reason, rules: [{ id, active, reason, fontMissing }] }` |
+| `qingye.reader.pickFont({ label? }?)` | `reader.style` | 让读者从已导入的字体里选一款给样式规则用，须由用户点击触发。返回 `{ fontId, name }`，取消返回 `null`（见 6.3「局部样式」） |
 | `qingye.reader.addAnnotation(spec)` | `annotations.write` | 创建划线/笔记。`spec`: `{ selectedText (或 bookText), noteText? (或 content?), chapterIndex?, chapterTitle?, color?, startOffset?, endOffset?, excerpt?, style?, prefix?, suffix? }`，返回 `boolean`。`style`：`solid` / `wavy` / `dashed` / `bg`（默认）/ `text`；`color` 可写 `#RRGGBB`、`#RRGGBBAA`、`rgba()`；`opacity`（`0.1–1`）与 `underlineWidth`（`0.5–4` vp，省略时跟随字号）用来画更淡更细的线；`listed: false` 的划线只画在正文里，不进划线列表、统计、导出与票根（带笔记或收进摘录的照常列出），读者自己划的线也不会与它合并；`prefix` / `suffix` 是紧挨着原文的前后文（各取 16 字），同样的句子出现多次时用来认准位置。宿主会记下是哪个插件创建的（随备份与云同步保留），卸载插件时询问用户是否一并删除 |
 | `qingye.reader.deleteAnnotation(id)` | `annotations.write` | 删除当前书籍中指定 `id` 的划线/笔记，返回 `boolean` |
 | `qingye.reader.addAnnotations(specs)` / `deleteAnnotations(ids)` | `annotations.write` | 批量增删，一次写库、阅读页只重画一次；一章要画几十条线时用它，不要逐条 `addAnnotation`。`addAnnotations` 一次最多 `200` 条，要么全部写入要么都不写，返回各条的 `id`（没有原文的为 `null`）；`deleteAnnotations` 返回实际删掉的条数。能力标记 `capabilities.annotationBatch` |
@@ -1424,7 +1426,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
     { id: 'letter', pattern: '(?<=^|\\n)[　 ]*(见字如面|此致|敬礼)[^\\n]*', sizeScale: 0.95, indent: 0 }
   ]);
   ```
-  - 规则的字段（`weight`、`sizeScale`、`indent`、`color`、`highlight` 至少写一项，没写的跟随读者设置）：
+  - 规则的字段（`weight`、`sizeScale`、`indent`、`color`、`highlight`、`fontId` 至少写一项，没写的跟随读者设置）：
 
     | 字段 | 说明 |
     | --- | --- |
@@ -1436,7 +1438,16 @@ playBtn.onclick = () => window.qingye.video.player.play({
     | `indent` | 以命中文字开头的段落，段首缩进几个字，`0–4` 的整数 |
     | `color` / `colorDark` | 文字颜色，`#RRGGBB`；深色模式没写 `colorDark` 时也用 `color`，不能只写 `colorDark` |
     | `highlight` / `highlightDark` | 底色，写法同上 |
+    | `fontId` | 读者用 `reader.pickFont()` 选的字体，见下 |
 
+  - **字体由读者选**（能力标记 `capabilities.styleRuleFont`）：在按钮点击里调用 `pickFont`，宿主弹出已导入的字体，读者选好后返回 `{ fontId, name }`；取消返回 `null`。插件拿不到字体文件、路径，也看不到读者还装了哪些字体。
+    ```js
+    const picked = await qingye.reader.pickFont({ label: '诗句' });   // label 显示在弹窗标题里，最多 20 字
+    if (picked) await qingye.kv.set('verseFont', picked);             // 换书、重启后都能接着用
+    ```
+    - 选了「跟随正文」时 `fontId` 是空串，原样写进规则就行，等于没写。
+    - 标识只在这台设备、这个插件里有效。字体被删掉或标识认不出时，这条规则改用正文字体，颜色、字重等照常，`getStyleRules()` 里这条的 `fontMissing` 为 `true`；字体装回来又会用上。不会因此拒绝整组规则。
+  - 段评气泡不算正文：段末挂着气泡的那一段，`(?=\n|$)` 照样配得上，气泡也不会被染色。
   - 规则按插件单独保存，每次整组替换，升级后再设一遍不会重复；`{ bookUrl }` 给某一本书单独设一组，那本书就不再用通用的那组，最多记 `100` 本。卸载插件时清掉。
   - 正则是 JavaScript 语法，按 `g` 对着正文配，段与段之间是 `\n`，段首通常带着缩进用的全角空格：
     - `^` 和 `$` 认的是整段文字的开头和结尾，**不是每一段的**。要从段首配起写 `(?<=^|\n)[　 ]*`，不要写 `^`。

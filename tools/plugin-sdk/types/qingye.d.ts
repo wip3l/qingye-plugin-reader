@@ -106,6 +106,8 @@ export interface QingyeEnvInfo {
     readerActionState?: boolean;
     /** `reader.setStyleRules` / `getStyleRules`。 */
     styleRules?: boolean;
+    /** `reader.pickFont` 与样式规则的 `fontId`。 */
+    styleRuleFont?: boolean;
     /** `annotationClick` 可以返回 `{ sheet }`，由宿主弹「划线想法」面板。 */
     annotationSheet?: boolean;
   };
@@ -1630,6 +1632,8 @@ export interface QingyeHostNamespace {
     setStyleRules(rules: QingyeStyleRule[], options?: { bookUrl?: string }): QingyeStyleState;
     /** 规则在打开着的这本书上生效没有。 */
     getStyleRules(): QingyeStyleState;
+    /** 让读者从已导入的字体里选一款给样式规则用；仅限用户前台交互时调用。取消返回 `null`。 */
+    pickFont(options?: { label?: string }): QingyeFontChoice | null;
     /** 本插件在当前书某一章的后台补全状态（需 `reader.content`）；没跑过时为 null。省略章节指当前阅读章节。 */
     getContentTask(chapterIndex?: number): QingyeContentTaskState | null;
     getAnnotations(chapterIndex?: number): QingyeAnnotationItem[];
@@ -1992,6 +1996,8 @@ export interface QingyeWebPanelBridge {
     /** 见后台版 `reader.setStyleRules`。 */
     setStyleRules(rules: QingyeStyleRule[], options?: { bookUrl?: string }): Promise<QingyeStyleState>;
     getStyleRules(): Promise<QingyeStyleState>;
+    /** 须由用户点击触发（点击后 10 秒内的异步链也可，一次点击一次）。见后台版 `reader.pickFont`。 */
+    pickFont(options?: { label?: string }): Promise<QingyeFontChoice | null>;
     getContentTask(chapterIndex?: number): Promise<QingyeContentTaskState | null>;
     getAnnotations(chapterIndex?: number): Promise<QingyeAnnotationItem[]>;
     addAnnotation(spec: QingyeAddAnnotationSpec): Promise<boolean>;
@@ -2255,7 +2261,7 @@ export interface ReaderActionHandlerRequest {
   bookType: 'text' | 'epub' | 'comic' | 'pdf';
 }
 
-/** 正文局部样式；`weight`、`sizeScale`、`indent`、`color`、`highlight` 至少写一项，没写的跟随读者设置。 */
+/** 正文局部样式；`weight`、`sizeScale`、`indent`、`color`、`highlight`、`fontId` 至少写一项，没写的跟随读者设置。 */
 export interface QingyeStyleRule {
   /** 本插件内不能重复；字母、数字、`_`、`.`、`-`，最多 64 个字符 */
   id: string;
@@ -2274,6 +2280,14 @@ export interface QingyeStyleRule {
   colorDark?: string;
   highlight?: string;
   highlightDark?: string;
+  /** `reader.pickFont` 返回的标识；空串等于没写，字体不在了时用正文字体 */
+  fontId?: string;
+}
+
+/** 读者选的字体。`fontId` 为空串是选了「跟随正文」。标识只在这台设备、这个插件里有效。 */
+export interface QingyeFontChoice {
+  fontId: string;
+  name: string;
 }
 
 export interface QingyeStyleState {
@@ -2282,7 +2296,13 @@ export interface QingyeStyleState {
   /** `''` 正常；`noBook` 没打开书；`denied` 用户关掉了；`bookOff` 本书停用了插件；`notApplied` 阅读页还没用上，漫画、PDF、文件排版的 EPUB 一直是它 */
   reason: '' | 'noBook' | 'denied' | 'bookOff' | 'notApplied';
   /** `slow`：匹配太慢，应用这次运行期间不再用它 */
-  rules: { id: string; active: boolean; reason: '' | 'slow' }[];
+  rules: {
+    id: string;
+    active: boolean;
+    reason: '' | 'slow';
+    /** 写了 `fontId` 但那款字体不在了，正在用正文字体；`capabilities.styleRuleFont` 之前的宿主没有这一项 */
+    fontMissing?: boolean;
+  }[];
 }
 
 /** `readerActions[].stateHandler` 的入参。 */

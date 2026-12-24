@@ -501,7 +501,7 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['bookshelf.list', '读取书架上书籍的书名、作者、目录、阅读进度与时长，并替你打开其中一本（不含私密书籍）'],
   ['annotations.read', '读取当前书籍的划线与笔记'],
   ['annotations.write', '在当前书籍中创建划线或笔记'],
-  ['reader.style', '按它给的规则改变部分正文的字重、字号、颜色和缩进（不改文字，也不动你自己的正则字体规则）'],
+  ['reader.style', '按它给的规则改变部分正文的字体、字重、字号、颜色和缩进（不改文字，也不动你自己的正则字体规则）'],
   ['tts', '提供朗读音色，接收待朗读的正文'],
   ['speech', '用你的朗读音色念出插件给的一小段文字（选了在线音色时，文字会发给那个音色的服务）'],
   ['audio.ambient', '在后台播放白噪音或氛围音，可与听书/朗读叠加混音'],

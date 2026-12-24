@@ -1075,6 +1075,8 @@ export interface PluginStyleRule {
   highlightDark?: string;
   /** 以命中文字开头的段落的段首缩进字符数。 */
   indent?: number;
+  /** reader.pickFont 给的字体标识；认不出或字体已删时用正文字体，其余样式照常。 */
+  fontId?: string;
 }
 
 export interface PluginStyleRuleState {
@@ -1082,6 +1084,21 @@ export interface PluginStyleRuleState {
   active: boolean;
   /** slow：匹配太慢，这次运行里不再用它。 */
   reason: string;
+  /** 写了 fontId，但那款字体不在了（或不是本机选的），正在用正文字体。 */
+  fontMissing: boolean;
+}
+
+export interface PluginFontPickRequest {
+  pluginId: string;
+  pluginName: string;
+  /** 给什么文字选，已清洗，可能为空。 */
+  label: string;
+}
+
+/** 用户选的字体。fontId 为空是选了“跟随正文”。插件拿不到文件路径，也看不到其他字体。 */
+export interface PluginFontChoice {
+  fontId: string;
+  name: string;
 }
 
 export interface PluginStyleState {
@@ -1219,6 +1236,8 @@ export interface PluginEngineHostPort {
   getPluginStyleState?(pluginId: string): Promise<PluginStyleState>;
   /** 卸载时清掉。 */
   clearPluginStyleRules?(pluginId: string): Promise<void>;
+  /** 弹出已导入字体的列表让用户选一款；取消返回 null。 */
+  pickPluginFont?(spec: PluginFontPickRequest): Promise<PluginFontChoice | null>;
   /** 本插件在当前书某一章的后台补全状态；chapterIndex 为 -1 时指当前阅读章节。 */
   getContentTask?(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null>;
   getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]>;

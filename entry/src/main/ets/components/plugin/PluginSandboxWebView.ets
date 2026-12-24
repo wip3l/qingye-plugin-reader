@@ -621,6 +621,7 @@ ${backgroundRule}body {
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
     'network.requestDomain': 1,
+    'reader.pickFont': 1,
     'ui.loginWeb': 1,
     'ui.verifyWeb': 1,
     'speech.speak': 1
@@ -896,6 +897,7 @@ ${backgroundRule}body {
     'video.player.play': 1,
     'ui.tabs.openSettings': 1,
     'network.requestDomain': 1,
+    'reader.pickFont': 1,
     'ui.loginWeb': 1,
     'ui.verifyWeb': 1,
     'speech.speak': 1
@@ -1218,6 +1220,12 @@ ${backgroundRule}body {
         return invoke('reader.setStyleRules', Object.assign({}, options || {}, { rules: rules || [] }));
       },
       getStyleRules: function() { return invoke('reader.getStyleRules', {}); },
+      pickFont: function(options) {
+        if (!takeGesture('reader.pickFont')) {
+          return Promise.reject(new Error('reader.pickFont 必须在用户点击等交互中调用'));
+        }
+        return invoke('reader.pickFont', options || {});
+      },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
       addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
       deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
