@@ -434,8 +434,9 @@ const char* kJsPrelude = R"JS(
       getToc: (options) => call('reader.getToc', typeof options === 'string' ? { bookUrl: options } : (options || {})),
       getBookInfo: (options) => call('reader.getBookInfo',
         typeof options === 'string' ? { bookUrl: options } : (options || {})),
-      getChapterText: (chapterIndex) => call('reader.getChapterText', { chapterIndex }),
-      peekChapters: (chapterIndexes) => call('reader.peekChapters', { chapterIndexes: chapterIndexes || [] }),
+      getChapterText: (chapterIndex, options) => call('reader.getChapterText', { ...(options || {}), chapterIndex }),
+      peekChapters: (chapterIndexes, options) => call('reader.peekChapters',
+        { ...(options || {}), chapterIndexes: chapterIndexes || [] }),
       getContentTask: (chapterIndex) => call('reader.getContentTask',
         chapterIndex === undefined || chapterIndex === null ? {} : { chapterIndex: Number(chapterIndex) }),
       invalidateContent: (options) => call('reader.invalidateContent',
@@ -444,6 +445,7 @@ const char* kJsPrelude = R"JS(
       getStyleRules: () => call('reader.getStyleRules', {}),
       pickFont: (options) => call('reader.pickFont', options || {}),
       getAnnotations: (chapterIndex = -1) => call('reader.getAnnotations', { chapterIndex }),
+      listAnnotations: (options) => call('reader.listAnnotations', options || {}),
       addAnnotation: (spec) => call('reader.addAnnotation', spec || {}),
       deleteAnnotation: (id) => call('reader.deleteAnnotation', { id: String(id ?? '') }),
       addAnnotations: (specs) => call('reader.addAnnotations', { annotations: specs || [] }),
@@ -456,6 +458,8 @@ const char* kJsPrelude = R"JS(
     bookshelf: Object.freeze({
       list: (options) => call('bookshelf.list', options || {}),
       has: (bookUrl) => call('bookshelf.has', { bookUrl: String(bookUrl ?? '') }),
+      getReadingStats: (options) => call('bookshelf.getReadingStats', options || {}),
+      getReadingSessions: (options) => call('bookshelf.getReadingSessions', options || {}),
       openBook: (bookUrl, options) => call('bookshelf.openBook', { ...(options || {}), bookUrl: String(bookUrl ?? '') })
     }),
     source: Object.freeze({

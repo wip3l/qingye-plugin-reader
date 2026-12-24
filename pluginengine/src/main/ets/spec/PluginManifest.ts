@@ -9,7 +9,9 @@ export type PluginPermission =
   | 'reader.content'
   | 'bookshelf.read'
   | 'bookshelf.list'
+  | 'bookshelf.stats'
   | 'annotations.read'
+  | 'annotations.list'
   | 'annotations.write'
   | 'reader.style'
   | 'tts'
@@ -47,7 +49,9 @@ export const KNOWN_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set<string>([
   'reader.content',
   'bookshelf.read',
   'bookshelf.list',
+  'bookshelf.stats',
   'annotations.read',
+  'annotations.list',
   'annotations.write',
   'reader.style',
   'tts',
@@ -397,10 +401,12 @@ export interface PluginExporterContribution {
 
 /** annotationClick 只发给画了这条划线的插件，返回 true 表示已处理，宿主不再弹划线菜单。 */
 export type PluginReaderEventName = 'bookOpen' | 'chapterChange' | 'bookClose' | 'annotationClick' |
-  'ttsStart' | 'ttsPause' | 'ttsResume' | 'ttsChapterChange' | 'ttsStop' | 'shelfAdd' | 'shelfRemove' | 'progressSave';
+  'ttsStart' | 'ttsPause' | 'ttsResume' | 'ttsChapterChange' | 'ttsStop' | 'shelfAdd' | 'shelfRemove' |
+  'progressSave' | 'bookSourceChange' | 'annotationChange';
 
 const READER_EVENT_NAMES: PluginReaderEventName[] = ['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
-  'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove', 'progressSave'];
+  'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove',
+  'progressSave', 'bookSourceChange', 'annotationChange'];
 
 export interface PluginReaderEventsContribution {
   events: PluginReaderEventName[];
@@ -499,7 +505,9 @@ export const PLUGIN_PERMISSION_LABELS: ReadonlyMap<PluginPermission, string> = n
   ['reader.content', '读取并改写正在阅读的章节正文'],
   ['bookshelf.read', '读取当前书籍的书名、作者、书籍地址与章节名'],
   ['bookshelf.list', '读取书架上书籍的书名、作者、目录、阅读进度与时长，并替你打开其中一本（不含私密书籍）'],
+  ['bookshelf.stats', '读取你的阅读统计：每天、每个时段、每本书读了多久，每次从几点读到几点（不含私密书籍）'],
   ['annotations.read', '读取当前书籍的划线与笔记'],
+  ['annotations.list', '读取你在所有书里的划线、笔记与摘录（不含私密书籍）'],
   ['annotations.write', '在当前书籍中创建划线或笔记'],
   ['reader.style', '按它给的规则改变部分正文的字体、字重、字号、颜色和缩进（不改文字，也不动你自己的正则字体规则）'],
   ['tts', '提供朗读音色，接收待朗读的正文'],

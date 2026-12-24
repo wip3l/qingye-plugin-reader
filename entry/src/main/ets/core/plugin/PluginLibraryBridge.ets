@@ -5,6 +5,10 @@ import {
   PluginBookContext,
   PluginBookInfo,
   PluginChapterText,
+  PluginReadingSessionPage,
+  PluginReadingSessionsRequest,
+  PluginReadingStats,
+  PluginReadingStatsRequest,
   PluginShelfBook,
   PluginShelfPage,
   PluginShelfRequest,
@@ -21,9 +25,13 @@ import { LocalBookService } from '../book/LocalBookService';
 import { LocalChapterContentLoader } from '../book/LocalChapterContentLoader';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { ReaderContentPreprocessor } from '../concurrency/ReaderContentPreprocessor';
+import { readStatsTracker, ReadStatsTracker } from '../stats/ReadStatsTracker';
 import { PluginEpubMetadata, PluginEpubMetadataFields } from './PluginEpubMetadata';
 import { PluginReaderEventBridge } from './PluginReaderEventBridge';
 import { PluginReaderSession, PluginReaderSnapshot } from './PluginReaderSession';
+import { PluginReadingStatsBuilder } from './PluginReadingStatsBuilder';
+import { PluginShelfCover } from './PluginShelfCover';
+import { PluginWorkId } from './PluginWorkId';
 
 const HOST_MARKER_RE: RegExp = /\[\[LEGADO_[^\]]*\]\]/g;
 /** 一次取章节正文的总字数上限；超出的章节只给章名，插件分批再取。 */
@@ -52,7 +60,8 @@ export class PluginLibraryBridge {
       chapterCount: outline.count,
       prevChapterTitle: outline.prevTitle,
       nextChapterTitle: outline.nextTitle,
-      open: PluginReaderSession.isOpen(book.bookUrl)
+      open: PluginReaderSession.isOpen(book.bookUrl),
+      workId: PluginWorkId.of(book)
     };
   }
 
@@ -104,7 +113,7 @@ export class PluginLibraryBridge {
     });
   }
 
-  static async info(context: Context, bookUrl: string, allowShelf: boolean): Promise<PluginBookInfo> {
+  static async info(context: Context, bookUrl: string, allowShelf: boolean, pluginId: string): Promise<PluginBookInfo> {
     const target = await PluginLibraryBridge.resolve(context, bookUrl, allowShelf);
     const book = target.book;
     const isLocal = book.origin === LocalBookService.ORIGIN;
@@ -129,7 +138,9 @@ export class PluginLibraryBridge {
       latestChapterTitle: book.latestChapterTitle,
       isbn: metadata.isbn,
       language: metadata.language,
-      publisher: metadata.publisher
+      publisher: metadata.publisher,
+      coverUrl: PluginShelfCover.urlOf(pluginId, book),
+      workId: PluginWorkId.of(book)
     };
   }
 
@@ -147,10 +158,17 @@ export class PluginLibraryBridge {
     return PluginEpubMetadata.parse('');
   }
 
-  /** 当前书若干章的原文，替换净化后、插件处理前，与 contentProcessor 收到的 text 一致（去掉了图片等宿主标记）。 */
-  static async chapterTexts(context: Context, indexes: number[]): Promise<PluginChapterText[]> {
-    const snapshot = PluginLibraryBridge.snapshot();
-    if (!snapshot) return [];
+  /** 面板来取的封面：插件看得到的书才给，看不到、没有封面或取不到都为 null。 */
+  static async coverBytes(context: Context, bookUrl: string, allowShelf: boolean): Promise<Uint8Array | null> {
+    const target = await PluginLibraryBridge.resolve(context, bookUrl, allowShelf);
+    return await PluginShelfCover.load(context, target.book);
+  }
+
+  /** 若干章的原文，替换净化后、插件处理前，与 contentProcessor 收到的 text 一致（去掉了图片等宿主标记）。 */
+  static async chapterTexts(context: Context, indexes: number[], bookUrl: string,
+    allowShelf: boolean): Promise<PluginChapterText[]> {
+    if (!bookUrl && !PluginLibraryBridge.snapshot()) return [];
+    const snapshot = await PluginLibraryBridge.resolve(context, bookUrl, allowShelf);
     const book = snapshot.book;
     const db = await PluginLibraryBridge.db(context);
     const rules = ReaderReplaceRuleStore.rulesForBook(await ReaderReplaceRuleStore.load(context), book);
@@ -176,7 +194,30 @@ export class PluginLibraryBridge {
     return out;
   }
 
-  static async shelf(context: Context, request: PluginShelfRequest): Promise<PluginShelfPage> {
+  static async readingStats(context: Context, request: PluginReadingStatsRequest): Promise<PluginReadingStats> {
+    const db = await PluginLibraryBridge.statsDb(context);
+    const rows = await db.getReadStatsSpans(ReadStatsTracker.dayKeyOf(request.from), ReadStatsTracker.dayKeyOf(request.to - 1),
+      await PluginLibraryBridge.ownerId(context), request.bookUrl, request.includeHours ? 'quarter' : 'day');
+    return PluginReadingStatsBuilder.stats(rows, request.includeHours, request.includeBooks);
+  }
+
+  static async readingSessions(context: Context, request: PluginReadingSessionsRequest): Promise<PluginReadingSessionPage> {
+    const db = await PluginLibraryBridge.statsDb(context);
+    const rows = await db.getReadStatsSpans(ReadStatsTracker.dayKeyOf(request.from), ReadStatsTracker.dayKeyOf(request.to - 1),
+      await PluginLibraryBridge.ownerId(context), request.bookUrl, 'record');
+    return PluginReadingStatsBuilder.sessions(rows, request.offset, request.limit);
+  }
+
+  /** 正在读的这一段还没入库，先结算再查。 */
+  private static async statsDb(context: Context): Promise<AppDatabase> {
+    const db = await PluginLibraryBridge.db(context);
+    await readStatsTracker.flushAndWait().catch((error: Error): void => {
+      console.warn('[PluginLibraryBridge] 结算阅读时长失败:', error);
+    });
+    return db;
+  }
+
+  static async shelf(context: Context, request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage> {
     const db = await PluginLibraryBridge.db(context);
     // 库里已按最近阅读时间倒序。
     const books = (await db.getAllBooks()).filter((book: Book): boolean => PluginLibraryBridge.isVisible(book) &&
@@ -205,7 +246,10 @@ export class PluginLibraryBridge {
           latestChapterTitle: book.latestChapterTitle,
           started: started,
           reachedLastChapter: started && book.totalChapterNum > 0 && book.durChapterIndex >= book.totalChapterNum - 1,
-          lastReadAt: started ? book.durChapterTime : 0
+          lastReadAt: started ? book.durChapterTime : 0,
+          wordCount: book.wordCount || '',
+          coverUrl: PluginShelfCover.urlOf(pluginId, book),
+          workId: PluginWorkId.of(book)
         };
         if (request.includeReadTime) item.readMs = readMs.get(book.bookUrl) || 0;
         return item;

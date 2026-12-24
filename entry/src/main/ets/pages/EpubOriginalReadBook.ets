@@ -119,6 +119,7 @@ import { fileUri } from '../platform/FileUri';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/EpubFixedLayout';
 import { PluginProgressEvents, PluginSavedPosition } from '../core/plugin/PluginProgressEvents';
+import { PluginAnnotationEvents } from '../core/plugin/PluginAnnotationEvents';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
 import { PluginAnnotationClickReply, PluginThoughtSheet } from '../core/plugin/PluginThoughtSheet';
 import { ReaderThoughtSheet } from '../components/reader/ReaderThoughtSheet';
@@ -1352,6 +1353,8 @@ struct EpubOriginalReadBookPage {
       HdsFeedback.showToast('划线保存失败');
       return;
     }
+    PluginAnnotationEvents.changed(this.book, 'add', [annotation]);
+    PluginAnnotationEvents.changed(this.book, 'delete', overlaps);
     const removed = new Set<number>(overlaps.map((item: BookAnnotation): number => item.id));
     this.annotations = this.annotations.filter((item: BookAnnotation) => !removed.has(item.id));
     this.annotations.push(annotation);
@@ -1462,7 +1465,7 @@ struct EpubOriginalReadBookPage {
   }
 
   private async saveAnnotation(annotation: BookAnnotation): Promise<void> {
-    if (annotation.sourcePluginId) annotation.userEdited = true;
+    BookAnnotation.markUserEdited(annotation);
     try {
       await appDb.updateBookAnnotation(annotation);
     } catch (error) {
@@ -1470,6 +1473,7 @@ struct EpubOriginalReadBookPage {
       HdsFeedback.showToast('划线保存失败');
       return;
     }
+    PluginAnnotationEvents.changed(this.book, 'update', [annotation]);
     ReaderAnnotationShare.notifyExcerptsChanged();
   }
 
@@ -1505,6 +1509,7 @@ struct EpubOriginalReadBookPage {
       console.error('[EpubOriginal] delete annotation failed:', error);
       return false;
     }
+    PluginAnnotationEvents.changed(this.book, 'delete', [annotation]);
     if (this.annotationActive?.id === annotation.id) {
       this.annotationMode = ReaderAnnotationLayerMode.NONE;
       this.annotationActive = null;

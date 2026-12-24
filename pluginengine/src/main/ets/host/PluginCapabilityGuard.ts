@@ -182,12 +182,15 @@ const METHOD_REQUIRED_PERMISSION: ReadonlyMap<string, PluginPermission> = new Ma
   ['bookshelf.list', 'bookshelf.list'],
   ['bookshelf.openBook', 'bookshelf.list'],
   ['bookshelf.has', 'bookshelf.read'],
+  ['bookshelf.getReadingStats', 'bookshelf.stats'],
+  ['bookshelf.getReadingSessions', 'bookshelf.stats'],
   ['reader.invalidateContent', 'reader.content'],
   ['reader.setStyleRules', 'reader.style'],
   ['reader.getStyleRules', 'reader.style'],
   ['reader.pickFont', 'reader.style'],
   ['reader.getContentTask', 'reader.content'],
   ['reader.getAnnotations', 'annotations.read'],
+  ['reader.listAnnotations', 'annotations.list'],
   ['reader.addAnnotation', 'annotations.write'],
   ['reader.deleteAnnotation', 'annotations.write'],
   ['reader.addAnnotations', 'annotations.write'],
@@ -296,6 +299,13 @@ const MAX_BATCH_KEYS: number = 500;
 const MAX_PLUGIN_TOC_ENTRIES: number = 20000;
 const MAX_PLUGIN_SHELF_PAGE: number = 500;
 const MAX_PLUGIN_PEEK_CHAPTERS: number = 10;
+const DAY_MS: number = 24 * 3600 * 1000;
+const DEFAULT_READING_RANGE_DAYS: number = 30;
+/** 按天合计的结果小，放宽到三年；会话是逐条记录并出来的，只给一个季度。 */
+const MAX_READING_STATS_DAYS: number = 1100;
+const MAX_READING_SESSION_DAYS: number = 92;
+const MAX_READING_SESSION_PAGE: number = 500;
+const MAX_ANNOTATION_PAGE: number = 500;
 const MAX_ANNOTATION_BATCH: number = 200;
 const MAX_STYLE_RULES: number = 20;
 const MAX_STYLE_PATTERN: number = 300;
@@ -375,6 +385,23 @@ export function clampPluginInteger(raw: unknown, fallback: number, min: number, 
 
 export function normalizePluginBookUrl(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function normalizePluginTimestamp(raw: unknown, label: string, fallback: number): number {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 8.64e15) {
+    throw new Error(`${label} 必须是毫秒时间戳`);
+  }
+  return Math.floor(raw);
+}
+
+/** 阅读统计的时间范围：to 省略为现在，from 省略为再往前 30 天。 */
+export function normalizePluginReadingRange(rawFrom: unknown, rawTo: unknown, method: string, maxDays: number): number[] {
+  const to = normalizePluginTimestamp(rawTo, `${method} 的 to`, Date.now() + 1);
+  const from = normalizePluginTimestamp(rawFrom, `${method} 的 from`, Math.max(0, to - DEFAULT_READING_RANGE_DAYS * DAY_MS));
+  if (from >= to) throw new Error(`${method} 的 from 必须早于 to`);
+  if (to - from > maxDays * DAY_MS) throw new Error(`${method} 一次最多查 ${maxDays} 天`);
+  return [from, to];
 }
 
 /** 章节序号列表：去重、保持顺序，一次最多 10 章。 */
@@ -3310,8 +3337,20 @@ export class PluginHostDispatcher {
               readerChapterText: Boolean(this.port.getChapterTexts),
               // qingye.bookshelf（需 bookshelf.list）
               bookshelfList: Boolean(this.port.listShelfBooks),
+              // getChapterText / peekChapters 的 bookUrl
+              chapterTextByBook: Boolean(this.port.getChapterTexts),
+              // bookshelf.list 的 coverUrl、wordCount 与 getBookInfo 的 coverUrl
+              shelfCover: Boolean(this.port.listShelfBooks),
+              // 书架列表、书籍信息、上下文里的 workId，readerEvents 的 bookSourceChange
+              workId: Boolean(this.port.listShelfBooks),
+              // bookshelf.getReadingStats / getReadingSessions（需 bookshelf.stats）
+              readingStats: Boolean(this.port.getReadingStats),
               // reader.updateAnnotation(s)，getAnnotations 带 prefix / suffix / underlineWidth / userEdited
               annotationUpdate: Boolean(this.port.updateBookAnnotations),
+              // reader.listAnnotations（需 annotations.list），划线带 origin / updatedAt，readerEvents 的 annotationChange
+              annotationList: Boolean(this.port.listAnnotations),
+              // 划线的 listed: 'hidden'
+              annotationHidden: Boolean(this.port.listAnnotations),
               // readerEvents 的 shelfAdd / shelfRemove，上下文里的 inShelf，bookshelf.has
               shelfEvents: Boolean(this.port.isBookOnShelf),
               // readerEvents 的 progressSave
@@ -3909,19 +3948,21 @@ export class PluginHostDispatcher {
       case 'reader.getBookInfo': {
         if (!this.port.getBookInfo) throw new Error('当前环境不支持读取书籍信息');
         const info = await this.port.getBookInfo(normalizePluginBookUrl(meta['bookUrl']),
-          manifest.permissions.includes('bookshelf.list'));
+          manifest.permissions.includes('bookshelf.list'), manifest.id);
         return { metaJson: JSON.stringify(info) };
       }
 
       case 'reader.getChapterText': {
         if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
-        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes([meta['chapterIndex']]));
+        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes([meta['chapterIndex']]),
+          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'));
         return { metaJson: JSON.stringify(texts[0] ? texts[0].text : null) };
       }
 
       case 'reader.peekChapters': {
         if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
-        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes(meta['chapterIndexes']));
+        const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes(meta['chapterIndexes']),
+          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'));
         return { metaJson: JSON.stringify(texts) };
       }
 
@@ -3932,8 +3973,36 @@ export class PluginHostDispatcher {
           limit: clampPluginInteger(meta['limit'], 100, 1, MAX_PLUGIN_SHELF_PAGE),
           startedOnly: meta['startedOnly'] === true,
           includeReadTime: meta['includeReadTime'] === true
-        });
+        }, manifest.id);
         return { metaJson: JSON.stringify(page) };
+      }
+
+      case 'bookshelf.getReadingStats': {
+        if (!this.port.getReadingStats) throw new Error('当前环境不支持读取阅读统计');
+        const range = normalizePluginReadingRange(meta['from'], meta['to'], method, MAX_READING_STATS_DAYS);
+        return {
+          metaJson: JSON.stringify(await this.port.getReadingStats({
+            from: range[0],
+            to: range[1],
+            bookUrl: normalizePluginBookUrl(meta['bookUrl']),
+            includeHours: meta['includeHours'] === true,
+            includeBooks: meta['includeBooks'] === true
+          }))
+        };
+      }
+
+      case 'bookshelf.getReadingSessions': {
+        if (!this.port.getReadingSessions) throw new Error('当前环境不支持读取阅读统计');
+        const range = normalizePluginReadingRange(meta['from'], meta['to'], method, MAX_READING_SESSION_DAYS);
+        return {
+          metaJson: JSON.stringify(await this.port.getReadingSessions({
+            from: range[0],
+            to: range[1],
+            bookUrl: normalizePluginBookUrl(meta['bookUrl']),
+            limit: clampPluginInteger(meta['limit'], 100, 1, MAX_READING_SESSION_PAGE),
+            offset: clampPluginInteger(meta['offset'], 0, 0, Number.MAX_SAFE_INTEGER)
+          }))
+        };
       }
 
       case 'bookshelf.has': {
@@ -4030,6 +4099,21 @@ export class PluginHostDispatcher {
         return { metaJson: JSON.stringify(list) };
       }
 
+      case 'reader.listAnnotations': {
+        if (!this.port.listAnnotations) throw new Error('当前环境不支持跨书读取划线');
+        const page = await this.port.listAnnotations({
+          bookUrl: normalizePluginBookUrl(meta['bookUrl']),
+          from: normalizePluginTimestamp(meta['from'], `${method} 的 from`, 0),
+          to: normalizePluginTimestamp(meta['to'], `${method} 的 to`, 0),
+          updatedSince: normalizePluginTimestamp(meta['updatedSince'], `${method} 的 updatedSince`, 0),
+          excerptOnly: meta['excerptOnly'] === true,
+          includeUnlisted: meta['includeUnlisted'] === true,
+          offset: clampPluginInteger(meta['offset'], 0, 0, Number.MAX_SAFE_INTEGER),
+          limit: clampPluginInteger(meta['limit'], 100, 1, MAX_ANNOTATION_PAGE)
+        }, manifest.id);
+        return { metaJson: JSON.stringify(page) };
+      }
+
       case 'reader.addAnnotation': {
         const added = await this.port.addBookAnnotation(meta, manifest.id);
         return { metaJson: JSON.stringify(added) };
@@ -4039,7 +4123,7 @@ export class PluginHostDispatcher {
         if (!this.port.deleteBookAnnotation) {
           return { metaJson: 'false' };
         }
-        const ok = await this.port.deleteBookAnnotation(String(meta['id'] || ''));
+        const ok = await this.port.deleteBookAnnotation(String(meta['id'] || ''), manifest.id);
         return { metaJson: JSON.stringify(Boolean(ok)) };
       }
 
@@ -4056,7 +4140,7 @@ export class PluginHostDispatcher {
       case 'reader.deleteAnnotations': {
         const ids = Array.isArray(meta['ids']) ? (meta['ids'] as unknown[]).map((id): string => String(id ?? '')) : [];
         if (!this.port.deleteBookAnnotations) throw new Error('当前环境不支持批量删除划线');
-        const removed = ids.length > 0 ? await this.port.deleteBookAnnotations(ids) : 0;
+        const removed = ids.length > 0 ? await this.port.deleteBookAnnotations(ids, manifest.id) : 0;
         return { metaJson: JSON.stringify(removed) };
       }
 
@@ -4072,7 +4156,7 @@ export class PluginHostDispatcher {
           delete patch['id'];
           return { id, patch };
         });
-        const changed = updates.length > 0 ? await this.port.updateBookAnnotations(updates) : [];
+        const changed = updates.length > 0 ? await this.port.updateBookAnnotations(updates, manifest.id) : [];
         return { metaJson: JSON.stringify(single ? changed[0] === true : changed) };
       }
 

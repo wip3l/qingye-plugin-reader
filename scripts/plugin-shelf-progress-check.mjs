@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 书架增删事件（shelfAdd / shelfRemove）与进度事件（progressSave）：存好才发、发给谁、多久发一次、字数口径。
+// 书架增删事件（shelfAdd / shelfRemove）、换源、划线变化与进度事件（progressSave）：存好才发、发给谁、多久发一次、字数口径。
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
@@ -42,6 +42,7 @@ const context = vm.createContext({
   clearTimeout: (id) => { timers.delete(id); },
   Book: { hasStartedReading: (book) => book.durChapterIndex > 0 },
   PluginRegistry: { getInstance: () => registry },
+  PluginWorkId: { of: (book) => `w:${book.name}` },
   PluginContentBridge: { readerMoved() {} },
   AppDatabase: { getInstance: () => ({
     getBook: async (url) => stored.get(url) || null,
@@ -56,9 +57,10 @@ vm.runInContext([
   compile(readEtsModule('core/plugin/PluginProgressEvents.ts')),
   compile(readEtsModule('core/plugin/PluginReaderEventBridge.ts')),
   compile(readEtsModule('core/plugin/PluginShelfEvents.ets')),
-  'globalThis.api = { validatePluginManifest, PluginProgressEvents, PluginShelfEvents, PluginReaderEventBridge };'
+  compile(readEtsModule('core/plugin/PluginAnnotationEvents.ts')),
+  'globalThis.api = { validatePluginManifest, PluginProgressEvents, PluginShelfEvents, PluginReaderEventBridge, PluginAnnotationEvents };'
 ].join('\n'), context);
-const { validatePluginManifest, PluginProgressEvents, PluginShelfEvents, PluginReaderEventBridge } = context.api;
+const { validatePluginManifest, PluginProgressEvents, PluginShelfEvents, PluginReaderEventBridge, PluginAnnotationEvents } = context.api;
 const makeBook = (bookUrl, extra = {}) => ({ bookUrl, name: bookUrl, author: '', origin: 'src', isPrivate: false, pendingAddToShelf: false,
   durChapterIndex: 0, durChapterTitle: '', totalChapterNum: 3, getVariable: () => '', ...extra });
 const plugin = (id, events, permissions) => plugins.push({ id, events, permissions });
@@ -68,8 +70,9 @@ const take = () => sent.splice(0);
   // 清单认得新事件名。
   const manifest = validatePluginManifest({ format: 'qyplugin', formatVersion: 1, id: 'io.test.events', name: 'T', version: '1.0.0',
     runtime: 'js', main: 'index.js', permissions: ['bookshelf.read'],
-    contributes: { readerEvents: { handler: 'on', events: ['shelfAdd', 'shelfRemove', 'progressSave'] } } });
-  assert.equal(manifest.contributes.readerEvents.events.length, 3);
+    contributes: { readerEvents: { handler: 'on', events: ['shelfAdd', 'shelfRemove', 'progressSave',
+      'bookSourceChange', 'annotationChange'] } } });
+  assert.equal(manifest.contributes.readerEvents.events.length, 5);
 }
 {
   // 书架：等存好才发；自己内容源的书都收到，别的书要 bookshelf.list；本地书、私密书、没存成的不发。
@@ -105,6 +108,64 @@ const take = () => sent.splice(0);
   PluginShelfEvents.changed(makeBook('b4', { isPrivate: true }), false);
   assert.equal(timers.size, 0);
   plugins.length = 0;
+}
+{
+  // 换源：带上旧地址；里面有另一个书源的地址，换到自己内容源的插件没有 bookshelf.list 也收不到；私密、试读的书和地址没变的不发。
+  plugin('io.own', ['bookSourceChange'], ['bookshelf.read']);
+  plugin('io.all', ['bookSourceChange'], ['bookshelf.read', 'bookshelf.list']);
+  const from = makeBook('old', { name: '旧名' });
+  const to = makeBook('new', { name: '新名', origin: 'plugin://io.own/x', durChapterIndex: 2, durChapterTitle: '三' });
+  PluginShelfEvents.sourceChanged(from, to);
+  const [event, ...rest] = take();
+  assert.equal(rest.length, 0);
+  assert.deepEqual([event.id, event.payload.event, event.payload.bookUrl, event.payload.previousBookUrl, event.payload.previousOrigin,
+    event.payload.origin, event.payload.previousWorkId, event.payload.workId, event.payload.chapterIndex, event.options.wallTimeoutMs],
+  ['io.all', 'bookSourceChange', 'new', 'old', 'src', 'plugin://io.own/x', 'w:旧名', 'w:新名', 2, 20000]);
+  PluginShelfEvents.sourceChanged(from, makeBook('new', { isPrivate: true }));
+  PluginShelfEvents.sourceChanged(from, makeBook('new', { pendingAddToShelf: true }));
+  PluginShelfEvents.sourceChanged(from, makeBook('old', { origin: 'other' }));
+  assert.equal(take().length, 0);
+  plugins.length = 0;
+}
+{
+  // 划线变化：没人订阅不做事；攒一下只发一次；自己改的不发给自己；谁画的按收到的插件来说，不露别的插件是哪个。
+  const line = (id, sourcePluginId = '', chapterIndex = 1) => ({ id, sourcePluginId, chapterIndex, chapterName: `章${chapterIndex}`, quote: '原文' });
+  const book = makeBook('n1', { isPrivate: true });
+  PluginAnnotationEvents.changed(book, 'add', [line(1)]);
+  assert.equal(timers.size, 0);
+  plugin('io.read', ['annotationChange'], ['bookshelf.read', 'annotations.read']);
+  plugin('io.list', ['annotationChange'], ['bookshelf.read', 'annotations.list']);
+  plugin('io.none', ['annotationChange'], ['bookshelf.read']);
+  PluginReaderEventBridge.emit('bookOpen', book, 0, '章0', 3, 'page');
+  PluginAnnotationEvents.changed(book, 'add', [line(1)]);
+  PluginAnnotationEvents.changed(book, 'delete', [line(2, 'io.read'), line(3, 'io.other', 2)]);
+  PluginAnnotationEvents.changed(book, 'update', [line(1)]);
+  PluginAnnotationEvents.changed(book, 'add', [line(4)]);
+  PluginAnnotationEvents.changed(book, 'delete', [line(4)]);
+  assert.equal(timers.size, 1);
+  await advance(300);
+  const sentNow = take();
+  assert.deepEqual(sentNow.map((item) => item.id), ['io.read'], '正在读的私密书按当前书的权限，跨书的权限看不到');
+  assert.deepEqual(JSON.parse(JSON.stringify(sentNow[0].payload.changes)), [
+    { id: '1', action: 'add', chapterIndex: 1, origin: 'user' }, { id: '2', action: 'delete', chapterIndex: 1, origin: 'self' },
+    { id: '3', action: 'delete', chapterIndex: 2, origin: 'plugin' }]);
+  assert.ok(!JSON.stringify(sentNow[0].payload).includes('原文') && !JSON.stringify(sentNow[0].payload).includes('io.other'));
+  assert.deepEqual([sentNow[0].payload.chapterTitle, !!sentNow[0].payload.sessionId], ['章1', true]);
+  PluginAnnotationEvents.changed(book, 'update', [line(2, 'io.read')], 'io.read');
+  PluginAnnotationEvents.changed(book, 'add', [line(5)]);
+  PluginAnnotationEvents.changed(book, 'delete', [line(5)]);
+  await advance(300);
+  assert.equal(take().length, 0, '自己改的、加了又删的都不发');
+  // 没开着的书（在“我的摘录”里改的）要跨书权限。
+  PluginAnnotationEvents.changed(makeBook('n2'), 'update', [line(9)]);
+  PluginAnnotationEvents.changed(makeBook('n3', { isPrivate: true }), 'update', [line(10)]);
+  PluginAnnotationEvents.changed(null, 'update', [line(11)]);
+  await advance(300);
+  assert.deepEqual(take().map((item) => [item.id, item.payload.bookUrl]), [['io.list', 'n2']]);
+  PluginReaderEventBridge.emit('bookClose', book, 0, '章0', 3, 'page');
+  plugins.length = 0;
+  await advance(60000);
+  assert.equal(timers.size, 0);
 }
 {
   // 进度：没人订阅不做事；同一章半分钟一次，换章、关书、退后台马上发；位置没变不发；只有真发时才去取正文。

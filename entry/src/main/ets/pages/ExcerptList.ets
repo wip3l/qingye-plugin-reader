@@ -10,6 +10,7 @@ import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { ReaderAnnotationShare } from '../utils/ReaderAnnotationShare';
 import { appDb } from '../model/data/AppDatabase';
 import { BookAnnotation } from '../model/reader/BookAnnotation';
+import { PluginAnnotationEvents } from '../core/plugin/PluginAnnotationEvents';
 import { Book } from '@legado/sourceengine';
 import { BookCover } from '../components/book/BookCover';
 import { ListDissolve } from '../utils/ListDissolve';
@@ -458,9 +459,10 @@ struct ExcerptListPage {
       if (this.onShelf(item)) {
         const updated = item.clone();
         updated.excerpt = false;
-        if (updated.sourcePluginId) updated.userEdited = true;
+        BookAnnotation.markUserEdited(updated);
         updated.updateTime = Date.now();
         await appDb.updateBookAnnotation(updated);
+        PluginAnnotationEvents.changed(this.shelfBooks.get(item.bookUrl) || null, 'update', [updated]);
       } else {
         await appDb.deleteBookAnnotationsById([item.id]);
       }

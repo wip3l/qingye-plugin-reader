@@ -224,6 +224,7 @@ import { PluginPanelLayer, PluginPanelStack } from '../core/plugin/PluginPanelSt
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginReaderActionStates } from '../core/plugin/PluginReaderActionStates';
 import { PluginReaderActionBridge } from '../core/plugin/PluginReaderActionBridge';
+import { PluginAnnotationEvents } from '../core/plugin/PluginAnnotationEvents';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
 import { PluginAnnotationClickReply, PluginThoughtSheet } from '../core/plugin/PluginThoughtSheet';
 import { PluginStyleRules } from '../core/plugin/PluginStyleRules';
@@ -26068,6 +26069,9 @@ ${leading}` : leading;
       HdsFeedback.showToast('划线保存失败');
       return;
     }
+    PluginAnnotationEvents.changed(this.book, 'add', [annotation]);
+    PluginAnnotationEvents.changed(this.book, 'delete',
+      overlaps.map((range: BookAnnotationRange): BookAnnotation => range.annotation));
     const removed = new Set<number>(overlaps.map((range: BookAnnotationRange): number => range.annotation.id));
     this.readerAnnotations = this.readerAnnotations.filter((item: BookAnnotation) => !removed.has(item.id));
     this.readerAnnotations.push(annotation);
@@ -26198,7 +26202,7 @@ ${leading}` : leading;
   }
 
   async saveReaderAnnotation(annotation: BookAnnotation): Promise<void> {
-    if (annotation.sourcePluginId) annotation.userEdited = true;
+    BookAnnotation.markUserEdited(annotation);
     try {
       const db = AppDatabase.getInstance();
       await db.initWithContext(getContext(this));
@@ -26208,6 +26212,7 @@ ${leading}` : leading;
       HdsFeedback.showToast('划线保存失败');
       return;
     }
+    PluginAnnotationEvents.changed(this.book, 'update', [annotation]);
     // 摘录标记、笔记、颜色都显示在足迹的摘录卡上；刚移出摘录的也要通知。
     ReaderAnnotationShare.notifyExcerptsChanged();
   }
@@ -26269,6 +26274,7 @@ ${leading}` : leading;
       HdsFeedback.showToast('擦除失败');
       return;
     }
+    PluginAnnotationEvents.changed(this.book, 'delete', [annotation]);
     this.readerAnnotations = this.readerAnnotations.filter((item: BookAnnotation) => item.id !== annotation.id);
     this.onReaderAnnotationsChanged();
     if (annotation.excerpt) ReaderAnnotationShare.notifyExcerptsChanged();
@@ -26351,6 +26357,7 @@ ${leading}` : leading;
       console.error('删除划线失败:', error);
       return false;
     }
+    PluginAnnotationEvents.changed(this.book, 'delete', [annotation]);
     if (this.readerAnnotationActive?.id === annotation.id) {
       this.readerAnnotationMode = ReaderAnnotationLayerMode.NONE;
       this.readerAnnotationActive = null;

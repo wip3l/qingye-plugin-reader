@@ -473,11 +473,13 @@ class _ReaderNamespace:
     def get_book_info(self, book_url=''):
         return _raw_call('reader.getBookInfo', {'bookUrl': str(book_url or '')})
     getBookInfo = get_book_info
-    def get_chapter_text(self, chapter_index):
-        return _raw_call('reader.getChapterText', {'chapterIndex': int(chapter_index)})
+    def get_chapter_text(self, chapter_index, book_url=''):
+        return _raw_call('reader.getChapterText', {'chapterIndex': int(chapter_index), 'bookUrl': str(book_url or '')})
     getChapterText = get_chapter_text
-    def peek_chapters(self, chapter_indexes):
-        return _raw_call('reader.peekChapters', {'chapterIndexes': [int(i) for i in chapter_indexes]})
+    def peek_chapters(self, chapter_indexes, book_url=''):
+        return _raw_call('reader.peekChapters', {
+            'chapterIndexes': [int(i) for i in chapter_indexes], 'bookUrl': str(book_url or '')
+        })
     peekChapters = peek_chapters
     def get_content_task(self, chapter_index=None):
         return _raw_call('reader.getContentTask', {} if chapter_index is None else {'chapterIndex': int(chapter_index)})
@@ -505,6 +507,14 @@ class _ReaderNamespace:
     def get_annotations(self, chapter_index=-1):
         return _raw_call('reader.getAnnotations', {'chapterIndex': int(chapter_index)})
     getAnnotations = get_annotations
+    def list_annotations(self, book_url='', start=None, end=None, updated_since=None, excerpt_only=False,
+                         include_unlisted=False, offset=0, limit=100):
+        return _raw_call('reader.listAnnotations', {
+            'bookUrl': str(book_url or ''), 'from': start, 'to': end, 'updatedSince': updated_since,
+            'excerptOnly': bool(excerpt_only), 'includeUnlisted': bool(include_unlisted),
+            'offset': int(offset), 'limit': int(limit)
+        })
+    listAnnotations = list_annotations
     def add_annotation(self, spec):
         return _raw_call('reader.addAnnotation', spec or {})
     addAnnotation = add_annotation
@@ -540,6 +550,17 @@ class _BookshelfNamespace:
         })
     def has(self, book_url):
         return _raw_call('bookshelf.has', {'bookUrl': str(book_url or '')})
+    def get_reading_stats(self, start=None, end=None, book_url='', include_hours=False, include_books=False):
+        return _raw_call('bookshelf.getReadingStats', {
+            'from': start, 'to': end, 'bookUrl': str(book_url or ''),
+            'includeHours': bool(include_hours), 'includeBooks': bool(include_books)
+        })
+    getReadingStats = get_reading_stats
+    def get_reading_sessions(self, start=None, end=None, book_url='', offset=0, limit=100):
+        return _raw_call('bookshelf.getReadingSessions', {
+            'from': start, 'to': end, 'bookUrl': str(book_url or ''), 'offset': int(offset), 'limit': int(limit)
+        })
+    getReadingSessions = get_reading_sessions
     def open_book(self, book_url, chapter_index=None):
         meta = {'bookUrl': str(book_url or '')}
         if chapter_index is not None:

@@ -40,7 +40,7 @@ export class PluginReaderEventBridge {
   private static readonly ANNOTATION_CLICK_TIMEOUT_MS: number = 8000;
   private static readonly CHAPTER_DEBOUNCE_MS: number = 300;
   /** 插件多半要在这些事件里联网同步，墙钟放宽。 */
-  private static readonly SYNC_EVENTS: PluginReaderEventName[] = ['shelfAdd', 'shelfRemove', 'progressSave'];
+  private static readonly SYNC_EVENTS: PluginReaderEventName[] = ['shelfAdd', 'shelfRemove', 'progressSave', 'bookSourceChange'];
 
   /** owner 是发事件的阅读页，bookOpen 与 bookClose 按它配对。 */
   static emit(
@@ -115,6 +115,13 @@ export class PluginReaderEventBridge {
 
   /** 书架上的事不只关系到正在读的那本：别人书源的书，要能读书架的插件才收得到。 */
   private static mayReceive(event: PluginReaderEventName, manifest: PluginManifest, book: Book): boolean {
+    // 正在读的（或刚关掉的）书按当前书的权限，从“我的摘录”改到的别的书按跨书的权限。
+    if (event === 'annotationChange') {
+      return manifest.permissions.includes('annotations.read') && PluginReaderEventBridge.sessionOf(book.bookUrl) !== null ||
+        manifest.permissions.includes('annotations.list') && !book.isPrivate && !book.pendingAddToShelf;
+    }
+    // 换源事件里有另一个书源的地址，换到自己内容源的也不例外。
+    if (event === 'bookSourceChange') return manifest.permissions.includes('bookshelf.list');
     if (event !== 'shelfAdd' && event !== 'shelfRemove') return true;
     return manifest.permissions.includes('bookshelf.list') || PluginReaderEventBridge.owns(manifest.id, book);
   }
@@ -208,7 +215,10 @@ export class PluginReaderEventBridge {
     PluginReaderEventBridge.deliver(event, book, chapterIndex, chapterTitle, chapterCount, undefined, session);
   }
 
-  /** 发给订阅了这个事件、且没在这本书里关掉的插件；extra 按插件给出要并进去的字段；closing 是 bookClose 关掉的那一次。 */
+  /**
+   * 发给订阅了这个事件、且没在这本书里关掉的插件；extra 按插件给出要并进去的字段；
+   * closing 是 bookClose 关掉的那一次；skip 是不用通知的插件。
+   */
   static deliver(
     event: PluginReaderEventName,
     book: Book,
@@ -216,13 +226,14 @@ export class PluginReaderEventBridge {
     chapterTitle: string,
     chapterCount: number,
     extra?: (pluginId: string) => Record<string, unknown>,
-    closing: PluginReaderEventSession | null = null
+    closing: PluginReaderEventSession | null = null,
+    skip: string = ''
   ): void {
     const seq = ++PluginReaderEventBridge.sequence;
     const reg = PluginRegistry.getInstance();
     const disabled = PluginBookScope.disabledIds(book);
     const listeners = reg.getReaderEventListeners(event)
-      .filter((bound): boolean => !disabled.includes(bound.plugin.manifest.id) &&
+      .filter((bound): boolean => bound.plugin.manifest.id !== skip && !disabled.includes(bound.plugin.manifest.id) &&
         PluginReaderEventBridge.mayReceive(event, bound.plugin.manifest, book));
     if (listeners.length === 0) return;
 

@@ -806,11 +806,20 @@ export class PluginSourceAccessBridge {
       PluginSourceAccessBridge.recordCoverFailure(pluginId, record, t0, '封面下载失败（书源规则、网络或图片格式问题）');
       return null;
     }
-    const stat = await fs.stat(path);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_BYTES) {
-      PluginSourceAccessBridge.recordCoverFailure(pluginId, record, t0,
-        stat.size > MAX_COVER_BYTES ? `封面超过 ${Math.round(MAX_COVER_BYTES / 1024 / 1024)} MiB 上限` : '封面文件为空');
+    try {
+      return await PluginSourceAccessBridge.readCoverFile(path);
+    } catch (error) {
+      PluginSourceAccessBridge.recordCoverFailure(pluginId, record, t0, error instanceof Error ? error.message : String(error));
       return null;
+    }
+  }
+
+  /** 读出已经取好的封面文件；空文件或太大时抛错。 */
+  static async readCoverFile(path: string): Promise<Uint8Array> {
+    const stat = await fs.stat(path);
+    if (!stat.isFile() || stat.size <= 0) throw new Error('封面文件为空');
+    if (stat.size > MAX_COVER_BYTES) {
+      throw new Error(`封面超过 ${Math.round(MAX_COVER_BYTES / 1024 / 1024)} MiB 上限`);
     }
     const file = await fs.open(path, fs.OpenMode.READ_ONLY);
     try {

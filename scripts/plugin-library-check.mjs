@@ -14,6 +14,8 @@ const chapters = new Map();
 const contents = new Map();
 const updated = [];
 const pushed = [];
+const coverLoads = { active: 0, peak: 0 };
+const spans = { asked: [], rows: [], flushed: 0, flushFails: false };
 const engine = { book: null, chapters: [], curIdx: 0, curPos: 0 };
 const top = { name: 'Index' };
 const shortcut = { opened: [], ok: true, below: false };
@@ -28,12 +30,28 @@ const context = vm.createContext({
   Book: { hasStartedReading: (book) => book.durChapterIndex > 0 || book.durChapterPos > 0 },
   BookChapter: { volumeTitleOf: (chapter) => chapter.volume || '' },
   BookTypeSupport: { mediaCategoryOf: () => 'novel', isVideo: (book) => book.video === true },
+  EncodedSourceUrl: { decode: () => null },
+  BookDisplayHelper: { getCoverList: (book) => book.covers || [] },
+  BookCoverCache: { prepareCoverFile: async (_context, cover) => {
+    coverLoads.active++;
+    coverLoads.peak = Math.max(coverLoads.peak, coverLoads.active);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    coverLoads.active--;
+    if (cover.startsWith('bad')) throw new Error('下载失败');
+    return `/cache/${cover}`;
+  } },
+  PluginSourceAccessBridge: { readCoverFile: async (path) => path },
+  PLUGIN_VIRTUAL_ORIGIN: 'https://plugin.qingye.local',
+  BookReadStats: { SESSION_GAP_MS: 5 * 60000 },
+  readStatsTracker: { flushAndWait: async () => { spans.flushed++; if (spans.flushFails) throw new Error('写库失败'); } },
+  ReadStatsTracker: { dayKeyOf: (ts) => new Date(ts).toISOString().slice(0, 10) },
   AccountSessionStore: { load: async () => {}, isLoggedIn: () => false },
   AppDatabase: { getInstance: () => ({
     initWithContext: async () => {},
     getAllBooks: async () => shelf,
     getBook: async (url) => shelf.find((book) => book.bookUrl === url) || null,
     getBookChapters: async (url) => chapters.get(url) || [],
+    getReadStatsSpans: async (...args) => { spans.asked.push(args); return spans.rows; },
     getReadMsByBook: async (urls) => new Map(urls.map((url) => [url, 60000])),
     getCachedChapterContent: async (url, index) => contents.get(`${url}|${index}`) || '',
     updateBook: async (book) => updated.push(book.durChapterIndex)
@@ -61,11 +79,15 @@ vm.runInContext([
   compile(readEtsModule('core/plugin/PluginReaderSession.ts')),
   compile(readEtsModule('core/plugin/PluginEpubMetadata.ts')),
   'const PluginReaderEventBridge = { owns: (id, book) => parsePluginShadowSourceUrl(book.origin).pluginId === id };',
+  compile(readEtsModule('utils/BookIdentity.ts')),
+  compile(readEtsModule('core/plugin/PluginWorkId.ts')),
+  compile(readEtsModule('core/plugin/PluginShelfCover.ets')),
+  compile(readEtsModule('core/plugin/PluginReadingStatsBuilder.ts')),
   compile(readEtsModule('core/plugin/PluginLibraryBridge.ets')),
-  'globalThis.api = { validatePluginManifest, PluginHostDispatcher, PluginReaderSession, PluginEpubMetadata, PluginLibraryBridge, ReaderProgressCheckpoint };'
+  'globalThis.api = { validatePluginManifest, PluginHostDispatcher, PluginReaderSession, PluginEpubMetadata, PluginLibraryBridge, ReaderProgressCheckpoint, PluginWorkId, PluginShelfCover };'
 ].join('\n'), context);
 const { validatePluginManifest, PluginHostDispatcher, PluginReaderSession, PluginEpubMetadata, PluginLibraryBridge,
-  ReaderProgressCheckpoint } = context.api;
+  ReaderProgressCheckpoint, PluginWorkId, PluginShelfCover } = context.api;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const makeBook = (bookUrl, extra = {}) => ({ bookUrl, name: bookUrl, author: '作者', origin: 'src', originName: '源', kind: '', status: '',
@@ -192,15 +214,71 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   // 正文：替换净化后、去掉宿主标记；没缓存的在线章节为 null，本地书现取；越界的章节跳过。
   contents.set('engine://1|0', '正文广告[[LEGADO_EPUB_IMAGE:x]]甲');
   engine.book = makeBook('engine://1');
-  const texts = plain(await PluginLibraryBridge.chapterTexts({}, [0, 1, 9]));
+  const texts = plain(await PluginLibraryBridge.chapterTexts({}, [0, 1, 9], '', false));
   assert.deepEqual(texts, [{ chapterIndex: 0, chapterTitle: 'E0', text: '正文甲' }, { chapterIndex: 1, chapterTitle: 'E1', text: null }]);
   engine.book = makeBook('local://1', { origin: 'local' });
-  assert.equal((await PluginLibraryBridge.chapterTexts({}, [1]))[0].text, '本地E1');
-  const info = plain(await PluginLibraryBridge.info({}, '', false));
+  assert.equal((await PluginLibraryBridge.chapterTexts({}, [1], '', false))[0].text, '本地E1');
+  // 书架上别的书：要能读书架，私密书、试读的书取不到；没缓存照样是 null。
+  contents.set('a|2', '别的书');
+  await assert.rejects(PluginLibraryBridge.chapterTexts({}, [2], 'a', false), /bookshelf\.list/);
+  await assert.rejects(PluginLibraryBridge.chapterTexts({}, [2], 'secret', true), /书架里没有这本书/);
+  assert.deepEqual(plain(await PluginLibraryBridge.chapterTexts({}, [2, 1], 'a', true)),
+    [{ chapterIndex: 2, chapterTitle: 'C2', text: '别的书' }, { chapterIndex: 1, chapterTitle: 'C1', text: null }]);
+  const info = plain(await PluginLibraryBridge.info({}, '', false, 'io.test'));
   assert.deepEqual([info.isbn, info.language, info.publisher, info.format, info.isLocal, info.chapterCount],
     ['9787111547426', 'zh-CN', '机械 & 工业', 'epub', true, 3]);
+  engine.book = null;
+  assert.equal(PluginLibraryBridge.snapshot(), null);
+  assert.deepEqual(plain(await PluginLibraryBridge.chapterTexts({}, [0], '', false)), []);
   assert.equal(PluginEpubMetadata.parse('<dc:identifier>9787111547427</dc:identifier>').isbn, '');
   assert.equal(PluginEpubMetadata.parse('<dc:identifier>ISBN 0-306-40615-2</dc:identifier>').isbn, '0306406152');
+}
+{
+  // 作品标识：换源、写法里的空格和书名号不影响；缺作者认不出；本地书认内容。
+  const id = (extra) => PluginWorkId.of(makeBook('x', extra));
+  const base = id({ name: '三体', author: '刘慈欣' });
+  assert.match(base, /^w1[0-9a-f]{16}$/);
+  assert.equal(id({ name: '《三体》', author: '刘慈欣 著', origin: 'other', bookUrl: 'y' }), base);
+  assert.notEqual(id({ name: '三体2', author: '刘慈欣' }), base);
+  assert.equal(id({ name: '三体', author: '佚名' }), '');
+  const local = (hash) => id({ origin: 'local', getVariable: () => hash });
+  assert.equal(local(''), '');
+  assert.ok(local('abc') && local('abc') !== local('abd'));
+  assert.equal(new Set(Array.from({ length: 20000 }, (_, i) => id({ name: `书${i}`, author: '甲' }))).size, 20000);
+}
+{
+  // 封面：给宿主地址，不露原地址；只认本插件的；换了封面地址就变；同时只取几张；看不到的书取不到。
+  const book = makeBook('http://s/1?a=1&b=2#c', { covers: ['https://img/secret.jpg'] });
+  const url = PluginShelfCover.urlOf('io.test', book);
+  assert.ok(url.startsWith('https://plugin.qingye.local/io.test/__shelf_cover?bookUrl=') && !url.includes('secret'));
+  assert.equal(PluginShelfCover.parse(url, 'io.test'), book.bookUrl);
+  assert.equal(PluginShelfCover.parse(url, 'io.tes'), '');
+  assert.equal(PluginShelfCover.parse(url.replace('__shelf_cover', 'x'), 'io.test'), '');
+  assert.equal(PluginShelfCover.parse(url.replace(/bookUrl=[^&]*/, 'bookUrl=%zz'), 'io.test'), '');
+  assert.notEqual(PluginShelfCover.urlOf('io.test', { ...book, covers: ['https://img/2.jpg'] }), url);
+  assert.equal(PluginShelfCover.urlOf('io.test', makeBook('none')), '');
+  const loaded = await Promise.all(Array.from({ length: 30 }, (_, i) => PluginShelfCover.load({}, { covers: ['bad', `c${i}`] })));
+  assert.deepEqual([loaded[29], coverLoads.active, coverLoads.peak], ['/cache/c29', 0, 6]);
+  assert.equal(await PluginShelfCover.load({}, { covers: ['bad'] }), null);
+  shelf.find((item) => item.bookUrl === 'a').covers = ['a.jpg'];
+  shelf.find((item) => item.bookUrl === 'secret').covers = ['s.jpg'];
+  assert.equal(await PluginLibraryBridge.coverBytes({}, 'a', true), '/cache/a.jpg');
+  await assert.rejects(PluginLibraryBridge.coverBytes({}, 'a', false), /bookshelf\.list/);
+  await assert.rejects(PluginLibraryBridge.coverBytes({}, 'secret', true), /书架里没有这本书/);
+  const listed = plain(await PluginLibraryBridge.shelf({}, { offset: 0, limit: 9, startedOnly: false, includeReadTime: false }, 'io.test'));
+  assert.deepEqual(listed.books.map((item) => [item.bookUrl, !!item.coverUrl, item.workId.length]).sort(), [['a', true, 18], ['b', false, 18]]);
+}
+{
+  // 统计：先结算正在读的这段（结算失败照样给旧数据）；按整天查，to 不含。
+  const day = 86400000;
+  spans.rows = [{ dayKey: '2026-12-01', bookUrl: 'a', name: 'A', author: '', onShelf: true, deviceId: '', durationMs: 5, startedAt: 1, whole: false }];
+  spans.flushFails = true;
+  const stats = plain(await PluginLibraryBridge.readingStats({}, { from: day * 10 + 5, to: day * 12, bookUrl: 'a', includeHours: false, includeBooks: false }));
+  assert.deepEqual([stats.totalMs, spans.flushed], [5, 1]);
+  await PluginLibraryBridge.readingStats({}, { from: 0, to: 1, bookUrl: '', includeHours: true, includeBooks: false });
+  await PluginLibraryBridge.readingSessions({}, { from: 0, to: day + 1, bookUrl: '', offset: 0, limit: 5 });
+  assert.deepEqual(plain(spans.asked), [['1970-01-11', '1970-01-12', '', 'a', 'day'], ['1970-01-01', '1970-01-01', '', '', 'quarter'],
+    ['1970-01-01', '1970-01-02', '', '', 'record']]);
 }
 {
   // 分发器：权限、参数与前台限制。
@@ -209,12 +287,16 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
     contributes: { readerActions: [{ id: 'a', title: 'A', placement: 'menu', handler: 'h' }] } });
   const calls = [];
   const asked = [];
+  const texts = [];
   const dispatcher = new PluginHostDispatcher({
     isWebParseEnabled: () => true,
     getActiveBookContext: async () => null,
     getLastBookContext: async (allow) => { calls.push(allow); return null; },
     getBookToc: async (url, allow) => { calls.push([url, allow]); return makeChapters('T'); },
-    getChapterTexts: async (indexes) => indexes.map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
+    getReadingStats: async (request) => request,
+    getReadingSessions: async (request) => request,
+    listAnnotations: async (request, pluginId) => ({ ...request, pluginId }),
+    getChapterTexts: async (indexes, url, allow) => (texts.push([url, allow]), indexes).map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
     listShelfBooks: async (request) => request,
     openShelfBook: async (url, index) => { calls.push([url, index]); return true; },
     platformName: () => 'harmonyos',
@@ -232,6 +314,28 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.deepEqual(calls.splice(0), [false, true, ['u', false]]);
   assert.equal(await run(['reader.content'], 'reader.getChapterText', { chapterIndex: 4 }), 't4');
   assert.equal((await run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [1, 2, 2] })).length, 2);
+  await run(['reader.content', 'bookshelf.list'], 'reader.getChapterText', { chapterIndex: 4, bookUrl: ' u ' });
+  await run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [1], bookUrl: 'u' });
+  assert.deepEqual(texts, [['', false], ['', false], ['u', true], ['u', false]]);
+  // 阅读统计、跨书划线各有自己的权限，能读书架、能读当前书划线都不顶用。
+  await assert.rejects(run(['bookshelf.read', 'bookshelf.list'], 'bookshelf.getReadingStats'), /bookshelf\.stats/);
+  await assert.rejects(run(['bookshelf.list'], 'bookshelf.getReadingSessions'), /bookshelf\.stats/);
+  await assert.rejects(run(['annotations.read', 'bookshelf.list'], 'reader.listAnnotations'), /annotations\.list/);
+  const stats = (meta) => run(['bookshelf.stats'], 'bookshelf.getReadingStats', meta);
+  const recent = await stats();
+  assert.equal(recent.to - recent.from, 30 * 86400000);
+  assert.ok(recent.to > Date.now() - 60000 && recent.to <= Date.now() + 1);
+  assert.deepEqual(await stats({ from: 5, to: 9.7, bookUrl: ' b ', includeHours: true, includeBooks: 1 }),
+    { from: 5, to: 9, bookUrl: 'b', includeHours: true, includeBooks: false });
+  await assert.rejects(stats({ from: 9, to: 9 }), /早于/);
+  await assert.rejects(stats({ from: '2026-01-01' }), /毫秒时间戳/);
+  await assert.rejects(stats({ from: 0 }), /最多查 1100 天/);
+  await assert.rejects(run(['bookshelf.stats'], 'bookshelf.getReadingSessions', { from: 0, to: 93 * 86400000 }), /最多查 92 天/);
+  assert.deepEqual(await run(['bookshelf.stats'], 'bookshelf.getReadingSessions', { from: 0, to: 5, limit: 9999 }),
+    { from: 0, to: 5, bookUrl: '', limit: 500, offset: 0 });
+  assert.deepEqual(await run(['annotations.list'], 'reader.listAnnotations', { limit: 9999, updatedSince: 7, excerptOnly: true }),
+    { bookUrl: '', from: 0, to: 0, updatedSince: 7, excerptOnly: true, includeUnlisted: false, offset: 0, limit: 500, pluginId: 'io.test.library' });
+  await assert.rejects(run(['annotations.list'], 'reader.listAnnotations', { from: -1 }), /毫秒时间戳/);
   await assert.rejects(run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [] }), /章节序号/);
   await assert.rejects(run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [-1] }), /非负整数/);
   await assert.rejects(run(['reader.content'], 'reader.peekChapters', { chapterIndexes: Array.from({ length: 11 }, (_, i) => i) }), /最多/);

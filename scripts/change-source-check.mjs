@@ -91,6 +91,7 @@ function harness(disk = new Map()) {
     HdsFeedback: { showToast: text => events.push(text) },
     MimoStore: { moveCast: (from, to) => { events.push('cast-move'); return from !== to; } },
     PluginBookScope: { VARIABLE: 'pluginsOff' },
+    PluginShelfEvents: { sourceChanged: (from, to) => { events.push(`plugin-source-change:${to.origin}`); } },
     BodyChapterTocService: { forget: (_context, url) => { events.push('body-toc-forget:' + url); } },
     BookMarkService: { carryOverOnSourceSwitch: async (from, to) => { events.push('mark-carry'); return from !== to; } }
   });
@@ -182,6 +183,9 @@ function harness(disk = new Map()) {
   const next = await new h.Task(false).run({}, 'key', h.old, book('B'), null, () => {}, () => {});
   assert.equal(next.getVariable('pluginsOff'), '["a.b"]');
   assert(h.events.includes('body-toc-forget:/a'), h.events.join('|'));
+  // 写好库之后才告诉插件，只说一次。
+  assert.deepEqual(h.events.filter(e => e.startsWith('plugin-source-change')), ['plugin-source-change:B']);
+  assert(h.events.indexOf('commit-done') < h.events.indexOf('plugin-source-change:B'));
 }
 
 // Batch switching prepares candidates without touching the shelf, then commits the chosen one from a fresh task.
@@ -192,6 +196,7 @@ function harness(disk = new Map()) {
   preparing.release();
   assert.equal(prepared.chapters.length, 2);
   assert.equal(h.Task.revisionOf(h.old), 0, 'preparing alone must not count as a switch');
+  assert(!h.events.some(e => e.startsWith('plugin-source-change')));
   let delivered;
   const next = await new h.Task(false).commit({}, prepared, () => {}, (switched, previousUrl) => {
     delivered = [switched.origin, previousUrl];
@@ -411,6 +416,7 @@ for (const stage of ['holdDetail', 'holdToc']) for (const close of ['requestClos
   panel.onSwitched = () => assert.fail('failed commit published');
   const running = panel.switchSource(book('B')); await drain(); panel.requestClose(); gate.resolve(); await running;
   assert.equal(h.old.origin, 'A'); assert(h.events.some(e => e.includes('保存失败')));
+  assert(!h.events.some(e => e.startsWith('plugin-source-change')));
   await h.Cache.flush({});
 }
 

@@ -44,7 +44,9 @@ const VALID_PERMISSIONS = new Set([
   'reader.content',
   'bookshelf.read',
   'bookshelf.list',
+  'bookshelf.stats',
   'annotations.read',
+  'annotations.list',
   'annotations.write',
   'reader.style',
   'tts',
@@ -757,7 +759,8 @@ export function validatePluginDirectory(pluginDir) {
     if (contributes.readerEvents && typeof contributes.readerEvents === 'object') {
       const re = contributes.readerEvents;
       const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
-        'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove', 'progressSave']);
+        'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove', 'progressSave',
+        'bookSourceChange', 'annotationChange']);
       const rawEvents = Array.isArray(re.events) ? re.events : [];
       const matched = [];
       for (const ev of rawEvents) {

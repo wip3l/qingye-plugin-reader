@@ -30,6 +30,8 @@ export class BookAnnotation {
   lineWidth: number = 0;
   /** 插件画的装饰线可以不进划线列表和统计；写了笔记或收进摘录后照常列出，见 isListed。 */
   listed: boolean = true;
+  /** 插件要求写了笔记也不列出（笔记是插件带来的，不是读者的）；读者改过或收进摘录后照常列出。 */
+  hidden: boolean = false;
   /** 插件画的线被读者改过（颜色、样式、笔记、摘录）；插件重画时据此保留。 */
   userEdited: boolean = false;
   createTime: number = 0;
@@ -55,14 +57,22 @@ export class BookAnnotation {
     copy.opacity = this.opacity;
     copy.lineWidth = this.lineWidth;
     copy.listed = this.listed;
+    copy.hidden = this.hidden;
     copy.userEdited = this.userEdited;
     copy.createTime = this.createTime;
     copy.updateTime = this.updateTime;
     return copy;
   }
 
+  /** 读者在划线面板、摘录页里动过这条线：插件画的从此算读者留下的。 */
+  static markUserEdited(annotation: BookAnnotation): void {
+    if (!annotation.sourcePluginId) return;
+    annotation.userEdited = true;
+    annotation.hidden = false;
+  }
+
   static isListed(annotation: BookAnnotation): boolean {
-    return annotation.listed || annotation.excerpt || annotation.note.trim().length > 0;
+    return annotation.excerpt || !annotation.hidden && (annotation.listed || annotation.note.trim().length > 0);
   }
 }
 

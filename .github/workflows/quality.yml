@@ -142,6 +142,7 @@ jobs:
       - run: node --experimental-strip-types scripts/plugin-bridges-check.mjs
       - run: node --experimental-strip-types scripts/plugin-online-reading-check.mjs
       - run: node --experimental-strip-types scripts/plugin-cloud-sync-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-reading-data-check.mjs
       - run: node --experimental-strip-types scripts/plugin-account-check.mjs
       - run: node --experimental-strip-types scripts/plugin-mimo-reading-check.mjs
       - run: node --experimental-strip-types scripts/plugin-cast-reading-check.mjs

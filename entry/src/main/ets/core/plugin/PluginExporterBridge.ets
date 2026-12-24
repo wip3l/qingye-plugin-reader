@@ -133,7 +133,7 @@ export class PluginExporterBridge {
         selectedText: a.quote,
         noteText: a.note,
         color: a.color,
-        createdAt: a.updateTime || a.createTime
+        createdAt: a.createTime || a.updateTime
       }));
     }
 

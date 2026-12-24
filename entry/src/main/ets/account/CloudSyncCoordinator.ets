@@ -158,11 +158,12 @@ class BookAnnotationSyncPayload {
   excerpt: boolean = false;
   /** 创建它的插件；只在有值时带上，用户自己的划线内容不变，升级后不会整批重传。 */
   sourcePluginId?: string;
-  /** 以下三项同样只在不是默认值时带上。 */
+  /** 以下几项同样只在不是默认值时带上。 */
   opacity?: number;
   lineWidth?: number;
   listed?: boolean;
   userEdited?: boolean;
+  hidden?: boolean;
   createTime: number = 0;
   updateTime: number = 0;
 }
@@ -2188,6 +2189,7 @@ export class CloudSyncCoordinator {
     if (annotation.lineWidth > 0) payload.lineWidth = annotation.lineWidth;
     if (!annotation.listed) payload.listed = false;
     if (annotation.userEdited) payload.userEdited = true;
+    if (annotation.hidden) payload.hidden = true;
     payload.createTime = annotation.createTime;
     payload.updateTime = annotation.updateTime;
     return payload;
@@ -2213,6 +2215,7 @@ export class CloudSyncCoordinator {
     annotation.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(payload.lineWidth));
     annotation.listed = payload.listed !== false;
     annotation.userEdited = payload.userEdited === true;
+    annotation.hidden = payload.hidden === true;
     annotation.createTime = Math.max(0, Math.floor(Number(payload.createTime) || 0));
     annotation.updateTime = Math.max(0, Math.floor(Number(payload.updateTime) || 0));
     return annotation;

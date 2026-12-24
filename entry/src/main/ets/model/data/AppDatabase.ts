@@ -166,6 +166,48 @@ export class ReadStatsRow {
   lastReadAt: number = 0;
 }
 
+/** queryAnnotations 的条件；时间都是毫秒时间戳，0 表示不限。 */
+export class BookAnnotationQuery {
+  /** 空串不限。 */
+  bookUrl: string = '';
+  /** 创建时间，from 含、to 不含。 */
+  from: number = 0;
+  to: number = 0;
+  /** 只要在这之后改动过的。 */
+  updatedSince: number = 0;
+  excerptOnly: boolean = false;
+  /** 连同插件画的、不进列表的装饰线。 */
+  includeUnlisted: boolean = false;
+  offset: number = 0;
+  limit: number = 100;
+}
+
+export class BookAnnotationPage {
+  total: number = 0;
+  items: BookAnnotation[] = [];
+  /** 与 items 对应的作者。 */
+  authors: string[] = [];
+}
+
+/** 阅读记录读出来合计到多细：一天一行（只分有没有起始时刻）、一刻钟一行，或逐条。 */
+export type ReadStatsGrain = 'day' | 'quarter' | 'record';
+
+/** getReadStatsSpans 的一行。 */
+export class ReadStatsSpanRow {
+  dayKey: string = '';
+  bookUrl: string = '';
+  name: string = '';
+  author: string = '';
+  onShelf: boolean = false;
+  /** 只有逐条读时才有。 */
+  deviceId: string = '';
+  durationMs: number = 0;
+  /** 0 表示没有留下起始时刻；按天读时非 0 只表示“有”。 */
+  startedAt: number = 0;
+  /** 这一行就是一条记录，startedAt 是它真正的起始时刻。 */
+  whole: boolean = false;
+}
+
 export class ReadStatsDeviceOption {
   deviceId: string = '';
   deviceName: string = '';
@@ -177,6 +219,9 @@ const NATIVE_SOURCE_RULE_MARKER: string = 'native';
 
 export class AppDatabase implements BookSourceRuntimePersistence {
   private static readonly BATCH_INSERT_CHUNK_SIZE: number = 400;
+  /** 与 BookAnnotation.isListed 同一条规则。 */
+  private static readonly LISTED_ANNOTATION_SQL: string =
+    `(excerpt = 1 OR (hidden = 0 AND (listed <> 0 OR note <> '')))`;
   /** 本地 EPUB/MOBI 章节还没有正文行时记的缓存时间（见 markLocalEpubChaptersAvailable），只表示“可离线读”。 */
   private static readonly LOCAL_CHAPTER_AVAILABLE_DATE: number = 1;
   private static instance: AppDatabase | null = null;
@@ -202,7 +247,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 33;
+  private readonly SCHEMA_VERSION = 34;
 
   private constructor() {}
 
@@ -716,6 +761,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       { table: 'book_annotations', column: 'lineWidth', definition: 'lineWidth REAL DEFAULT 0' },
       { table: 'book_annotations', column: 'listed', definition: 'listed INTEGER DEFAULT 1' },
       { table: 'book_annotations', column: 'userEdited', definition: 'userEdited INTEGER DEFAULT 0' },
+      { table: 'book_annotations', column: 'hidden', definition: 'hidden INTEGER DEFAULT 0' },
       { table: 'book_groups', column: 'pinned', definition: 'pinned INTEGER DEFAULT 0' }
     ];
 
@@ -1567,6 +1613,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     // 旧备份、旧客户端没有这个字段：按列出处理。
     annotation.listed = source.listed !== false && Number(source.listed ?? 1) !== 0;
     annotation.userEdited = source.userEdited === true;
+    annotation.hidden = source.hidden === true;
     annotation.createTime = Math.max(0, Math.floor(Number(source.createTime) || 0));
     annotation.updateTime = Math.max(annotation.createTime, Math.floor(Number(source.updateTime) || 0));
     const predicates = new relationalStore.RdbPredicates('book_annotations');
@@ -1695,6 +1742,60 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     return annotations;
   }
 
+  /**
+   * 插件跨书列出划线：不含私密书籍；还没加入书架或已经删掉的书只留着摘录（与“我的摘录”一致）。
+   * 默认新划的在前；给了 updatedSince 就按改动时间从早到晚，方便接着上次往后读。
+   */
+  async queryAnnotations(query: BookAnnotationQuery): Promise<BookAnnotationPage> {
+    const page = new BookAnnotationPage();
+    if (!this.store) return page;
+    const where: string[] = ['COALESCE(b.isPrivate, m.isPrivate, 0) = 0',
+      '(a.excerpt = 1 OR (b.bookUrl IS NOT NULL AND b.pendingAddToShelf = 0))'];
+    const args: relationalStore.ValueType[] = [];
+    if (query.bookUrl) {
+      where.push('a.bookUrl = ?');
+      args.push(query.bookUrl);
+    }
+    if (query.from > 0) {
+      where.push('a.createTime >= ?');
+      args.push(query.from);
+    }
+    if (query.to > 0) {
+      where.push('a.createTime < ?');
+      args.push(query.to);
+    }
+    if (query.updatedSince > 0) {
+      where.push('a.updateTime > ?');
+      args.push(query.updatedSince);
+    }
+    if (query.excerptOnly) where.push('a.excerpt = 1');
+    else if (!query.includeUnlisted) where.push(AppDatabase.LISTED_ANNOTATION_SQL);
+    const from = `FROM book_annotations a LEFT JOIN books b ON b.bookUrl = a.bookUrl
+      LEFT JOIN read_stats_books m ON m.bookUrl = a.bookUrl WHERE ${where.join(' AND ')}`;
+    const counted = await this.store.querySql(`SELECT COUNT(*) ${from}`, args);
+    try {
+      page.total = counted.goToFirstRow() ? counted.getLong(0) : 0;
+    } finally {
+      counted.close();
+    }
+    if (query.offset >= page.total) return page;
+    const order = query.updatedSince > 0 ? 'a.updateTime ASC, a.id ASC' : 'a.createTime DESC, a.id DESC';
+    const resultSet = await this.store.querySql(`SELECT a.*, COALESCE(NULLIF(b.name, ''), a.bookName) AS shownName,
+      COALESCE(b.author, m.author, '') AS shownAuthor ${from} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      args.concat([query.limit, query.offset]));
+    try {
+      while (resultSet.goToNextRow()) {
+        const annotation = this.resultSetToBookAnnotation(resultSet);
+        annotation.bookName = this.getStringColumn(resultSet, 'shownName');
+        page.items.push(annotation);
+        page.authors.push(this.getStringColumn(resultSet, 'shownAuthor'));
+      }
+    } finally {
+      resultSet.close();
+    }
+    return page;
+  }
+
   private bookAnnotationBucket(annotation: BookAnnotation): relationalStore.ValuesBucket {
     return {
       bookUrl: annotation.bookUrl,
@@ -1715,6 +1816,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       lineWidth: annotation.lineWidth,
       listed: annotation.listed ? 1 : 0,
       userEdited: annotation.userEdited ? 1 : 0,
+      hidden: annotation.hidden ? 1 : 0,
       createTime: annotation.createTime,
       updateTime: annotation.updateTime
     };
@@ -1748,6 +1850,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     annotation.listed = listedIndex < 0 || resultSet.getLong(listedIndex) !== 0;
     const editedIndex = this.columnIndex(resultSet, 'userEdited');
     annotation.userEdited = editedIndex >= 0 && resultSet.getLong(editedIndex) === 1;
+    const hiddenIndex = this.columnIndex(resultSet, 'hidden');
+    annotation.hidden = hiddenIndex >= 0 && resultSet.getLong(hiddenIndex) === 1;
     annotation.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
     annotation.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
     return annotation;
@@ -4504,6 +4608,58 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   }
 
   /**
+   * 插件读阅读统计用：口径与 getReadStatsByDayRange 相同（所有设备、当前账号加本机游客记录、不含隐私书）。
+   * 时长计时约一分钟落一条，几年下来有几十万条；只要按时段画图时先在库里合到一刻钟（各时区都是它的整数倍），
+   * 超过 5 分钟的多半是导入的长记录，单独留着由调用方按钟点拆。
+   */
+  async getReadStatsSpans(startDayKey: string, endDayKey: string, ownerId: string, bookUrl: string,
+    grain: ReadStatsGrain): Promise<ReadStatsSpanRow[]> {
+    const rows: ReadStatsSpanRow[] = [];
+    if (!this.store || !startDayKey || !endDayKey || startDayKey > endDayKey) return rows;
+    await this.readStatsWriteTask;
+    const longRecord = 'r.startedAt > 0 AND r.durationMs > 300000';
+    let startedAt = 'r.startedAt';
+    let recordKey = 'r.recordId';
+    if (grain === 'day') {
+      startedAt = 'CASE WHEN r.startedAt > 0 THEN 1 ELSE 0 END';
+      recordKey = `''`;
+    } else if (grain === 'quarter') {
+      startedAt = `CASE WHEN r.startedAt <= 0 THEN 0 WHEN ${longRecord} THEN r.startedAt
+        ELSE r.startedAt / 900000 * 900000 END`;
+      recordKey = `CASE WHEN ${longRecord} THEN r.recordId ELSE '' END`;
+    }
+    const resultSet = await this.store.querySql(`SELECT r.dayKey, r.bookUrl,
+      COALESCE(NULLIF(b.name, ''), m.name, '') AS name, COALESCE(b.author, m.author, '') AS author,
+      CASE WHEN b.bookUrl IS NOT NULL AND b.pendingAddToShelf = 0 THEN 1 ELSE 0 END AS onShelf,
+      MAX(r.deviceId) AS deviceId, SUM(r.durationMs) AS durationMs, ${startedAt} AS spanAt, ${recordKey} AS spanKey
+      FROM read_stats_records r
+      LEFT JOIN books b ON b.bookUrl = r.bookUrl
+      LEFT JOIN read_stats_books m ON m.bookUrl = r.bookUrl
+      WHERE r.deletedAt = 0 AND r.dayKey BETWEEN ? AND ?
+      AND (r.ownerId = '' OR r.ownerId = ?) AND (? = '' OR r.bookUrl = ?)
+      AND COALESCE(b.isPrivate, m.isPrivate, 0) = 0
+      GROUP BY r.dayKey, r.bookUrl, spanAt, spanKey`, [startDayKey, endDayKey, ownerId, bookUrl, bookUrl]);
+    try {
+      while (resultSet.goToNextRow()) {
+        const row = new ReadStatsSpanRow();
+        row.dayKey = resultSet.getString(0) || '';
+        row.bookUrl = resultSet.getString(1) || '';
+        row.name = resultSet.getString(2) || '';
+        row.author = resultSet.getString(3) || '';
+        row.onShelf = resultSet.getLong(4) === 1;
+        row.deviceId = grain === 'record' ? resultSet.getString(5) || '' : '';
+        row.durationMs = resultSet.getLong(6);
+        row.startedAt = resultSet.getLong(7);
+        row.whole = resultSet.getString(8) !== '';
+        rows.push(row);
+      }
+    } finally {
+      resultSet.close();
+    }
+    return rows;
+  }
+
+  /**
    * 阅读记录里出现过的每个（书的地址, 记录键），带书架或统计里登记的书名作者，交给 ReadWorkLinks 认作品。
    * 不排除隐私书：调用方是这本书自己的详情页和票。
    */
@@ -4632,7 +4788,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql(`SELECT COUNT(*),
       COALESCE(SUM(CASE WHEN note <> '' THEN 1 ELSE 0 END), 0),
       COALESCE(SUM(CASE WHEN excerpt = 1 THEN 1 ELSE 0 END), 0)
-      FROM book_annotations WHERE bookUrl = ? AND (listed <> 0 OR excerpt = 1 OR note <> '')`, [bookUrl]);
+      FROM book_annotations WHERE bookUrl = ? AND ${AppDatabase.LISTED_ANNOTATION_SQL}`, [bookUrl]);
     try {
       return resultSet.goToFirstRow() ? [resultSet.getLong(0), resultSet.getLong(1), resultSet.getLong(2)] : [0, 0, 0];
     } finally {

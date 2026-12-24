@@ -2,6 +2,7 @@ import { Book } from '@legado/sourceengine';
 import { PluginRegistry } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { PluginReaderEventBridge } from './PluginReaderEventBridge';
+import { PluginWorkId } from './PluginWorkId';
 
 /**
  * 用户把书加入、移出书架，作为 readerEvents 的 shelfAdd / shelfRemove 发给插件。
@@ -15,6 +16,21 @@ export class PluginShelfEvents {
     if (!book.bookUrl || book.origin === 'local' || book.isPrivate) return;
     if (PluginRegistry.getInstance().getReaderEventListeners(added ? 'shelfAdd' : 'shelfRemove').length === 0) return;
     PluginShelfEvents.confirm(book, added, 0);
+  }
+
+  /**
+   * 书架上的一本书换了书源，已经写好库。换源后地址就变了，按 bookUrl 存东西的插件靠它把旧地址接到新地址上。
+   */
+  static sourceChanged(previous: Book, book: Book): void {
+    if (book.pendingAddToShelf || book.isPrivate || previous.bookUrl === book.bookUrl) return;
+    PluginReaderEventBridge.deliver('bookSourceChange', book, book.durChapterIndex, book.durChapterTitle, book.totalChapterNum,
+      (): Record<string, Object> => ({
+        'origin': book.origin,
+        'previousBookUrl': previous.bookUrl,
+        'previousOrigin': previous.origin,
+        'previousWorkId': PluginWorkId.of(previous),
+        'workId': PluginWorkId.of(book)
+      }));
   }
 
   private static confirm(book: Book, added: boolean, attempt: number): void {

@@ -224,6 +224,8 @@ export interface PluginBookContext {
   open?: boolean;
   /** 已加入书架；试读、还没决定要不要加入的为 false。 */
   inShelf?: boolean;
+  /** 见 PluginShelfBook.workId。 */
+  workId?: string;
 }
 
 export interface PluginTocEntry {
@@ -257,6 +259,9 @@ export interface PluginBookInfo {
   isbn: string;
   language: string;
   publisher: string;
+  /** 见 PluginShelfBook。 */
+  coverUrl: string;
+  workId: string;
 }
 
 export interface PluginChapterText {
@@ -291,12 +296,85 @@ export interface PluginShelfBook {
   /** 最近一次阅读的时间；没读过为 0。 */
   lastReadAt: number;
   readMs?: number;
+  /** 书源给的字数原文，如“12.3万字”；没有为空串。 */
+  wordCount: string;
+  /** 只有本插件的面板能加载的封面地址；没有封面为空串。 */
+  coverUrl: string;
+  /** 同一部作品换了书源也不变的标识；认不出（多半是缺作者）为空串。 */
+  workId: string;
 }
 
 export interface PluginShelfPage {
   total: number;
   hasMore: boolean;
   books: PluginShelfBook[];
+}
+
+export interface PluginReadingStatsRequest {
+  /** 毫秒时间戳，from 含、to 不含，按它们落在的整天算。 */
+  from: number;
+  to: number;
+  /** 空串不限。 */
+  bookUrl: string;
+  includeHours: boolean;
+  includeBooks: boolean;
+}
+
+export interface PluginReadingBook {
+  bookUrl: string;
+  name: string;
+  author: string;
+  /** 这个地址的书现在还在书架上；删掉的、换过源的旧地址为 false。 */
+  onShelf: boolean;
+  readMs: number;
+}
+
+export interface PluginReadingDay {
+  /** 'YYYY-MM-DD'。 */
+  dayKey: string;
+  durationMs: number;
+  bookCount: number;
+  /** 0–23 点各读了多久；没有起始时刻的记录不在里面。 */
+  hours?: number[];
+  /** 读得久的在前。 */
+  books?: PluginReadingBook[];
+}
+
+export interface PluginReadingStats {
+  totalMs: number;
+  activeDays: number;
+  /** totalMs 里没有起始时刻的部分（导入的、旧版本留下的），只知道是哪天。 */
+  untimedMs: number;
+  /** 只有读过的日子，早的在前。 */
+  days: PluginReadingDay[];
+}
+
+export interface PluginReadingSessionsRequest {
+  from: number;
+  to: number;
+  bookUrl: string;
+  limit: number;
+  offset: number;
+}
+
+export interface PluginReadingSession {
+  bookUrl: string;
+  name: string;
+  author: string;
+  onShelf: boolean;
+  /** 开始那天。 */
+  dayKey: string;
+  startedAt: number;
+  endedAt: number;
+  /** 实际读的时长，不含中间不到 5 分钟的停顿。 */
+  durationMs: number;
+}
+
+export interface PluginReadingSessionPage {
+  /** 新的在前。 */
+  sessions: PluginReadingSession[];
+  hasMore: boolean;
+  untimedMs: number;
 }
 
 export interface PluginAnnotationItem {
@@ -324,6 +402,33 @@ export interface PluginAnnotationItem {
   underlineWidth?: number;
   /** 读者改过这条插件画的线（颜色、样式、笔记或摘录）。 */
   userEdited?: boolean;
+  /** 插件要求写了笔记也不列出（listed: 'hidden'）。 */
+  hidden?: boolean;
+  /** user 读者划的，self 调用方插件画的，plugin 别的插件画的。 */
+  origin?: string;
+  updatedAt?: number;
+  /** 以下三项只有 listAnnotations 给。 */
+  bookUrl?: string;
+  bookName?: string;
+  author?: string;
+}
+
+/** 时间都是毫秒时间戳，0 表示不限。 */
+export interface PluginAnnotationListRequest {
+  bookUrl: string;
+  from: number;
+  to: number;
+  updatedSince: number;
+  excerptOnly: boolean;
+  includeUnlisted: boolean;
+  offset: number;
+  limit: number;
+}
+
+export interface PluginAnnotationPage {
+  total: number;
+  hasMore: boolean;
+  annotations: PluginAnnotationItem[];
 }
 
 /** 按 id 改一条划线；patch 里没写的字段不动。 */
@@ -1219,10 +1324,12 @@ export interface PluginEngineHostPort {
   getLastBookContext?(allowShelf: boolean): Promise<PluginBookContext | null>;
   /** bookUrl 为空指当前书；allowShelf 为 false 时查别的书抛错。 */
   getBookToc?(bookUrl: string, allowShelf: boolean): Promise<PluginTocEntry[]>;
-  getBookInfo?(bookUrl: string, allowShelf: boolean): Promise<PluginBookInfo>;
-  /** 当前书若干章的已缓存正文，不联网。 */
-  getChapterTexts?(chapterIndexes: number[]): Promise<PluginChapterText[]>;
-  listShelfBooks?(request: PluginShelfRequest): Promise<PluginShelfPage>;
+  getBookInfo?(bookUrl: string, allowShelf: boolean, pluginId: string): Promise<PluginBookInfo>;
+  /** 若干章的已缓存正文，不联网；bookUrl 与 allowShelf 同 getBookToc，没有打开的书时为空数组。 */
+  getChapterTexts?(chapterIndexes: number[], bookUrl: string, allowShelf: boolean): Promise<PluginChapterText[]>;
+  listShelfBooks?(request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage>;
+  getReadingStats?(request: PluginReadingStatsRequest): Promise<PluginReadingStats>;
+  getReadingSessions?(request: PluginReadingSessionsRequest): Promise<PluginReadingSessionPage>;
   openShelfBook?(bookUrl: string, chapterIndex: number): Promise<boolean>;
   /** 这本书在不在书架上。allowAny 为 false 时只能问当前书和本插件内容源的书，问别的抛错。 */
   isBookOnShelf?(bookUrl: string, pluginId: string, allowAny: boolean): Promise<boolean>;
@@ -1241,14 +1348,16 @@ export interface PluginEngineHostPort {
   /** 本插件在当前书某一章的后台补全状态；chapterIndex 为 -1 时指当前阅读章节。 */
   getContentTask?(pluginId: string, chapterIndex: number): Promise<PluginContentTaskState | null>;
   getBookAnnotations(chapterIndex: number, pluginId: string): Promise<PluginAnnotationItem[]>;
+  /** 所有书的划线，不含私密书籍。 */
+  listAnnotations?(request: PluginAnnotationListRequest, pluginId: string): Promise<PluginAnnotationPage>;
   addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean>;
-  deleteBookAnnotation?(id: string): Promise<boolean>;
+  deleteBookAnnotation?(id: string, pluginId: string): Promise<boolean>;
   /** 一次写入多条，返回各条的 id；没有原文或没有打开书的为空串。 */
   addBookAnnotations?(specs: Record<string, Object | null>[], pluginId: string): Promise<string[]>;
   /** 返回实际删掉的条数。 */
-  deleteBookAnnotations?(ids: string[]): Promise<number>;
+  deleteBookAnnotations?(ids: string[], pluginId: string): Promise<number>;
   /** 一次改多条，返回各条是否找到并改了。 */
-  updateBookAnnotations?(updates: PluginAnnotationUpdate[]): Promise<boolean[]>;
+  updateBookAnnotations?(updates: PluginAnnotationUpdate[], pluginId: string): Promise<boolean[]>;
   getBookBookmarks?(): Promise<PluginBookmarkItem[]>;
   addBookBookmark?(spec: Record<string, Object | null>): Promise<boolean>;
   showToast(pluginName: string, message: string): void;

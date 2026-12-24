@@ -8,6 +8,8 @@ import { AppPluginHost } from '../../core/plugin/AppPluginHost';
 import { PluginAudioBridge } from '../../core/plugin/PluginAudioBridge';
 import { PluginSpeechSession } from '../../core/plugin/PluginSpeechSession';
 import { PluginSourceAccessBridge } from '../../core/plugin/PluginSourceAccessBridge';
+import { PluginLibraryBridge } from '../../core/plugin/PluginLibraryBridge';
+import { PluginShelfCover } from '../../core/plugin/PluginShelfCover';
 import {
   NAV_STYLE_CUSTOM,
   normalizeNavigationStyle,
@@ -1208,8 +1210,12 @@ ${backgroundRule}body {
       getBookInfo: function(options) {
         return invoke('reader.getBookInfo', typeof options === 'string' ? { bookUrl: options } : (options || {}));
       },
-      getChapterText: function(chapterIndex) { return invoke('reader.getChapterText', { chapterIndex: chapterIndex }); },
-      peekChapters: function(chapterIndexes) { return invoke('reader.peekChapters', { chapterIndexes: chapterIndexes || [] }); },
+      getChapterText: function(chapterIndex, options) {
+        return invoke('reader.getChapterText', Object.assign({}, options || {}, { chapterIndex: chapterIndex }));
+      },
+      peekChapters: function(chapterIndexes, options) {
+        return invoke('reader.peekChapters', Object.assign({}, options || {}, { chapterIndexes: chapterIndexes || [] }));
+      },
       getContentTask: function(chapterIndex) {
         return invoke('reader.getContentTask', chapterIndex === undefined || chapterIndex === null ? {} : { chapterIndex: Number(chapterIndex) });
       },
@@ -1227,6 +1233,7 @@ ${backgroundRule}body {
         return invoke('reader.pickFont', options || {});
       },
       getAnnotations: function(chapterIndex) { return invoke('reader.getAnnotations', { chapterIndex: typeof chapterIndex === 'number' ? chapterIndex : -1 }); },
+      listAnnotations: function(options) { return invoke('reader.listAnnotations', options || {}); },
       addAnnotation: function(spec) { return invoke('reader.addAnnotation', spec || {}); },
       deleteAnnotation: function(id) { return invoke('reader.deleteAnnotation', { id: String(id == null ? '' : id) }); },
       addAnnotations: function(specs) { return invoke('reader.addAnnotations', { annotations: specs || [] }); },
@@ -1241,6 +1248,8 @@ ${backgroundRule}body {
     bookshelf: Object.freeze({
       list: function(options) { return invoke('bookshelf.list', options || {}); },
       has: function(bookUrl) { return invoke('bookshelf.has', { bookUrl: String(bookUrl == null ? '' : bookUrl) }); },
+      getReadingStats: function(options) { return invoke('bookshelf.getReadingStats', options || {}); },
+      getReadingSessions: function(options) { return invoke('bookshelf.getReadingSessions', options || {}); },
       openBook: function(bookUrl, options) {
         if (!takeGesture('bookshelf.openBook')) {
           return Promise.reject(new Error('bookshelf.openBook 必须在用户点击等交互中调用'));
@@ -1698,7 +1707,36 @@ ${backgroundRule}body {
     return resp;
   }
 
-  /** source.read 结果里的封面：宿主按书源规则下载（必要时解密），不经插件 domains 白名单，也不把原地址交给面板。 */
+  /** 由宿主取好的图片：只回图片请求，取不到或不是图片都是 404。 */
+  private static serveHostImage(req: WebResourceRequest | undefined, label: string,
+    load: () => Promise<Uint8Array | null>): WebResourceResponse {
+    if (!PluginSandboxWebView.allowsImageRequest(req)) {
+      return PluginSandboxWebView.denyResponse(`${label} requires image request`);
+    }
+    const resp = new WebResourceResponse();
+    resp.setResponseIsReady(false);
+    const fail = (): void => {
+      resp.setResponseData('');
+      resp.setResponseCode(404);
+      resp.setReasonMessage(`${label} unavailable`);
+      resp.setResponseIsReady(true);
+    };
+    load().then((bytes: Uint8Array | null) => {
+      const mime = bytes && bytes.byteLength <= MAX_PROXY_IMAGE_BYTES ? PluginSandboxWebView.detectImageMime(bytes) : '';
+      if (!bytes || !mime) {
+        fail();
+        return;
+      }
+      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      resp.setResponseCode(200);
+      resp.setReasonMessage('OK');
+      resp.setResponseMimeType(mime);
+      resp.setResponseData(buf);
+      resp.setResponseIsReady(true);
+    }).catch(() => fail());
+    return resp;
+  }
+
   /**
    * 主题壁纸：只回图片请求，且不带 CORS 头——对插件页面是跨源资源，能显示但读不到像素。
    * 每次都按当前主题取图，地址里的版本号只负责让缓存失效。
@@ -1734,36 +1772,25 @@ ${backgroundRule}body {
     return resp;
   }
 
+  /** source.read 结果里的封面：宿主按书源规则下载（必要时解密），不经插件 domains 白名单，也不把原地址交给面板。 */
   private serveSourceCover(url: string, req?: WebResourceRequest): WebResourceResponse | null {
     const itemId = PluginSourceAccessBridge.parseCoverProxyUrl(url, this.pluginId);
     if (!itemId) return null;
-    if (!PluginSandboxWebView.allowsImageRequest(req)) {
-      return PluginSandboxWebView.denyResponse('Cover proxy requires image request');
+    return PluginSandboxWebView.serveHostImage(req, 'Cover', (): Promise<Uint8Array | null> =>
+      PluginSourceAccessBridge.loadCoverBytes(getContext(this), this.pluginId, itemId));
+  }
+
+  /** 书架上的书的封面：插件看得到这本书才给，规则与 reader.getBookInfo 相同。 */
+  private serveShelfCover(url: string, req?: WebResourceRequest): WebResourceResponse | null {
+    const bookUrl = PluginShelfCover.parse(url, this.pluginId);
+    if (!bookUrl) return null;
+    const permissions = PluginRegistry.getInstance().getPlugin(this.pluginId)?.manifest.permissions || [];
+    const allowShelf = permissions.includes('bookshelf.list');
+    if (!allowShelf && !permissions.includes('bookshelf.read')) {
+      return PluginSandboxWebView.denyResponse('Cover requires bookshelf permission');
     }
-    const resp = new WebResourceResponse();
-    resp.setResponseIsReady(false);
-    const fail = (): void => {
-      resp.setResponseData('');
-      resp.setResponseCode(404);
-      resp.setReasonMessage('Cover unavailable');
-      resp.setResponseIsReady(true);
-    };
-    PluginSourceAccessBridge.loadCoverBytes(getContext(this), this.pluginId, itemId)
-      .then((bytes: Uint8Array | null) => {
-        const mime = bytes && bytes.byteLength <= MAX_PROXY_IMAGE_BYTES ? PluginSandboxWebView.detectImageMime(bytes) : '';
-        if (!bytes || !mime) {
-          fail();
-          return;
-        }
-        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-        resp.setResponseCode(200);
-        resp.setReasonMessage('OK');
-        resp.setResponseMimeType(mime);
-        resp.setResponseData(buf);
-        resp.setResponseIsReady(true);
-      })
-      .catch(() => fail());
-    return resp;
+    return PluginSandboxWebView.serveHostImage(req, 'Cover', (): Promise<Uint8Array | null> =>
+      PluginLibraryBridge.coverBytes(getContext(this), bookUrl, allowShelf));
   }
 
   private serveProxiedImage(url: string, req?: WebResourceRequest): WebResourceResponse | null {
@@ -1970,6 +1997,8 @@ ${backgroundRule}body {
               if (wallpaper) return wallpaper;
               const sourceCover = this.serveSourceCover(url, event?.request);
               if (sourceCover) return sourceCover;
+              const shelfCover = this.serveShelfCover(url, event?.request);
+              if (shelfCover) return shelfCover;
               const proxied = this.serveProxiedImage(url, event?.request);
               if (proxied) return proxied;
             }

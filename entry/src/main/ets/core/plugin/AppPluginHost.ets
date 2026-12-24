@@ -46,6 +46,8 @@ import {
   PluginAmbientAudioState,
   PluginAmbientPlaySpec,
   PluginAnnotationItem,
+  PluginAnnotationListRequest,
+  PluginAnnotationPage,
   PluginAnnotationUpdate,
   PluginAudioPlaySpec,
   PluginAudioPlayerState,
@@ -83,6 +85,10 @@ import {
   PluginPickedFile,
   PluginPickFileSpec,
   PluginReadClipboardSpec,
+  PluginReadingSessionPage,
+  PluginReadingSessionsRequest,
+  PluginReadingStats,
+  PluginReadingStatsRequest,
   PluginRegistry,
   PluginSaveFileSpec,
   PluginShareSpec,
@@ -121,7 +127,7 @@ import {
   PluginVideoTrackResolved,
   PluginVideoTrackSourceUpdate
 } from '@legado/pluginengine';
-import { AppDatabase } from '../../model/data/AppDatabase';
+import { AppDatabase, BookAnnotationQuery } from '../../model/data/AppDatabase';
 import { BookAnnotation, BookAnnotationAnchor, BookAnnotationStyles } from '../../model/reader/BookAnnotation';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
@@ -141,6 +147,7 @@ import { PluginReaderSignals } from './PluginReaderSignals';
 import { ReaderPreparedContentCache } from '../reader/ReaderPreparedContentCache';
 import { MembershipThemeGuard } from '../../account/MembershipThemeGuard';
 import { PluginAiFeaturesBridge } from './PluginAiFeaturesBridge';
+import { PluginAnnotationEvents } from './PluginAnnotationEvents';
 import { PluginAudioBridge } from './PluginAudioBridge';
 import { PluginSpeechEvent, PluginSpeechSession } from './PluginSpeechSession';
 import { PluginTtsVoiceCache } from './PluginTtsVoiceCache';
@@ -907,16 +914,24 @@ ${spec.host}${reasonLine}
     return await PluginLibraryBridge.toc(this.context, bookUrl, allowShelf);
   }
 
-  async getBookInfo(bookUrl: string, allowShelf: boolean): Promise<PluginBookInfo> {
-    return await PluginLibraryBridge.info(this.context, bookUrl, allowShelf);
+  async getBookInfo(bookUrl: string, allowShelf: boolean, pluginId: string): Promise<PluginBookInfo> {
+    return await PluginLibraryBridge.info(this.context, bookUrl, allowShelf, pluginId);
   }
 
-  async getChapterTexts(chapterIndexes: number[]): Promise<PluginChapterText[]> {
-    return await PluginLibraryBridge.chapterTexts(this.context, chapterIndexes);
+  async getChapterTexts(chapterIndexes: number[], bookUrl: string, allowShelf: boolean): Promise<PluginChapterText[]> {
+    return await PluginLibraryBridge.chapterTexts(this.context, chapterIndexes, bookUrl, allowShelf);
   }
 
-  async listShelfBooks(request: PluginShelfRequest): Promise<PluginShelfPage> {
-    return await PluginLibraryBridge.shelf(this.context, request);
+  async listShelfBooks(request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage> {
+    return await PluginLibraryBridge.shelf(this.context, request, pluginId);
+  }
+
+  async getReadingStats(request: PluginReadingStatsRequest): Promise<PluginReadingStats> {
+    return await PluginLibraryBridge.readingStats(this.context, request);
+  }
+
+  async getReadingSessions(request: PluginReadingSessionsRequest): Promise<PluginReadingSessionPage> {
+    return await PluginLibraryBridge.readingSessions(this.context, request);
   }
 
   async openShelfBook(bookUrl: string, chapterIndex: number): Promise<boolean> {
@@ -957,26 +972,59 @@ ${spec.host}${reasonLine}
     const rows = await db.getBookAnnotations(book.bookUrl);
     return rows
       .filter((a: BookAnnotation) => chapterIndex < 0 || a.chapterIndex === chapterIndex)
-      .map((a: BookAnnotation): PluginAnnotationItem => ({
-        id: `${a.id}`,
-        chapterIndex: a.chapterIndex,
-        chapterTitle: a.chapterName,
-        selectedText: a.quote,
-        noteText: a.note,
-        color: a.color,
-        createdAt: a.updateTime || a.createTime,
-        style: a.style,
-        opacity: a.opacity,
-        startOffset: a.start,
-        endOffset: a.end,
-        prefix: a.prefix,
-        suffix: a.suffix,
-        underlineWidth: a.lineWidth,
-        excerpt: a.excerpt,
-        listed: BookAnnotation.isListed(a),
-        userEdited: a.userEdited,
-        own: !!pluginId && a.sourcePluginId === pluginId
-      }));
+      .map((a: BookAnnotation): PluginAnnotationItem => AppPluginHost.annotationItem(a, pluginId));
+  }
+
+  async listAnnotations(request: PluginAnnotationListRequest, pluginId: string): Promise<PluginAnnotationPage> {
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const query = new BookAnnotationQuery();
+    query.bookUrl = request.bookUrl;
+    query.from = request.from;
+    query.to = request.to;
+    query.updatedSince = request.updatedSince;
+    query.excerptOnly = request.excerptOnly;
+    query.includeUnlisted = request.includeUnlisted;
+    query.offset = request.offset;
+    query.limit = request.limit;
+    const page = await db.queryAnnotations(query);
+    return {
+      total: page.total,
+      hasMore: request.offset + page.items.length < page.total,
+      annotations: page.items.map((a: BookAnnotation, index: number): PluginAnnotationItem => {
+        const item = AppPluginHost.annotationItem(a, pluginId);
+        item.bookUrl = a.bookUrl;
+        item.bookName = a.bookName;
+        item.author = page.authors[index];
+        return item;
+      })
+    };
+  }
+
+  private static annotationItem(a: BookAnnotation, pluginId: string): PluginAnnotationItem {
+    return {
+      id: `${a.id}`,
+      chapterIndex: a.chapterIndex,
+      chapterTitle: a.chapterName,
+      selectedText: a.quote,
+      noteText: a.note,
+      color: a.color,
+      createdAt: a.createTime || a.updateTime,
+      updatedAt: a.updateTime || a.createTime,
+      style: a.style,
+      opacity: a.opacity,
+      startOffset: a.start,
+      endOffset: a.end,
+      prefix: a.prefix,
+      suffix: a.suffix,
+      underlineWidth: a.lineWidth,
+      excerpt: a.excerpt,
+      listed: BookAnnotation.isListed(a),
+      hidden: a.hidden,
+      userEdited: a.userEdited,
+      own: !!pluginId && a.sourcePluginId === pluginId,
+      origin: PluginAnnotationEvents.originOf(a.sourcePluginId, pluginId)
+    };
   }
 
   async addBookAnnotation(spec: Record<string, Object | null>, pluginId: string): Promise<boolean> {
@@ -1001,7 +1049,9 @@ ${spec.host}${reasonLine}
     const ids = await db.insertBookAnnotations(annotations);
     ids.forEach((id: number, index: number): void => {
       if (id > 0) out[positions[index]] = `${id}`;
+      annotations[index].id = id;
     });
+    PluginAnnotationEvents.changed(snapshot.book, 'add', annotations.filter((item: BookAnnotation) => item.id > 0), pluginId);
     PluginReaderSignals.emitAnnotationsChanged(snapshot.book.bookUrl);
     return out;
   }
@@ -1021,7 +1071,8 @@ ${spec.host}${reasonLine}
     const rawOpacity = spec['opacity'];
     ann.opacity = BookAnnotationStyles.normalizeOpacity(typeof rawOpacity === 'number' ? rawOpacity : color[1]);
     ann.lineWidth = BookAnnotationStyles.normalizeLineWidth(Number(spec['underlineWidth']));
-    ann.listed = spec['listed'] !== false;
+    ann.hidden = spec['listed'] === 'hidden';
+    ann.listed = spec['listed'] !== false && !ann.hidden;
     ann.style = spec['style'] ? BookAnnotationStyles.normalizeStyle(String(spec['style'])) : BookAnnotationStyles.BACKGROUND;
     // 前后文用来在同样的句子出现多次时认准位置，取紧挨着原文的那一段。
     ann.prefix = AppPluginHost.annotationPrefix(spec['prefix']);
@@ -1048,7 +1099,7 @@ ${spec.host}${reasonLine}
     return BookAnnotationAnchor.stripMarkers(String(value || '')).slice(0, BookAnnotationAnchor.CONTEXT_LENGTH);
   }
 
-  async updateBookAnnotations(updates: PluginAnnotationUpdate[]): Promise<boolean[]> {
+  async updateBookAnnotations(updates: PluginAnnotationUpdate[], pluginId: string): Promise<boolean[]> {
     const book = PluginLibraryBridge.snapshot()?.book;
     if (!book) return updates.map((): boolean => false);
     const db = AppDatabase.getInstance();
@@ -1067,6 +1118,7 @@ ${spec.host}${reasonLine}
     });
     if (changed.size === 0) return result;
     await db.updateBookAnnotations(Array.from(changed.values()));
+    PluginAnnotationEvents.changed(book, 'update', Array.from(changed.values()), pluginId);
     PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
     if (excerpts) ReaderAnnotationShare.notifyExcerptsChanged();
     return result;
@@ -1093,25 +1145,29 @@ ${spec.host}${reasonLine}
     else if (quote || typeof patch['startOffset'] === 'number') row.end = row.start + row.quote.length;
     row.end = Math.max(row.start, row.end);
     if (typeof patch['excerpt'] === 'boolean') row.excerpt = patch['excerpt'] as boolean;
-    if (typeof patch['listed'] === 'boolean') row.listed = patch['listed'] as boolean;
+    if (typeof patch['listed'] === 'boolean' || patch['listed'] === 'hidden') {
+      row.listed = patch['listed'] === true;
+      // 读者改过的已经算读者留下的，插件重画时不能再藏起来。
+      row.hidden = patch['listed'] === 'hidden' && !row.userEdited;
+    }
     row.updateTime = Math.max(Date.now(), row.updateTime + 1);
   }
 
-  async deleteBookAnnotation(id: string): Promise<boolean> {
-    return (await this.deleteBookAnnotations([id])) > 0;
+  async deleteBookAnnotation(id: string, pluginId: string): Promise<boolean> {
+    return (await this.deleteBookAnnotations([id], pluginId)) > 0;
   }
 
-  async deleteBookAnnotations(ids: string[]): Promise<number> {
+  async deleteBookAnnotations(ids: string[], pluginId: string): Promise<number> {
     const book = PluginLibraryBridge.snapshot()?.book;
     if (!book) return 0;
     const wanted = new Set<string>(ids);
     const db = AppDatabase.getInstance();
     await db.initWithContext(this.context);
     const matched = (await db.getBookAnnotations(book.bookUrl))
-      .filter((item: BookAnnotation) => wanted.has(`${item.id}`))
-      .map((item: BookAnnotation): number => item.id);
+      .filter((item: BookAnnotation) => wanted.has(`${item.id}`));
     if (matched.length === 0) return 0;
-    await db.deleteBookAnnotationsById(matched);
+    await db.deleteBookAnnotationsById(matched.map((item: BookAnnotation): number => item.id));
+    PluginAnnotationEvents.changed(book, 'delete', matched, pluginId);
     PluginReaderSignals.emitAnnotationsChanged(book.bookUrl);
     return matched.length;
   }

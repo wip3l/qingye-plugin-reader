@@ -16,7 +16,9 @@ assert.ok(from > 0 && to > from);
 
 const rows = [];
 const signals = [];
+const events = [];
 let transactions = 0;
+let lastId = 0;
 let excerptNotices = 0;
 let snapshot = null;
 const context = vm.createContext({
@@ -25,7 +27,7 @@ const context = vm.createContext({
     initWithContext: async () => {},
     insertBookAnnotations: async (items) => {
       transactions++;
-      return items.map((item) => { item.id = rows.length + 1; rows.push(item); return item.id; });
+      return items.map((item) => { item.id = ++lastId; rows.push(item); return item.id; });
     },
     getBookAnnotations: async (url) => rows.filter((item) => item.bookUrl === url).map((item) => item.clone()),
     updateBookAnnotations: async (items) => {
@@ -36,7 +38,8 @@ const context = vm.createContext({
   }) },
   PluginLibraryBridge: { snapshot: () => snapshot },
   ReaderAnnotationShare: { notifyExcerptsChanged: () => excerptNotices++ },
-  PluginReaderSignals: { emitAnnotationsChanged: (url) => signals.push(url) }
+  PluginReaderSignals: { emitAnnotationsChanged: (url) => signals.push(url) },
+  PluginAnnotationEvents: { changed: (book, action, items, actor) => events.push([book.bookUrl, action, items.length, items[0].id > 0, actor]) }
 });
 vm.runInContext([
   compile(readEtsModule('model/reader/BookAnnotation.ts')),
@@ -65,6 +68,7 @@ assert.equal(ids.filter(Boolean).length, 49);
 assert.equal(ids[3], '');
 assert.equal(transactions, 1);
 assert.equal(signals.length, 1);
+assert.deepEqual(events.splice(0), [['b', 'add', 49, true, 'io.a']]);
 // 云同步与备份恢复按“书 + 创建时间”去重，时间重复会互相覆盖。
 assert.equal(new Set(rows.map((item) => item.createTime)).size, 49);
 assert.deepEqual([rows[0].chapterIndex, rows[0].chapterName, rows[0].opacity, rows[0].lineWidth, rows[0].sourcePluginId],
@@ -78,8 +82,10 @@ assert.equal(await app.addBookAnnotation({ bookText: '默认' }, 'io.a'), true);
 assert.deepEqual([rows.at(-1).style, rows.at(-1).opacity, rows.at(-1).listed], ['bg', 1, true]);
 
 rows.push(Object.assign(new BookAnnotation(), { id: 999, bookUrl: 'other', quote: 'q' }));
-assert.equal(await app.deleteBookAnnotations([ids[0], ids[1], '999', 'abc', '']), 2);
-assert.equal(await app.deleteBookAnnotation('999'), false);
+events.length = 0;
+assert.equal(await app.deleteBookAnnotations([ids[0], ids[1], '999', 'abc', ''], 'io.c'), 2);
+assert.equal(await app.deleteBookAnnotation('999', 'io.c'), false);
+assert.deepEqual(events.splice(0), [['b', 'delete', 2, true, 'io.c']]);
 assert.equal(rows.some((item) => item.id === 999), true);
 
 // 改划线：只动写了的字段，笔记和摘录留着；一次写库；别的书、不存在的 id 不动。
@@ -90,7 +96,8 @@ assert.equal(rows.some((item) => item.id === 999), true);
   const before = transactions;
   assert.deepEqual(Array.from(await app.updateBookAnnotations([
     { id: target, patch: { style: 'wavy', color: '#11223380', startOffset: 40, prefix: '前\uE000QYM_1_\uE001文' } },
-    { id: '999', patch: { noteText: 'x' } }, { id: 'nope', patch: {} }])), [true, false, false]);
+    { id: '999', patch: { noteText: 'x' } }, { id: 'nope', patch: {} }], 'io.a')), [true, false, false]);
+  assert.deepEqual(events.splice(0), [['b', 'update', 1, true, 'io.a']]);
   assert.equal(transactions, before + 1);
   assert.equal(excerptNotices, 1);
   assert.deepEqual([row().style, row().color, Math.round(row().opacity * 100), row().start, row().end, row().prefix],
@@ -100,6 +107,28 @@ assert.equal(rows.some((item) => item.id === 999), true);
   await app.updateBookAnnotations([{ id: target, patch: { noteText: '', excerpt: false, listed: true } }]);
   assert.deepEqual([row().note, row().excerpt, row().listed, row().style], ['', false, true, 'wavy']);
   assert.ok(row().updateTime > time);
+}
+
+// 严格隐藏：带笔记也不列出；收进摘录、读者改过就照常列出，插件重画时也藏不回去；布尔写法把它换回来。
+{
+  const [id] = Array.from(await app.addBookAnnotations([{ selectedText: '外部批注', noteText: '别人的想法', listed: 'hidden' }], 'io.a'));
+  const row = () => rows.find((item) => `${item.id}` === id);
+  const patch = (listed) => app.updateBookAnnotations([{ id, patch: { listed } }], 'io.a');
+  assert.deepEqual([row().hidden, row().listed, row().clone().hidden, BookAnnotation.isListed(row())], [true, false, true, false]);
+  assert.equal(BookAnnotation.isListed(Object.assign(row().clone(), { excerpt: true })), true);
+  await patch(false);
+  assert.deepEqual([row().hidden, BookAnnotation.isListed(row())], [false, true], '带笔记的普通装饰线照常列出');
+  await patch('hidden');
+  assert.equal(BookAnnotation.isListed(row()), false);
+  BookAnnotation.markUserEdited(row());
+  assert.deepEqual([row().userEdited, row().hidden, BookAnnotation.isListed(row())], [true, false, true]);
+  await patch('hidden');
+  assert.deepEqual([row().hidden, BookAnnotation.isListed(row())], [false, true]);
+  await patch('随便写的');
+  assert.equal(row().listed, false);
+  const mine = Object.assign(new BookAnnotation(), { note: 'x' });
+  BookAnnotation.markUserEdited(mine);
+  assert.equal(mine.userEdited, false, '读者自己划的线没有这个记号');
 }
 
 // 定位：原文跨过插图或段评入口、前后文夹着占位符时照样找得到，区间换算回带标记的正文。
