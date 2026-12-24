@@ -82,7 +82,7 @@ test('rapid saves keep their order and delayed startup reads cannot overwrite a 
 
 test('startup waits for display settings before constructing the page tree', () => {
   const ability = fs.readFileSync(new URL('entryability/EntryAbility.ets', root), 'utf8');
-  const startup = ability.match(/Promise\.all\(\[([^\]]+)\]\)\.finally\(\(\) => \{\s*this\.loadStartupContent/);
+  const startup = ability.match(/Promise\.all\(\[([^\]]+)\]\)\.finally\(\(\) => \{\s*(?:if \(!this\.asksFirstTheme\(\)\) \{\s*)?this\.loadStartupContent/);
   assert.ok(startup, 'page construction waits for startup preferences');
   const dependencies = startup[1].split(',').map(value => value.trim());
   for (const name of ['themeBootstrapPromise', 'immersiveLightBootstrapPromise', 'memberSettingsBootstrapPromise']) {
