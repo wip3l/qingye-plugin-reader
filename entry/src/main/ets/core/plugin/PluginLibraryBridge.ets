@@ -215,18 +215,23 @@ export class PluginLibraryBridge {
 
   /**
    * 从书架打开一本书；给了 chapterIndex 就从那一章开头读，否则接着上次的位置。
-   * 最上层已经是阅读页时换掉它（与桌面卡片换书一样），不再叠一层：叠着的旧页会把自己的位置写回去，返回后也不再存进度。
+   * 已经有阅读页时换掉它，不再叠一层：叠着的旧页会把自己的位置写回去，返回后也不再存进度。阅读页在最上层时直接换
+   * （与桌面卡片换书一样），压在插件整页下面时退回去换。
    */
   static async openBook(context: Context, bookUrl: string, chapterIndex: number): Promise<boolean> {
     const db = await PluginLibraryBridge.db(context);
     const overReader = PluginLibraryBridge.readerOnTop();
-    const reopening = overReader && ReaderProgressCheckpoint.activeBookUrl() === bookUrl;
+    const reading = overReader || RecentReadShortcut.hasReaderBelow();
+    const reopening = reading && ReaderProgressCheckpoint.activeBookUrl() === bookUrl;
     // 先让阅读页把当前位置存好，下面读到的才是最新的。
-    if (overReader) await ReaderProgressCheckpoint.request('plugin-open-book');
+    if (reading) await ReaderProgressCheckpoint.request('plugin-open-book');
     const book = await db.getBook(bookUrl);
     if (!book || !PluginLibraryBridge.isVisible(book)) throw new Error('书架里没有这本书');
-    if (reopening && (chapterIndex < 0 || chapterIndex === book.durChapterIndex)) return true;
-    let restore: () => void = (): void => {};
+    if (reopening && (chapterIndex < 0 || chapterIndex === book.durChapterIndex)) {
+      if (!overReader) await RecentReadShortcut.openFromPage(bookUrl);
+      return true;
+    }
+    let restore: (() => void) | null = null;
     if (chapterIndex >= 0) {
       const chapter = (await db.getBookChapters(bookUrl))[chapterIndex];
       if (!chapter) throw new Error('这本书没有这一章');
@@ -243,7 +248,7 @@ export class PluginLibraryBridge {
         try {
           await db.updateBook(book, true, 'open_chapter_from_plugin');
         } catch (error) {
-          restore();
+          restore?.();
           throw error instanceof Error ? error : new Error(String(error));
         }
       }
@@ -253,10 +258,10 @@ export class PluginLibraryBridge {
     }
     if (overReader) {
       const opened = await RecentReadShortcut.openBook(bookUrl, true);
-      if (!opened) restore();
+      if (!opened) restore?.();
       return opened;
     }
-    await router.pushUrl({ url: 'pages/ReadBook', params: { bookUrl: bookUrl } });
+    await RecentReadShortcut.openFromPage(bookUrl, reopening, null, restore);
     return true;
   }
 

@@ -39,6 +39,11 @@ export class ReaderProgressCheckpoint {
     };
   }
 
+  /** 挂着的阅读页正开着 bookUrl 时同 handOver()；开着别的书或没有阅读页时不收，返回 null。 */
+  static handOverBook(bookUrl: string): (() => void) | null {
+    return bookUrl && ReaderProgressCheckpoint.activeBookUrl() === bookUrl ? ReaderProgressCheckpoint.handOver() : null;
+  }
+
   /**
    * A reader that left the route stack but still drives TTS keeps advancing its book. It may keep writing
    * progress unless a visible reader page has the same book open; that page then owns the book's progress.

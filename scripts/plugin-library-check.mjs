@@ -16,11 +16,15 @@ const updated = [];
 const pushed = [];
 const engine = { book: null, chapters: [], curIdx: 0, curPos: 0 };
 const top = { name: 'Index' };
-const shortcut = { opened: [], ok: true };
+const shortcut = { opened: [], ok: true, below: false };
 const context = vm.createContext({
   console: { ...console, warn() {} },
   router: { pushUrl: async (options) => pushed.push(options), getState: () => top },
-  RecentReadShortcut: { openBook: async (url, replace) => { shortcut.opened.push([url, replace]); return shortcut.ok; } },
+  RecentReadShortcut: {
+    openBook: async (url, replace) => { shortcut.opened.push([url, replace]); return shortcut.ok; },
+    hasReaderBelow: () => shortcut.below,
+    openFromPage: async (bookUrl, moved = false, detail = null, undo = null) => pushed.push({ bookUrl, moved, detail, undo: !!undo })
+  },
   Book: { hasStartedReading: (book) => book.durChapterIndex > 0 || book.durChapterPos > 0 },
   BookChapter: { volumeTitleOf: (chapter) => chapter.volume || '' },
   BookTypeSupport: { mediaCategoryOf: () => 'novel', isVideo: (book) => book.video === true },
@@ -140,7 +144,7 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal((await PluginLibraryBridge.lastContext({}, false)).bookUrl, saved.bookUrl);
 
   await PluginLibraryBridge.openBook({}, 'b', 2);
-  assert.deepEqual([updated, plain(pushed)], [[2], [{ url: 'pages/ReadBook', params: { bookUrl: 'b' } }]]);
+  assert.deepEqual([updated, plain(pushed)], [[2], [{ bookUrl: 'b', moved: false, detail: null, undo: false }]]);
   await assert.rejects(PluginLibraryBridge.openBook({}, 'b', 9), /没有这一章/);
 
   // 阅读页就在最上层：先让它存进度，再换掉它；重开同一本书时旧页不能再把旧位置写回去，没打开成再还给它。
@@ -165,6 +169,22 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal(ReaderProgressCheckpoint.canWrite('page'), true, '换成别的书时旧页照常收尾');
   assert.deepEqual(shortcut.opened.at(-1), ['b', true]);
   assert.equal(pushed.length, 0);
+
+  // 阅读页压在插件整页下面：同样先存进度，再退回去换书；同一本换章时收回旧页的资格，同一章就只退回去。
+  top.name = 'PluginMiniAppPage';
+  shortcut.below = true;
+  shortcut.opened.length = 0;
+  reading = 'b';
+  let flushed = 0;
+  ReaderProgressCheckpoint.attach('page', async () => { flushed++; }, () => reading);
+  assert.equal(await PluginLibraryBridge.openBook({}, 'b', -1), true);
+  assert.equal(await PluginLibraryBridge.openBook({}, 'a', -1), true);
+  assert.equal(ReaderProgressCheckpoint.canWrite('page'), true);
+  assert.equal(await PluginLibraryBridge.openBook({}, 'b', 1), true);
+  assert.equal(ReaderProgressCheckpoint.canWrite('page'), false);
+  assert.deepEqual([flushed, shortcut.opened, plain(pushed)], [3, [], [{ bookUrl: 'b', moved: false, detail: null, undo: false },
+    { bookUrl: 'a', moved: false, detail: null, undo: false }, { bookUrl: 'b', moved: true, detail: null, undo: true }]]);
+  shortcut.below = false;
   ReaderProgressCheckpoint.detach('page');
   top.name = 'Index';
 }
