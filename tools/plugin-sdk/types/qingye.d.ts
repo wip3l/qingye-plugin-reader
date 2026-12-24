@@ -7,7 +7,7 @@ export interface QingyeEnvInfo {
   pluginId: string;
   /** 插件自己的版本。 */
   version: string;
-  /** 宿主应用的版本名（如 `1.1.8`）与每次发版递增的版本号；旧宿主没有。 */
+  /** 宿主应用的版本名（如 `1.1.10`）与每次发版递增的版本号；旧宿主没有。 */
   hostVersion?: string;
   hostBuild?: number;
   platform: 'harmonyos' | 'node';

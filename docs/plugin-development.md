@@ -643,7 +643,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 
 ### 接口从哪个版本起可用
 
-按各次发版的代码统计；`1.0.2` 起就有的不列。「1.1.8 之后」指 1.1.8 之后的第一个版本。
+按各次发版的代码统计；`1.0.2` 起就有的不列。
 
 | 起始版本 | 接口与扩展点 |
 | --- | --- |
@@ -654,10 +654,12 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | 1.1.3 | `ui.loginWeb`、`network.requestDomain` / `grantedDomains` / `revokeDomain`、`env.sleep`；`env.info()` 开始带 `capabilities` |
 | 1.1.6 | `source.invalidate` |
 | 1.1.8 | `kv.getMany` / `setMany` / `deleteMany`、`cache.*`、`http.clearCookies`、`reader.invalidateContent`、正文处理的 `deferred` |
-| 1.1.8 之后 | `env.run` / `network`、`http.cancel` / `stream` / `batchStream` / `download` / `cookieNames`、`ws.open`、`fs.appendBytes`、`env.info().hostVersion`、`reader.getLastBookContext` / `getToc` / `getBookInfo` / `getChapterText` / `peekChapters` / `getContentTask` / `addAnnotations` / `deleteAnnotations` / `updateAnnotation` / `updateAnnotations`、正文处理的 `markerOffsets`、`bookshelf.*`、`ui.haptic`、`audio.player.setVolume` / `updateTrackSource`、`speech.*`、`tts.refreshVoices`、`source.restore`、`readerActions` 的 `stateHandler`、正文处理返回的 `titleInImage`、`invalidateContent` 的 `scope`、`reader.setStyleRules` / `getStyleRules`、`annotationClick` 返回的 `sheet`、阅读事件 `annotationClick`、`shelfAdd` / `shelfRemove`、`progressSave` 与 `ttsStart` 等朗读事件 |
-| 1.1.9 之后 | `reader.pickFont` 与样式规则的 `fontId`、`align`，正文处理返回的 `styleRanges`、`bookshelf.openBook` 的 `quote`、`bookshelf.getReadingStats` / `getReadingSessions`（`bookshelf.stats`）、`reader.listAnnotations`（`annotations.list`）、划线的 `origin` / `updatedAt` 与 `listed: 'hidden'`、`getChapterText` / `peekChapters` 的 `bookUrl`、`bookshelf.list` 的 `coverUrl` / `wordCount` / `workId`、阅读事件 `bookSourceChange` 与 `annotationChange` |
+| 1.1.9 | `env.run` / `network`、`http.cancel` / `stream` / `batchStream` / `download` / `cookieNames`、`ws.open`、`fs.appendBytes`、`env.info().hostVersion`、`reader.getLastBookContext` / `getToc` / `getBookInfo` / `getChapterText` / `peekChapters` / `getContentTask` / `addAnnotations` / `deleteAnnotations` / `updateAnnotation` / `updateAnnotations`、正文处理的 `markerOffsets`、`bookshelf.*`、`ui.haptic`、`audio.player.setVolume` / `updateTrackSource`、`speech.*`、`tts.refreshVoices`、`source.restore`、`readerActions` 的 `stateHandler`、正文处理返回的 `titleInImage`、`invalidateContent` 的 `scope`、`reader.setStyleRules` / `getStyleRules`、`annotationClick` 返回的 `sheet`、阅读事件 `annotationClick`、`shelfAdd` / `shelfRemove`、`progressSave` 与 `ttsStart` 等朗读事件 |
+| 1.1.10 | `reader.pickFont` 与样式规则的 `fontId`、`align`，正文处理返回的 `styleRanges`、`bookshelf.openBook` 的 `quote`、`bookshelf.getReadingStats` / `getReadingSessions`（`bookshelf.stats`）、`reader.listAnnotations`（`annotations.list`）、划线的 `origin` / `updatedAt` 与 `listed: 'hidden'`、`getChapterText` / `peekChapters` 的 `bookUrl`、`bookshelf.list` 的 `coverUrl` / `wordCount` / `workId`、阅读事件 `bookSourceChange` 与 `annotationChange` |
 
 - 运行时判断用 `env.info().capabilities`：1.1.8 及以后新增的能力都有标记，键不存在就是不支持。更早的接口用 `typeof qingye.kv?.deletePrefix === 'function'` 这类写法判断。
+- 非要比较版本时用 `env.info().hostBuild`（每次发版递增的整数，1.1.10 是 `1001010`），不要把 `hostVersion` 当字符串比大小：按字符串比，`"1.1.10"` 小于 `"1.1.9"`。
+- **清单里写了宿主不认识的权限或阅读事件名，旧版本会拒绝安装**，在插件里判断能力也来不及。1.1.10 新增的权限 `bookshelf.stats`、`annotations.list` 和阅读事件 `bookSourceChange`、`annotationChange`，1.1.9 及更早的版本都不认识；要兼顾旧版本，请另出一个不声明它们的包，或在插件简介里写明需要 `1.1.10`。
 - `manifest.minAppVersion` 目前只是声明，**宿主安装时不检查**，不能靠它挡住旧版本；必须用新接口的插件，请在插件里判断能力并给出提示。
 
 ### 环境、配置、密钥与存储
@@ -666,7 +668,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | --- | --- | --- |
 | `qingye.env.network()` | 无 | 当前网络 `{ online, type, metered }`：`type` 为 `wifi` / `cellular` / `ethernet` / `other` / `none`，`metered` 表示按流量计费。大文件预取前先看一眼 |
 | `qingye.env.run()` | 无 | 仅后台脚本。这次调用的 `{ runId, deadlineAt, remainingMs, cancelled }`：长活开始下一段之前看一眼，时间不够或 `cancelled` 为 `true` 就存好进度返回。超时或被取消时，正在进行的网络请求会一并断开 |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.8`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`（见 6.4）、`shelfEvents`、`progressEvents`（见 6.13）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.10`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`（见 6.4）、`shelfEvents`、`progressEvents`（见 6.13）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -1575,7 +1577,7 @@ function listVoices({ scope, bookUrl, bookName, chapterIndex }) {   // CPU 4s / 
 - 返回数组或 `{ voices }`，最多 `500` 个，**每次都要返回完整列表**，它会整个替换上一次的。
 - `scope` 为 `"book"` 时是从某本书的阅读页打开音色列表，带书与章；`"global"` 是朗读设置与音色管理，不带。
 - 宿主在打开音色列表时调用，同一本书 5 分钟内不重复取；列表存在本机，离线或出错时接着用上一次的。列表变了想马上生效，调用 `qingye.tts.refreshVoices()`（Python：`refresh_voices()`）。
-- 旧宿主（`1.1.8` 及更早）要求至少一个 `voices`，且 `id` 超过 48 个字符会被截断。宿主不检查 `minAppVersion`，用到这些请在插件简介里写明需要 `1.1.8` 之后的版本。
+- 旧宿主（`1.1.8` 及更早）要求至少一个 `voices`，且 `id` 超过 48 个字符会被截断。宿主不检查 `minAppVersion`，用到这些请在插件简介里写明需要 `1.1.9` 或更新的版本。
 
 ### 6.6 `formatImporters`（本地电子书格式导入器）
 
@@ -2108,9 +2110,10 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
     - `thoughts` 每项：`{ id?, author?, avatar?, time?, content?, images?, likes?, replyCount? }`。`content` 和 `images` 至少有一个，否则这条不显示；`time` 原样显示；`images` 最多 `9` 张；`likes` 省略就不显示；`replyCount` 大于 `0`、有 `id` 且给了 `repliesHandler` 才有评论入口。一次最多 `200` 条，多的忽略。
     - 头像（`avatar`）和图片（`images`）只认 `data:image/...;base64,` 与清单 `domains` 里的 https 地址（需 `network`），其余不显示。
     - 第一批想法请在 `8s` 内给出，来不及就先给缓存的，其余放到 `moreHandler`。
-  - `1.1.8` 及更早的宿主遇到不认识的事件名会拒绝安装，声明它（或下面的朗读事件）的插件请在简介里写明需要 `1.1.8` 之后的版本。
+  - `1.1.8` 及更早的宿主遇到不认识的事件名会拒绝安装，声明它（或下面的朗读、书架、进度事件）的插件请在简介里写明需要 `1.1.9` 或更新的版本；`bookSourceChange` 和 `annotationChange` 要 `1.1.10`。
 - **朗读事件**：开始朗读、暂停、继续、朗读换到别的章、停止。公共字段里的章是**正在朗读的那章**，另有 `{ paused, ownVoice, voiceId? }`：`ownVoice` 表示在用本插件的音色，这时才有 `voiceId`。
   - 换音色、改倍速、翻页都会先停再开，这种不算停止；真正停止后约 1 秒才发 `ttsStop`。
+  - 下一章没取到时宿主会自己重试，仍取不到就停在本章末尾、朗读还留着，发的是 `ttsPause`；读者再点播放接着进下一章，发 `ttsResume`。1.1.9 这时会结束朗读、发 `ttsStop`。
   - 听书（有声书）、`qingye.speech` 与音色试听不发。预热下一章可以在 `ttsStart` / `ttsChapterChange` 里做，清缓存放在 `ttsStop`。
 - **书架事件**（墙钟 `20s`）：用户把书加入（含试读后保留）、移出书架，书架存好之后才发 `shelfAdd` / `shelfRemove`。公共字段之外有 `{ origin, started, chapterUrl? }`；没读过的书 `started` 为 `false`。
   - 本插件内容源的书都会收到；别的书源的书要另外声明 `bookshelf.list`。本地书、私密书籍、云同步、恢复备份和换源不发。
