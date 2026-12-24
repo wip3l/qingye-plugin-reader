@@ -20,29 +20,14 @@ import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { ThemeModeSwitch } from '../components/theme/ThemeModeSwitch';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { ThemeRecentStore } from '../utils/ThemeRecentStore';
-import { ReaderThemeBackground } from '../components/ReaderThemeBackground';
 import { ThemeDetailScene } from '../components/theme/ThemeDetailScene';
+import { ThemeReaderScene } from '../components/theme/ThemeReaderScene';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
-import {
-  BubbleFrameBreak,
-  BubbleFrameRepeat,
-  normalizeChapterHead,
-  ThemeImageCrop,
-  ThemePackageBubble,
-  ThemePackageChapterHead,
-  ThemePackageShelfOrnament
-} from '../theme/share/ThemePackageFormat';
-import {
-  ThemeChapterHeadSampleMetrics,
-  ThemeChapterHeadTitle,
-  ThemeDropCapParagraph
-} from '../components/theme/ThemeChapterHeadSample';
-import { ThemeBubbleFramePreview } from '../components/theme/ThemeBubbleFramePreview';
-import { BubbleFramePreviewPart } from '../components/theme/BubbleFramePreviewPainter';
+import { ThemeImageCrop, ThemePackageShelfOrnament } from '../theme/share/ThemePackageFormat';
 import { ThemeCroppedImage } from '../components/theme/ThemeCroppedImage';
-import { SuperExclusiveThemes, ThemeIds, ThemePack, ThemeColorTokens, ThemeRegexEmphasisModes, ThemeVariant } from '../theme/ThemeModels';
+import { SuperExclusiveThemes, ThemeIds, ThemePack, ThemeColorTokens, ThemeVariant } from '../theme/ThemeModels';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { ResolvedBubbleFrame, ThemeImageSlots, ThemePackRegistry } from '../theme/ThemePackRegistry';
+import { ThemeImageSlots, ThemePackRegistry } from '../theme/ThemePackRegistry';
 import { BuiltinShelfOrnaments } from '../theme/BuiltinShelfOrnaments';
 import { AccountCommerceConfig } from '../account/AccountCommerceConfig';
 import { AccountApiError, ThemeCatalogItem, ThemeCatalogResponse,
@@ -52,18 +37,9 @@ import { AccountSessionStore } from '../account/AccountSessionStore';
 import { CustomThemeQuota } from '../account/CustomThemeQuota';
 import { MembershipCommerceService } from '../account/MembershipCommerceService';
 import { HuaweiAccountService } from '../account/HuaweiAccountService';
-import {
-  ReaderRegexBubbleStyleResolver,
-  ReaderRegexEmphasisContext,
-  ReaderResolvedRegexEmphasis
-} from '../model/reader/ReaderRegexFontRule';
-import {
-  ReaderCommentBubbleImage,
-  ReaderCommentBubbleStyles,
-  ReaderCommentBubblePainter
-} from '../core/reader/ReaderCommentBubble';
 import { StartupCoverTextStore } from '../utils/StartupCoverTextStore';
 import { HdsFeedback } from '../utils/HdsFeedback';
+import { FirstLaunchThemeStore } from '../utils/FirstLaunchThemeStore';
 import { CloudThemeSync } from '../account/CloudThemeSync';
 import { ListDissolve } from '../utils/ListDissolve';
 import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/DeleteParticles';
@@ -102,13 +78,8 @@ const ROW_THUMB_WIDTH = 44;
 const ROW_THUMB_HEIGHT = 62;
 const CURRENT_HERO_HEIGHT = 188;
 const CURRENT_CARD_HERO_HEIGHT = 132;
-const DETAIL_READER_FONT_SIZE = 17;
-const DETAIL_READER_LINE_HEIGHT = 31;
 // 实景预览卡的宽高比：接近一屏，比真机屏幕略矮，一屏里还能露出上下的小标题。
 const DETAIL_SCENE_RATIO = 9 / 15.5;
-const DETAIL_READER_BAR_HEIGHT = 28;
-const DETAIL_READER_TITLE_SIZE = 24;
-const DETAIL_READER_TITLE_HEIGHT = 72;
 const DETAIL_FULL_SCENES: string[] = ['shelf', 'reader', 'listen'];
 const DETAIL_SHELF_LAYOUTS: string[] = ['compact', 'loose', 'tile', 'companion', 'bookcase'];
 
@@ -132,52 +103,6 @@ class SchemePartRow {
     this.source = source;
   }
 }
-
-/**
- * One run of the reader preview's sample page; dialogue runs wear the theme's emphasis style and
- * comment runs are drawn as the theme's paragraph-comment pill.
- */
-class ReaderPreviewSegment {
-  text: string;
-  emphasis: boolean;
-  comment: boolean;
-
-  constructor(text: string, emphasis: boolean = false, comment: boolean = false) {
-    this.text = text;
-    this.emphasis = emphasis;
-    this.comment = comment;
-  }
-}
-
-// Long enough to fill the tallest preview pane; the pane clips it at a whole line.
-const READER_PREVIEW_SEGMENTS: ReaderPreviewSegment[] = [
-  new ReaderPreviewSegment('\u3000\u3000雨停的时候，檐下还挂着水珠。她把灯芯拨亮了些，翻开那本旧书。'),
-  new ReaderPreviewSegment('12', false, true),
-  new ReaderPreviewSegment('\n\u3000\u3000纸页泛黄，墨迹却还清楚。窗外起了风，吹得帘子轻轻晃动，她没有抬头。\n\u3000\u3000'),
-  new ReaderPreviewSegment('“长夜未尽，且慢慢读。”', true),
-  new ReaderPreviewSegment('她轻声念道。\n\u3000\u3000远处传来更鼓，一声，又一声。灯花落了下来，书页翻过去，故事才刚刚开始。'),
-  new ReaderPreviewSegment('8', false, true),
-  new ReaderPreviewSegment('\n\u3000\u3000门外有人收了伞，在阶前跺了跺脚上的泥。\n\u3000\u3000'),
-  new ReaderPreviewSegment('“这么晚了，还不歇息？”', true),
-  new ReaderPreviewSegment('\n\u3000\u3000她合上书，指尖还压着方才读到的那一行，笑了笑：'),
-  new ReaderPreviewSegment('“就差最后几页。”', true),
-  new ReaderPreviewSegment('\n\u3000\u3000来人不再劝，只把一盏新茶搁在案角。茶烟细细地升起来，和灯影叠在一处，在墙上晃成一片淡淡的水纹。' +
-    '\n\u3000\u3000夜更深了。巷口卖馄饨的担子早已收走，只剩一两声犬吠，隔着几重院墙传过来，又很快沉下去。\n\u3000\u3000'),
-  new ReaderPreviewSegment('“你看这一句。”', true),
-  new ReaderPreviewSegment('她忽然把书推过去，指给他看。那是一行极小的批注，墨色比正文浅些，像是很多年前，另一个同样不肯睡的人留下的。' +
-    '\n\u3000\u3000他凑近看了许久，低声念出来：'),
-  new ReaderPreviewSegment('“愿此夜长，愿此书不尽。”', true),
-  new ReaderPreviewSegment('\n\u3000\u3000两人都没有再说话。灯芯爆了一声轻响，窗纸上映出第一线微白，天快要亮了。' +
-    '\n\u3000\u3000她把书签夹回原处，将那盏已经凉透的茶端起来，慢慢喝完。新的一天，就从这一页之后开始。' +
-    '\n\u3000\u3000很多年以后，她仍记得那个雨夜：一盏灯，一本书，一个不催她的人。' +
-    '\n\u3000\u3000而那行小小的批注，她后来也照着写了一遍，留给下一个翻开这本书的人。')
-];
-
-// 主题设了首字装饰时，第一段（不带缩进、去掉段末的段评数）单独画成首字段落，样张从第二段接着画。
-const READER_PREVIEW_LEAD = '雨停的时候，檐下还挂着水珠。她把灯芯拨亮了些，翻开那本旧书。';
-const READER_PREVIEW_REST: ReaderPreviewSegment[] = READER_PREVIEW_SEGMENTS.slice(2).map(
-  (segment: ReaderPreviewSegment, index: number): ReaderPreviewSegment => index === 0 ?
-    new ReaderPreviewSegment(segment.text.substring(1), segment.emphasis, segment.comment) : segment);
 
 /** User choice from the "apply theme" prompt. */
 class ThemeApplyChoice {
@@ -383,8 +308,6 @@ struct ThemeSettingsPage {
   // The last catalog request failed; prices stay hidden and the acquire buttons offer a retry.
   @State themeCatalogFailed: boolean = false;
   private customSchemeRefreshSerial: number = 0;
-  private commentBubbleImages: Map<string, ReaderCommentBubbleImage | null> =
-    new Map<string, ReaderCommentBubbleImage | null>();
 
   aboutToAppear(): void {
     this.loadThemeSettings();
@@ -741,145 +664,6 @@ struct ThemeSettingsPage {
       }
       .margin({ right: AppSpacing.XL })
     }
-  }
-
-  /** 书架上的一本书：主题带封面套装就轮着用套装和书籍边框，否则用主题色块。 */
-  /** 正文样张：对白套这套主题的强调样式，段评数画成主题的段评气泡。 */
-  @Builder
-  readerSampleText(theme: ThemePack, fontSize: number, lineHeight: number, maxLines: number, rest: boolean) {
-    if (this.themeBubbleFrame(theme)) {
-      // 包内气泡有边框：文字行内的 Span 画不出逐行拉伸的边框，整张样张改用编辑器小样的画法。
-      // partsProvider 不是状态变量，换主题或深浅色时靠键重建组件。
-      ForEach([this.frameSampleKey(theme, rest)], (_key: string) => {
-        ThemeBubbleFramePreview({
-          uri: this.themeBubbleFrame(theme)?.asset ?? '',
-          capUri: this.themeBubbleCapUri(theme),
-          settings: this.themeBubbleFrameSettings(theme),
-          textColor: this.themeRegexPreview(theme).textColor,
-          bubbleColor: this.themeRegexPreview(theme).backgroundColor,
-          paperColor: '#00000000',
-          normalTextColor: this.activeVariant(theme).reader.textColor,
-          fontSize: fontSize,
-          lineHeight: lineHeight,
-          fontFamily: theme.typography.appFontFamily,
-          indentChars: 0,
-          paddingX: 0,
-          paddingY: 0,
-          maxLines: maxLines,
-          cornerRadius: 0,
-          partsProvider: (): BubbleFramePreviewPart[] => this.frameSampleParts(theme, fontSize, rest)
-        })
-      }, (key: string) => key)
-    } else {
-      this.readerSampleRichText(theme, fontSize, lineHeight, maxLines, rest)
-    }
-  }
-
-  /** 这套主题的强调用的是包内气泡且包里有边框时给出边框；只在气泡模式下画。 */
-  themeBubbleFrame(theme: ThemePack): ResolvedBubbleFrame | null {
-    const style = this.themeRegexPreview(theme);
-    if (style.mode === 'none' || !style.bubbleDecorationEnabled) return null;
-    return ThemePackRegistry.bubbleFrame(this.activeVariant(theme).regexEmphasis.bubbleStyle, this.variantDark());
-  }
-
-  themeBubbleCapUri(theme: ThemePack): string {
-    if (!this.themeHasRegexBubbleCap(theme)) return '';
-    const cap = ThemeAssetRegistry.regexBubbleCap(this.activeVariant(theme).regexEmphasis.bubbleStyle,
-      this.variantDark());
-    return typeof cap === 'string' ? cap : '';
-  }
-
-  themeBubbleFrameSettings(theme: ThemePack): ThemePackageBubble {
-    const settings = new ThemePackageBubble();
-    const frame = this.themeBubbleFrame(theme);
-    if (!frame) return settings;
-    settings.frameSlice = frame.slice;
-    settings.frameRepeat = frame.round ? BubbleFrameRepeat.ROUND : '';
-    settings.frameBreak = frame.cut ? BubbleFrameBreak.CUT : '';
-    settings.frameTint = frame.tint;
-    settings.frameBand = frame.band;
-    settings.frameShift = frame.shift;
-    settings.frameGapBefore = frame.gapBefore;
-    settings.frameGapAfter = frame.gapAfter;
-    return settings;
-  }
-
-  frameSampleKey(theme: ThemePack, rest: boolean): string {
-    return `reader_frame_sample_${theme.id}_${this.activeVariant(theme).reader.contentTone}_` +
-      `${this.activeVariant(theme).regexEmphasis.bubbleStyle}_${rest ? 'rest' : 'all'}`;
-  }
-
-  /** 样张的分段：rest 为真时从第二段开始（第一段画成了首字段落）。 */
-  previewSegments(rest: boolean): ReaderPreviewSegment[] {
-    return rest ? READER_PREVIEW_REST : READER_PREVIEW_SEGMENTS;
-  }
-
-  /** 样张分段：对白套边框，段评数换成主题的段评气泡图（与文字版样张一样前面空一格）。 */
-  frameSampleParts(theme: ThemePack, fontSize: number, rest: boolean): BubbleFramePreviewPart[] {
-    const dark = this.activeVariant(theme).reader.contentTone === 'dark';
-    const parts: BubbleFramePreviewPart[] = [];
-    for (const segment of this.previewSegments(rest)) {
-      if (!segment.comment) {
-        parts.push(new BubbleFramePreviewPart(segment.text, segment.emphasis));
-        continue;
-      }
-      const image = this.commentBubbleImage(theme, segment.text, fontSize * 0.85, dark);
-      if (!image) continue;
-      parts.push(new BubbleFramePreviewPart(' ', false));
-      parts.push(BubbleFramePreviewPart.inlineImage(image.pixelMap, this.commentBubbleImageWidth(image),
-        this.commentBubbleImageHeight(image)));
-    }
-    return parts;
-  }
-
-  @Builder
-  readerSampleRichText(theme: ThemePack, fontSize: number, lineHeight: number, maxLines: number, rest: boolean) {
-    Text() {
-      ForEach(this.previewSegments(rest), (segment: ReaderPreviewSegment) => {
-        if (segment.comment) {
-          Span(' ')
-          this.commentBubbleSpan(theme, segment.text, fontSize * 0.85,
-            this.activeVariant(theme).reader.contentTone === 'dark')
-        } else if (!segment.emphasis) {
-          Span(segment.text)
-        } else if (this.themeHasRegexBubbleCap(theme)) {
-          ContainerSpan() {
-            ImageSpan(ThemeAssetRegistry.regexBubbleCap(this.activeVariant(theme).regexEmphasis.bubbleStyle,
-              this.variantDark()))
-              .width(fontSize)
-              .height(fontSize)
-              .objectFit(ImageFit.Contain)
-              .verticalAlign(ImageSpanAlignment.CENTER)
-            Span(segment.text)
-              .fontColor(this.themeRegexPreview(theme).textColor)
-              .textShadow(this.themeRegexPreviewShadow(theme))
-            ImageSpan(ThemeAssetRegistry.regexBubbleCap(this.activeVariant(theme).regexEmphasis.bubbleStyle,
-              this.variantDark()))
-              .width(fontSize)
-              .height(fontSize)
-              .objectFit(ImageFit.Contain)
-              .verticalAlign(ImageSpanAlignment.CENTER)
-              .rotate({ angle: 180 })
-          }
-          .textBackgroundStyle(this.themeRegexPreviewBackground(theme))
-        } else {
-          ContainerSpan() {
-            Span(segment.text)
-              .fontColor(this.themeRegexPreview(theme).textColor)
-              .textShadow(this.themeRegexPreviewShadow(theme))
-          }
-          .textBackgroundStyle(this.themeRegexPreviewBackground(theme))
-        }
-      }, (_segment: ReaderPreviewSegment, index: number) =>
-        `reader_preview_${theme.id}_${rest ? 'rest' : 'all'}_${index}`)
-    }
-    .fontSize(fontSize)
-    .lineHeight(lineHeight)
-    .fontFamily(theme.typography.appFontFamily)
-    .fontColor(this.activeVariant(theme).reader.textColor)
-    .maxLines(maxLines)
-    .textOverflow({ overflow: TextOverflow.Clip })
-    .width('100%')
   }
 
   /** 色块图：方案的预览图或启动图，否则主题启动图；没有启动插画的主题（默认主题、简约）画它的桌面图标。 */
@@ -2456,7 +2240,13 @@ struct ThemeSettingsPage {
   @Builder
   detailSceneContent(entry: ThemeListEntry, scene: string, full: boolean) {
     if (scene === 'reader') {
-      this.detailReaderScene(entry.theme, full)
+      ThemeReaderScene({
+        themePack: entry.theme,
+        previewDark: this.variantDark(),
+        sceneHeight: this.detailSceneHeight(full),
+        topInset: full ? this.statusBarHeight : 0,
+        bottomInset: full ? this.navBarHeight : 0
+      })
     } else {
       ThemeDetailScene({
         themePack: entry.theme,
@@ -2470,92 +2260,6 @@ struct ThemeSettingsPage {
         bottomInset: full ? this.navBarHeight : 0
       })
     }
-  }
-
-  /** 阅读页实景：阅读背景与角饰、页眉、章节标题、正文（强调与段评气泡）、页脚。 */
-  @Builder
-  detailReaderScene(theme: ThemePack, full: boolean) {
-    Stack({ alignContent: Alignment.TopStart }) {
-      ReaderThemeBackground({
-        surfaceColor: this.activeVariant(theme).reader.backgroundColor,
-        backgroundAssetId: this.activeVariant(theme).reader.backgroundAssetId,
-        compact: false
-      })
-      Column() {
-        Row() {
-          Text('山野来信')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.activeVariant(theme).reader.subTextColor)
-          Blank()
-          Text('第十二章 灯下')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.activeVariant(theme).reader.subTextColor)
-        }
-        .width('100%')
-        .height(DETAIL_READER_BAR_HEIGHT)
-        // 章首装饰按主题自己的画（相当于读者开着“标题装饰”和“首字装饰”）。
-        Column() {
-          ThemeChapterHeadTitle({
-            head: this.detailChapterHead(theme),
-            numberText: '第十二章',
-            titleSize: DETAIL_READER_TITLE_SIZE,
-            fontFamily: theme.typography.appFontFamily,
-            titleWeight: FontWeight.Bold
-          }) {
-            Text(ThemeChapterHeadSampleMetrics.showsNumber(this.detailChapterHead(theme), '第十二章') ?
-              '灯下' : '第十二章 灯下')
-              .fontSize(DETAIL_READER_TITLE_SIZE)
-              .fontWeight(FontWeight.Bold)
-              .fontFamily(theme.typography.appFontFamily)
-              .fontColor(this.activeVariant(theme).reader.textColor)
-              .width('100%')
-          }
-        }
-        .width('100%')
-        .height(this.detailReaderTitleHeight(theme))
-        .justifyContent(FlexAlign.Center)
-        Column() {
-          if (this.detailDropCap(theme)) {
-            ThemeDropCapParagraph({
-              text: READER_PREVIEW_LEAD,
-              head: this.detailChapterHead(theme),
-              fontSize: DETAIL_READER_FONT_SIZE,
-              lineHeight: DETAIL_READER_LINE_HEIGHT,
-              fontFamily: theme.typography.appFontFamily,
-              textColor: this.activeVariant(theme).reader.textColor,
-              capFontFamily: theme.typography.appFontFamily,
-              capFontWeight: FontWeight.Bold
-            })
-          }
-          this.readerSampleText(theme, DETAIL_READER_FONT_SIZE, DETAIL_READER_LINE_HEIGHT,
-            this.detailReaderLines(theme, full), this.detailDropCap(theme))
-        }
-        .width('100%')
-        .height(this.detailReaderLines(theme, full) * DETAIL_READER_LINE_HEIGHT)
-        .alignItems(HorizontalAlign.Start)
-        .clip(true)
-        Blank()
-        Row() {
-          Text('21:07 · 电量 82%')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.activeVariant(theme).reader.subTextColor)
-          Blank()
-          Text('12 / 38 · 31.5%')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.activeVariant(theme).reader.subTextColor)
-        }
-        .width('100%')
-        .height(DETAIL_READER_BAR_HEIGHT)
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ left: AppSpacing.XXXL, right: AppSpacing.XXXL,
-        top: (full ? this.statusBarHeight : 0) + AppSpacing.MD,
-        bottom: (full ? this.navBarHeight : 0) + AppSpacing.MD })
-      .alignItems(HorizontalAlign.Start)
-    }
-    .width('100%')
-    .height('100%')
   }
 
   /** 全屏预览：书架、阅读页、听书面板左右滑动切换，点按画面退出。 */
@@ -2765,6 +2469,8 @@ struct ThemeSettingsPage {
       settings.themeBookFrameEnabled = choice.applyFrame;
       AppThemeSettingsStore.applyToStorage(settings);
       await AppThemeSettingsStore.save(getContext(this), settings);
+      // 自己选过主题了，首次启动的选择页不用再出现。
+      await FirstLaunchThemeStore.finish(getContext(this));
       if (customScheme) {
         await CustomThemeSchemeStore.setActiveScheme(getContext(this), customScheme);
         this.activeCustomSchemeId = customScheme.id;
@@ -3744,29 +3450,10 @@ struct ThemeSettingsPage {
     return DETAIL_SHELF_LAYOUTS.indexOf(layout) >= 0 ? layout : 'companion';
   }
 
-  /** 阅读页实景里正文能放下的整行数：卡片或屏幕的高度减去页眉、标题、页脚和上下留白。 */
-  detailReaderLines(theme: ThemePack, full: boolean): number {
-    const height = full ? this.contextViewportHeight - this.statusBarHeight - this.navBarHeight :
+  /** 实景画面的高度：全屏时是整个窗口，否则是预览卡。 */
+  detailSceneHeight(full: boolean): number {
+    return full ? this.contextViewportHeight :
       (this.contextViewportWidth - AppSpacing.LG * 2) / DETAIL_SCENE_RATIO;
-    const fixed = AppSpacing.MD * 2 + DETAIL_READER_BAR_HEIGHT * 2 + this.detailReaderTitleHeight(theme) +
-      AppSpacing.MD;
-    return Math.max(4, Math.floor((height - fixed) / DETAIL_READER_LINE_HEIGHT));
-  }
-
-  /** 这套主题当前深浅模式的章首装饰；没设时各字段为空。 */
-  detailChapterHead(theme: ThemePack): ThemePackageChapterHead {
-    return normalizeChapterHead(this.activeVariant(theme).regexEmphasis.chapterHead);
-  }
-
-  detailDropCap(theme: ThemePack): boolean {
-    return ThemeChapterHeadSampleMetrics.dropCapApplies(this.detailChapterHead(theme), READER_PREVIEW_LEAD);
-  }
-
-  /** 标题区高度：平时 72，饰图放大或画成分段标题放不下时按估出的高度加上下留白。 */
-  detailReaderTitleHeight(theme: ThemePack): number {
-    const estimate = ThemeChapterHeadSampleMetrics.estimateHeight(this.detailChapterHead(theme),
-      DETAIL_READER_TITLE_SIZE, '第十二章');
-    return Math.max(DETAIL_READER_TITLE_HEIGHT, Math.ceil(estimate + AppSpacing.LG));
   }
 
   resolveEntry(key: string): ThemeListEntry {
@@ -4616,11 +4303,6 @@ struct ThemeSettingsPage {
     return themes;
   }
 
-  themeHasRegexBubbleCap(theme: ThemePack): boolean {
-    return ThemeAssetRegistry.hasRegexBubbleCap(this.activeVariant(theme).regexEmphasis.bubbleStyle,
-      this.variantDark());
-  }
-
   /** A custom scheme shows the panel background of the theme picked as its panel source. */
   previewTtsPanelThemeId(theme: ThemePack, customSchemeId: string): string {
     if (theme.id !== ThemeIds.CUSTOM) return theme.id;
@@ -4746,68 +4428,6 @@ struct ThemeSettingsPage {
       scheme.settings.customLightStartupImagePath;
   }
 
-  /** The theme's emphasis bubble in bubble form, as the reader paints paragraph-comment / 本章说 pills. */
-  themeCommentPreview(theme: ThemePack): ReaderResolvedRegexEmphasis {
-    return ReaderRegexBubbleStyleResolver.resolve(null,
-      this.themeEmphasisContext(theme, ThemeRegexEmphasisModes.BUBBLE), false);
-  }
-
-  /** The reader's comment bubble with its label baked in, cached per look, label and size. */
-  commentBubbleImage(theme: ThemePack, label: string, fontSizeVp: number, dark: boolean): ReaderCommentBubbleImage | null {
-    const preview = this.themeCommentPreview(theme);
-    const variant = dark ? theme.dark : theme.light;
-    const style = ReaderCommentBubbleStyles.resolveThemed(preview.bubbleStyleId, dark, variant.reader.textColor,
-      variant.regexEmphasis.commentBubble, preview.backgroundColor, preview.textColor, preview.emphasisColor);
-    const pxPerVp = this.getUIContext().vp2px(1);
-    const key = `${style.identity()}_${label}_${fontSizeVp}_${pxPerVp}`;
-    const cached = this.commentBubbleImages.get(key);
-    if (cached !== undefined) return cached;
-    const rendered = ReaderCommentBubblePainter.renderLabel(style, label, fontSizeVp * pxPerVp);
-    this.commentBubbleImages.set(key, rendered);
-    return rendered;
-  }
-
-  commentBubbleImageWidth(image: ReaderCommentBubbleImage | null): number {
-    return image ? this.getUIContext().px2vp(image.width) : 0;
-  }
-
-  commentBubbleImageHeight(image: ReaderCommentBubbleImage | null): number {
-    return image ? this.getUIContext().px2vp(image.height) : 0;
-  }
-
-  @Builder
-  commentBubbleSpan(theme: ThemePack, label: string, fontSizeVp: number, dark: boolean) {
-    if (this.commentBubbleImage(theme, label, fontSizeVp, dark)) {
-      ImageSpan((this.commentBubbleImage(theme, label, fontSizeVp, dark) as ReaderCommentBubbleImage).pixelMap)
-        .width(this.commentBubbleImageWidth(this.commentBubbleImage(theme, label, fontSizeVp, dark)))
-        .height(this.commentBubbleImageHeight(this.commentBubbleImage(theme, label, fontSizeVp, dark)))
-        .objectFit(ImageFit.Contain)
-        .verticalAlign(ImageSpanAlignment.CENTER)
-    }
-  }
-
-  themeEmphasisContext(theme: ThemePack, mode: string): ReaderRegexEmphasisContext {
-    const variant = this.activeVariant(theme);
-    const context = new ReaderRegexEmphasisContext();
-    context.inheritedMode = mode;
-    context.inheritedBubbleStyleId = variant.regexEmphasis.bubbleStyle;
-    context.inheritedColor = variant.regexEmphasis.emphasisColor;
-    context.inheritedTextColor = variant.regexEmphasis.emphasisTextColor;
-    context.accentColor = variant.colors.accentColor;
-    context.surfaceColor = variant.reader.backgroundColor;
-    context.normalTextColor = variant.reader.textColor;
-    context.darkMode = variant.reader.contentTone === 'dark';
-    return context;
-  }
-
-  themeRegexPreview(theme: ThemePack): ReaderResolvedRegexEmphasis {
-    // Theme cards must preview the theme itself even before it is purchased.
-    // Runtime entitlement checks are still enforced in the reader and the
-    // regex-font settings page.
-    return ReaderRegexBubbleStyleResolver.resolve(null,
-      this.themeEmphasisContext(theme, this.activeVariant(theme).regexEmphasis.emphasisMode), false);
-  }
-
   /** 预览里的主题封面跟着预览的深浅色走：有深色那套封面的主题切到深色时换成它。 */
   themeCoverSet(theme: ThemePack): ResourceStr[] {
     return ThemeAssetRegistry.themeBookCovers(theme.book.coverAssetId, this.variantDark());
@@ -4819,50 +4439,6 @@ struct ThemeSettingsPage {
     return covers.length > 0 ?
       ThemeAssetRegistry.imageCrop(ThemeImageSlots.COVER, covers[index % covers.length], this.variantDark()) : null;
   }
-
-  themeRegexPreviewBackground(theme: ThemePack): TextBackgroundStyle {
-    const style = this.themeRegexPreview(theme);
-    if (!style.backgroundEnabled) return {};
-    return {
-      color: style.backgroundColor,
-      radius: {
-        topLeft: style.radiusTopLeft,
-        topRight: style.radiusTopRight,
-        bottomLeft: style.radiusBottomLeft,
-        bottomRight: style.radiusBottomRight
-      }
-    };
-  }
-
-  themeRegexPreviewShadow(theme: ThemePack): ShadowOptions | ShadowOptions[] {
-    const style = this.themeRegexPreview(theme);
-    if (style.textShadows.length > 0) return style.textShadows;
-    return {
-      radius: style.textShadowRadius,
-      color: style.textShadowColor,
-      offsetX: style.textShadowOffsetX,
-      offsetY: style.textShadowOffsetY
-    };
-  }
-
-  themeRegexPreviewDecoration(theme: ThemePack): DecorationStyleInterface {
-    const style = this.themeRegexPreview(theme);
-    if (!style.decorationEnabled) return { type: TextDecorationType.None };
-    return {
-      type: TextDecorationType.Underline,
-      color: style.decorationColor,
-      style: this.themeRegexDecorationStyle(style.decorationStyleId)
-    };
-  }
-
-  themeRegexDecorationStyle(styleId: string): TextDecorationStyle {
-    if (styleId === 'double') return TextDecorationStyle.DOUBLE;
-    if (styleId === 'dotted') return TextDecorationStyle.DOTTED;
-    if (styleId === 'dashed') return TextDecorationStyle.DASHED;
-    if (styleId === 'wavy') return TextDecorationStyle.WAVY;
-    return TextDecorationStyle.SOLID;
-  }
-
 }
 
 /** 主题页的卡片列表：铺在外层滚动里不自己滚，只为了让行能左滑。 */

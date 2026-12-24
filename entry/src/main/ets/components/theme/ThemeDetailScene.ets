@@ -122,6 +122,8 @@ export struct ThemeDetailScene {
   /** 全屏预览时让出状态栏和底部小白条。 */
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
+  /** 只看书架布局时不画底栏，免得盖住下面的书。 */
+  @Prop showTabBar: boolean = true;
   // 底栏按“外观 › 底栏设置”同步画，和首页一致。
   @StorageProp('homeTabBarLayout') homeTabBarLayout: string = '';
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
@@ -248,7 +250,9 @@ export struct ThemeDetailScene {
       }
       .width('100%')
       .height('100%')
-      this.tabBar()
+      if (this.showTabBar) {
+        this.tabBar()
+      }
     }
     .width('100%')
     .height('100%')
