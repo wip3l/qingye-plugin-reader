@@ -1531,7 +1531,7 @@ playBtn.onclick = () => window.qingye.video.player.play({
 - **段评按来源开关**：装了声明 `interaction` 的插件后，「本书插件」里可以对本书单独关掉这个插件的段评（气泡和画线都没有），或关掉书源自己的，免得两套叠在一起；热评卡片和本章说不受影响。宿主按 `url` 里的 `<pluginId>` 认来源，请写自己的插件 ID。段评样式选「不显示」时都不显示。
 - **点击气泡流程**：当 `target` 以 `plugin-interaction://<pluginId>/<query>` 开头时，宿主截取 `<query>` 交给可选的 `panelHandler({ target: query })`（若未声明则直接传 `{ target: query }`），并用返回数据作为 `window.qingye.initData` 打开 `panel`。
 - `panelHandler` 的时限是默认的 CPU `3s` / 墙钟 `45s`，面板要等它返回才打开；慢的请求请放到面板里再做。
-- **弹层外观**：面板在阅读页里是半屏弹层，拖动条那一条由宿主画，颜色自动取面板最上沿的实际底色（没设底色时是 `--qy-page-bg`），面板切换自己的深浅色后也会跟着变，不用再刷成纯白或纯黑去凑。右上角的关闭按钮可以去掉：加 `"navigationStyle": "custom", "capsule": false`，由面板自己画，用 `window.qingye.close()` 关闭；下拉和返回键始终能关。
+- **弹层外观**：面板在阅读页里是半屏弹层，拖动条那一条由宿主画，颜色自动取面板最上沿的实际底色（没设底色时是 `--qy-page-bg`），面板切换自己的深浅色后也会跟着变，不用再刷成纯白或纯黑去凑。右上角的关闭按钮可以去掉：加 `"navigationStyle": "custom", "capsule": false`，由面板自己画，用 `window.qingye.close()` 关闭；下拉和返回键始终能关。窗口宽于 `600vp` 时换形状：横着的（平板、手机横屏）靠右、占满整个高度、宽 `360–440vp`，往右滑或点空白处关闭；竖着的仍从底部升起，最宽 `720vp`。请按面板自己的宽度排版，不要按屏幕宽度。
 
 ### 6.5 `tts`（自定义朗读合成引擎）
 
