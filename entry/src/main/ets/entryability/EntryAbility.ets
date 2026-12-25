@@ -97,6 +97,7 @@ import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
 import { SourceFormProfile } from '../core/book/SourceFormProfile';
+import { SearchTimeoutMemory } from '../core/book/SearchTimeoutMemory';
 import { SourceErrorState } from '../core/book/SourceErrorState';
 import { PluginCookieJars } from '../core/plugin/PluginCookieJar';
 import { PluginCookiePreferences } from '../core/plugin/PluginCookiePreferences';
@@ -184,6 +185,7 @@ export default class EntryAbility extends UIAbility {
       console.warn('恢复音量增益设置失败:', error);
     });
     SourceFormProfile.bindContext(this.context);
+    SearchTimeoutMemory.bindContext(this.context);
     AppStorage.setOrCreate('appCacheDir', this.context.cacheDir);
     AppStorage.setOrCreate('appFilesDir', this.context.filesDir);
     AppIntentActions.install(this.context);
