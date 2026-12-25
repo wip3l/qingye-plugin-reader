@@ -67,8 +67,8 @@ export class HttpTtsAudio {
 
 export class HttpTtsReader {
   private static readonly MAX_RETRY: number = 5;
-  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。 */
-  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
+  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。单次请求就可能等满 60 秒才超时重试。 */
+  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 180000;
   private static readonly PLUGIN_TTS_MAX_RETRY: number = 5;
   /** 插件音色连同重试最多花这么久：单次时限可以声明到 3 分钟，再试满 5 次就没人等得了。 */
   private static readonly PLUGIN_TTS_RETRY_BUDGET_MS: number = 180000;
