@@ -6277,6 +6277,7 @@ struct ReadBookPage {
         this.readerCommentCards().retryMore();
       },
       onExpand: (id: number): Promise<boolean> => this.readerCommentCards().expand(id),
+      onMoreReplies: (id: number): Promise<boolean> => this.readerCommentCards().moreReplies(id),
       onOpenPage: (): void => this.readerCommentCards().showPage(),
       onImage: (spec: ReaderImageViewerSpec): void => {
         if (!this.readerImageViewer) this.readerImageViewer = spec;
