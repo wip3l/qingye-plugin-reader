@@ -1820,6 +1820,7 @@ export class CloudSyncCoordinator {
       entityState.localKey = 'global';
     } else if (entityType === 'bookshelf_display') {
       const displaySettings = JSON.parse(raw) as BookshelfDisplaySettings;
+      BookshelfDisplaySettingsStore.fillBookcaseHead(displaySettings, await BookshelfDisplaySettingsStore.load(context));
       await BookshelfDisplaySettingsStore.save(context, displaySettings);
       BookshelfDisplaySettingsStore.applyToStorage(displaySettings);
       entityState.localKey = 'global';
