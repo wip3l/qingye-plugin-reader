@@ -756,11 +756,11 @@ export class MimoPolicy {
   static readonly SLOW_NOTICE_MS: number = 8000;
   /**
    * 正在播的那段还没合成好时状态行写什么：在限流冷却就说还要等几秒，等得久了就说已经等了几秒，
-   * 都不是返回空串（显示当前人物）。
+   * 都不是返回空串（显示当前人物）。这一行右边还有两个按钮，手机上只放得下十个字左右，写长了秒数会被省略掉。
    */
   static waitingStatus(coolingMs: number, waitedMs: number): string {
-    if (coolingMs > 0) return `MiMo 请求过快，${Math.ceil(coolingMs / 1000)} 秒后自动继续…`;
-    if (waitedMs >= MimoPolicy.SLOW_NOTICE_MS) return `MiMo 响应较慢，已等 ${Math.floor(waitedMs / 1000)} 秒…`;
+    if (coolingMs > 0) return `限流中，${Math.ceil(coolingMs / 1000)} 秒后继续`;
+    if (waitedMs >= MimoPolicy.SLOW_NOTICE_MS) return `响应慢，已等 ${Math.floor(waitedMs / 1000)} 秒`;
     return '';
   }
   /**

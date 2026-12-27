@@ -305,9 +305,9 @@ await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/暂�
 }
 // 正在播的那段等提前合成：至少 15 秒，长段按字数放宽；等久了状态行说明在等服务器。
 assert.equal(MimoPolicy.prefetchPatience(10),15000);assert.equal(MimoPolicy.prefetchPatience(220),26400);
-assert.equal(MimoPolicy.waitingStatus(2500,30000),'MiMo 请求过快，3 秒后自动继续…');
+assert.equal(MimoPolicy.waitingStatus(2500,30000),'限流中，3 秒后继续');
 assert.equal(MimoPolicy.waitingStatus(0,MimoPolicy.SLOW_NOTICE_MS-1),'');
-assert.equal(MimoPolicy.waitingStatus(0,64200),'MiMo 响应较慢，已等 64 秒…');
+assert.equal(MimoPolicy.waitingStatus(0,64200),'响应慢，已等 64 秒');
 // 卡住的请求：没有实测速度时放得宽一些，有了就按实际速度；第二次再放宽，之后等满两分钟。
 assert.ok(MimoPolicy.synthGiveUp(40,0,0)>MimoPolicy.synthExpected(40)*3,'a server three times slower is not taken for a stuck request');
 assert.ok(MimoPolicy.synthGiveUp(40,80,0)<MimoPolicy.synthGiveUp(40,0,0));
