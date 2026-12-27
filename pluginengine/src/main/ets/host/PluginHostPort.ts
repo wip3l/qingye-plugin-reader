@@ -269,6 +269,8 @@ export interface PluginChapterText {
   chapterTitle: string;
   /** 本机没有这一章的正文，或这次返回的总量已满时为 null。 */
   text: string | null;
+  /** 只在要了 masked 且有正文时才有：text 里每个占位符的位置，与 contentProcessor 收到的一致。 */
+  markerOffsets?: PluginMarkerOffset[];
 }
 
 export interface PluginShelfRequest {
@@ -302,6 +304,12 @@ export interface PluginShelfBook {
   coverUrl: string;
   /** 同一部作品换了书源也不变的标识；认不出（多半是缺作者）为空串。 */
   workId: string;
+  /** 以下几个时间不知道或还没有时为 0。 */
+  addedAt: number;
+  startedAt: number;
+  finishedAt: number;
+  /** 应用检查更新时发现新章节的时间，本地书恒为 0。 */
+  latestChapterUpdatedAt: number;
 }
 
 export interface PluginShelfPage {
@@ -902,6 +910,34 @@ export interface PluginPickedFile {
   text?: string;
 }
 
+export interface PluginPickFolderSpec {
+  extensions: string[];
+  maxFiles: number;
+  /** 单个文件与合计的大小上限（字节），超出的不导入，记进 skipped。 */
+  maxBytes: number;
+  maxTotalBytes: number;
+}
+
+export interface PluginPickedFolderFile {
+  name: string;
+  /** 相对所选文件夹的路径，用 / 分隔。 */
+  path: string;
+  size: number;
+}
+
+export interface PluginPickedFolderSkip {
+  path: string;
+  reason: string;
+}
+
+export interface PluginPickedFolder {
+  name: string;
+  files: PluginPickedFolderFile[];
+  skipped: PluginPickedFolderSkip[];
+  /** 文件夹没有看全：太深、东西太多或有子文件夹打不开。 */
+  truncated: boolean;
+}
+
 export interface PluginShareSpec {
   title?: string;
   text?: string;
@@ -1337,8 +1373,11 @@ export interface PluginEngineHostPort {
   /** bookUrl 为空指当前书；allowShelf 为 false 时查别的书抛错。 */
   getBookToc?(bookUrl: string, allowShelf: boolean): Promise<PluginTocEntry[]>;
   getBookInfo?(bookUrl: string, allowShelf: boolean, pluginId: string): Promise<PluginBookInfo>;
-  /** 若干章的已缓存正文，不联网；bookUrl 与 allowShelf 同 getBookToc，没有打开的书时为空数组。 */
-  getChapterTexts?(chapterIndexes: number[], bookUrl: string, allowShelf: boolean): Promise<PluginChapterText[]>;
+  /**
+   * 若干章的已缓存正文，不联网；bookUrl 与 allowShelf 同 getBookToc，没有打开的书时为空数组。
+   * masked 为 true 时图片与互动标记换成占位符，和 contentProcessor 收到的 text 一样；否则去掉。
+   */
+  getChapterTexts?(chapterIndexes: number[], bookUrl: string, allowShelf: boolean, masked: boolean): Promise<PluginChapterText[]>;
   listShelfBooks?(request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage>;
   getReadingStats?(request: PluginReadingStatsRequest): Promise<PluginReadingStats>;
   getReadingSessions?(request: PluginReadingSessionsRequest): Promise<PluginReadingSessionPage>;
@@ -1457,6 +1496,11 @@ export interface PluginEngineHostPort {
   /** 一次选多个（至多 maxCount 个），取消返回空数组；destOf 给出每个文件要存到哪里，不存文件时不传。 */
   pickImportFiles?(pluginId: string, spec: PluginPickFileSpec, maxCount: number, maxTotalBytes: number,
     destOf?: (index: number, name: string) => string): Promise<PluginPickedFile[]>;
+  /** 选一个文件夹，把里面符合条件的文件复制到 destOf 给的位置；取消返回 null。 */
+  pickImportFolder?(pluginId: string, spec: PluginPickFolderSpec,
+    destOf: (index: number, name: string) => string): Promise<PluginPickedFolder | null>;
+  /** 这台设备能不能选文件夹。 */
+  canPickFolder?(): boolean;
   openVerifyWebDetail?(pluginId: string, spec: PluginVerifyWebSpec): Promise<PluginVerifyWebResult>;
   networkState?(): PluginNetworkState;
   haptic?(strength: 'light' | 'heavy'): void;

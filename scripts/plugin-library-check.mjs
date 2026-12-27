@@ -53,6 +53,7 @@ const context = vm.createContext({
     getBook: async (url) => shelf.find((book) => book.bookUrl === url) || null,
     getBookChapters: async (url) => chapters.get(url) || [],
     getReadStatsSpans: async (...args) => { spans.asked.push(args); return spans.rows; },
+    getBookTimelines: async () => new Map([['a', { addedAt: 11, startedAt: 22, finishedAt: 33 }]]),
     getReadMsByBook: async (urls) => new Map(urls.map((url) => [url, 60000])),
     getCachedChapterContent: async (url, index) => contents.get(`${url}|${index}`) || '',
     updateBook: async (book) => updated.push(book.durChapterIndex)
@@ -70,6 +71,8 @@ const context = vm.createContext({
       '<dc:identifier>urn:uuid:1</dc:identifier><dc:identifier opf:scheme="ISBN">978-7-111-54742-6</dc:identifier>' +
       '<dc:language>zh-CN</dc:language><dc:publisher>机械 &amp; 工业</dc:publisher>'
   },
+  ReaderActionMarker: { limit: (text) => text.replace('[[LEGADO_READER_ACTION_V3:over]]', '') },
+  PluginContentBridge: { maskMarkers: (text) => ({ text: text.replace(/\[\[LEGADO_EPUB_IMAGE:[^\]]*\]\]/g, '<图>'), markers: [], offsets: [{ at: text.indexOf('[[') }] }) },
   EpubDuokanExtensions: { opfPath: () => 'OEBPS/content.opf' },
   ReadBookEngine: { get: () => engine }
 });
@@ -148,6 +151,10 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   const rest = plain(await PluginLibraryBridge.shelf({}, { offset: 1, limit: 10, startedOnly: false, includeReadTime: false }));
   assert.deepEqual([rest.hasMore, rest.books[0].bookUrl, rest.books[0].lastReadAt, 'readMs' in rest.books[0]], [false, 'b', 0, false]);
   assert.equal((await PluginLibraryBridge.shelf({}, { offset: 0, limit: 9, startedOnly: true, includeReadTime: false })).total, 1);
+  const times = (book) => [book.addedAt, book.startedAt, book.finishedAt, book.latestChapterUpdatedAt];
+  shelf[0].confirmedChapterUpdateTime = 44;
+  assert.deepEqual(times((await PluginLibraryBridge.shelf({}, { offset: 0, limit: 1, startedOnly: false, includeReadTime: false })).books[0]), [11, 22, 33, 44]);
+  assert.deepEqual(times(rest.books[0]), [0, 0, 0, 0], '没记过的是 0，不是缺字段');
   for (const url of ['secret', 'temp', 'nope']) {
     await assert.rejects(PluginLibraryBridge.toc({}, url, true), /书架里没有这本书/);
     await assert.rejects(PluginLibraryBridge.info({}, url, true), /书架里没有这本书/);
@@ -242,6 +249,10 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   engine.book = makeBook('engine://1');
   const texts = plain(await PluginLibraryBridge.chapterTexts({}, [0, 1, 9], '', false));
   assert.deepEqual(texts, [{ chapterIndex: 0, chapterTitle: 'E0', text: '正文甲' }, { chapterIndex: 1, chapterTitle: 'E1', text: null }]);
+  // masked：先按阅读页的规矩去掉多余的互动标记，再换占位符并带上位置；没正文的不带。
+  contents.set('engine://1|0', '正文广告[[LEGADO_EPUB_IMAGE:x]]甲[[LEGADO_READER_ACTION_V3:over]]');
+  assert.deepEqual(plain(await PluginLibraryBridge.chapterTexts({}, [0, 1], '', false, true)),
+    [{ chapterIndex: 0, chapterTitle: 'E0', text: '正文<图>甲', markerOffsets: [{ at: 2 }] }, { chapterIndex: 1, chapterTitle: 'E1', text: null }]);
   engine.book = makeBook('local://1', { origin: 'local' });
   assert.equal((await PluginLibraryBridge.chapterTexts({}, [1], '', false))[0].text, '本地E1');
   // 书架上别的书：要能读书架，私密书、试读的书取不到；没缓存照样是 null。
@@ -322,7 +333,7 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
     getReadingStats: async (request) => request,
     getReadingSessions: async (request) => request,
     listAnnotations: async (request, pluginId) => ({ ...request, pluginId }),
-    getChapterTexts: async (indexes, url, allow) => (texts.push([url, allow]), indexes).map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
+    getChapterTexts: async (indexes, url, allow, masked) => (texts.push(masked ? [url, allow, masked] : [url, allow]), indexes).map((index) => ({ chapterIndex: index, chapterTitle: '', text: `t${index}` })),
     listShelfBooks: async (request) => request,
     openShelfBook: async (url, index, quote) => { calls.push(quote ? [url, index, quote] : [url, index]); return true; },
     platformName: () => 'harmonyos',
@@ -342,6 +353,8 @@ const makeChapters = (prefix) => [0, 1, 2].map((index) => ({ index, title: `${pr
   assert.equal((await run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [1, 2, 2] })).length, 2);
   await run(['reader.content', 'bookshelf.list'], 'reader.getChapterText', { chapterIndex: 4, bookUrl: ' u ' });
   await run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [1], bookUrl: 'u' });
+  await run(['reader.content'], 'reader.peekChapters', { chapterIndexes: [1], masked: true });
+  assert.deepEqual(texts.pop(), ['', false, true]);
   assert.deepEqual(texts, [['', false], ['', false], ['u', true], ['u', false]]);
   // 阅读统计、跨书划线各有自己的权限，能读书架、能读当前书划线都不顶用。
   await assert.rejects(run(['bookshelf.read', 'bookshelf.list'], 'bookshelf.getReadingStats'), /bookshelf\.stats/);

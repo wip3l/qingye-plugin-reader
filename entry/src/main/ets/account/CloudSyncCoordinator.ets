@@ -1888,6 +1888,7 @@ export class CloudSyncCoordinator {
     if (!book || (book.hasStartedReading() && progress.updatedAt < book.durChapterTime)) {
       return book;
     }
+    if (progress.chapterIndex > 0 || progress.chapterPos > 0) await db.noteBookStartedElsewhere(book.bookUrl);
     await db.updateBookReadingProgress(
       book.bookUrl,
       progress.chapterTitle,

@@ -2583,7 +2583,7 @@ struct SettingsPage {
     return ReaderCommentCardSettings.opensFull(this.readerCommentOpen, this.readerCommentCard);
   }
 
-  /** 插件的段评面板总是半屏弹层，高度也按这项，装了这类插件时选整屏卡片也留着。 */
+  /** 插件自己画的段评面板总是半屏弹层，高度也按这项，装了这类插件时选整屏卡片也留着。 */
   commentPanelHeightShown(): boolean {
     return !this.readerCommentOpensFull() || PluginRegistry.getInstance().listEnabled()
       .some((rec: InstalledPluginRecord): boolean => rec.manifest.contributes.interaction !== undefined);

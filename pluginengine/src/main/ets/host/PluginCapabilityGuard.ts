@@ -49,6 +49,7 @@ import {
   PluginLoginWebSpec,
   PluginPanelOpenSpec,
   PluginPickedFile,
+  PluginPickedFolderFile,
   PluginVerifyWebSpec,
   PluginEyeTurnRouteTarget,
   PluginHttpError,
@@ -840,7 +841,10 @@ const MAX_PICK_FILE_EXTENSIONS: number = 32;
 export const MAX_PICK_FILES_INLINE: number = 20;
 export const MAX_PICK_FILES_SAVE: number = 100;
 const MAX_PICK_FILES_INLINE_TOTAL_BYTES: number = 30 * 1024 * 1024;
-const MAX_PICK_FILES_SAVE_TOTAL_BYTES: number = 256 * 1024 * 1024;
+const MAX_PICK_FILES_SAVE_TOTAL_BYTES: number = 1024 * 1024 * 1024;
+/** ui.pickFile({ folder: true })：一个文件夹里最多导入多少个；没导入的最多列出多少条。 */
+export const MAX_PICK_FOLDER_FILES: number = 500;
+const MAX_PICK_FOLDER_SKIPPED: number = 200;
 
 /** 多选存盘的文件名：序号加原名，去掉路径分隔与控制字符，太长时留住扩展名。 */
 export function pickedFileSaveName(index: number, name: string): string {
@@ -2842,6 +2846,53 @@ export class PluginHostDispatcher {
     }
   }
 
+  /** ui.pickFile({ folder: true })：选一个文件夹，里面符合 accept 的文件存到 saveTo 目录；放不下的跳过并列出来。 */
+  private async pickFolder(manifest: PluginManifest, pluginDir: string, meta: Record<string, unknown>, saveTo: string,
+    extensions: string[]): Promise<HostCallResult> {
+    if (meta['multiple'] === true) throw new Error('ui.pickFile 的 folder 与 multiple 不能同时用');
+    if (!saveTo.endsWith('/')) throw new Error('ui.pickFile 选文件夹时 saveTo 要写目录，例如 "data/import/"');
+    if (!this.port.pickImportFolder || !this.port.canPickFolder?.()) {
+      throw new Error('这台设备不支持选择文件夹，请改用 multiple 一次选多个文件');
+    }
+    let maxFiles = MAX_PICK_FOLDER_FILES;
+    if (meta['maxCount'] !== undefined && meta['maxCount'] !== null) {
+      maxFiles = Number(meta['maxCount']);
+      if (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > MAX_PICK_FOLDER_FILES) {
+        throw new Error(`ui.pickFile 选文件夹时 maxCount 应为 1-${MAX_PICK_FOLDER_FILES} 的整数`);
+      }
+    }
+    // 路径不合法要在弹出选择器之前报错。
+    this.resolvePluginPath(pluginDir, `${saveTo}file`);
+    const relPaths: string[] = [];
+    this.interactiveDialogActive = true;
+    try {
+      const picked = await this.port.pickImportFolder(manifest.id, {
+        extensions,
+        maxFiles,
+        maxBytes: MAX_PICK_FILE_SAVE_BYTES,
+        maxTotalBytes: MAX_PICK_FILES_SAVE_TOTAL_BYTES
+      }, (index: number, name: string): string => {
+        const rel = normalizeSafePluginRelPath(`${saveTo}${pickedFileSaveName(index, name)}`);
+        relPaths[index] = rel;
+        return this.resolvePluginPath(pluginDir, rel);
+      });
+      if (!picked) return { metaJson: 'null' };
+      return {
+        metaJson: JSON.stringify({
+          name: picked.name,
+          files: picked.files.map((file: PluginPickedFolderFile, index: number): Record<string, unknown> => ({
+            name: file.name, path: file.path, size: file.size, dataPath: relPaths[index]
+          })),
+          skipped: picked.skipped.slice(0, MAX_PICK_FOLDER_SKIPPED),
+          skippedCount: picked.skipped.length,
+          truncated: picked.truncated
+        })
+      };
+    } finally {
+      this.interactiveDialogActive = false;
+    }
+  }
+
   /** 登记 cancelKey，并跟着所在的脚本调用一起取消；work 结束后撤掉。两样都没有时不用令牌。 */
   private async withCancelKey<T>(pluginId: string, key: string, run: PluginRunContext | undefined,
     work: (token: PluginCancelToken | undefined) => Promise<T>): Promise<T> {
@@ -3319,6 +3370,8 @@ export class PluginHostDispatcher {
               panelOpenOptions: true,
               // ui.pickFile 的 multiple / maxCount
               pickFileMultiple: Boolean(this.port.pickImportFiles),
+              // ui.pickFile 的 folder；看设备，不支持选文件夹的为 false
+              pickFolder: Boolean(this.port.pickImportFolder) && this.port.canPickFolder?.() === true,
               // ui.verifyWeb 的 detail、waitForSelector 自动完成，面板里的 ui.verifyWeb，以及 loginWeb 的 cookieNamesSeen
               verifyWebDetail: Boolean(this.port.openVerifyWebDetail),
               // source.openBook 的第二个参数（指定章节、直接开读）与 { book } 写法；自己内容源的条目带 bookUrl
@@ -3371,6 +3424,12 @@ export class PluginHostDispatcher {
               bookshelfList: Boolean(this.port.listShelfBooks),
               // getChapterText / peekChapters 的 bookUrl
               chapterTextByBook: Boolean(this.port.getChapterTexts),
+              // getChapterText / peekChapters 的 masked
+              chapterTextMasked: Boolean(this.port.getChapterTexts),
+              // bookshelf.list 的 addedAt / startedAt / finishedAt / latestChapterUpdatedAt，本地书的 shelfAdd / shelfRemove
+              bookshelfTimeline: Boolean(this.port.listShelfBooks),
+              // readerEvents 的 bookFinished
+              bookFinishedEvent: true,
               // bookshelf.list 的 coverUrl、wordCount 与 getBookInfo 的 coverUrl
               shelfCover: Boolean(this.port.listShelfBooks),
               // 书架列表、书籍信息、上下文里的 workId，readerEvents 的 bookSourceChange
@@ -3410,7 +3469,9 @@ export class PluginHostDispatcher {
               // contentProcessor 入参的 markerOffsets，划线原文可以跨过占位符
               contentOffsetMap: true,
               // 互动标记的 cardOnly：只画热评卡，不画气泡
-              commentCardOnly: true
+              commentCardOnly: true,
+              // contributes.interaction 的 nativeDetails，panelHandler 返回 { sheet }
+              interactionNativeDetails: true
             }
           })
         };
@@ -3993,14 +4054,14 @@ export class PluginHostDispatcher {
       case 'reader.getChapterText': {
         if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
         const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes([meta['chapterIndex']]),
-          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'));
+          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'), meta['masked'] === true);
         return { metaJson: JSON.stringify(texts[0] ? texts[0].text : null) };
       }
 
       case 'reader.peekChapters': {
         if (!this.port.getChapterTexts) throw new Error('当前环境不支持读取章节正文');
         const texts = await this.port.getChapterTexts(normalizePluginChapterIndexes(meta['chapterIndexes']),
-          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'));
+          normalizePluginBookUrl(meta['bookUrl']), manifest.permissions.includes('bookshelf.list'), meta['masked'] === true);
         return { metaJson: JSON.stringify(texts) };
       }
 
@@ -4366,6 +4427,7 @@ export class PluginHostDispatcher {
         }
         const extensions = normalizePickFileAccept(meta['accept']);
         const saveToRaw = typeof meta['saveTo'] === 'string' ? meta['saveTo'].trim() : '';
+        if (meta['folder'] === true) return await this.pickFolder(manifest, pluginDir, meta, saveToRaw, extensions);
         if (meta['multiple'] === true) return await this.pickManyFiles(manifest, pluginDir, meta, saveToRaw, extensions);
         const destAbsPath = saveToRaw ? this.resolvePluginPath(pluginDir, saveToRaw) : undefined;
         const readAs: 'bytes' | 'text' = meta['as'] === 'text' ? 'text' : 'bytes';

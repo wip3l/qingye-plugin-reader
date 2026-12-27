@@ -1595,7 +1595,7 @@ ${backgroundRule}body {
         }
         return invoke('ui.pickFile', s).then(function(res) {
           if (s.multiple === true) return splitFiles(res);
-          if (res && typeof res === 'object' && !res.dataPath && s.as !== 'text' && !(res.bytes instanceof Uint8Array)) {
+          if (res && typeof res === 'object' && !res.dataPath && s.folder !== true && s.as !== 'text' && !(res.bytes instanceof Uint8Array)) {
             res.bytes = new Uint8Array(0);
           }
           return res;

@@ -12,6 +12,7 @@ import { util } from '@kit.ArkTS';
 import { CloudSyncChangeTracker } from '../../account/CloudSyncChangeTracker';
 import { BookAnnotation, BookAnnotationStyles } from '../reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../book/BookMark';
+import { BookTimeline, BookTimelineTable } from './BookTimelineTable';
 import { SourceGroupName } from '../../utils/SourceGroupName';
 import { BookIdentity } from '../../utils/BookIdentity';
 import { ReaderReplaceBookState } from '../../core/reader/ReaderReplaceBookState';
@@ -247,7 +248,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 34;
+  private readonly SCHEMA_VERSION = 35;
 
   private constructor() {}
 
@@ -552,6 +553,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         PRIMARY KEY (dayKey, bookUrl)
       )
     `);
+    await this.store.executeSql(BookTimelineTable.CREATE_SQL);
 
     const schemaVersion = await this.getSchemaVersion();
     if (schemaVersion < this.SCHEMA_VERSION) {
@@ -576,6 +578,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       }
       if (schemaVersion < 30) {
         await this.migrateBookReplaceState();
+      }
+      if (schemaVersion < 35) {
+        await this.migrateBookTimeline();
       }
       await this.setSchemaVersion(this.SCHEMA_VERSION);
     }
@@ -602,6 +607,39 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       'CREATE INDEX IF NOT EXISTS idx_book_sources_enabled_order ON book_sources(enabled, isPinned DESC, customOrder)');
     await this.store.executeSql(
       'CREATE INDEX IF NOT EXISTS idx_book_sources_explore_order ON book_sources(enabled, enabledExplore, isPinned DESC, customOrder)');
+  }
+
+  private async migrateBookTimeline(): Promise<void> {
+    if (!this.store) return;
+    try {
+      await BookTimelineTable.migrate(this.store, await this.getAllBooks());
+    } catch (e) {
+      // 只是旧书的几个时间点，没补上也不能挡住打开数据库。
+      console.warn('补旧书的时间点失败:', e);
+    }
+  }
+
+  /** 全部书的加入、开始读、读完时间，按书籍地址取。 */
+  async getBookTimelines(): Promise<Map<string, BookTimeline>> {
+    return this.store ? await BookTimelineTable.read(this.store) : new Map<string, BookTimeline>();
+  }
+
+  async getBookTimelinesForBackup(): Promise<BookTimeline[]> {
+    return this.store ? await BookTimelineTable.rows(this.store) : [];
+  }
+
+  async restoreBookTimelines(saved: BookTimeline[], withProgress: boolean): Promise<void> {
+    if (this.store && saved.length > 0) await BookTimelineTable.restore(this.store, saved, withProgress);
+  }
+
+  /** 进度是从别的设备或备份来的：开始读的时间不知道，免得接着读时记成现在。 */
+  async noteBookStartedElsewhere(bookUrl: string): Promise<void> {
+    if (this.store && bookUrl) await BookTimelineTable.begun(this.store, bookUrl, BookTimelineTable.UNKNOWN);
+  }
+
+  /** 读到了最后一章的末尾；第一次才返回 true。 */
+  async markBookFinished(bookUrl: string, finishedAt: number): Promise<boolean> {
+    return !!this.store && !!bookUrl && await BookTimelineTable.ended(this.store, bookUrl, finishedAt);
   }
 
   /** 旧日汇总只导入一次。保留原表用于升级恢复，不再向原表写入。 */
@@ -1015,6 +1053,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     };
 
     await this.store.insert('books', bucket);
+    await BookTimelineTable.inserted(this.store, book, reason);
     await this.recordBookMutation('insert', reason, book);
     if (book.origin && book.origin !== 'local') {
       CloudSyncChangeTracker.markDataChanged();
@@ -1086,6 +1125,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       console.warn(`更新书籍未命中数据库记录: ${book.bookUrl}`);
       return;
     }
+    if (!book.pendingAddToShelf) await BookTimelineTable.onShelf(this.store, book.bookUrl, reason);
     await this.recordBookMutation('update', reason, book);
     if (syncRelevant && book.origin && book.origin !== 'local') {
       CloudSyncChangeTracker.markDataChanged();
@@ -1216,6 +1256,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       await transaction.rollback();
       throw error;
     }
+    if (oldBookUrl !== book.bookUrl) await BookTimelineTable.moved(this.store, oldBookUrl, book.bookUrl);
+    else if (missing) await BookTimelineTable.inserted(this.store, book, 'commit_insert');
   }
 
   /**
@@ -1338,6 +1380,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       console.warn(`保存阅读进度未命中数据库记录: ${bookUrl}`);
       return;
     }
+    await BookTimelineTable.progressed(this.store, bookUrl, chapterIndex, chapterPos, variable, chapterTime);
     if (syncRelevant) {
       CloudSyncChangeTracker.markReadingProgressChanged();
     }
@@ -1364,6 +1407,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     } else {
       await this.recordBookMutation('delete_missed', reason, existing, 'bookUrl 精确匹配未命中', bookUrl);
     }
+    await BookTimelineTable.removed(this.store, bookUrl);
     await this.deleteBookChapters(bookUrl);
     await this.deleteBookCachedContent(bookUrl);
     // 换源、书源交互设置变化也会清正文缓存，那时离线音频要留着；只有删书才连音频一起删。

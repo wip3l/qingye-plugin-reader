@@ -52,6 +52,9 @@ function harness(t, nestedTarget = false) {
       if (!old || old.durationMs < record.durationMs) active.readRecords.set(record.recordId, { ...plain(record), name, author });
     },
     getReadStatsForBackup: async () => plain(active.statsRecords),
+    getBookTimelinesForBackup: async () => plain(active.timelines || []),
+    noteBookStartedElsewhere: async (url) => { (active.startedElsewhere ||= []).push(url); },
+    restoreBookTimelines: async (saved, withProgress) => { active.restoredTimelines = plain({ saved, withProgress, books: active.books.size }); },
     // 与 AppDatabase.restoreReadStatsFromBackup 同口径：按 recordId 去重、只记新写入的条数。
     restoreReadStatsFromBackup: async records => {
       let inserted = 0;
@@ -264,6 +267,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   h.from.bookmarks = [{ bookUrl: 'local://1', content: '书签正文' }];
   h.from.annotations = [{ bookUrl: 'local://1', quote: '划线原文' }, { bookUrl: 'local://missing', quote: '孤儿划线' }];
   h.from.keywords = [{ word: '测试', usage: 2 }];
+  h.from.timelines = [{ bookUrl: 'local://1', addedAt: 1, startedAt: 2, finishedAt: 3 }];
   // 标记不要求书在书架上；目标设备上那条更新过的保留目标设备的。
   h.from.bookMarks = [
     { workKey: 'novel|活着|余华', bookName: '活着', author: '余华', rating: 9, status: 3, categories: ['文学'],
@@ -295,6 +299,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '三体').review, '本机更新');
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '活着').finishTime, 100);
   assert.equal(result.progress, 2);
+  assert.deepEqual(h.to.restoredTimelines, { saved: h.from.timelines, withProgress: true, books: 2 }, '书都写好之后才并时间');
   assert.equal(result.settings, h.service.SETTINGS_STORES.length);
   assert.equal(h.to.prefs.get('immersive_light_settings').immersiveLightLevel, 'balanced');
   assert.equal(h.to.books.get('local://1').durChapterPos, 120);

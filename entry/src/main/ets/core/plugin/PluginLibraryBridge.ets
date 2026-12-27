@@ -1,6 +1,6 @@
 import { Context } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
-import { Book, BookChapter, BookTypeSupport } from '@legado/sourceengine';
+import { Book, BookChapter, BookTypeSupport, ReaderActionMarker } from '@legado/sourceengine';
 import {
   PluginBookContext,
   PluginBookInfo,
@@ -34,6 +34,7 @@ import { PluginReaderSession, PluginReaderSnapshot } from './PluginReaderSession
 import { PluginReadingStatsBuilder } from './PluginReadingStatsBuilder';
 import { PluginShelfCover } from './PluginShelfCover';
 import { PluginWorkId } from './PluginWorkId';
+import { PluginContentBridge } from './PluginContentBridge';
 
 const HOST_MARKER_RE: RegExp = /\[\[LEGADO_[^\]]*\]\]/g;
 /** 一次取章节正文的总字数上限；超出的章节只给章名，插件分批再取。 */
@@ -168,7 +169,7 @@ export class PluginLibraryBridge {
 
   /** 若干章的原文，替换净化后、插件处理前，与 contentProcessor 收到的 text 一致（去掉了图片等宿主标记）。 */
   static async chapterTexts(context: Context, indexes: number[], bookUrl: string,
-    allowShelf: boolean): Promise<PluginChapterText[]> {
+    allowShelf: boolean, masked: boolean): Promise<PluginChapterText[]> {
     if (!bookUrl && !PluginLibraryBridge.snapshot()) return [];
     const snapshot = await PluginLibraryBridge.resolve(context, bookUrl, allowShelf);
     const book = snapshot.book;
@@ -185,13 +186,17 @@ export class PluginLibraryBridge {
       let raw = await db.getCachedChapterContent(book.bookUrl, index);
       if (!raw && book.origin === LocalBookService.ORIGIN) raw = await LocalChapterContentLoader.load(book, chapter);
       if (!raw) continue;
-      const text = (await ReaderContentPreprocessor.apply(raw, rules, book)).replace(HOST_MARKER_RE, '');
+      const cleaned = await ReaderContentPreprocessor.apply(raw, rules, book);
+      // 要和 contentProcessor 收到的一字不差，步骤须与阅读页 produceReaderPreparedContent 一致。
+      const mask = masked ? PluginContentBridge.maskMarkers(ReaderActionMarker.limit(cleaned)) : null;
+      const text = mask ? mask.text : cleaned.replace(HOST_MARKER_RE, '');
       if (total > 0 && total + text.length > MAX_CHAPTER_TEXT_CHARS) {
         total = MAX_CHAPTER_TEXT_CHARS;
         continue;
       }
       total += text.length;
       item.text = text;
+      if (mask) item.markerOffsets = mask.offsets;
     }
     return out;
   }
@@ -228,11 +233,13 @@ export class PluginLibraryBridge {
     const readMs = request.includeReadTime ?
       await db.getReadMsByBook(page.map((book: Book): string => book.bookUrl), await PluginLibraryBridge.ownerId(context)) :
       new Map<string, number>();
+    const timelines = await db.getBookTimelines();
     return {
       total: books.length,
       hasMore: request.offset + page.length < books.length,
       books: page.map((book: Book): PluginShelfBook => {
         const started = Book.hasStartedReading(book);
+        const timeline = timelines.get(book.bookUrl);
         const item: PluginShelfBook = {
           bookUrl: book.bookUrl,
           name: book.name,
@@ -251,7 +258,11 @@ export class PluginLibraryBridge {
           lastReadAt: started ? book.durChapterTime : 0,
           wordCount: book.wordCount || '',
           coverUrl: PluginShelfCover.urlOf(pluginId, book),
-          workId: PluginWorkId.of(book)
+          workId: PluginWorkId.of(book),
+          addedAt: timeline?.addedAt || 0,
+          startedAt: timeline?.startedAt || 0,
+          finishedAt: timeline?.finishedAt || 0,
+          latestChapterUpdatedAt: book.confirmedChapterUpdateTime || 0
         };
         if (request.includeReadTime) item.readMs = readMs.get(book.bookUrl) || 0;
         return item;

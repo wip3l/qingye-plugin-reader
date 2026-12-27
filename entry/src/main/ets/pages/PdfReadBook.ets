@@ -3,6 +3,7 @@ import { HomeRoute } from '../utils/HomeRoute';
 import { common } from '@kit.AbilityKit';
 import { Book, BookChapter, Bookmark } from '@legado/sourceengine';
 import { appDb } from '../model/data/AppDatabase';
+import { PluginShelfEvents } from '../core/plugin/PluginShelfEvents';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { PdfBookService } from '../core/book/pdf/PdfBookService';
 import { PdfOutlineEntry, PdfPagePosition, PdfSearchHit, PdfSearchRect } from '../core/book/pdf/PdfModels';
@@ -571,6 +572,8 @@ struct PdfReadBookPage {
     const timestamp = Date.now();
     const notify = notifyShelf || this.closing;
     const bookUrl = this.bookUrl;
+    const pageCount = this.pageCount;
+    const atEnd = pageCount > 0 && page + this.pageStep() >= pageCount;
     const task = this.saveTask.catch((): void => {}).then(async (): Promise<void> => {
       const latest = await appDb.getBook(bookUrl);
       if (!latest || timestamp < latest.durChapterTime && latest.hasStartedReading()) return;
@@ -593,6 +596,7 @@ struct PdfReadBookPage {
       latest.putVariable('readProgressPageCount', '1');
       await appDb.updateBookReadingProgress(bookUrl, PdfPagePosition.title(page), page, 0, readTime, latest.variable,
         pageChanged);
+      if (atEnd) await PluginShelfEvents.reachedEnd(latest, page, PdfPagePosition.title(page), pageCount);
       if (notify) AppStorage.setOrCreate('shelfUpdateTime', Date.now());
       this.reloadRecentReadCard(this.closing);
     });

@@ -141,6 +141,9 @@ jobs:
       - run: node --experimental-strip-types scripts/plugin-capability-guard-check.mjs
       - run: node --experimental-strip-types scripts/plugin-storage-check.mjs
       - run: node --experimental-strip-types scripts/plugin-content-pipeline-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-native-comments-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-folder-scan-check.mjs
+      - run: node --experimental-strip-types scripts/book-timeline-check.mjs
       - run: node --experimental-strip-types scripts/plugin-playback-events-check.mjs
       - run: node --experimental-strip-types scripts/plugin-web-policy-check.mjs
       - run: node --experimental-strip-types scripts/plugin-bridges-check.mjs

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 书架增删事件（shelfAdd / shelfRemove）、换源、划线变化与进度事件（progressSave）：存好才发、发给谁、多久发一次、字数口径。
+// 书架增删事件（shelfAdd / shelfRemove）、读完（bookFinished）、换源、划线变化与进度事件（progressSave）：存好才发、发给谁、多久发一次、字数口径。
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
@@ -31,6 +31,8 @@ const plugins = [];
 const sent = [];
 const stored = new Map();
 const chapters = new Map();
+const timelines = new Map();
+const finished = new Map();
 const registry = {
   getReaderEventListeners: (event) => plugins.filter((item) => item.events.includes(event))
     .map((item) => ({ plugin: { manifest: item }, contribution: { handler: 'on' } })),
@@ -46,7 +48,9 @@ const context = vm.createContext({
   PluginContentBridge: { readerMoved() {} },
   AppDatabase: { getInstance: () => ({
     getBook: async (url) => stored.get(url) || null,
-    getBookChapters: async (url) => chapters.get(url) || []
+    getBookChapters: async (url) => chapters.get(url) || [],
+    getBookTimelines: async () => timelines,
+    markBookFinished: async (url, at) => !finished.has(url) && !!finished.set(url, at)
   }) }
 });
 vm.runInContext([
@@ -71,11 +75,11 @@ const take = () => sent.splice(0);
   const manifest = validatePluginManifest({ format: 'qyplugin', formatVersion: 1, id: 'io.test.events', name: 'T', version: '1.0.0',
     runtime: 'js', main: 'index.js', permissions: ['bookshelf.read'],
     contributes: { readerEvents: { handler: 'on', events: ['shelfAdd', 'shelfRemove', 'progressSave',
-      'bookSourceChange', 'annotationChange'] } } });
-  assert.equal(manifest.contributes.readerEvents.events.length, 5);
+      'bookSourceChange', 'annotationChange', 'bookFinished'] } } });
+  assert.equal(manifest.contributes.readerEvents.events.length, 6);
 }
 {
-  // 书架：等存好才发；自己内容源的书都收到，别的书要 bookshelf.list；本地书、私密书、没存成的不发。
+  // 书架：等存好才发；自己内容源的书都收到，别的书要 bookshelf.list；私密书、没存成的不发。
   plugin('io.own', ['shelfAdd', 'shelfRemove'], ['bookshelf.read']);
   plugin('io.all', ['shelfAdd', 'shelfRemove'], ['bookshelf.read', 'bookshelf.list']);
   const own = makeBook('b1', { origin: 'plugin://io.own/x' });
@@ -104,9 +108,34 @@ const take = () => sent.splice(0);
   stored.delete('b1');
   await advance(10000);
   assert.deepEqual(take().map((item) => [item.id, item.payload.event]), [['io.own', 'shelfRemove'], ['io.all', 'shelfRemove']]);
-  PluginShelfEvents.changed(makeBook('b3', { origin: 'local' }), false);
   PluginShelfEvents.changed(makeBook('b4', { isPrivate: true }), false);
   assert.equal(timers.size, 0);
+  // 本地书：能读书架的插件才收到，带上导入的时间。
+  const local = makeBook('b3', { origin: 'local' });
+  stored.set('b3', local);
+  timelines.set('b3', { addedAt: 777, startedAt: 0, finishedAt: 0 });
+  PluginShelfEvents.changed(local, true);
+  await advance(500);
+  assert.deepEqual(take().map((item) => [item.id, item.payload.event, item.payload.origin, item.payload.addedAt]), [['io.all', 'shelfAdd', 'local', 777]]);
+  PluginShelfEvents.changed(local, false);
+  stored.delete('b3');
+  await advance(500);
+  assert.deepEqual(take().map((item) => [item.id, item.payload.event, 'addedAt' in item.payload]), [['io.all', 'shelfRemove', false]]);
+  plugins.length = 0;
+}
+{
+  // 读完：第一次才发，读着的书按当前书的权限，本地书、试读的书也发；没有插件听也照样记下时间。
+  const book = makeBook('f1', { origin: 'local', status: '连载' });
+  await PluginShelfEvents.reachedEnd(book, 2, '三', 3);
+  assert.deepEqual([...finished], [['f1', now]]);
+  plugin('io.read', ['bookFinished'], ['bookshelf.read']);
+  await PluginShelfEvents.reachedEnd(book, 2, '三', 3);
+  assert.equal(take().length, 0);
+  await PluginShelfEvents.reachedEnd(makeBook('f2', { pendingAddToShelf: true }), 2, '三', 3);
+  const [event, ...rest] = take();
+  assert.equal(rest.length, 0);
+  assert.deepEqual([event.payload.event, event.payload.bookUrl, event.payload.chapterIndex, event.payload.chapterCount, event.payload.finishedAt,
+    event.payload.inShelf, event.payload.status, event.payload.origin, event.options.wallTimeoutMs], ['bookFinished', 'f2', 2, 3, now, false, '', 'src', 20000]);
   plugins.length = 0;
 }
 {

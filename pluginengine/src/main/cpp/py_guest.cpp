@@ -473,12 +473,14 @@ class _ReaderNamespace:
     def get_book_info(self, book_url=''):
         return _raw_call('reader.getBookInfo', {'bookUrl': str(book_url or '')})
     getBookInfo = get_book_info
-    def get_chapter_text(self, chapter_index, book_url=''):
-        return _raw_call('reader.getChapterText', {'chapterIndex': int(chapter_index), 'bookUrl': str(book_url or '')})
+    def get_chapter_text(self, chapter_index, book_url='', masked=False):
+        return _raw_call('reader.getChapterText', {
+            'chapterIndex': int(chapter_index), 'bookUrl': str(book_url or ''), 'masked': bool(masked)
+        })
     getChapterText = get_chapter_text
-    def peek_chapters(self, chapter_indexes, book_url=''):
+    def peek_chapters(self, chapter_indexes, book_url='', masked=False):
         return _raw_call('reader.peekChapters', {
-            'chapterIndexes': [int(i) for i in chapter_indexes], 'bookUrl': str(book_url or '')
+            'chapterIndexes': [int(i) for i in chapter_indexes], 'bookUrl': str(book_url or ''), 'masked': bool(masked)
         })
     peekChapters = peek_chapters
     def get_content_task(self, chapter_index=None):

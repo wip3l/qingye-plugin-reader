@@ -9,6 +9,7 @@ import { ReadStatsFold } from '../core/stats/ReadStatsFold';
 import { ReadWorkIdentity } from '../core/stats/ReadStatsSummary';
 import { statfs } from '@kit.CoreFileKit';
 import { AppDatabase, ReadStatsBackupRecord } from '../model/data/AppDatabase';
+import { BookTimeline } from '../model/data/BookTimelineTable';
 import { Book, BookGroup, Bookmark, BookSource, BookListRule, SearchRule, ExploreRule, BookInfoRule, TocRule, ContentRule, HttpTTS, ReadConfig, SearchKeyword } from '@legado/sourceengine';
 import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 import { LocalBookService } from '../core/book/LocalBookService';
@@ -64,6 +65,8 @@ export class AppDataBackupManifest {
   progress: BookProgressBackup[] = [];
   /** 阅读时长记录，随“阅读进度”一项备份；旧备份没有这个字段。 */
   readStats: ReadStatsBackupRecord[] = [];
+  /** 书的加入、开始读、读完时间，随书籍备份；旧备份没有这个字段。 */
+  bookTimelines: BookTimeline[] = [];
   bookmarks: Bookmark[] = [];
   /** 正文划线与笔记，随“书签”一项备份；旧备份没有这个字段。 */
   annotations: BookAnnotation[] = [];
@@ -463,6 +466,10 @@ export class AppDataBackupService {
       manifest.bookshelfSortMode = AppStorage.get<string>('bookshelfSortMode') || 'recentRead';
     }
 
+    if (selection.bookshelf || selection.localBooks) {
+      manifest.bookTimelines = await db.getBookTimelinesForBackup();
+    }
+
     if (selection.progress) {
       manifest.categories.push(AppDataBackupService.CATEGORY_PROGRESS);
       manifest.progress = allBooks.map((book: Book): BookProgressBackup => {
@@ -845,8 +852,13 @@ export class AppDataBackupService {
         book.durChapterTime = progress.durChapterTime;
         AppDataBackupService.applyProgressVariables(book, progress.variable);
         await db.updateBook(book);
+        if (Book.hasStartedReading(book)) await db.noteBookStartedElsewhere(book.bookUrl);
         result.progress++;
       }
+    }
+
+    if (books.length > 0 || localBooks.length > 0) {
+      await db.restoreBookTimelines(Array.isArray(manifest.bookTimelines) ? manifest.bookTimelines : [], withProgress);
     }
 
     if (withProgress) {

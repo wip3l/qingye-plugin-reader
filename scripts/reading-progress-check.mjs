@@ -37,11 +37,12 @@ function resultSet(rows) {
     close() { closed = true; }
   };
 }
+const reached = [];
 const context = vm.createContext({
   console, relationalStore: { RdbPredicates: Predicates },
   BookIdentity: { keyOfBook: book => book.bookUrl },
   CloudSyncChangeTracker: { markDataChanged() {} },
-  ReaderProgressCheckpoint: { canWrite: () => true }, PluginProgressEvents: { saved() {} },
+  ReaderProgressCheckpoint: { canWrite: () => true }, PluginProgressEvents: { saved() {} }, PluginShelfEvents: { reachedEnd: async (...args) => { reached.push(args); } },
   LocalBookService: { isPdfBook: book => book.origin === 'local' && book.getVariable('localFormat') === 'pdf' },
   AppStorage: { setOrCreate() {} },
   READER_PROGRESS_OFFSET_KEY: 'readProgressCharOffsetV2',
@@ -52,7 +53,8 @@ vm.runInContext(compile(readEtsModule('core/reader/ReaderFrontPageText.ts')), co
 vm.runInContext(compile(readEtsModule('core/reader/BookContentScale.ts')), context);
 vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(readEtsModule('model/data/Book.ts')) +
   compile(readEtsModule('core/book/BookContentProgress.ts').replace(/^import .*;\r?\n/gm, '')) +
-  compile(readEtsModule('core/reader/ReaderReplaceBookState.ts').replace(/^import .*;\r?\n/gm, '')) + compile(`
+  compile(readEtsModule('core/reader/ReaderReplaceBookState.ts').replace(/^import .*;\r?\n/gm, '')) +
+  compile(readEtsModule('model/data/BookTimelineTable.ts').replace(/^import .*;\r?\n/gm, '')) + compile(`
   class ProgressDatabase {
     ${['insertBook', 'getBook', 'getAllBooks', 'restoreMissingChapterCounts', 'resultSetToBook',
       'getStringColumn', 'getLongColumn', 'columnIndex', 'columnIndexMap', 'readStringColumn', 'readLongColumn'].map(name => method(dbSource, name)
@@ -66,11 +68,12 @@ vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(r
   }
   class ProgressReader {
     ${method(readerSource, 'saveReadingProgress')}
+    ${method(readerSource, 'readerAtBookEnd')}
     ${method(readerSource, 'currentChapterProgressPageCount')}
   }
-  globalThis.api = { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader };
+  globalThis.api = { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader, BookTimelineTable };
 `), context);
-const { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader } = context.api;
+const { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader, BookTimelineTable } = context.api;
 const shelf = new ProgressShelf();
 shelf.shelfCoverRenderVersions = new Map();
 shelf.isCompanionLayout = () => false;
@@ -90,6 +93,7 @@ function database() {
     const start = dbSource.indexOf(`CREATE TABLE IF NOT EXISTS ${table} (`);
     sql.exec(dbSource.slice(start, dbSource.indexOf('`', start)));
   }
+  sql.exec(BookTimelineTable.CREATE_SQL);
   const db = new ProgressDatabase();
   const calls = { counts: 0, updates: [], beforeUpdate: null };
   db.recordBookMutation = async () => {};
@@ -97,8 +101,9 @@ function database() {
     async query(predicates) {
       return resultSet(sql.prepare(`SELECT * FROM ${predicates.table}${predicates.where}${predicates.order}`).all(...predicates.args));
     },
+    async executeSql(statement, args = []) { sql.prepare(statement).run(...args); },
     async querySql(statement, args = []) {
-      calls.counts++;
+      if (!statement.includes('book_timeline')) calls.counts++;
       return resultSet(sql.prepare(statement).all(...args));
     },
     async insert(table, bucket) {
@@ -272,13 +277,23 @@ const tests = {
       hasPagedReaderArea: () => true, getCachedReaderPagination: () => ({ complete: false }),
       getShelfLastReadPageText: () => '', getShelfLastReadPageImage: () => '',
       readerPageVisible: true, readerFrontPageCount: () => 0, savedOffsetOnShownPage: () => false,
-      reloadRecentReadCardLater() {}, readerLayoutChapterTitle: () => 'one'
+      reloadRecentReadCardLater() {}, readerLayoutChapterTitle: () => 'one',
+      isReaderComicModeActive: () => false, isReaderContinuousScrollSurfaceActive: () => false,
+      isReaderComicDualPageActive: () => false, isLandscapeDoublePageActive: () => false
     });
     assert.equal(reader.currentChapterProgressPageCount(), 0);
     await reader.saveReadingProgress();
     assert.equal(saved[3], 4, 'visible position survives');
     assert.equal(JSON.parse(saved[5]).readProgressPageCount, '0', 'unknown is not coerced into one page');
     assert.equal(shelf.getReadProgressValue(item), 0, 'no false completion');
+    assert.equal(reached.length, 0, 'unfinished pagination never counts as finishing the book');
+    // 排完版、停在末章最后一页：进度写好之后才算读完。
+    reader.getCachedReaderPagination = () => ({ complete: true });
+    reader.contentPages = ['1', '2', '3', '4', '5'];
+    reader.readerProgressAnchorPageCount = 5;
+    reader.currentPageIndex = 4;
+    await reader.saveReadingProgress();
+    assert.deepEqual([saved[3], reached.length, reached[0]?.[0]?.bookUrl, reached[0]?.[1], reached[0]?.[3]], [4, 1, item.bookUrl, 0, 1]);
   }
 };
 for (const [name, test] of Object.entries(tests)) {

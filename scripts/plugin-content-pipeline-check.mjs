@@ -578,6 +578,10 @@ const book = makeBook('book://1');
     return text;
   });
   assert.equal(output, input);
+  // 提前取的正文（getChapterText 的 masked）走同一步，一字不差。
+  const ahead = PluginContentBridge.maskMarkers(input);
+  assert.equal(ahead.text, seen.text);
+  assert.equal(JSON.stringify(ahead.offsets), JSON.stringify(seen.offsets));
   assert.deepEqual([...seen.offsets].map((item) => item.type), ['image', 'action', 'action']);
   for (const item of seen.offsets) {
     assert.match(seen.text.slice(item.maskedStart, item.maskedEnd), /^\uE000QYM_\d+_\uE001$/);

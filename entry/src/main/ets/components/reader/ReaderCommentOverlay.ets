@@ -338,6 +338,8 @@ export struct ReaderCommentOverlay {
   @Prop chapterMode: boolean = false;
   @Prop countText: string = '';
   @Prop canListen: boolean = true;
+  /** 评论由插件给，没有“原网页”可看。 */
+  @Prop fromPlugin: boolean = false;
   @Prop dark: boolean = false;
   @Prop safeTop: number = 0;
   @Prop safeBottom: number = 0;
@@ -348,6 +350,8 @@ export struct ReaderCommentOverlay {
   /** copy、underline、note、excerpt、listen。 */
   onAction: (action: string) => void = (): void => {};
   onMore: () => void = (): void => {};
+  /** 上一批没取到，点了重试。 */
+  onRetryMore: () => void = (): void => {};
   /** 让网页展开这条评论的回复，返回读到了没有。 */
   onExpand: (id: number) => Promise<boolean> = async (): Promise<boolean> => false;
   onOpenPage: () => void = (): void => {};
@@ -449,7 +453,7 @@ export struct ReaderCommentOverlay {
     }
     if (!item.card.canExpand) {
       if (item.card.replies.length > 0) item.repliesShown = true;
-      else HdsFeedback.showToast('回复要在原网页里看');
+      else HdsFeedback.showToast(this.fromPlugin ? '这条评论的回复看不了' : '回复要在原网页里看');
       return;
     }
     item.repliesShown = true;
@@ -459,7 +463,7 @@ export struct ReaderCommentOverlay {
       item.repliesLoading = false;
       if (loaded || item.card.replies.length > 0) return;
       item.repliesShown = false;
-      HdsFeedback.showToast('没有读到回复，可以打开原网页看');
+      HdsFeedback.showToast(this.fromPlugin ? '没有读到回复，可以再点一次试试' : '没有读到回复，可以打开原网页看');
     });
   }
 
@@ -626,6 +630,20 @@ export struct ReaderCommentOverlay {
           .height(18)
           .color(ThemeRuntime.subTextColor(this.dark))
         Text('正在读取更多评论…')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.dark))
+      } else if (this.more === ReaderCommentCardsReader.MORE_FAILED) {
+        Text('没能读到更多评论')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.dark))
+        Text('重试')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.accentColor(this.dark))
+          .padding(AppSpacing.LG)
+          .onClick(() => this.onRetryMore())
+      } else if (this.fromPlugin) {
+        Text(this.phase === ReaderCommentCardsReader.EMPTY ? '还没有评论' :
+          (this.more === ReaderCommentCardsReader.MORE_NONE ? '没有更多评论了' : ''))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(ThemeRuntime.subTextColor(this.dark))
       } else {

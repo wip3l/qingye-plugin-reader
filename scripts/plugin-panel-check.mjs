@@ -130,6 +130,32 @@ const manifest = manifestOf();
   await assert.rejects(call('ui.pickFile', { multiple: true, maxCount: 21 }), /1-20/);
   picks = [];
   assert.deepEqual((await call('ui.pickFile', { multiple: true })).files, []);
+  // 选文件夹：参数不对或设备不支持在弹选择器之前就报错；取消为 null；跳过的只列前面一些。
+  const folderSpec = { folder: true, accept: ['.mp3'], saveTo: 'data/music/' };
+  await assert.rejects(call('ui.pickFile', folderSpec), /不支持选择文件夹/);
+  assert.equal((await call('env.info', {})).capabilities.pickFolder, false);
+  let folder = null;
+  calls.length = 0;
+  Object.assign(port, { canPickFolder: () => true, pickImportFolder: async (_id, spec, destOf) => {
+    calls.push(plain(spec), folder && folder.files.map((file, index) => destOf(index, file.name)));
+    return folder;
+  } });
+  assert.equal((await call('env.info', {})).capabilities.pickFolder, true);
+  for (const [extra, error] of [[{ multiple: true }, /不能同时/], [{ saveTo: 'data/music' }, /目录/], [{ saveTo: undefined }, /目录/], [{ maxCount: 501 }, /1-500/],
+    [{ maxCount: 0 }, /1-500/], [{ saveTo: '../x/' }, /./], [{ saveTo: 'main/' }, /./]]) {
+    await assert.rejects(call('ui.pickFile', { ...folderSpec, ...extra }), error, JSON.stringify(extra));
+  }
+  await assert.rejects(call('ui.pickFile', folderSpec, { interactive: false }), /./, '后台不能弹');
+  assert.equal(calls.length, 0);
+  assert.equal(await call('ui.pickFile', folderSpec), null);
+  assert.deepEqual(calls[0], { extensions: ['mp3'], maxFiles: 500, maxBytes: 64 * 1024 * 1024, maxTotalBytes: 1024 * 1024 * 1024 });
+  folder = { name: '歌', files: [{ name: 'a.mp3', path: 'a.mp3', size: 1 }, { name: 'a.mp3', path: '子/a.mp3', size: 2 }],
+    skipped: Array.from({ length: 300 }, (_, i) => ({ path: `${i}.mp3`, reason: 'count' })), truncated: true };
+  const imported = await call('ui.pickFile', { ...folderSpec, maxCount: 2 });
+  assert.deepEqual([imported.name, imported.files, imported.skipped.length, imported.skippedCount, imported.truncated],
+    ['歌', [{ name: 'a.mp3', path: 'a.mp3', size: 1, dataPath: 'data/music/01-a.mp3' },
+      { name: 'a.mp3', path: '子/a.mp3', size: 2, dataPath: 'data/music/02-a.mp3' }], 200, 300, true]);
+  assert.equal(calls.at(-1)[1], '/p/data/music/02-a.mp3');
   assert.equal(pickedFileSaveName(0, '../../x/y:z.zip'), '01-_.._x_y_z.zip');
   assert.ok(pickedFileSaveName(120, `${'长'.repeat(200)}.epub`).endsWith('.epub'));
 
@@ -234,6 +260,9 @@ const manifest = manifestOf();
   tap();
   const files = await qingye.ui.pickFile({ multiple: true });
   assert.deepEqual(plain(files.map((f) => [f.name, [...f.bytes]])), [['a', [5, 6]], ['b', [7]]]);
+  answers['ui.pickFile'] = [{ name: '歌', files: [], skipped: [], skippedCount: 0, truncated: false }];
+  tap();
+  assert.equal('bytes' in await qingye.ui.pickFile({ folder: true, saveTo: 'data/m/' }), false);
 }
 
 {

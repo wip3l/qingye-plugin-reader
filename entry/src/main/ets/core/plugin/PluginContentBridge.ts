@@ -21,10 +21,24 @@ import { ReaderSolidText, ReaderStyleRange, ReaderStyleRangeMapper } from '../re
 import { PluginBookScope } from './PluginBookScope';
 import { PluginChapterOutline } from './PluginReaderSession';
 import { PluginReaderSignals } from './PluginReaderSignals';
+import { PluginThoughtSheet } from './PluginThoughtSheet';
 
 const PROTECTED_MARKER_RE: RegExp = /\[\[(?:LEGADO_READER_ACTION[^\]]*|LEGADO_EPUB_IMAGE:[^\]]*)\]\]/g;
 const PLUGIN_INTERACTION_URL_PREFIX: string = 'plugin-interaction://';
 const ACTION_MARKER_RE: RegExp = /\[\[LEGADO_READER_ACTION_V3:([^\]]*)\]\]/g;
+
+/** 换过占位符的正文；markers 是被换下来的原文，offsets 是各占位符的位置。 */
+export class PluginMaskedText {
+  text: string = '';
+  markers: string[] = [];
+  offsets: PluginMarkerOffset[] = [];
+}
+
+/** 点开互动标记的结果：sheet 由宿主画，panel 是插件自己的网页面板；都没有说明现在打不开。 */
+export class PluginInteractionOpening {
+  sheet: PluginThoughtSheet | null = null;
+  panel: PluginPanelOpenSpec | null = null;
+}
 
 class CompositePluginInteractionProvider implements ReaderInteractionProvider {
   readonly id: string = 'qingye.plugin.interaction.bridge';
@@ -189,34 +203,48 @@ export class PluginContentBridge {
     return url.startsWith(PLUGIN_INTERACTION_URL_PREFIX);
   }
 
-  static async handleInteractionClick(
-    url: string,
-    _book: Book | null,
-    _chapterIndex: number
-  ): Promise<PluginPanelOpenSpec | null> {
-    return PluginContentBridge.resolveInteractionPanel(url);
-  }
-
-  static async resolveInteractionPanel(url: string): Promise<PluginPanelOpenSpec | null> {
-    if (!url.startsWith(PLUGIN_INTERACTION_URL_PREFIX)) return null;
+  private static interactionPluginId(url: string): string {
+    if (!url.startsWith(PLUGIN_INTERACTION_URL_PREFIX)) return '';
     const rest = url.slice(PLUGIN_INTERACTION_URL_PREFIX.length);
     const slash = rest.indexOf('/');
-    const pluginId = slash >= 0 ? rest.slice(0, slash) : rest;
-    const rawQuery = slash >= 0 ? rest.slice(slash + 1) : '';
+    return slash >= 0 ? rest.slice(0, slash) : rest;
+  }
+
+  /** 这个插件的段评由宿主的原生界面来画（清单写了 nativeDetails）。 */
+  static interactionOpensNatively(url: string): boolean {
+    const rec = PluginRegistry.getInstance().getPlugin(PluginContentBridge.interactionPluginId(url));
+    const inter = rec?.manifest.contributes.interaction;
+    return !!rec && rec.enabled && !!inter && inter.nativeDetails === true && !!inter.panelHandler;
+  }
+
+  /** 点开正文里的互动标记。写了 nativeDetails 的插件返回 { sheet } 时给 sheet，否则照旧打开它自己的面板。 */
+  static async openInteraction(url: string): Promise<PluginInteractionOpening> {
+    const opening = new PluginInteractionOpening();
+    const pluginId = PluginContentBridge.interactionPluginId(url);
+    const rawQuery = url.slice(PLUGIN_INTERACTION_URL_PREFIX.length + pluginId.length + 1);
     const rec = PluginRegistry.getInstance().getPlugin(pluginId);
     const inter = rec?.manifest.contributes.interaction;
-    if (!rec || !rec.enabled || !inter || !inter.panel) return null;
+    if (!rec || !rec.enabled || !inter) return opening;
+    const native = PluginContentBridge.interactionOpensNatively(url);
+    if (!inter.panel && !native) return opening;
 
     let panelData: Object | null = { target: rawQuery } as Record<string, Object>;
     if (inter.panelHandler) {
+      // 旧宿主不带 nativeDetails：插件凭它就知道这次能不能返回 { sheet }。
       const out = await PluginRegistry.getInstance().invokePlugin<Object | null>(
         pluginId,
         inter.panelHandler,
-        { target: rawQuery }
+        native ? { target: rawQuery, nativeDetails: true } : { target: rawQuery }
       );
       panelData = out.data;
     }
-    return {
+    if (native && panelData && typeof panelData === 'object') {
+      opening.sheet = PluginThoughtSheet.parseComments(pluginId, (panelData as Record<string, unknown>)['sheet'],
+        { target: rawQuery });
+      if (opening.sheet) return opening;
+    }
+    if (!inter.panel) return opening;
+    opening.panel = {
       pluginId,
       title: inter.title || rec.manifest.name,
       panelPath: inter.panel,
@@ -224,6 +252,7 @@ export class PluginContentBridge {
       navigationStyle: inter.navigationStyle,
       capsule: inter.capsule
     };
+    return opening;
   }
 
   private static failureKey(pluginId: string, bookUrl: string, chapterIndex: number): string {
@@ -729,21 +758,17 @@ export class PluginContentBridge {
     });
   }
 
-  /** 宿主标记换成占位符后交给 transformSegment，结果里再换回来；transformSegment 抛错时原样抛出。 */
-  static async transformPreservingMarkers(
-    input: string,
-    transformSegment: (segment: string, offsets: PluginMarkerOffset[]) => Promise<string>
-  ): Promise<string> {
-    const markers: string[] = [];
-    const offsets: PluginMarkerOffset[] = [];
+  /** 正文里的宿主标记换成占位符：插件看到的正文都是这个样子，提前取的（getChapterText 的 masked）也一样。 */
+  static maskMarkers(input: string): PluginMaskedText {
+    const out = new PluginMaskedText();
     let shift = 0;
     const placeholderPrefix = '\uE000QYM_';
     const placeholderSuffix = '_\uE001';
     PROTECTED_MARKER_RE.lastIndex = 0;
-    const masked = input.replace(PROTECTED_MARKER_RE, (match: string, start: number): string => {
-      const placeholder = `${placeholderPrefix}${markers.length}${placeholderSuffix}`;
-      markers.push(match);
-      offsets.push({
+    out.text = input.replace(PROTECTED_MARKER_RE, (match: string, start: number): string => {
+      const placeholder = `${placeholderPrefix}${out.markers.length}${placeholderSuffix}`;
+      out.markers.push(match);
+      out.offsets.push({
         maskedStart: start - shift,
         maskedEnd: start - shift + placeholder.length,
         originalStart: start,
@@ -753,12 +778,20 @@ export class PluginContentBridge {
       shift += match.length - placeholder.length;
       return placeholder;
     });
+    return out;
+  }
 
-    const transformed = PluginContentBridge.normalizeInteractionMarkers(await transformSegment(masked, offsets));
-    if (markers.length === 0) return transformed;
+  /** 宿主标记换成占位符后交给 transformSegment，结果里再换回来；transformSegment 抛错时原样抛出。 */
+  static async transformPreservingMarkers(
+    input: string,
+    transformSegment: (segment: string, offsets: PluginMarkerOffset[]) => Promise<string>
+  ): Promise<string> {
+    const masked = PluginContentBridge.maskMarkers(input);
+    const transformed = PluginContentBridge.normalizeInteractionMarkers(await transformSegment(masked.text, masked.offsets));
+    if (masked.markers.length === 0) return transformed;
     return transformed.replace(
       /\uE000QYM_(\d+)_\uE001/g,
-      (_full: string, idxStr: string): string => markers[Number(idxStr)] || ''
+      (_full: string, idxStr: string): string => masked.markers[Number(idxStr)] || ''
     );
   }
 }

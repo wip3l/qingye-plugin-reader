@@ -234,7 +234,9 @@ import { ReaderThoughtSheet } from '../components/reader/ReaderThoughtSheet';
 import { PluginTtsEvents } from '../core/plugin/PluginTtsEvents';
 import { PluginTtsVoiceCache } from '../core/plugin/PluginTtsVoiceCache';
 import { PluginExporterBridge, PluginExportBookResult } from '../core/plugin/PluginExporterBridge';
-import { PluginContentBridge } from '../core/plugin/PluginContentBridge';
+import { PluginCommentFeed } from '../core/plugin/PluginCommentFeed';
+import { PluginContentBridge, PluginInteractionOpening } from '../core/plugin/PluginContentBridge';
+import { PluginShelfEvents } from '../core/plugin/PluginShelfEvents';
 import { PluginReaderSession } from '../core/plugin/PluginReaderSession';
 import { PluginReaderSignals } from '../core/plugin/PluginReaderSignals';
 import { PluginTranslationBridge } from '../core/plugin/PluginTranslationBridge';
@@ -713,6 +715,9 @@ struct ReadBookPage {
   /** 已向插件发过 bookOpen、还没发 bookClose 的书；同页重载（换源、换编码、换目录规则）时据此配对开合事件。 */
   private pluginOpenedBook: Book | null = null;
   @State readerPluginPanelMode: boolean = false;
+  /** 插件给评论数据、由阅读页来画：整屏时是卡片，半屏时是 ReaderThoughtSheet。 */
+  @State readerNativeCommentMode: boolean = false;
+  private readerNativeCommentSheet: PluginThoughtSheet = new PluginThoughtSheet();
   // 面板里再开面板时叠一层。返回键先交给最上层的内部页 / WebView 历史，退无可退收起这一层，最后一层收起弹层。
   @State readerPluginPanels: PluginPanelLayer[] = [];
   @State readerPluginPanelCapsule: boolean = true;
@@ -6043,8 +6048,8 @@ struct ReadBookPage {
   @Builder
   readerCommentSheetContent() {
     Column() {
-      // 插件面板自己画顶部，不加评论的标题。
-      if (this.readerSheetIsWide() && !this.readerPluginPanelMode) {
+      // 插件面板自己画顶部，插件的段评自带标题和原文，都不加评论的标题。
+      if (this.readerSheetIsWide() && !this.readerPluginPanelMode && !this.readerNativeCommentMode) {
         ReaderCommentSheetHeader({
           title: this.readerCommentSheetTitle(),
           quote: this.readerCommentQuote.text,
@@ -6061,7 +6066,7 @@ struct ReadBookPage {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: this.readerPluginPanelMode ? this.readerSheetTopGap() : 0 })
+    .padding({ top: this.readerPluginPanelMode || this.readerNativeCommentMode ? this.readerSheetTopGap() : 0 })
     .backgroundColor(this.readerCommentPanelWebBackground())
   }
 
@@ -6070,7 +6075,7 @@ struct ReadBookPage {
     if (this.readerInlinePageMode) return this.appDarkMode ? '#18191B' : '#FFFFFF';
     if (this.readerCommentPanelSurface) return this.readerCommentPanelSurface;
     // 插件面板默认的底色就是页面底色（--qy-page-bg），还没量到实际颜色时先用它。
-    if (this.readerPluginPanelMode) return ThemeRuntime.pageColor(this.appDarkMode);
+    if (this.readerPluginPanelMode || this.readerNativeCommentMode) return ThemeRuntime.pageColor(this.appDarkMode);
     return this.appDarkMode ? '#131313' : '#FFFFFF';
   }
 
@@ -6117,6 +6122,14 @@ struct ReadBookPage {
       } else if (this.readerInlinePageMode) {
         if (this.readerInlinePage.html) {
           NativeCommentPageView({ page: this.readerInlinePage, darkMode: this.appDarkMode })
+        }
+      } else if (this.readerNativeCommentMode) {
+        if (!this.readerCommentPanelLoading && !this.readerCommentOverlay) {
+          ReaderThoughtSheet({
+            sheet: this.readerNativeCommentSheet,
+            dark: this.appDarkMode,
+            onAction: (action: string): void => this.runReaderCommentQuoteAction(action)
+          })
         }
       } else {
       // 与弹层同步合成，避免独立 Web surface 在连续扩容时底部露出未绘制的白条。
@@ -6179,7 +6192,8 @@ struct ReadBookPage {
               .color(this.accentColor())
           }
           Text(this.readerCommentPanelError ?
-            (this.readerInlinePageMode && this.readerInlinePageError ? this.readerInlinePageError : '评论显示失败，请重试') : '评论加载中…')
+            ((this.readerInlinePageMode || this.readerNativeCommentMode) && this.readerInlinePageError ?
+              this.readerInlinePageError : '评论显示失败，请重试') : '评论加载中…')
             .fontSize(AppFontSize.BODY)
             .fontColor(ThemeRuntime.subTextColor(this.isReaderCommentPanelDark()))
             .textAlign(TextAlign.Center)
@@ -6218,6 +6232,7 @@ struct ReadBookPage {
       chapterMode: this.readerCommentQuote.chapter,
       countText: this.readerCommentOverlayCount,
       canListen: this.readerCommentQuote.chapterIndex === this.currentChapterIndex,
+      fromPlugin: this.readerNativeCommentMode,
       dark: this.isReaderThemeDark(),
       safeTop: Math.max(this.statusBarSafeHeight, this.desktopTitleBarHeight),
       safeBottom: this.navBarHeight,
@@ -6233,6 +6248,9 @@ struct ReadBookPage {
       onMore: (): void => {
         this.readerCommentCards().loadMore();
       },
+      onRetryMore: (): void => {
+        this.readerCommentCards().retryMore();
+      },
       onExpand: (id: number): Promise<boolean> => this.readerCommentCards().expand(id),
       onOpenPage: (): void => this.readerCommentCards().showPage()
     })
@@ -6241,10 +6259,10 @@ struct ReadBookPage {
       .height('100%')
   }
 
-  /** 内联评论页自带数据，不需要先在背后加载；轮到显示网页时才挂。 */
+  /** 内联评论页和插件给的评论自带数据，不需要先在背后加载；轮到显示网页（或出错说明）时才挂。 */
   @Builder
   readerCommentOverlayPage() {
-    if (!this.readerInlinePageMode || this.readerCommentOverlayPhase === ReaderCommentCardsReader.PAGE) {
+    if ((!this.readerInlinePageMode && !this.readerNativeCommentMode) || this.readerCommentOverlayPhase === ReaderCommentCardsReader.PAGE) {
       this.readerCommentPanel()
     }
   }
@@ -15685,7 +15703,8 @@ struct ReadBookPage {
         this.relayoutReaderForTheme(readingOffset, typographyChanged);
       }
       this.saveReadingProgress();
-      if (this.showReaderCommentPanel && !this.readerInlinePageMode && !this.readerPluginPanelMode) {
+      if (this.showReaderCommentPanel && !this.readerInlinePageMode && !this.readerPluginPanelMode &&
+        !this.readerNativeCommentMode) {
         this.readerCommentPanelLoadSerial++;
         this.readerCommentPanelLoading = true;
         this.readerCommentPanelError = false;
@@ -16925,6 +16944,7 @@ struct ReadBookPage {
     const chapterUrl = this.chapters[chapterIndex]?.url || '';
     const progressSource = chapterIndex === this.currentChapterIndex ? this.pagedContentText : '';
     const progressTitle = this.readerLayoutChapterTitle(chapterIndex);
+    const atBookEnd = this.readerAtBookEnd(chapterIndex, pageIndex, progressPageCount);
     const variable = this.book.variable;
     const syncRelevant = positionChanged && !!this.book.origin && this.book.origin !== 'local';
     const shouldRefreshRecentCard = chapterIndex !== this.lastRecentReadCardChapterIndex;
@@ -16946,6 +16966,7 @@ struct ReadBookPage {
           fraction: progressPageCount > 0 ? pageIndex / progressPageCount : 0
         }));
       }
+      if (atBookEnd) await PluginShelfEvents.reachedEnd(savedBook, chapterIndex, chapterTitle, chapterCount);
       // Page turns are saved frequently, while the retained bookshelf page is still alive underneath the reader.
       // Publishing shelfUpdateTime here would rebuild every hidden shelf card and decode all theme cover fallbacks on
       // every turn. Persist the progress immediately, but notify the shelf only when leaving the reader.
@@ -16960,6 +16981,22 @@ struct ReadBookPage {
     } catch (e) {
       console.error('保存阅读进度失败:', e);
     }
+  }
+
+  /** 最后一章的末尾已经在眼前：滚动阅读要滑到底，双页看右边那页；后台朗读按念到的那页。页数还没排完时不算。 */
+  readerAtBookEnd(chapterIndex: number, pageIndex: number, pageCount: number): boolean {
+    if (pageCount <= 0 || chapterIndex !== this.chapters.length - 1) return false;
+    if (this.isReaderComicModeActive() && this.readerComicPaginationParsing) return false;
+    if (this.readerPageVisible && this.isReaderContinuousScrollSurfaceActive()) {
+      if (!this.readerContinuousReachedEnd) return false;
+      try {
+        return this.readerComicScroller.isAtEnd();
+      } catch (_) {
+        return false;
+      }
+    }
+    const shown = this.isReaderComicDualPageActive() || this.isLandscapeDoublePageActive() ? 2 : 1;
+    return pageIndex + shown >= pageCount;
   }
 
   reloadRecentReadCardLater(force: boolean = false): void {
@@ -24482,9 +24519,13 @@ ${leading}` : leading;
     if (action && PluginContentBridge.isPluginInteractionUrl(action.url)) {
       this.readerSourceActionOpenedAt = now;
       this.focusReaderCommentLine(marker);
-      PluginContentBridge.handleInteractionClick(action.url, this.book, this.currentChapterIndex)
-        .then((spec: PluginPanelOpenSpec | null): void => {
-          if (spec) this.openReaderPluginPanel(spec);
+      if (PluginContentBridge.interactionOpensNatively(action.url)) {
+        this.openReaderNativeComments(action, marker);
+        return;
+      }
+      PluginContentBridge.openInteraction(action.url)
+        .then((opening: PluginInteractionOpening): void => {
+          if (opening.panel) this.openReaderPluginPanel(opening.panel);
           else this.clearReaderCommentFocus();
         })
         .catch((error: Error): void => {
@@ -24695,6 +24736,63 @@ ${leading}` : leading;
     return /\/(?:get_review|get_para_review|para_idea)(?:[/?#]|$)|[?&](?:review|comment)=/i.test(action.url || '');
   }
 
+  /**
+   * 插件的段评由阅读页来画：先按读者选的打开方式（整屏卡片或半屏面板）打开，再向插件要评论。
+   * 插件这次没给评论数据的，换成它自己的网页面板。
+   */
+  async openReaderNativeComments(action: ReaderActionData, marker: string): Promise<void> {
+    const serial = ++this.readerInlinePageSerial;
+    this.readerPluginPanelMode = false;
+    this.readerInlinePageMode = false;
+    this.readerNativeCommentMode = true;
+    this.readerInlinePageError = '';
+    this.readerCommentPanelMarker = marker;
+    this.readerCommentPanelTitle = action.title || action.label || '段评';
+    this.readerCommentPanelLoading = true;
+    this.readerCommentPanelError = false;
+    this.readerCommentPanelSurface = '';
+    this.prepareReaderCommentOverlay(marker);
+    if (this.readerCommentOverlay) this.readerCommentCards().reset();
+    this.showReaderCommentPanel = true;
+    const cancelled = (): boolean => serial !== this.readerInlinePageSerial || !this.showReaderCommentPanel;
+    try {
+      const opening = await PluginContentBridge.openInteraction(action.url);
+      if (cancelled()) return;
+      if (opening.sheet) {
+        this.showReaderNativeComments(opening.sheet);
+      } else if (opening.panel) {
+        this.openReaderPluginPanel(opening.panel);
+      } else {
+        this.closeReaderCommentPanel();
+        HdsFeedback.showToast('插件没有给出评论');
+      }
+    } catch (error) {
+      if (cancelled()) return;
+      const message = error instanceof Error ? error.message : '';
+      this.readerInlinePageError = `评论加载失败${message ? `：${message}` : '，请重试'}`;
+      this.readerCommentPanelError = true;
+      if (this.readerCommentOverlay) this.readerCommentCards().showPage();
+    }
+  }
+
+  /** 原文和它下面的操作由阅读页给，和书源的段评一样；插件只管评论。 */
+  showReaderNativeComments(sheet: PluginThoughtSheet): void {
+    this.readerCommentPanelLoading = false;
+    if (this.readerCommentOverlay) {
+      this.readerCommentCards().showFeed(new PluginCommentFeed(sheet));
+      return;
+    }
+    const quote = this.readerCommentQuote;
+    if (sheet.total > 0) this.readerCommentOverlayCount = ReaderCommentCards.countLabel(`${sheet.total}`, '');
+    if (!sheet.title) sheet.title = this.readerCommentSheetTitle();
+    sheet.quote = quote.text;
+    if (quote.start >= 0) {
+      sheet.actions = [PluginThoughtSheet.COPY, PluginThoughtSheet.UNDERLINE, PluginThoughtSheet.NOTE, PluginThoughtSheet.EXCERPT];
+      if (quote.chapterIndex === this.currentChapterIndex) sheet.actions.push(PluginThoughtSheet.LISTEN);
+    }
+    this.readerNativeCommentSheet = sheet;
+  }
+
   async openReaderInlinePage(source: BookSource, action: ReaderActionData, marker: string): Promise<void> {
     const book = this.book;
     const chapter = this.chapters[this.currentChapterIndex];
@@ -24703,6 +24801,7 @@ ${leading}` : leading;
     this.readerSourceActionOpenedAt = Date.now();
     this.readerInlinePage = new NativeCommentPage();
     this.readerPluginPanelMode = false;
+    this.readerNativeCommentMode = false;
     this.readerInlinePageMode = true;
     this.readerInlinePageError = '';
     this.readerCommentPanelMarker = marker;
@@ -24745,6 +24844,7 @@ ${leading}` : leading;
     }
     this.readerInlinePageSerial++;
     this.readerPluginPanelMode = false;
+    this.readerNativeCommentMode = false;
     this.readerInlinePageMode = false;
     this.readerSourceActionOpenedAt = Date.now();
     this.readerCommentPanelLoadSerial++;
@@ -24794,7 +24894,7 @@ ${leading}` : leading;
   prepareReaderCommentOverlay(marker: string): void {
     if (this.showReaderCommentPanel) return;
     const action = marker ? ReaderActionMarker.parse(marker) : null;
-    const comment = !!action && (NativeCommentPage.isAction(action.url) || this.isReaderCommentAction(action) ||
+    const comment = !!action && (this.readerNativeCommentMode || NativeCommentPage.isAction(action.url) || this.isReaderCommentAction(action) ||
       this.isReaderParagraphCommentAction(action));
     this.readerCommentOverlay = comment && this.readerCommentOpensFull();
     if (!action || !comment) return;
@@ -24959,6 +25059,11 @@ ${leading}` : leading;
   }
 
   retryReaderCommentPanelLoad(): void {
+    if (this.readerNativeCommentMode) {
+      const action = ReaderActionMarker.parse(this.readerCommentPanelMarker);
+      if (action) this.openReaderNativeComments(action, this.readerCommentPanelMarker);
+      return;
+    }
     if (this.readerInlinePageMode) {
       if (this.readerInlinePageNeedsRefresh()) {
         this.closeReaderCommentPanel();
@@ -25027,6 +25132,7 @@ ${leading}` : leading;
     if (this.readerCommentOverlay) this.resetReaderCommentPanelState();
     this.readerInlinePageSerial++;
     this.readerInlinePageMode = false;
+    this.readerNativeCommentMode = false;
     const stacked = this.showReaderCommentPanel && this.readerPluginPanelMode;
     this.readerPluginPanelMode = true;
     this.readerPluginPanels = PluginPanelStack.open(stacked ? this.readerPluginPanels : [], spec);
@@ -25330,6 +25436,8 @@ ${leading}` : leading;
     this.readerPluginPanelMode = false;
     this.readerPluginPanels = [];
     this.readerPluginPanelCapsule = true;
+    this.readerNativeCommentMode = false;
+    this.readerNativeCommentSheet = new PluginThoughtSheet();
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();
     this.readerInlinePageError = '';

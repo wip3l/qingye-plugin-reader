@@ -11,7 +11,7 @@ class ThoughtRow {
   parent: string = '';
 }
 
-/** “划线想法”面板：引文、动作、想法列表。数据来自画这条划线的插件，阅读页和文件排版页共用。 */
+/** “划线想法”面板：引文、动作、想法列表。数据来自画这条划线的插件，阅读页和文件排版页共用；插件的段评用半屏打开时也是它。 */
 @Component
 export struct ReaderThoughtSheet {
   sheet: PluginThoughtSheet = new PluginThoughtSheet();
@@ -19,7 +19,7 @@ export struct ReaderThoughtSheet {
   @Prop excerpt: boolean = false;
   /** 靠右的侧栏没有拖动条，顶部要多留的距离。 */
   @Prop topGap: number = 0;
-  /** copy / underline / note / excerpt；listen 在这里处理。 */
+  /** copy / underline / note / excerpt；listen 在这里处理，段评的 listen 是从这里接着朗读，也交给阅读页。 */
   onAction: (action: string) => void = (_action: string): void => {};
   @State private rows: ThoughtRow[] = [];
   @State private hasMore: boolean = false;
@@ -64,7 +64,7 @@ export struct ReaderThoughtSheet {
         this.row(item, `${from + index}`, '')));
       this.hasMore = this.sheet.hasMore;
     } catch (error) {
-      if (this.alive) HdsFeedback.showToast('没能加载更多想法，请重试');
+      if (this.alive) HdsFeedback.showToast(this.sheet.comment ? '没能加载更多评论，请重试' : '没能加载更多想法，请重试');
       console.warn('加载更多想法失败:', error);
     } finally {
       this.loadingMore = false;
@@ -85,7 +85,7 @@ export struct ReaderThoughtSheet {
       const at = this.rows.findIndex((item: ThoughtRow): boolean => item.key === row.key);
       if (at < 0) return;
       if (replies.length === 0) {
-        HdsFeedback.showToast('暂时没有评论');
+        HdsFeedback.showToast(`暂时没有${this.replyWord()}`);
         return;
       }
       const added = replies.map((item: PluginThought, index: number): ThoughtRow =>
@@ -93,11 +93,16 @@ export struct ReaderThoughtSheet {
       this.rows = this.rows.slice(0, at + 1).concat(added, this.rows.slice(at + 1));
       this.openThoughts = this.openThoughts.concat([row.key]);
     } catch (error) {
-      if (this.alive) HdsFeedback.showToast('没能加载评论，请重试');
+      if (this.alive) HdsFeedback.showToast(`没能加载${this.replyWord()}，请重试`);
       console.warn('加载想法评论失败:', error);
     } finally {
       this.loadingReplies = '';
     }
+  }
+
+  /** 想法下面的是评论，评论下面的是回复。 */
+  private replyWord(): string {
+    return this.sheet.comment ? '回复' : '评论';
   }
 
   private listen(): void {
@@ -119,6 +124,7 @@ export struct ReaderThoughtSheet {
     if (action === PluginThoughtSheet.UNDERLINE) return '划线';
     if (action === PluginThoughtSheet.NOTE) return '写想法';
     if (action === PluginThoughtSheet.EXCERPT) return this.excerpt ? '已摘录' : '摘录';
+    if (this.sheet.comment) return '从这里听';
     return this.listening ? '停止' : '听这句';
   }
 
@@ -144,7 +150,7 @@ export struct ReaderThoughtSheet {
     .accessibilityGroup(true)
     .accessibilityText(this.actionLabel(action))
     .onClick((): void => {
-      if (action === PluginThoughtSheet.LISTEN) this.listen();
+      if (action === PluginThoughtSheet.LISTEN && !this.sheet.comment) this.listen();
       else this.onAction(action);
     })
   }
@@ -189,7 +195,7 @@ export struct ReaderThoughtSheet {
           }
           if (!row.parent && this.sheet.canReply(row.thought)) {
             Text(this.loadingReplies === row.key ? '加载中…' :
-              (this.openThoughts.includes(row.key) ? '收起评论' : `${row.thought.replyCount} 条评论`))
+              (this.openThoughts.includes(row.key) ? `收起${this.replyWord()}` : `${row.thought.replyCount} 条${this.replyWord()}`))
               .fontSize(12)
               .fontColor(ThemeRuntime.accentColor(this.dark))
               .padding({ top: 6, bottom: 6, right: 12 })
@@ -242,7 +248,7 @@ export struct ReaderThoughtSheet {
       }
 
       if (this.rows.length === 0) {
-        Text('还没有人写想法')
+        Text(this.sheet.comment ? '还没有评论' : '还没有人写想法')
           .fontSize(14)
           .fontColor(ThemeRuntime.subTextColor(this.dark))
           .margin({ top: 24 })
@@ -255,7 +261,7 @@ export struct ReaderThoughtSheet {
         }, (row: ThoughtRow): string => row.key)
         if (this.hasMore) {
           ListItem() {
-            Text(this.loadingMore ? '加载中…' : '查看更多想法')
+            Text(this.loadingMore ? '加载中…' : (this.sheet.comment ? '查看更多评论' : '查看更多想法'))
               .width('100%')
               .height(48)
               .textAlign(TextAlign.Center)

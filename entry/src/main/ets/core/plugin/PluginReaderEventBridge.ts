@@ -40,7 +40,8 @@ export class PluginReaderEventBridge {
   private static readonly ANNOTATION_CLICK_TIMEOUT_MS: number = 8000;
   private static readonly CHAPTER_DEBOUNCE_MS: number = 300;
   /** 插件多半要在这些事件里联网同步，墙钟放宽。 */
-  private static readonly SYNC_EVENTS: PluginReaderEventName[] = ['shelfAdd', 'shelfRemove', 'progressSave', 'bookSourceChange'];
+  private static readonly SYNC_EVENTS: PluginReaderEventName[] = ['shelfAdd', 'shelfRemove', 'progressSave', 'bookSourceChange',
+    'bookFinished'];
 
   /** owner 是发事件的阅读页，bookOpen 与 bookClose 按它配对。 */
   static emit(

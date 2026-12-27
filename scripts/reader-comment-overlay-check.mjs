@@ -487,6 +487,7 @@ function reader(open, card, chapterText) {
     ReaderActionMarker: { parse: marker => marker.includes('TITLE') ? { ...action, label: '本章说', title: '本章说', count: '79条评论' } :
       (marker.includes('LOGIN') ? { ...action, label: '登录', title: '登录' } : action) },
     NativeCommentPage: Object.assign(class { }, { isAction: () => false }), webview: { WebviewController: class { } },
+    PluginThoughtSheet: class { },
     HdsFeedback: { showToast: text => log.push(text) }, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() { } });
   const names = ['prepareReaderCommentOverlay', 'readerCommentQuoteOf', 'readerCommentOpensFull', 'onReaderCommentPanelVisibleChanged',
     'onReaderCommentSheetChanged', 'closeReaderCommentPanel', 'resetReaderCommentPanelState', 'runReaderCommentQuoteAction',

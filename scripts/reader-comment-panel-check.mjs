@@ -432,8 +432,8 @@ Object.assign(sheetPage, { readerInlinePageMode: false, readerPluginPanelMode: t
 assert.equal(sheetPage.readerCommentSheetOptions().showClose, true);
 sheetPage.readerPluginPanelCapsule = false;
 assert.equal(sheetPage.readerCommentSheetOptions().showClose, false);
-assert.match(source, /if \(this\.readerSheetIsWide\(\) && !this\.readerPluginPanelMode\) \{\s+ReaderCommentSheetHeader\(/,
-  'plugin panels draw their own top, no comment header above them');
+assert.match(source, /if \(this\.readerSheetIsWide\(\) && !this\.readerPluginPanelMode && !this\.readerNativeCommentMode\) \{\s+ReaderCommentSheetHeader\(/,
+  'plugin panels and plugin comments draw their own top, no comment header above them');
 assert.deepEqual(sheet.radius, { vp: 22 }, 'sheet corners follow the theme large radius');
 assert.equal(sheet.onHeightDidChange, undefined, 'whole-sheet height must not be used as Web viewport height');
 const resizeHandler = panel.match(/\.onSizeChange\((\(_oldValue: SizeOptions, newValue: SizeOptions\) => \{[\s\S]*?\n    \})\)/)?.[1];

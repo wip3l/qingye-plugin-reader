@@ -123,6 +123,7 @@ import { EpubFixedLayout, EpubFixedPackage, EpubFixedView } from '../core/book/E
 import { PluginProgressEvents, PluginSavedPosition } from '../core/plugin/PluginProgressEvents';
 import { PluginAnnotationEvents } from '../core/plugin/PluginAnnotationEvents';
 import { PluginReaderEventBridge } from '../core/plugin/PluginReaderEventBridge';
+import { PluginShelfEvents } from '../core/plugin/PluginShelfEvents';
 import { PluginAnnotationClickReply, PluginThoughtSheet } from '../core/plugin/PluginThoughtSheet';
 import { ReaderThoughtSheet } from '../components/reader/ReaderThoughtSheet';
 import { PluginReaderSession, PluginReaderSnapshot } from '../core/plugin/PluginReaderSession';
@@ -4030,6 +4031,9 @@ struct EpubOriginalReadBookPage {
           chapterUrl: chapter?.url || '', source, offset, title: '', atEnd: count > 0 && page >= count - 1,
           fraction: Number(spot.fraction) || 0
         }));
+      }
+      if (count > 0 && page >= count - 1 && index === this.chapters.length - 1) {
+        await PluginShelfEvents.reachedEnd(latest, index, title, this.chapters.length);
       }
       if (notify) AppStorage.setOrCreate('shelfUpdateTime', Date.now());
       this.reloadRecentReadCard(this.closing);

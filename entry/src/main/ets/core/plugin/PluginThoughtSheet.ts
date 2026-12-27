@@ -31,7 +31,7 @@ export class PluginAnnotationClickReply {
   }
 }
 
-/** 插件返回数据、宿主画的“划线想法”面板；更多想法和评论用到时再向插件要。 */
+/** 插件返回数据、宿主画的“划线想法”面板，也用来画插件的段评；更多内容和回复用到时再向插件要。 */
 export class PluginThoughtSheet {
   static readonly COPY: string = 'copy';
   static readonly UNDERLINE: string = 'underline';
@@ -49,6 +49,10 @@ export class PluginThoughtSheet {
   actions: string[] = [];
   thoughts: PluginThought[] = [];
   hasMore: boolean = false;
+  /** 点开的是段评：原文和操作由阅读页给，措辞也用“评论”“回复”。 */
+  comment: boolean = false;
+  /** 评论总数，-1 表示没给。 */
+  total: number = -1;
   private moreHandler: string = '';
   private repliesHandler: string = '';
   private state: unknown = null;
@@ -73,6 +77,20 @@ export class PluginThoughtSheet {
     sheet.repliesHandler = PluginThoughtSheet.handler(record['repliesHandler']);
     sheet.hasMore = record['hasMore'] === true && !!sheet.moreHandler;
     sheet.state = record['state'] ?? null;
+    return sheet;
+  }
+
+  /** 互动标记点开后的评论。标题没给就留空，由阅读页按段评、本章说来写；raw 不是评论数据时返回 null。 */
+  static parseComments(pluginId: string, raw: unknown, request: Record<string, unknown>): PluginThoughtSheet | null {
+    const sheet = PluginThoughtSheet.parse(pluginId, raw, '', request);
+    if (!sheet) return null;
+    const record = raw as Record<string, unknown>;
+    if (!Array.isArray(record['thoughts'])) return null;
+    sheet.comment = true;
+    sheet.title = PluginThoughtSheet.text(record['title'], 24);
+    sheet.quote = '';
+    sheet.actions = [];
+    sheet.total = PluginThoughtSheet.count(record['total'], -1);
     return sheet;
   }
 

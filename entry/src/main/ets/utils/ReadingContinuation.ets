@@ -130,6 +130,7 @@ export class ReadingContinuation {
       for (const key of ReadingContinuation.progressKeys(payload)) {
         book.putVariable(key, payload.progressVariables[key]);
       }
+      await db.noteBookStartedElsewhere(book.bookUrl);
       await db.updateBookReadingProgress(book.bookUrl, payload.chapterTitle, payload.chapterIndex,
         payload.chapterPos, payload.updatedAt, book.variable);
     }

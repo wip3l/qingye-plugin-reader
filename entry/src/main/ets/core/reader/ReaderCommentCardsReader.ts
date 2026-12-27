@@ -1,5 +1,15 @@
 import { ReaderCommentCard, ReaderCommentCards, ReaderCommentCardsResult } from './ReaderCommentCards';
 
+/** 不从网页读、直接给出评论的来源（插件）。 */
+export interface ReaderCommentCardsFeed {
+  /** 到目前为止的全部评论。 */
+  result(): ReaderCommentCardsResult;
+  /** 再取一批，返回连同新到的全部评论；取不到时抛错。 */
+  more(): Promise<ReaderCommentCardsResult>;
+  /** 取一条评论的回复，没有时返回 null。 */
+  expand(id: number): Promise<ReaderCommentCardsResult | null>;
+}
+
 /**
  * 段评整屏卡片的读取过程：评论网页照常加载，这里隔一会儿取一次，取到几条就出几张卡片，后到的接着补；页面写明没有评论时显示空状态；
  * 页面报错、认不出或等得太久时改为直接显示原网页（phase 为 page）。
@@ -17,6 +27,8 @@ export class ReaderCommentCardsReader {
   static readonly MORE_LOADING: number = 2;
   /** 网页自己还在往外出评论，不用去点“加载更多”。 */
   static readonly MORE_FOLLOWING: number = 3;
+  /** 插件没能给出下一批，等读者点重试。 */
+  static readonly MORE_FAILED: number = 4;
 
   private static readonly INTERVAL: number = 200;
   /** 从打开算起最多等这么久。 */
@@ -41,6 +53,8 @@ export class ReaderCommentCardsReader {
   private pageMore: boolean = false;
   /** 跟着网页补的时候列表已经滑到底，补完接着取。 */
   private wanted: boolean = false;
+  /** 评论不从网页读、直接问插件要时的来源。 */
+  private feed: ReaderCommentCardsFeed | null = null;
   private readonly script: () => string;
   private readonly run: (code: string) => Promise<string>;
   private readonly changed: () => void;
@@ -60,6 +74,7 @@ export class ReaderCommentCardsReader {
     this.more = ReaderCommentCardsReader.MORE_NONE;
     this.pageMore = false;
     this.wanted = false;
+    this.feed = null;
     this.cards = [];
     this.changed();
   }
@@ -99,6 +114,20 @@ export class ReaderCommentCardsReader {
     this.apply(result, false);
     this.phase = result.cards.length > 0 ? ReaderCommentCardsReader.CARDS : ReaderCommentCardsReader.EMPTY;
     this.changed();
+  }
+
+  /** 评论由插件给：先显示已有的，更多和回复都问它要。 */
+  showFeed(feed: ReaderCommentCardsFeed): void {
+    this.reset();
+    this.feed = feed;
+    this.show(feed.result());
+  }
+
+  /** 上一批没取到，读者点了重试。 */
+  async retryMore(): Promise<void> {
+    if (this.more !== ReaderCommentCardsReader.MORE_FAILED) return;
+    this.more = ReaderCommentCardsReader.MORE_READY;
+    await this.loadMore();
   }
 
   async start(): Promise<void> {
@@ -182,6 +211,10 @@ export class ReaderCommentCardsReader {
     this.wanted = false;
     this.more = ReaderCommentCardsReader.MORE_LOADING;
     this.changed();
+    if (this.feed) {
+      await this.loadMoreFromFeed(serial, this.feed);
+      return;
+    }
     const grown = await this.act(serial, ReaderCommentCards.MORE, 8000,
       (result: ReaderCommentCardsResult): boolean => result.cards.length > before);
     if (serial !== this.serial) return;
@@ -191,9 +224,36 @@ export class ReaderCommentCardsReader {
     if (grown) await this.follow(serial);
   }
 
+  private async loadMoreFromFeed(serial: number, feed: ReaderCommentCardsFeed): Promise<void> {
+    let result: ReaderCommentCardsResult | null = null;
+    try {
+      result = await feed.more();
+    } catch (error) {
+      console.warn('没能取到更多评论:', error);
+    }
+    if (serial !== this.serial) return;
+    this.more = result ? ReaderCommentCardsReader.MORE_NONE : ReaderCommentCardsReader.MORE_FAILED;
+    if (result) this.apply(result, false);
+    this.changed();
+  }
+
+  private async expandFromFeed(serial: number, feed: ReaderCommentCardsFeed, id: number): Promise<boolean> {
+    try {
+      const result = await feed.expand(id);
+      if (serial !== this.serial || !result) return false;
+      this.apply(result, false);
+      this.changed();
+      return true;
+    } catch (error) {
+      console.warn('没能取到评论的回复:', error);
+      return false;
+    }
+  }
+
   /** 让网页展开一条评论的回复，返回读到了没有。 */
   async expand(id: number): Promise<boolean> {
     const serial = this.serial;
+    if (this.feed) return await this.expandFromFeed(serial, this.feed, id);
     const loaded = (cards: ReaderCommentCard[]): number => {
       const card = cards.find((item: ReaderCommentCard): boolean => item.id === id);
       return card ? card.replies.length : 0;
@@ -237,8 +297,9 @@ export class ReaderCommentCardsReader {
     if (result.cards.length > this.cards.length) this.wanted = false;
     this.cards = result.cards;
     if (result.total) this.total = result.total;
-    this.pageMore = result.more && result.cards.length < ReaderCommentCards.MAX_CARDS;
-    if (this.more === ReaderCommentCardsReader.MORE_LOADING) return;
+    this.pageMore = result.more && (this.feed !== null || result.cards.length < ReaderCommentCards.MAX_CARDS);
+    // 正在取下一批，或上一批没取到在等重试：展开回复不改它。
+    if (this.more === ReaderCommentCardsReader.MORE_LOADING || this.more === ReaderCommentCardsReader.MORE_FAILED) return;
     this.more = following ? ReaderCommentCardsReader.MORE_FOLLOWING :
       (this.pageMore ? ReaderCommentCardsReader.MORE_READY : ReaderCommentCardsReader.MORE_NONE);
   }

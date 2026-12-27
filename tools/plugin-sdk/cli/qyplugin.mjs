@@ -689,6 +689,9 @@ export function validatePluginDirectory(pluginDir) {
       if (typeof inter.fetchHandler !== 'string' || !inter.fetchHandler.trim()) {
         errors.push('contributes.interaction 必须提供 fetchHandler');
       }
+      if (inter.nativeDetails === true && (typeof inter.panelHandler !== 'string' || !inter.panelHandler.trim())) {
+        errors.push('contributes.interaction 的 nativeDetails 需要同时提供 panelHandler');
+      }
       if (inter.panel && (!isSafeRelPath(inter.panel) || !fs.existsSync(path.join(absRoot, inter.panel)))) {
         errors.push(`interaction 面板文件不存在: ${inter.panel}`);
       }
@@ -760,7 +763,7 @@ export function validatePluginDirectory(pluginDir) {
       const re = contributes.readerEvents;
       const validEvents = new Set(['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
         'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove', 'progressSave',
-        'bookSourceChange', 'annotationChange']);
+        'bookSourceChange', 'annotationChange', 'bookFinished']);
       const rawEvents = Array.isArray(re.events) ? re.events : [];
       const matched = [];
       for (const ev of rawEvents) {

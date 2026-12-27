@@ -83,6 +83,9 @@ import {
   PluginOpenUrlSpec,
   PluginPanelOpenSpec,
   PluginPickedFile,
+  PluginPickedFolder,
+  PluginPickedFolderFile,
+  PluginPickFolderSpec,
   PluginPickFileSpec,
   PluginReadClipboardSpec,
   PluginReadingSessionPage,
@@ -139,6 +142,7 @@ import { ExploreResultCache } from '../../utils/ExploreResultCache';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { PluginAccountBridge } from './PluginAccountBridge';
 import { PluginContentBridge } from './PluginContentBridge';
+import { PluginFolderScan, PluginFolderStat } from './PluginFolderScan';
 import { PluginHttpTransport } from './PluginHttpTransport';
 import { PluginLibraryBridge } from './PluginLibraryBridge';
 import { PluginNetworkWatch } from './PluginNetworkWatch';
@@ -919,8 +923,8 @@ ${spec.host}${reasonLine}
     return await PluginLibraryBridge.info(this.context, bookUrl, allowShelf, pluginId);
   }
 
-  async getChapterTexts(chapterIndexes: number[], bookUrl: string, allowShelf: boolean): Promise<PluginChapterText[]> {
-    return await PluginLibraryBridge.chapterTexts(this.context, chapterIndexes, bookUrl, allowShelf);
+  async getChapterTexts(chapterIndexes: number[], bookUrl: string, allowShelf: boolean, masked: boolean): Promise<PluginChapterText[]> {
+    return await PluginLibraryBridge.chapterTexts(this.context, chapterIndexes, bookUrl, allowShelf, masked);
   }
 
   async listShelfBooks(request: PluginShelfRequest, pluginId: string): Promise<PluginShelfPage> {
@@ -2001,6 +2005,67 @@ ${spec.host}${reasonLine}
         await this.removePath(temp).catch(() => {});
       }
     }
+  }
+
+  canPickFolder(): boolean {
+    return canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection');
+  }
+
+  async pickImportFolder(pluginId: string, spec: PluginPickFolderSpec,
+    destOf: (index: number, name: string) => string): Promise<PluginPickedFolder | null> {
+    const uiCtx = AppPluginHost.uiAbilityContext;
+    if (!uiCtx) {
+      throw new Error('当前页面不可弹出系统文件选择器');
+    }
+    const opts = new picker.DocumentSelectOptions();
+    opts.selectMode = picker.DocumentSelectMode.FOLDER;
+    opts.maxSelectNumber = 1;
+    const uris = await selectDocuments(uiCtx, opts);
+    if (uris.length === 0 || !uris[0]) return null;
+    const root = new fileUri.FileUri(uris[0]).path;
+    const name = AppPluginHost.pickedDisplayName(uris[0]) || '文件夹';
+    let scan: PluginFolderScan;
+    try {
+      scan = await PluginFolderScan.run(root, {
+        list: async (path: string): Promise<string[]> => await fs.listFile(path),
+        stat: async (path: string): Promise<PluginFolderStat> => {
+          const stat = await fs.stat(path);
+          const item = new PluginFolderStat();
+          item.directory = stat.isDirectory();
+          item.size = Number(stat.size) || 0;
+          return item;
+        }
+      }, spec);
+    } catch (e) {
+      console.warn(`[AppPluginHost] 打不开所选文件夹 plugin=${pluginId}:`, e);
+      throw new Error(`打不开文件夹「${name}」，请改用一次选多个文件`);
+    }
+    // 与多选一样：先写临时名，全部成功才换成正式名，失败不留下一部分。
+    const staged: string[] = [];
+    const dests: string[] = [];
+    const files: PluginPickedFolderFile[] = [];
+    try {
+      for (let i = 0; i < scan.files.length; i++) {
+        const path = scan.files[i].path;
+        const fileName = path.slice(path.lastIndexOf('/') + 1);
+        const dest = destOf(i, fileName);
+        const part = `${dest}.${Date.now()}.part`;
+        dests.push(dest);
+        staged.push(part);
+        try {
+          const copied = await this.readPickedFile(`${root}/${path}`, fileName,
+            { extensions: [], as: 'bytes', maxBytes: spec.maxBytes, destAbsPath: part });
+          files.push({ name: fileName, path, size: copied ? copied.size : scan.files[i].size });
+        } catch (e) {
+          throw new Error(`「${path}」：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      for (let i = 0; i < staged.length; i++) await this.renamePath(staged[i], dests[i]);
+    } catch (e) {
+      for (const path of staged) await this.removePath(path).catch(() => {});
+      throw e instanceof Error ? e : new Error(String(e));
+    }
+    return { name, files, skipped: scan.skipped, truncated: scan.truncated };
   }
 
   /** 选中的一个文件：需要时转码、核对类型，再读入内存或复制到 data/。临时文件记进 temps，由调用方删。 */

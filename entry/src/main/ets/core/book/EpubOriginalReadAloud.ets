@@ -1,3 +1,4 @@
+import { PluginShelfEvents } from '../plugin/PluginShelfEvents';
 import { common } from '@kit.AbilityKit';
 import { Book } from '@legado/sourceengine';
 import { avSession } from '../../platform/MediaSession';
@@ -505,8 +506,15 @@ export class EpubOriginalReadAloud {
       // 最后一章的结尾可能还排在渲染器里，放完再停。
       await this.engine?.drainQueuedTail();
       if (token !== this.token) return;
+      const book = this.host.book();
+      const titles = this.host.chapterTitles();
       this.finish(false);
       HdsFeedback.showToast('已读完最后一章');
+      // 后台朗读时没有页面翻到末页，在这里算读完。
+      if (book) {
+        PluginShelfEvents.reachedEnd(book, titles.length - 1, titles[titles.length - 1] || '', titles.length)
+          .catch((error: Error): void => console.warn('[EpubTts] mark finished failed:', error));
+      }
       return;
     }
     // 按章定时到数：这一章的结尾放完，翻到下一章开头停住（暂停着），继续时从那里念。

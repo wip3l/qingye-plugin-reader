@@ -656,10 +656,11 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | 1.1.8 | `kv.getMany` / `setMany` / `deleteMany`、`cache.*`、`http.clearCookies`、`reader.invalidateContent`、正文处理的 `deferred` |
 | 1.1.9 | `env.run` / `network`、`http.cancel` / `stream` / `batchStream` / `download` / `cookieNames`、`ws.open`、`fs.appendBytes`、`env.info().hostVersion`、`reader.getLastBookContext` / `getToc` / `getBookInfo` / `getChapterText` / `peekChapters` / `getContentTask` / `addAnnotations` / `deleteAnnotations` / `updateAnnotation` / `updateAnnotations`、正文处理的 `markerOffsets`、`bookshelf.*`、`ui.haptic`、`audio.player.setVolume` / `updateTrackSource`、`speech.*`、`tts.refreshVoices`、`source.restore`、`readerActions` 的 `stateHandler`、正文处理返回的 `titleInImage`、`invalidateContent` 的 `scope`、`reader.setStyleRules` / `getStyleRules`、`annotationClick` 返回的 `sheet`、阅读事件 `annotationClick`、`shelfAdd` / `shelfRemove`、`progressSave` 与 `ttsStart` 等朗读事件 |
 | 1.1.10 | `reader.pickFont` 与样式规则的 `fontId`、`align`，正文处理返回的 `styleRanges`、`bookshelf.openBook` 的 `quote`、`bookshelf.getReadingStats` / `getReadingSessions`（`bookshelf.stats`）、`reader.listAnnotations`（`annotations.list`）、划线的 `origin` / `updatedAt` 与 `listed: 'hidden'`、`getChapterText` / `peekChapters` 的 `bookUrl`、`bookshelf.list` 的 `coverUrl` / `wordCount` / `workId`、阅读事件 `bookSourceChange` 与 `annotationChange` |
+| 1.1.11 | 段落互动的 `nativeDetails`、`bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`、阅读事件 `bookFinished`、本地书的 `shelfAdd` / `shelfRemove`、`getChapterText` / `peekChapters` 的 `masked`、`ui.pickFile` 的 `folder` |
 
 - 运行时判断用 `env.info().capabilities`：1.1.8 及以后新增的能力都有标记，键不存在就是不支持。更早的接口用 `typeof qingye.kv?.deletePrefix === 'function'` 这类写法判断。
 - 非要比较版本时用 `env.info().hostBuild`（每次发版递增的整数，1.1.10 是 `1001010`），不要把 `hostVersion` 当字符串比大小：按字符串比，`"1.1.10"` 小于 `"1.1.9"`。
-- **清单里写了宿主不认识的权限或阅读事件名，旧版本会拒绝安装**，在插件里判断能力也来不及。1.1.10 新增的权限 `bookshelf.stats`、`annotations.list` 和阅读事件 `bookSourceChange`、`annotationChange`，1.1.9 及更早的版本都不认识；要兼顾旧版本，请另出一个不声明它们的包，或在插件简介里写明需要 `1.1.10`。
+- **清单里写了宿主不认识的权限或阅读事件名，旧版本会拒绝安装**，在插件里判断能力也来不及。1.1.10 新增的权限 `bookshelf.stats`、`annotations.list` 和阅读事件 `bookSourceChange`、`annotationChange`，1.1.9 及更早的版本都不认识；1.1.11 新增的阅读事件 `bookFinished`，1.1.10 及更早的版本不认识。要兼顾旧版本，请另出一个不声明它们的包，或在插件简介里写明需要 `1.1.10`。
 - `manifest.minAppVersion` 目前只是声明，**宿主安装时不检查**，不能靠它挡住旧版本；必须用新接口的插件，请在插件里判断能力并给出提示。
 
 ### 环境、配置、密钥与存储
@@ -668,7 +669,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | --- | --- | --- |
 | `qingye.env.network()` | 无 | 当前网络 `{ online, type, metered }`：`type` 为 `wifi` / `cellular` / `ethernet` / `other` / `none`，`metered` 表示按流量计费。大文件预取前先看一眼 |
 | `qingye.env.run()` | 无 | 仅后台脚本。这次调用的 `{ runId, deadlineAt, remainingMs, cancelled }`：长活开始下一段之前看一眼，时间不够或 `cancelled` 为 `true` 就存好进度返回。超时或被取消时，正在进行的网络请求会一并断开 |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.10`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`（见 6.4）、`shelfEvents`、`progressEvents`（见 6.13）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.10`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`、`interactionNativeDetails`（见 6.4）、`shelfEvents`、`progressEvents`、`bookFinishedEvent`（见 6.13）、`bookshelfTimeline`（书架的 `addedAt` 等时间）、`chapterTextMasked`（`getChapterText` / `peekChapters` 的 `masked`）、`pickFolder`（`ui.pickFile` 的 `folder`，看设备）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -954,8 +955,8 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.reader.getLastBookContext()` | `bookshelf.read` | 与上面相同，另外：应用刚启动还没开过书时，声明了 `bookshelf.list` 的插件会拿到书架里最近读的一本（不含私密书籍），没声明的为 `null` |
 | `qingye.reader.getToc({ bookUrl?, offset?, limit? }?)` | `bookshelf.read`（别的书另需 `bookshelf.list`） | 目录 `[{ index, title, volume?, cached }]`，默认当前书；`volume` 是该章所在卷的卷名，只出现在一卷的第一章，`cached` 表示本机有正文。一次最多 `20000` 章，更多的用 `offset` 接着取 |
 | `qingye.reader.getBookInfo({ bookUrl? }?)` | `bookshelf.read`（别的书另需 `bookshelf.list`） | `{ bookUrl, name, author, kind, status, intro, wordCount, origin, originName, isLocal, format, mediaType, chapterCount, chapterIndex, chapterTitle, latestChapterTitle, isbn, language, publisher, coverUrl, workId }`；`isbn`、`language`、`publisher` 取自 EPUB 文件，拿不到为空串，不联网补全；`coverUrl`、`workId` 见 `bookshelf.list` |
-| `qingye.reader.getChapterText(chapterIndex, { bookUrl? }?)` / `peekChapters(chapterIndexes, { bookUrl? }?)` | `reader.content`（别的书另需 `bookshelf.list`） | 已缓存的章节正文，默认当前书，用于提前翻译或预热后面几章；给了 `bookUrl` 就取书架上那一本的，私密书籍取不到。返回的是替换净化之后、插件处理之前的文字，与 `contentProcessor` 收到的 `text` 相同，只是图片与互动标记已去掉而不是占位符。本机没有时为 `null`，**不会联网下载**。`peekChapters` 一次最多 `10` 章，返回 `[{ chapterIndex, chapterTitle, text }]`，总量超过 `2 Mi` 字符时后面的章 `text` 为 `null`，分批再取 |
-| `qingye.bookshelf.list({ offset?, limit?, startedOnly?, includeReadTime? }?)` | `bookshelf.list` | 书架上的书，按最近阅读时间倒序：`{ total, hasMore, books: [{ bookUrl, name, author, kind, status, originName, isLocal, mediaType, chapterIndex, chapterTitle, chapterCount, latestChapterTitle, started, reachedLastChapter, lastReadAt, readMs?, wordCount, coverUrl, workId }] }`。`limit` 默认 `100`、最多 `500`；`includeReadTime` 时才有 `readMs`。私密书籍不在其中，也不计入 `total`。`wordCount` 是书源给的原文（如 `12.3万字`），没有为空串。`coverUrl` 与 `workId` 见表后说明 |
+| `qingye.reader.getChapterText(chapterIndex, { bookUrl?, masked? }?)` / `peekChapters(chapterIndexes, { bookUrl?, masked? }?)` | `reader.content`（别的书另需 `bookshelf.list`） | 已缓存的章节正文，默认当前书，用于提前翻译或预热后面几章；给了 `bookUrl` 就取书架上那一本的，私密书籍取不到。返回的是替换净化之后、插件处理之前的文字，与 `contentProcessor` 收到的 `text` 相同，只是图片与互动标记已去掉而不是占位符；要连占位符也一样，加 `masked: true`（见表后说明）。本机没有时为 `null`，**不会联网下载**。`peekChapters` 一次最多 `10` 章，返回 `[{ chapterIndex, chapterTitle, text }]`，总量超过 `2 Mi` 字符时后面的章 `text` 为 `null`，分批再取 |
+| `qingye.bookshelf.list({ offset?, limit?, startedOnly?, includeReadTime? }?)` | `bookshelf.list` | 书架上的书，按最近阅读时间倒序：`{ total, hasMore, books: [{ bookUrl, name, author, kind, status, originName, isLocal, mediaType, chapterIndex, chapterTitle, chapterCount, latestChapterTitle, started, reachedLastChapter, lastReadAt, readMs?, wordCount, coverUrl, workId, addedAt, startedAt, finishedAt, latestChapterUpdatedAt }] }`。`limit` 默认 `100`、最多 `500`；`includeReadTime` 时才有 `readMs`。私密书籍不在其中，也不计入 `total`。`wordCount` 是书源给的原文（如 `12.3万字`），没有为空串。`coverUrl`、`workId` 与几个时间见表后说明 |
 | `qingye.bookshelf.getReadingStats({ from?, to?, bookUrl?, includeHours?, includeBooks? }?)` | `bookshelf.stats` | 每天读了多久：`{ totalMs, activeDays, untimedMs, days: [{ dayKey, durationMs, bookCount, hours?, books? }] }`，只列读过的日子，早的在前。`from`（含）与 `to`（不含）是毫秒时间戳，按它们落在的整天算，默认最近 `30` 天，一次最多 `1100` 天。`hours` 是 0–23 点各读了多久，`books` 是 `[{ bookUrl, name, author, onShelf, readMs }]`，要用时才设 `includeHours` / `includeBooks`。口径见表后说明 |
 | `qingye.bookshelf.getReadingSessions({ from?, to?, bookUrl?, offset?, limit? }?)` | `bookshelf.stats` | 每次从几点读到几点，新的在前：`{ sessions: [{ bookUrl, name, author, onShelf, dayKey, startedAt, endedAt, durationMs }], hasMore, untimedMs }`。同一本书停顿不超过 5 分钟算一次，跨过零点接着算；`durationMs` 不含停顿。一次最多 `92` 天，`limit` 默认 `100`、最多 `500` |
 | `qingye.bookshelf.has(bookUrl)` | `bookshelf.read` | 这本书在不在书架上，返回 `boolean`；试读、还没决定要不要加入的算不在。可以问当前书和本插件内容源的书；问别的书源的书另需 `bookshelf.list`，没有时抛错。私密书籍一律返回 `false`（正在读的那本除外） |
@@ -994,7 +995,7 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.ui.emitSearch(items)` | 无 | 在 `contentSource(s)` 的 `search` 执行期间增量推送一批搜索结果，无需等待全部分页结束 |
 | `qingye.ui.verifyWeb(spec)` | `webview.verify`（且 `url` 须通过 `domains`/LAN 校验） | 打开人机验证窗口：`{ url, title?, waitForSelector?, callbackUrlPrefix?, detail?, cookieNames? }`（禁止 `javascript:`/`data:`/`file:`/`vbscript:` 回调前缀），返回验证完成后的页面 HTML 字符串。`waitForSelector`：页面里出现这个元素就自动完成，不用用户再点「完成」。`detail: true` 时改为返回 `{ completed, html, finalUrl?, userAgent, cookies, cookieNamesSeen, error? }`：用户直接关掉窗口不抛错而是 `completed: false`；`userAgent` 是窗口实际用的 UA，Cloudflare 的放行 Cookie 跟它绑定，后续请求请带同一个；`cookies` 只含 `cookieNames` 点名的，`cookieNamesSeen` 是窗口里全部 Cookie 的名字；停在白名单外的页面时 `html` 为空、没有 `finalUrl`。系统不提供 Cookie 的 `Domain` / `Path` / 过期时间。窗口里得到的 Cookie 会导入本插件的 Cookie 库（见 3.5「Cookie 隔离」） |
 | `qingye.ui.loginWeb(spec)` | `webview.verify`（`url`、`cookieUrl` 须在白名单内），仅限前台交互 | 打开站点登录窗口，用户登录后点「完成」，返回 `{ completed, cookies, storage, url?, cookieNamesSeen }`：`cookies` 只含 `cookieNames` 点名且有值的 Cookie，`storage` 只含 `storageKeys` 点名的结束页 `localStorage`（没有再找 `sessionStorage`）值（单值上限 8192 字）。详见下文「网页登录取 token」 |
-| `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/...", source?: "file" \| "image" \| "camera" }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。`accept` 也可写图片 MIME（`image/*` 等同 `.png .jpg .jpeg .webp .gif .bmp`，或 `image/png`、`image/jpeg` 等）。`source` 选来源：`"file"` 系统文件选择器、`"image"` 系统图库、`"camera"` 系统相机现拍（照片不进图库）；省略时 `accept` 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则直接用文件选择器（`as: "text"` 总是文件选择器）。图库 / 拍照得到的 HEIC 等不在 `accept` 内的格式、或超过大小上限的照片，宿主按 EXIF 摆正、必要时缩小后转成 `accept` 允许的格式（JPEG / WebP / PNG），返回的 `name` 扩展名随之改变。`accept` 最多 `32` 项，所选文件扩展名不在其中时报错；用户取消返回 `null`。<br>**一次选多个**：`multiple: true` 返回数组，取消返回 `[]`。读入内存最多 `20` 个、合计 `30 MiB`；`saveTo` 写目录（如 `"data/import/"`），各文件存成 `<目录><序号>-<原文件名>` 并带各自的 `dataPath`，最多 `100` 个、合计 `256 MiB`；`maxCount` 可再收紧，选择器里就选不了更多。有一个文件不合要求就整批报错并写明是哪个，已复制的会清掉。看 `capabilities.pickFileMultiple`：旧版宿主忽略 `multiple`，仍返回单个对象 |
+| `qingye.ui.pickFile(spec?)` | `file.import`（使用 `saveTo` 另需 `storage`） | 仅限前台交互调用。弹出系统文件选择器让用户选**一个**文件：`{ accept?: [".json", ".zip"], as?: "bytes" \| "text", saveTo?: "data/...", source?: "file" \| "image" \| "camera" }`。默认返回 `{ name, size, bytes }`；`as: "text"` 按 UTF-8 解码返回 `{ name, size, text }`；读入内存的单文件上限 `10 MiB`。指定 `saveTo` 时文件直接复制到 `data/` 下并返回 `{ name, size, dataPath }`（不回传内容，上限 `64 MiB`），适合大文件或之后用 `qingye.fs` 分段处理。`accept` 也可写图片 MIME（`image/*` 等同 `.png .jpg .jpeg .webp .gif .bmp`，或 `image/png`、`image/jpeg` 等）。`source` 选来源：`"file"` 系统文件选择器、`"image"` 系统图库、`"camera"` 系统相机现拍（照片不进图库）；省略时 `accept` 全是图片则弹“图库 / 拍照 / 文件”让用户挑，否则直接用文件选择器（`as: "text"` 总是文件选择器）。图库 / 拍照得到的 HEIC 等不在 `accept` 内的格式、或超过大小上限的照片，宿主按 EXIF 摆正、必要时缩小后转成 `accept` 允许的格式（JPEG / WebP / PNG），返回的 `name` 扩展名随之改变。`accept` 最多 `32` 项，所选文件扩展名不在其中时报错；用户取消返回 `null`。<br>**一次选多个**：`multiple: true` 返回数组，取消返回 `[]`。读入内存最多 `20` 个、合计 `30 MiB`；`saveTo` 写目录（如 `"data/import/"`），各文件存成 `<目录><序号>-<原文件名>` 并带各自的 `dataPath`，最多 `100` 个、合计 `1 GiB`（`1.1.10` 及更早为 `256 MiB`）；`maxCount` 可再收紧，选择器里就选不了更多。有一个文件不合要求就整批报错并写明是哪个，已复制的会清掉。看 `capabilities.pickFileMultiple`：旧版宿主忽略 `multiple`，仍返回单个对象。<br>**选整个文件夹**：`{ folder: true, saveTo: "data/music/", accept: [".mp3", ".flac"] }`，把里面（含子文件夹，最多 `5` 层）符合 `accept` 的文件都存到 `saveTo` 目录，返回 `{ name, files: [{ name, path, size, dataPath }], skipped: [{ path, reason }], skippedCount, truncated }`，取消返回 `null`。`path` 是相对所选文件夹的路径，按文件夹和文件名排好。最多 `500` 个（`maxCount` 可再收紧）、单个 `64 MiB`、合计 `1 GiB`，超出的不导入，记在 `skipped`（`reason` 为 `size` / `total` / `count`，最多列 `200` 条，总数看 `skippedCount`），请提示用户；`truncated` 表示文件夹太深或东西太多，没有看全。不能和 `multiple` 一起用。先看 `capabilities.pickFolder`：设备不支持选文件夹时为 `false`，请退回 `multiple` |
 | `qingye.ui.saveFile(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。`spec`：`{ fileName, text?, dataPath?, mimeType? }`。弹出系统保存面板将 `text`、`bytes` 或 `data/...` 文件保存到用户自选目录；保存成功返回 `true`，用户取消返回 `false` |
 | `qingye.ui.share(spec, bytes?)` | `file.export`（使用 `dataPath` 另需 `storage`） | 仅限前台交互调用。拉起系统分享面板分享文本或文件（`{ title?, text?, fileName?, dataPath?, utd? }`） |
 | `qingye.ui.copyText(text)` | `clipboard.write` | 将文本写入系统剪贴板（只写不读，上限 `1 MiB` 字符） |
@@ -1006,10 +1007,22 @@ HTML 面板经宿主回传的二进制以 `ArrayBuffer` 原样传递（不经 Ba
 | `qingye.log.info / warn / error(...args)` | 无 | 写入插件调试台日志（单插件保留最近 200 条、单条上限 2000 字，自动脱敏 `bearer`/`token=`/`password=`/`apikey=`/`secret=`） |
 | `qingye.rawCall(method, meta?, bytes?)` | 视方法而定 | 底层宿主调用接口（Python 为 `qingye.raw_call`） |
 
+提前处理后面的章节（`masked`，能力标记 `capabilities.chapterTextMasked`）：
+
+- `reader.peekChapters([下一章], { masked: true })` 给出的 `text` 与 `markerOffsets`，和翻到那一章时 `contentProcessor` 收到的一字不差：图片、书源的段评气泡和热评卡同样是 `\uE000QYM_<n>_\uE001` 占位符。可以据此提前算好整章结果存起来，轮到 `contentProcessor` 时按 `text` 的哈希取出直接返回，第一次显示就是成品，不用 `deferred` 补全后再重排。
+- `getChapterText` 加 `masked` 只返回文字，位置信息用 `peekChapters` 取。返回给宿主的结果里占位符要原样保留，规则同 [6.3](#63-contentprocessor章节正文后处理器)。
+- 两种情况会对不上，请始终用哈希核对，不符就照常处理：还有别的插件的 `contentProcessor` 排在前面改了正文；读者在这之间改了替换净化规则。
+- 仍然只给本机已有的正文；下一章还没缓存时为 `null`，稍后（如 `chapterChange` 之后）再取。
+
 书架与阅读统计的几点说明：
 
 - **`coverUrl`** 是宿主给的地址，只有本插件的面板能加载：直接写进 `<img src>` 或 CSS 背景，封面域名不用写进 `domains`，读者自己设的封面也能显示。`fetch` 取不到，后台脚本里也没有用。没有封面为空串；图片取不到时返回 404，请用 `onerror` 换成占位图。换过封面后地址会变，不要长期存着。书多时给图片加 `loading="lazy"`。
 - **`workId`** 是作品标识，换书源、换设备都不变，适合当插件存数据的键。网络书按类型、书名、作者认，本地书按文件内容认；认不出（多半是缺作者）为空串，这时退回用 `bookUrl`。换源前后书名或作者写法不同，标识会变，用 `bookSourceChange` 接上。
+- **书的几个时间**（毫秒时间戳，能力标记 `capabilities.bookshelfTimeline`）：不知道或还没有时都是 `0`，请显示成「未知」，不要当成 1970 年。
+  - `addedAt`：加入书架的时间，本地书是导入时间。`startedAt`：第一次留下阅读进度的时间，打开看一眼就关的不算。`finishedAt`：第一次读到最后一章**末尾**的时间，之后不再变。
+  - `latestChapterUpdatedAt`：应用检查更新时发现新章节的时间，不是网站的更新时间；本地书恒为 `0`。
+  - 从有这个能力的版本起才开始记，不回填：旧书的 `addedAt`、`finishedAt` 多半是 `0`（本地书的导入时间以前就记着，能给出来），`startedAt` 从阅读统计里找得到就给。已经读完的旧书 `finishedAt` 为 `0` 而 `reachedLastChapter` 为 `true`，可以据此显示「读完时间未知」。
+  - 只记在本机，换书源、恢复应用备份时保留，不随云同步：从别的设备同步来的书没有这几个时间。移出书架再加入，重新算。
 - **阅读统计**与应用里的「阅读统计」是同一份数据：所有设备合计，听书也算，私密书籍既不列出也不计入总数。换源前读的时长记在旧地址上（`onShelf` 为 `false`），要合成一部作品请按书名和作者归并。`untimedMs` 是导入的、旧版本留下的记录，只知道哪天读的，不在 `hours` 和会话里。
 
 **常见受控交互写法示例**（HTML 面板内均须在按钮点击回调中调用）：
@@ -1533,6 +1546,34 @@ playBtn.onclick = () => window.qingye.video.player.play({
 - **段评按来源开关**：装了声明 `interaction` 的插件后，「本书插件」里可以对本书单独关掉这个插件的段评（气泡和画线都没有），或关掉书源自己的，免得两套叠在一起；热评卡片和本章说不受影响。宿主按 `url` 里的 `<pluginId>` 认来源，请写自己的插件 ID。段评样式选「不显示」时都不显示。
 - **点击气泡流程**：当 `target` 以 `plugin-interaction://<pluginId>/<query>` 开头时，宿主截取 `<query>` 交给可选的 `panelHandler({ target: query })`（若未声明则直接传 `{ target: query }`），并用返回数据作为 `window.qingye.initData` 打开 `panel`。
 - `panelHandler` 的时限是默认的 CPU `3s` / 墙钟 `45s`，面板要等它返回才打开；慢的请求请放到面板里再做。
+- **评论交给宿主画（`nativeDetails`）**：不想自己画评论面板时，在 `interaction` 里加 `"nativeDetails": true`，让 `panelHandler` 返回 `{ sheet }`。宿主按读者在「设置 › 段评」里选的打开方式显示：整屏卡片或半屏面板，与书源的段评一样；点开的那段原文、复制、划线、写想法、摘录、从这里听也都由宿主给。用 `capabilities.interactionNativeDetails` 判断。
+  ```javascript
+  export async function loadInteractionPanel({ target, nativeDetails }) {
+    const page = await fetchComments(target, '');
+    if (!nativeDetails) return { target, comments: page.items }; // 旧宿主：照旧作为 initData 打开 panel
+    return { sheet: {
+      total: page.total,
+      thoughts: page.items, // { id, author, avatar, time, content, images, likes, replyCount }
+      hasMore: !!page.next,
+      moreHandler: 'moreComments',
+      repliesHandler: 'commentReplies',
+      state: { cursor: page.next }
+    } };
+  }
+  export async function moreComments({ target, state, loaded }) {
+    const page = await fetchComments(target, state.cursor);
+    return { thoughts: page.items, hasMore: !!page.next, state: { cursor: page.next } };
+  }
+  export async function commentReplies({ target, thoughtId }) {
+    return { thoughts: await fetchReplies(target, thoughtId) };
+  }
+  ```
+  - 只有这次能用原生界面时，入参里才有 `nativeDetails: true`，旧宿主不会带。没带时请返回原来的 `initData`，一个包就能兼顾新旧版本。
+  - 每条评论的字段、图片地址的限制和 [6.13](#613-readerevents低频阅读生命周期事件) 里「划线想法」的一样：头像和图片只认 `data:` 图片，或清单 `domains` 里的 https 地址（需 `network`）；整屏卡片里每条最多显示 `3` 张图。`thoughts` 必须是数组，没有评论时给空数组。
+  - `moreHandler`、`repliesHandler` 的时限是 CPU `2s` / 墙钟 `20s`。抛错时宿主提示读者重试；`hasMore` 为 `true` 却一条都没给，就当作没有了。
+  - 界面先打开并显示加载中，再等 `panelHandler` 返回，不用担心点了没反应；抛错时显示原因和重试。
+  - 返回的不是 `{ sheet }` 时，照常用返回值打开 `panel`，所以可以只对一部分标记用原生界面。清单里没写 `panel` 的插件，不返回 `{ sheet }` 就打不开。
+  - 暂时没有最热、最新这类排序切换，回复一次给全、不分页。
 - **弹层外观**：面板在阅读页里是半屏弹层，拖动条那一条由宿主画，颜色自动取面板最上沿的实际底色（没设底色时是 `--qy-page-bg`），面板切换自己的深浅色后也会跟着变，不用再刷成纯白或纯黑去凑。右上角的关闭按钮可以去掉：加 `"navigationStyle": "custom", "capsule": false`，由面板自己画，用 `window.qingye.close()` 关闭；下拉和返回键始终能关。窗口宽于 `600vp` 时换形状：横着的（平板、手机横屏）靠右、占满整个高度、宽 `360–440vp`，往右滑或点空白处关闭；竖着的仍从底部升起，最宽 `720vp`。请按面板自己的宽度排版，不要按屏幕宽度。
 
 ### 6.5 `tts`（自定义朗读合成引擎）
@@ -2078,7 +2119,7 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
 
 ### 6.13 `readerEvents`（低频阅读生命周期事件）
 
-异步订阅阅读页低频事件（`bookOpen`、`chapterChange`（300ms 去抖）、`bookClose`、`annotationClick`，以及朗读的 `ttsStart` / `ttsPause` / `ttsResume` / `ttsChapterChange` / `ttsStop`、书架的 `shelfAdd` / `shelfRemove`、进度的 `progressSave`、换源的 `bookSourceChange`、划线的 `annotationChange`；为保障翻页帧率，不推送逐页 `pageChange`）。
+异步订阅阅读页低频事件（`bookOpen`、`chapterChange`（300ms 去抖）、`bookClose`、`annotationClick`，以及朗读的 `ttsStart` / `ttsPause` / `ttsResume` / `ttsChapterChange` / `ttsStop`、书架的 `shelfAdd` / `shelfRemove`、进度的 `progressSave`、换源的 `bookSourceChange`、划线的 `annotationChange`、读完的 `bookFinished`；为保障翻页帧率，不推送逐页 `pageChange`）。
 
 ```json
 "permissions": ["bookshelf.read"],
@@ -2110,18 +2151,23 @@ const found = await qingye.source.search('诡秘之主', { limit: 30, timeoutMs:
     - `thoughts` 每项：`{ id?, author?, avatar?, time?, content?, images?, likes?, replyCount? }`。`content` 和 `images` 至少有一个，否则这条不显示；`time` 原样显示；`images` 最多 `9` 张；`likes` 省略就不显示；`replyCount` 大于 `0`、有 `id` 且给了 `repliesHandler` 才有评论入口。一次最多 `200` 条，多的忽略。
     - 头像（`avatar`）和图片（`images`）只认 `data:image/...;base64,` 与清单 `domains` 里的 https 地址（需 `network`），其余不显示。
     - 第一批想法请在 `8s` 内给出，来不及就先给缓存的，其余放到 `moreHandler`。
-  - `1.1.8` 及更早的宿主遇到不认识的事件名会拒绝安装，声明它（或下面的朗读、书架、进度事件）的插件请在简介里写明需要 `1.1.9` 或更新的版本；`bookSourceChange` 和 `annotationChange` 要 `1.1.10`。
+  - `1.1.8` 及更早的宿主遇到不认识的事件名会拒绝安装，声明它（或下面的朗读、书架、进度事件）的插件请在简介里写明需要 `1.1.9` 或更新的版本；`bookSourceChange` 和 `annotationChange` 要 `1.1.10`，`bookFinished` 要 `1.1.11`。
 - **朗读事件**：开始朗读、暂停、继续、朗读换到别的章、停止。公共字段里的章是**正在朗读的那章**，另有 `{ paused, ownVoice, voiceId? }`：`ownVoice` 表示在用本插件的音色，这时才有 `voiceId`。
   - 换音色、改倍速、翻页都会先停再开，这种不算停止；真正停止后约 1 秒才发 `ttsStop`。
   - 下一章没取到时宿主会自己重试，仍取不到就停在本章末尾、朗读还留着，发的是 `ttsPause`；读者再点播放接着进下一章，发 `ttsResume`。1.1.9 这时会结束朗读、发 `ttsStop`。
   - 听书（有声书）、`qingye.speech` 与音色试听不发。预热下一章可以在 `ttsStart` / `ttsChapterChange` 里做，清缓存放在 `ttsStop`。
-- **书架事件**（墙钟 `20s`）：用户把书加入（含试读后保留）、移出书架，书架存好之后才发 `shelfAdd` / `shelfRemove`。公共字段之外有 `{ origin, started, chapterUrl? }`；没读过的书 `started` 为 `false`。
-  - 本插件内容源的书都会收到；别的书源的书要另外声明 `bookshelf.list`。本地书、私密书籍、云同步、恢复备份和换源不发。
+- **书架事件**（墙钟 `20s`）：用户把书加入（含试读后保留）、移出书架，书架存好之后才发 `shelfAdd` / `shelfRemove`。公共字段之外有 `{ origin, started, chapterUrl?, addedAt? }`；没读过的书 `started` 为 `false`，`addedAt` 只在 `shelfAdd` 里有。
+  - 本插件内容源的书都会收到；别的书源的书和本地书要另外声明 `bookshelf.list`。私密书籍、云同步、恢复备份和换源不发。
+  - 本地书（`origin` 为 `local`）从 `1.1.11` 起才发：导入 TXT、EPUB、PDF 等文件，从 WebDAV、OPDS 书库下载，都算加入；重新导入已在书架上的同一个文件不算。
   - 收藏要同步到站点时，请在插件里记下待办：事件只投递一次，断网或超时不会重发。
 - **进度事件** `progressSave`（墙钟 `20s`）：阅读进度写进本机之后发，字段有 `{ reason, origin, inShelf, chapterUrl?, chapterProgress, textOffset, textLength }`。
   - 换章、关书、退到后台马上发，同一章里最多约 `30` 秒一次；位置没变不发。`reason` 对应为 `chapterChange` / `close` / `background` / `reading`。刚换章时位置在新一章开头。
   - `chapterProgress` 是章内比例 `0`–`1`，读到最后一页为 `1`。`textOffset` / `textLength` 按字数算，不计标题、空白、插图和段评标记，换字号、换排版或开关段评都不变，适合拿去和站点对进度；划线的 `startOffset` 是另一套口径，不能混用。
   - `chapterUrl` 只给本插件内容源的书。PDF 与听书不发。
+- **读完事件** `bookFinished`（墙钟 `20s`，能力标记 `capabilities.bookFinishedEvent`）：读者第一次读到最后一章的**末尾**时发，字段有 `{ origin, inShelf, status, finishedAt }`。
+  - 每本书只发一次，再翻到末尾、追更后又读到新的末尾都不发；移出书架再加入的重新算。升级前就停在末章末尾的旧书不补发。
+  - 连载书追平也会发。`status` 是书源给的连载状态原文（如「连载」「完结」，没有为空串），要区分「追平」和「读完全本」请看它。
+  - 本地书、在线书、漫画、PDF 和文件排版的 EPUB 都会发，后台朗读念到末尾也算；听书和视频不发。
 - **换源事件** `bookSourceChange`（需 `bookshelf.list`，墙钟 `20s`）：书架上的书换了书源、写好库之后发，字段有 `{ origin, previousBookUrl, previousOrigin, workId, previousWorkId }`，公共字段是换过之后的书。按 `bookUrl` 存了数据的插件在这里把旧地址改成新地址。私密书籍不发。
 - **划线事件** `annotationChange`：划线、笔记、摘录增删改之后发，另有 `{ changes: [{ id, action, chapterIndex, origin }] }`，`action` 为 `add` / `update` / `delete`，`origin` 是这条线由谁画的（同 `getAnnotations`）。
   - 正在读的书需要 `annotations.read`；读者在「我的摘录」里改了别的书，要有 `annotations.list` 才收得到。

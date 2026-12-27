@@ -21,6 +21,7 @@ import { EpubTextOffsetMap } from './EpubTextOffsetMap';
 import { MobiImportTask } from '../concurrency/MobiImportTask';
 import { PdfBookService } from './pdf/PdfBookService';
 import { PluginFormatImporterBridge } from '../plugin/PluginFormatImporterBridge';
+import { PluginShelfEvents } from '../plugin/PluginShelfEvents';
 import { ComicArchiveChapter, ComicArchiveContent, LocalArchiveImport } from './LocalArchiveImport';
 import { TxtTocResolvedRule, TxtTocRules } from './TxtTocRules';
 import { TxtChapterBatch } from './TxtFileScan';
@@ -826,9 +827,13 @@ export class LocalBookService {
     storageOriginName: string = '', knownContentHash: string = '', identityUri: string = ''): Promise<Book> {
     LocalBookService.activeImports++;
     try {
-      return await LocalBookService.importBookNow(context, sourceUri, formatHint, sourceName, bookUrlOverride,
+      // 云同步来的占位书、重新导入刷新的书本来就在书架上，不算加入。
+      const known = await appDb.getBook(bookUrlOverride || `local://${LocalBookService.hashText(identityUri || sourceUri)}`);
+      const book = await LocalBookService.importBookNow(context, sourceUri, formatHint, sourceName, bookUrlOverride,
         webDavConnectionId, webDavRemotePath, webDavETag, webDavLastModified, webDavRemoteSize, storageVariables,
         storageOriginName, knownContentHash, identityUri);
+      if (!known) PluginShelfEvents.changed(book, true);
+      return book;
     } finally {
       LocalBookService.activeImports--;
     }

@@ -316,7 +316,7 @@ async function database(t) {
     customCoverUrl TEXT DEFAULT '', origin TEXT DEFAULT 'web', isPrivate INTEGER DEFAULT 0, pendingAddToShelf INTEGER DEFAULT 0);
     CREATE TABLE read_stats (dayKey TEXT, bookUrl TEXT, durationMs INTEGER, lastReadAt INTEGER, PRIMARY KEY(dayKey,bookUrl));`);
   const { appDb: db, ReadStatsEntry: Entry } = load('model/data/AppDatabase.ts', {
-    ...syncModels, Book,
+    ...syncModels, Book, BookTimelineTable: load('model/data/BookTimelineTable.ts', { relationalStore: { RdbPredicates: Predicates } }, 'BookTimelineTable').BookTimelineTable,
     relationalStore: { RdbPredicates: Predicates }, util: { generateRandomUUID: randomUUID },
     BookIdentity: { cloudIdentityValue: book => `identity:${book.bookUrl}` },
     CloudSyncChangeTracker: { markDataChanged() {}, markReadingProgressChanged() { progressMarks++; } }

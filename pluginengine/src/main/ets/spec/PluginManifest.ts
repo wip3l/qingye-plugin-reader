@@ -161,6 +161,8 @@ export interface PluginInteractionContribution {
   /** custom 时可用 capsule: false 去掉弹层右上角的关闭按钮，由面板自己画。 */
   navigationStyle?: PluginPanelNavigationStyle;
   capsule?: boolean;
+  /** panelHandler 可以返回 { sheet }，由宿主用原生界面显示评论；没返回时照常打开 panel。 */
+  nativeDetails?: boolean;
 }
 
 export interface PluginTtsVoiceSpec {
@@ -402,11 +404,11 @@ export interface PluginExporterContribution {
 /** annotationClick 只发给画了这条划线的插件，返回 true 表示已处理，宿主不再弹划线菜单。 */
 export type PluginReaderEventName = 'bookOpen' | 'chapterChange' | 'bookClose' | 'annotationClick' |
   'ttsStart' | 'ttsPause' | 'ttsResume' | 'ttsChapterChange' | 'ttsStop' | 'shelfAdd' | 'shelfRemove' |
-  'progressSave' | 'bookSourceChange' | 'annotationChange';
+  'progressSave' | 'bookSourceChange' | 'annotationChange' | 'bookFinished';
 
 const READER_EVENT_NAMES: PluginReaderEventName[] = ['bookOpen', 'chapterChange', 'bookClose', 'annotationClick',
   'ttsStart', 'ttsPause', 'ttsResume', 'ttsChapterChange', 'ttsStop', 'shelfAdd', 'shelfRemove',
-  'progressSave', 'bookSourceChange', 'annotationChange'];
+  'progressSave', 'bookSourceChange', 'annotationChange', 'bookFinished'];
 
 export interface PluginReaderEventsContribution {
   events: PluginReaderEventName[];
@@ -1028,14 +1030,19 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
     if (inter['capsule'] === false && interNav !== 'custom') {
       throw new Error('contributes.interaction 的 capsule 只在 navigationStyle 为 custom 时可用');
     }
+    const panelHandler = asTrimmedString(inter['panelHandler'], 64);
+    if (inter['nativeDetails'] === true && !panelHandler) {
+      throw new Error('contributes.interaction 的 nativeDetails 需要同时提供 panelHandler');
+    }
     result.interaction = {
       id: asTrimmedString(inter['id'], 48) || 'default',
       title: asTrimmedString(inter['title'], 40) || '段落互动',
       fetchHandler,
-      panelHandler: asTrimmedString(inter['panelHandler'], 64) || undefined,
+      panelHandler: panelHandler || undefined,
       panel: panelRaw ? normalizeSafePluginRelPath(panelRaw) : undefined,
       navigationStyle: interNav === 'custom' ? 'custom' : undefined,
-      capsule: inter['capsule'] === false ? false : undefined
+      capsule: inter['capsule'] === false ? false : undefined,
+      nativeDetails: inter['nativeDetails'] === true ? true : undefined
     };
   }
 

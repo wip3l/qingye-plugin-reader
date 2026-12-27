@@ -41,6 +41,8 @@ export interface QingyeEnvInfo {
     panelOpenOptions?: boolean;
     /** `ui.pickFile` 的 `multiple` */
     pickFileMultiple?: boolean;
+    /** `ui.pickFile` 的 `folder`；设备不支持选文件夹时为 false */
+    pickFolder?: boolean;
     /** `ui.verifyWeb` 的 `detail`、`waitForSelector` 自动完成、面板里的 `ui.verifyWeb` */
     verifyWebDetail?: boolean;
     httpCookieNames?: boolean;
@@ -92,6 +94,14 @@ export interface QingyeEnvInfo {
     contentOffsetMap?: boolean;
     /** 互动标记的 `cardOnly`：只画热评卡，不画气泡。 */
     commentCardOnly?: boolean;
+    /** `contributes.interaction` 的 `nativeDetails`：`panelHandler` 返回 `{ sheet }` */
+    interactionNativeDetails?: boolean;
+    /** `bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`，本地书的 `shelfAdd` / `shelfRemove`。 */
+    bookshelfTimeline?: boolean;
+    /** `readerEvents` 的 `bookFinished`。 */
+    bookFinishedEvent?: boolean;
+    /** `reader.getChapterText` / `peekChapters` 的 `masked`。 */
+    chapterTextMasked?: boolean;
     /** `readerEvents` 的 `shelfAdd` / `shelfRemove`，书籍上下文里的 `inShelf`，`bookshelf.has`。 */
     shelfEvents?: boolean;
     /** `readerEvents` 的 `progressSave`。 */
@@ -442,6 +452,11 @@ export interface QingyeBookInfo {
 export interface QingyeChapterTextOptions {
   /** 省略指当前书；书架上别的书另需 `bookshelf.list`。 */
   bookUrl?: string;
+  /**
+   * 为 true 时图片与互动标记换成占位符 `\uE000QYM_<n>_\uE001`，和 `contentProcessor` 收到的 `text` 一样；默认去掉。
+   * 看 `capabilities.chapterTextMasked`，旧版宿主忽略它。
+   */
+  masked?: boolean;
 }
 
 export interface QingyeChapterText {
@@ -449,6 +464,8 @@ export interface QingyeChapterText {
   chapterTitle: string;
   /** 本机没有这一章的正文，或这次返回的总量（2 Mi 字符）已满时为 null。 */
   text: string | null;
+  /** 只在 `masked: true` 且有正文时才有，同 `contentProcessor` 入参的 `markerOffsets`。 */
+  markerOffsets?: QingyeMarkerOffset[];
 }
 
 export interface QingyeShelfListOptions {
@@ -492,6 +509,14 @@ export interface QingyeShelfBook {
    * 认不出（多半是缺作者）为空串，这时请用 `bookUrl`。
    */
   workId: string;
+  /** 加入书架的时间，本地书是导入时间。这几个时间都是毫秒时间戳，不知道或还没有时为 0。 */
+  addedAt: number;
+  /** 第一次留下阅读进度的时间。 */
+  startedAt: number;
+  /** 第一次读到最后一章末尾的时间；读完后不再变，追更也不变。 */
+  finishedAt: number;
+  /** 应用检查更新时发现新章节的时间；本地书恒为 0。 */
+  latestChapterUpdatedAt: number;
 }
 
 export interface QingyeShelfPage {
@@ -704,12 +729,17 @@ export interface QingyePickFileSpec {
   as?: 'bytes' | 'text';
   /**
    * 直接复制到插件私有 data/ 下的路径（需同时声明 storage 权限），此时不回传内容；单文件上限 64 MiB。
-   * 多选时写目录（以 `/` 结尾），各文件存成 `<目录><序号>-<原文件名>`，合计上限 256 MiB。
+   * 多选时写目录（以 `/` 结尾），各文件存成 `<目录><序号>-<原文件名>`，合计上限 1 GiB（1.1.10 及更早为 256 MiB）。
    */
   saveTo?: string;
   /** 为 true 时可以一次选多个，返回数组，取消返回 []。有一个文件不合要求就整批报错，不会只给一部分 */
   multiple?: boolean;
-  /** 多选的数量上限：读入内存最多 20 个（合计 30 MiB），`saveTo` 最多 100 个。选择器里就不让多选 */
+  /**
+   * 选一个文件夹，把里面（含子文件夹，最多 5 层）符合 `accept` 的文件都存到 `saveTo` 目录，返回 `QingyePickedFolder`，取消返回 null。
+   * 必须给目录形式的 `saveTo`，不能和 `multiple` 一起用；`source`、`as` 不起作用。先看 `capabilities.pickFolder`。
+   */
+  folder?: boolean;
+  /** 多选的数量上限：读入内存最多 20 个（合计 30 MiB），`saveTo` 最多 100 个，选择器里就不让多选；选文件夹时最多 500 个 */
   maxCount?: number;
   /**
    * 从哪里选："file" 系统文件选择器；"image" 系统图库；"camera" 系统相机现拍（照片不进图库）。
@@ -731,6 +761,18 @@ export interface QingyePickedFile {
   text?: string;
   /** 指定 saveTo 时返回，即文件被复制到的 data/ 相对路径 */
   dataPath?: string;
+}
+
+export interface QingyePickedFolder {
+  /** 所选文件夹的名字 */
+  name: string;
+  /** 按文件夹和文件名排好；`path` 是相对所选文件夹的路径 */
+  files: { name: string; path: string; size: number; dataPath: string }[];
+  /** 符合 `accept` 但没导入的（最多列 200 条）：size 单个超过 64 MiB，total 合计超过 1 GiB，count 超过数量上限 */
+  skipped: { path: string; reason: 'size' | 'total' | 'count' }[];
+  skippedCount: number;
+  /** 文件夹没有看全：超过 5 层、超过 5000 项，或有子文件夹打不开 */
+  truncated: boolean;
 }
 
 export interface QingyeShareSpec {
@@ -1971,6 +2013,7 @@ export interface QingyeHostNamespace {
     loginWeb(spec: QingyeLoginWebSpec): QingyeLoginWebResult;
     /** 仅限前台交互调用（需 file.import）。弹出系统文件选择器让用户选一个文件，取消返回 null */
     pickFile(spec: QingyePickFileSpec & { multiple: true }): QingyePickedFile[];
+    pickFile(spec: QingyePickFileSpec & { folder: true }): QingyePickedFolder | null;
     pickFile(spec?: QingyePickFileSpec): QingyePickedFile | null;
     saveFile(spec: QingyeSaveFileSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
     share(spec: QingyeShareSpec, bytes?: Uint8Array | ArrayBuffer): boolean;
@@ -2368,6 +2411,7 @@ export interface QingyeWebPanelBridge {
     toast(message: string): Promise<boolean>;
     /** 需 file.import，必须由用户点击触发。弹出系统文件选择器让用户选一个文件，取消返回 null */
     pickFile(spec: QingyePickFileSpec & { multiple: true }): Promise<QingyePickedFile[]>;
+    pickFile(spec: QingyePickFileSpec & { folder: true }): Promise<QingyePickedFolder | null>;
     pickFile(spec?: QingyePickFileSpec): Promise<QingyePickedFile | null>;
     /** 需 `webview.verify`，须由用户点击触发 */
     verifyWeb(spec: QingyeVerifyWebSpec): Promise<QingyeVerifyWebResult>;
@@ -2597,6 +2641,41 @@ export interface InteractionFetchHandlerResponse {
 
 export interface InteractionPanelHandlerRequest {
   target: string;
+  /** 清单写了 `nativeDetails` 且宿主支持时为 true：可以返回 `InteractionNativeDetails`，由宿主用原生界面显示 */
+  nativeDetails?: true;
+}
+
+/** 返回别的内容时照常打开 `panel`，返回值作为 `initData` */
+export interface InteractionNativeDetails {
+  sheet: InteractionCommentSheet;
+}
+
+/** 点开的那段原文和复制、划线等操作由宿主给，不用提供。 */
+export interface InteractionCommentSheet {
+  /** 只在半屏面板里显示，省略时宿主写「12 条评论」「段评」或「本章评论」 */
+  title?: string;
+  /** 只在半屏面板里显示 */
+  subtitle?: string;
+  /** 评论总数，省略时用标记的 `label` */
+  total?: number;
+  /** 第一批评论，没有评论时给空数组；一批最多 200 条 */
+  thoughts: AnnotationThought[];
+  hasMore?: boolean;
+  /** 入参见 `InteractionCommentsRequest`，返回 `{ thoughts, hasMore?, state? }` */
+  moreHandler?: string;
+  /** 入参见 `InteractionCommentsRequest`，返回 `{ thoughts }`（这条评论的回复） */
+  repliesHandler?: string;
+  /** 原样带给上面两个函数，可放翻页游标 */
+  state?: unknown;
+}
+
+export interface InteractionCommentsRequest {
+  target: string;
+  state: unknown;
+  /** 只给 `moreHandler`：已经有多少条 */
+  loaded?: number;
+  /** 只给 `repliesHandler`：评论的 `id` */
+  thoughtId?: string;
 }
 
 export interface TtsSynthesizeHandlerRequest {
@@ -2852,7 +2931,7 @@ export interface ReaderTtsEventRequest {
   voiceId?: string;
 }
 
-/** 用户把书加入、移出书架。本插件内容源的书都会收到，别的书源的书需声明 `bookshelf.list`。 */
+/** 用户把书加入、移出书架。本插件内容源的书都会收到，别的书源的书和本地书（`origin` 为 `local`）需声明 `bookshelf.list`。 */
 export interface ReaderShelfEventRequest {
   event: 'shelfAdd' | 'shelfRemove';
   bookUrl: string;
@@ -2865,6 +2944,8 @@ export interface ReaderShelfEventRequest {
   chapterCount: number;
   /** 只有 `shelfAdd`、本插件内容源的书、且目录已在本机时才有 */
   chapterUrl?: string;
+  /** 加入书架的时间，只有 `shelfAdd` 才有 */
+  addedAt?: number;
   started: boolean;
   timestamp: number;
   seq: number;
@@ -2891,6 +2972,25 @@ export interface ReaderProgressEventRequest {
   textOffset: number;
   /** 这一章的总字数，口径同上；还没有正文时为 0 */
   textLength: number;
+  timestamp: number;
+  seq: number;
+  sessionId?: string;
+}
+
+/** 第一次读到最后一章的末尾，每本书只发一次。连载书追平也会发，用 `status` 区分。 */
+export interface ReaderBookFinishedEventRequest {
+  event: 'bookFinished';
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  origin: string;
+  inShelf: boolean;
+  /** 书源给的连载状态原文，如「连载」「完结」；没有为空串 */
+  status: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterCount: number;
+  finishedAt: number;
   timestamp: number;
   seq: number;
   sessionId?: string;
@@ -2940,7 +3040,7 @@ export interface ReaderAnnotationChangeEventRequest {
 
 export type ReaderEventHandlerRequest = ReaderLifecycleEventRequest | AnnotationClickEventRequest |
   ReaderTtsEventRequest | ReaderShelfEventRequest | ReaderProgressEventRequest |
-  ReaderBookSourceChangeEventRequest | ReaderAnnotationChangeEventRequest;
+  ReaderBookSourceChangeEventRequest | ReaderAnnotationChangeEventRequest | ReaderBookFinishedEventRequest;
 
 /** 音频内容源 `handlers.playback` 的入参。可能重复投递，用 `eventId` 去重；抛错表示没收下，宿主稍后重试。 */
 export interface AudioPlaybackEventHandlerRequest {

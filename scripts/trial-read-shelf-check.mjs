@@ -53,7 +53,7 @@ function harness() {
   });
   vm.runInContext([
     'model/data/Book.ts', 'core/reader/ReaderReplaceBookState.ts', 'core/book/BookTypeSupport.ts',
-    'utils/SearchExplorePendingBook.ets',
+    'utils/SearchExplorePendingBook.ets', 'model/data/BookTimelineTable.ts',
     'model/data/AppDatabase.ts', 'core/book/ReadBookEngine.ts'
   ].map(file => compile(readEtsModule(file))).join('\n') + compile(`
     globalThis.api = { Book, BookTypeSupport, SearchExplorePendingBook, appDb, ReadBookEngine };

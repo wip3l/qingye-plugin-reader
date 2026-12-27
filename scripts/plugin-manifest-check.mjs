@@ -401,6 +401,30 @@ assert.throws(
   assert.equal(m.contributes.subtitle.fetchHandler, 'fetchSub');
   assert.deepEqual([...m.backup.kvKeys], ['prefs', 'history']);
 
+  // interaction.nativeDetails 要有 panelHandler 才有数据可画；命令行与宿主口径一致
+  const native = (extra) => ({ format: 'qyplugin', formatVersion: 1, id: 'io.qingye.test.native', name: 'N', version: '1.0.0',
+    runtime: 'js', main: 'src/index.js', permissions: ['reader.content', 'bookshelf.read'],
+    contributes: { interaction: { fetchHandler: 'open', ...extra }, readerEvents: { events: ['bookFinished'], handler: 'onEvent' } } });
+  const accepted = validatePluginManifest(native({ panel: 'c.html', panelHandler: 'open', nativeDetails: true }));
+  assert.equal(accepted.contributes.interaction.nativeDetails, true);
+  assert.deepEqual([...accepted.contributes.readerEvents.events], ['bookFinished']);
+  assert.throws(() => validatePluginManifest(native({ panel: 'c.html', nativeDetails: true })), /panelHandler/);
+  const nativeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qyplugin-native-'));
+  try {
+    fs.mkdirSync(path.join(nativeDir, 'src'));
+    fs.writeFileSync(path.join(nativeDir, 'src/index.js'), 'function open() {} function onEvent() {}');
+    fs.writeFileSync(path.join(nativeDir, 'c.html'), '<html></html>');
+    const check = (interaction) => {
+      fs.writeFileSync(path.join(nativeDir, 'manifest.json'), JSON.stringify(native(interaction)));
+      return validatePluginDirectory(nativeDir);
+    };
+    const good = check({ panel: 'c.html', panelHandler: 'open', nativeDetails: true });
+    assert.equal(good.valid, true, good.errors.join('; '));
+    assert.match(check({ panel: 'c.html', nativeDetails: true }).errors.join(), /panelHandler/);
+  } finally {
+    fs.rmSync(nativeDir, { recursive: true, force: true });
+  }
+
   // High-frequency pageChange must be rejected
   assert.throws(
     () =>
