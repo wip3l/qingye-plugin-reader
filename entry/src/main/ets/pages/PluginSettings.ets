@@ -50,6 +50,8 @@ struct PluginSettingsPage {
   /** 说明超过两行时先收起，这里是读者展开了的那几项。 */
   @State openDescriptions: string[] = [];
   private statusRequest: number = 0;
+  /** 插件声明的默认值，按保存时的规则整理过，能直接和表单里的值比。 */
+  private defaultValues: Record<string, PluginSettingValue> = {};
 
   aboutToAppear(): void {
     this.syncBars();
@@ -121,6 +123,7 @@ struct PluginSettingsPage {
     this.record = rec;
     if (!rec) return;
     this.loadMissingSources();
+    this.defaultValues = normalizePluginSettings(rec.manifest, null);
     this.formValues = PluginRegistry.getInstance().getSettings(this.pluginId);
     this.formRevision++;
     const existsNext: Record<string, boolean> = {};
@@ -318,21 +321,14 @@ struct PluginSettingsPage {
     this.updateFormValue(field.key, list);
   }
 
-  private resetSortableDefault(field: PluginSettingField): void {
-    const opts = field.options || [];
-    const allowed: Set<string> = new Set(opts.map((o: PluginSettingOption): string => o.value));
-    if (Array.isArray(field.default)) {
-      const defaults = field.default.filter((v: string): boolean => allowed.has(v));
-      if (field.toggleable === false) {
-        const present: Set<string> = new Set(defaults);
-        for (const o of opts) {
-          if (!present.has(o.value)) defaults.push(o.value);
-        }
-      }
-      this.updateFormValue(field.key, defaults);
-      return;
-    }
-    this.updateFormValue(field.key, opts.map((o: PluginSettingOption): string => o.value));
+  /** 与插件声明的默认值不同；开关一眼看得出状态、点一下就能改回，不给入口。 */
+  private canResetField(field: PluginSettingField): boolean {
+    if (field.type === 'secret' || field.type === 'boolean') return false;
+    return JSON.stringify(this.formValues[field.key]) !== JSON.stringify(this.defaultValues[field.key]);
+  }
+
+  private resetField(field: PluginSettingField): void {
+    this.updateFormValue(field.key, this.defaultValues[field.key]);
   }
 
   private updateSecretDraft(key: string, value: string): void {
@@ -525,11 +521,14 @@ struct PluginSettingsPage {
               .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
               .onClick(() => this.clearMultiSelect(field))
           }
-        } else if (field.type === 'sortable' && field.options && field.options.length > 0) {
+        }
+        if (this.canResetField(field)) {
           Text('恢复默认')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
-            .onClick(() => this.resetSortableDefault(field))
+            .margin({ left: 10 })
+            .accessibilityText(`${field.label}恢复默认`)
+            .onClick(() => this.resetField(field))
         }
       }
       .width('100%')

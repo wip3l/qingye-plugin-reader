@@ -273,6 +273,28 @@ try {
   const pageOf = (source, names, globals) => vm.runInNewContext(
     `${strip(`class Page {${names.map((name) => method(source, name)).join('\n')}\n}`)}; Page`, globals);
 
+  // 单项恢复默认：改过才出现，点了只动这一项；开关和密钥不给入口。
+  const settingsPage = read('pages/PluginSettings.ets');
+  assert.match(method(settingsPage, 'settingFieldRow'), /if \(this\.canResetField\(field\)\) \{\s*Text\('恢复默认'\)[\s\S]{0,300}onClick\(\(\) => this\.resetField\(field\)\)/);
+  assert.match(method(settingsPage, 'loadData'), /this\.defaultValues = normalizePluginSettings\(rec\.manifest, null\);/);
+  const options = ['a', 'b', 'c'].map((value) => ({ label: value, value }));
+  const fields = [{ key: 'on', type: 'boolean', default: true }, { key: 'token', type: 'secret' }, { key: 'name', type: 'text', default: '甲' },
+    { key: 'size', type: 'slider', min: 0, max: 10, step: 2, default: 4 }, { key: 'mode', type: 'select', options, default: 'b' },
+    { key: 'tags', type: 'multiselect', options }, { key: 'order', type: 'sortable', options, default: ['c'], toggleable: false }]
+    .map((field) => ({ label: field.key, ...field }));
+  const Settings = pageOf(settingsPage, ['canResetField', 'resetField', 'updateFormValue'], {});
+  const defaults = normalizePluginSettings({ settings: fields }, null);
+  const form = Object.assign(new Settings(), { defaultValues: defaults, formValues: normalizePluginSettings({ settings: fields }, null), formRevision: 0 });
+  const resettable = () => fields.filter((field) => form.canResetField(field)).map((field) => field.key);
+  assert.deepEqual(resettable(), [], '没改过的都不出现');
+  Object.assign(form.formValues, { on: false, name: '乙', size: 6, mode: 'a', tags: ['a'], order: ['a', 'c', 'b'] });
+  assert.deepEqual(resettable(), ['name', 'size', 'mode', 'tags', 'order']);
+  form.resetField(fields[6]);
+  assert.deepEqual(plain(form.formValues.order), ['c', 'a', 'b']);
+  assert.deepEqual(resettable(), ['name', 'size', 'mode', 'tags'], '只动这一项');
+  form.formValues.order.push('x');
+  assert.deepEqual(plain(defaults.order), ['c', 'a', 'b'], '表单改动不会碰到默认值');
+
   // “切换为漫画阅读”：正在用漫画、这一章有图片、书源像漫画，三者占一就列。
   const Reader = pageOf(reader, ['readerComicSwitchUseful'], { ReaderImageMarker: { PREFIX: '[[IMG:' } });
   const useful = (comic, content, source) => Object.assign(new Reader(), { content, isReaderComicModeActive: () => comic,

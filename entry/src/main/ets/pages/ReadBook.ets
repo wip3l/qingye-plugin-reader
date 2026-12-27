@@ -70,6 +70,7 @@ import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
 import { waitShelfBookMotion } from '../utils/ShelfBookMotion';
 import { AppDatabase, ReaderPaginationCacheRecord } from '../model/data/AppDatabase';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
+import { ReaderLoginGate } from '../core/book/ReaderLoginGate';
 import { ReaderImageMarker } from '../core/book/ReaderImageMarker';
 import { readStatsTracker, ReadStatsTracker } from '../core/stats/ReadStatsTracker';
 import { LocalBookService } from '../core/book/LocalBookService';
@@ -4590,6 +4591,9 @@ struct ReadBookPage {
       if (this.book && !LocalBookService.isLocalBook(this.book) && this.readerSourceQuick.hasAnything()) {
         this.readerSourceQuickSection()
       }
+      if (this.readerSourceCardShowsLogin()) {
+        this.readerSourceCardLogin()
+      }
       if (this.readerSourceSettingsNotice && this.chapters.length > 0) {
         this.readerSourceCardNotice()
       }
@@ -4741,6 +4745,24 @@ struct ReadBookPage {
       }
     }
     .width('100%')
+  }
+
+  @Builder
+  readerSourceCardLogin() {
+    Row({ space: 6 }) {
+      Text('登录')
+        .fontSize(AppFontSize.CAPTION + 1)
+        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(14)
+        .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+    }
+    .width('100%')
+    .height(40)
+    .accessibilityGroup(true)
+    .accessibilityText(`登录${this.readerSourceDisplayName()}`)
+    .onClick(() => this.openReaderSourceLogin())
   }
 
   @Builder
@@ -7374,7 +7396,7 @@ struct ReadBookPage {
             () => this.toggleReaderDayNightMode()
           )
         }
-        if (this.readerSourceNeedsLogin() || this.readerCanRetry() || !this.isReaderComicModeActive()) {
+        if (ReaderLoginGate.supported(this.currentReaderSource()) || this.readerCanRetry() || !this.isReaderComicModeActive()) {
           this.readerActionMenuItem(
             $r('sys.symbol.bookmark'),
             this.isCurrentPageBookmarked() ? '删除书签' : '添加书签',
@@ -7423,11 +7445,15 @@ struct ReadBookPage {
             () => this.openReaderSourceCustomButton()
           )
         }
-        if (this.readerSourceNeedsLogin()) {
+        // 只在这一章要登录才看得到时列出；平时从书源信息卡登录。
+        if (this.readerChapterNeedsLogin()) {
           this.readerActionMenuItem(
             $r('sys.symbol.checkmark_shield'),
             '登录',
-            () => this.openReaderSourceLogin()
+            () => this.openReaderSourceLogin(),
+            true,
+            true,
+            this.readerSourceDisplayName()
           )
         }
         if (this.readerCanRetry()) {
@@ -7862,18 +7888,16 @@ struct ReadBookPage {
     return this.readerEngine().source;
   }
 
-  readerSourceNeedsLogin(): boolean {
-    const source = this.currentReaderSource();
-    if (!source) return false;
-    if (this.verificationUrl) return true;
-    const loginUrl = String(source.loginUrl || '').trim();
-    const loginUi = String(source.loginUi || '').trim();
-    const loginCheckJs = String(source.loginCheckJs || '').trim();
-    const loginHeader = String(source.loginHeader || '').trim();
-    if (loginUrl || loginUi || loginCheckJs || loginHeader) return true;
-    const rules = `${source.jsLib || ''}\n${source.searchUrl || ''}\n${source.exploreUrl || ''}\n` +
-      `${source.bookInfoRule?.init || ''}\n${source.tocRule?.chapterList || ''}\n${source.contentRule?.content || ''}`;
-    return /loginCheck|loginUrl|loginUi|book-source-login|请先登[录陆]|需要登[录陆]|账号登[录陆]|网页登录|登[录陆]后/i.test(rules);
+  readerChapterNeedsLogin(): boolean {
+    if (!this.book || LocalBookService.isLocalBook(this.book)) return false;
+    return ReaderLoginGate.needed(this.currentReaderSource(), this.content,
+      this.readerEngine().contentError(this.currentChapterIndex));
+  }
+
+  /** 书源信息卡里单独的“登录”：书源设置那一段已经能进到登录页时不重复。 */
+  readerSourceCardShowsLogin(): boolean {
+    return !!this.book && !LocalBookService.isLocalBook(this.book) && !this.readerSourceQuick.dynamic &&
+      this.readerSourceQuick.otherCount === 0 && ReaderLoginGate.supported(this.currentReaderSource());
   }
 
   /** 自定义按钮的名字：从书源脚本看得出是评论就叫“评论”，看不出用“书源功能”。 */
@@ -7910,8 +7934,9 @@ struct ReadBookPage {
 
   openReaderSourceLogin(): void {
     const source = this.currentReaderSource();
-    if (!source || !this.readerSourceNeedsLogin()) return;
+    if (!source) return;
     this.showReaderActionMenu = false;
+    this.showReaderSourceCard = false;
     this.showMenu = false;
     this.readerSourceSettingsReturnCheck = true;
     if (String(source.loginUi || '').trim()) {
@@ -11539,7 +11564,9 @@ struct ReadBookPage {
   }
 
   updatePendingVerification(): void {
-    this.verificationUrl = AppStorage.get<string>('pendingVerificationUrl') || '';
+    const pendingUrl = AppStorage.get<string>('pendingVerificationUrl') || '';
+    this.verificationUrl = ReaderLoginGate.ownsVerification(this.currentReaderSource(), pendingUrl,
+      AppStorage.get<string>('pendingVerificationSourceUrl') || '') ? pendingUrl : '';
     this.verificationTitle = AppStorage.get<string>('pendingVerificationTitle') || '网页验证';
   }
 

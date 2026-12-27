@@ -264,7 +264,7 @@ my-plugin.qyplugin (ZIP)
 - `"dependsOn": "enabled"`：`enabled` 必须是 `boolean` 项，开着才显示。`"dependsOn": { "key": "mode", "values": ["custom"] }`：`mode` 是 `select` 时选中其中一个值才显示，是 `multiselect` / `sortable` 时含有其中一个就显示。
 - 读者一拨开关，跟着它的项立即收起或出现，不用先保存；上一级收起时，依赖它的也一起收起。收起的项保留原来的值，`config.get()` 照常能读到，是否生效由插件按总开关判断。
 - 指向不存在的项、`values` 不是那一项的选项、几项互相依赖绕成圈，安装时报错。
-- 页面底部有「全部恢复默认」，把除 `secret` 外的项填回 `default`，读者点保存后生效。
+- 改得和 `default` 不一样的项，标题右边出现「恢复默认」，只恢复这一项（`boolean` 点一下就能改回，`secret` 没有默认值，这两种不显示）；页面底部的「全部恢复默认」把除 `secret` 外的项都填回 `default`。两种都要读者点保存后才生效。
 - 能力标记 `capabilities.settingsLayout`；旧宿主忽略这两个字段，所有项都显示、没有小组标题。
 
 `slider`、`multiselect` 与 `sortable` 声明示例：
