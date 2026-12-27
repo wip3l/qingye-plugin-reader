@@ -2993,6 +2993,33 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     this.markBookSourcesChanged();
   }
 
+  /**
+   * 合并、批量删除分组和撤销时成批改归属：键是新分组名（空串为未分组），值是书源地址。
+   * 放在一个事务里，中途失败不会只改一半；同样不受书源锁定影响。
+   */
+  async updateBookSourceGroupMemberships(urlsByGroup: Map<string, string[]>): Promise<void> {
+    if (!this.store) throw new Error('书源数据库未初始化');
+    const chunkSize = 200;
+    const now = Date.now();
+    const transaction = await this.store.createTransaction();
+    try {
+      for (const entry of Array.from(urlsByGroup.entries())) {
+        const group = SourceGroupName.clean(entry[0]);
+        const urls = entry[1];
+        for (let start = 0; start < urls.length; start += chunkSize) {
+          const predicates = new relationalStore.RdbPredicates('book_sources');
+          predicates.in('bookSourceUrl', urls.slice(start, start + chunkSize));
+          await transaction.update({ bookSourceGroup: group, lastUpdateTime: now }, predicates);
+        }
+      }
+      await transaction.commit();
+    } catch (e) {
+      await transaction.rollback();
+      throw e;
+    }
+    this.markBookSourcesChanged();
+  }
+
   async setBookSourceLocked(bookSourceUrl: string, locked: boolean): Promise<void> {
     if (!this.store) return;
     const predicates = new relationalStore.RdbPredicates('book_sources');

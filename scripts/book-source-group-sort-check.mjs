@@ -21,8 +21,9 @@ const context = vm.createContext({
     flush: async () => { if (failFlush) throw new Error('disk failure'); }
   }) }
 });
-const groupNameCode = read('utils/SourceGroupName.ts').replace('export class', 'class');
-const storeCode = groupNameCode + read('utils/BookSourceGroupStore.ets').replace(/^import .*;\r?\n/gm, '').replace('export class', 'class');
+const groupNameCode = ['utils/SourceGroupName.ts', 'utils/SourceGroupMerge.ts']
+  .map(path => read(path).replace(/^export class/gm, 'class')).join('\n');
+const storeCode = groupNameCode + read('utils/BookSourceGroupStore.ets').replace(/^import .*;\r?\n/gm, '').replace(/^export class/gm, 'class');
 vm.runInContext(compile(`${storeCode}\nglobalThis.BookSourceGroupStore = BookSourceGroupStore;`), context);
 const store = context.BookSourceGroupStore;
 stored.set('groups', JSON.stringify(['漫画', '有声书', '网文', '旧空分组']));

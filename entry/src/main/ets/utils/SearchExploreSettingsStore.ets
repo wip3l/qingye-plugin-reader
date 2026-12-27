@@ -238,12 +238,18 @@ export class SearchExploreSettingsStore {
 
   /** 书源管理里给分组改名时调用，换源范围记住的分组名跟着改。 */
   static async renameChangeSourceGroup(context: Context, oldName: string, newName: string): Promise<void> {
-    const from = (oldName || '').trim();
+    await SearchExploreSettingsStore.mergeChangeSourceGroups(context, [oldName], newName);
+  }
+
+  /** 书源管理里合并分组时调用：换源范围里选过的旧分组都换成 newName，换完重复的只留一个。 */
+  static async mergeChangeSourceGroups(context: Context, oldNames: string[], newName: string): Promise<void> {
     const to = (newName || '').trim();
-    if (!from || !to || from === to) return;
+    const from = oldNames.map((name: string): string => (name || '').trim())
+      .filter((name: string): boolean => !!name && name !== to);
+    if (!to || from.length === 0) return;
     const scope = await SearchExploreSettingsStore.loadChangeSourceScope(context);
-    if (!scope.groups.includes(from)) return;
-    scope.groups = scope.groups.map((group: string): string => group === from ? to : group);
+    if (!scope.groups.some((group: string): boolean => from.includes(group))) return;
+    scope.groups = scope.groups.map((group: string): string => from.includes(group) ? to : group);
     await SearchExploreSettingsStore.saveChangeSourceScope(context, scope);
   }
 

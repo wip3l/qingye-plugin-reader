@@ -3,11 +3,11 @@ import { BookSourceExport } from '../utils/BookSourceExport';
 import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import { NativeSourceService, NativeSourceSpec, BookSource, SearchBook, BookListRule, SearchRule, ExploreRule, BookInfoRule, TocRule, ContentRule, HttpClient, HttpResponse, RawHttpTextClient, VerificationSupport, TlsTrustStore, BookSourceLoginItem, BookSourceScriptRunner, BookSourceLoginCrypto, BookSourceExecutionJournal, BookSourceRuntimeRouter, SourceRuntimeDecision, SourceRuntimeStage, AnalyzeUrl, sleepMs } from '@legado/sourceengine';
 import { AppCookies } from '../platform/Cookies';
-import { router, promptAction } from '@kit.ArkUI';
+import { LengthMetrics, router, promptAction } from '@kit.ArkUI';
 import { AppDatabase, BookSourcePositionUpdate } from '../model/data/AppDatabase';
 import { SearchCoordinator, SearchProgress, SearchSourceResult } from '../core/book/SearchCoordinator';
 import { syncSystemBars } from '../utils/SystemBars';
-import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
+import { ChangeSourceScope, SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
@@ -17,7 +17,10 @@ import picker from '@ohos.file.picker';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
-import { BookSourceGroupStore } from '../utils/BookSourceGroupStore';
+import { BookSourceGroupSnapshot, BookSourceGroupStore } from '../utils/BookSourceGroupStore';
+import { SimilarSourceGroups, SourceGroupMerge } from '../utils/SourceGroupMerge';
+import { SourceGroupName } from '../utils/SourceGroupName';
+import { ReadStatsFold } from '../core/stats/ReadStatsFold';
 import { ResponsiveManagerListLayout } from '../utils/ResponsiveManagerListLayout';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import deviceInfo from '@ohos.deviceInfo';
@@ -134,6 +137,14 @@ class BookSourceCheckUiUpdate {
   detail: string = '';
 }
 
+/** 合并或批量删除分组前的样子，撤销时写回。 */
+class SourceGroupUndo {
+  urlsByGroup: Map<string, string[]> = new Map<string, string[]>();
+  activeGroup: string = '';
+  order: BookSourceGroupSnapshot = new BookSourceGroupSnapshot();
+  scope: ChangeSourceScope = new ChangeSourceScope();
+}
+
 class BookSourceImportParseResult {
   sources: BookSource[] = [];
   nativeProblem: string = '';
@@ -216,6 +227,7 @@ struct BookSourcePage {
   private deleteSourceGroupDialogSession: SystemDialogSession = new SystemDialogSession();
   private addSourceGroupDialogSession: SystemDialogSession = new SystemDialogSession();
   private sourceGroupManagerDialogSession: SystemDialogSession = new SystemDialogSession();
+  private mergeSourceGroupDialogSession: SystemDialogSession = new SystemDialogSession();
   @State showSourceFilterMenu: boolean = false;
   @State sourceFormatFilter: string = 'all';
   @State sourceFormatBarWidth: number = 0;
@@ -272,6 +284,15 @@ struct BookSourcePage {
   @State pendingSourceGroup: string = '';
   @State renameSourceGroupInput: string = '';
   @State newSourceGroupInput: string = '';
+  // 分组管理里的多选：合并或批量删除，做完能撤销，关掉分组管理或再改分组后不再保留。
+  @State sourceGroupCounts: Record<string, number> = {};
+  @State sourceGroupSelecting: boolean = false;
+  @State selectedSourceGroups: string[] = [];
+  @State similarSourceGroups: SimilarSourceGroups[] = [];
+  @State @Watch('onSystemDialogFlagChanged') showMergeSourceGroupDialog: boolean = false;
+  @State mergeSourceGroupInput: string = '';
+  @State sourceGroupUndoText: string = '';
+  private sourceGroupUndo: SourceGroupUndo | null = null;
   @State actionSourceUrl: string = '';
   @State actionSourceDetail: BookSource | null = null;
   @State contextMenuX: number = 16;
@@ -469,6 +490,7 @@ struct BookSourcePage {
       this.sourceAddedTimes = await db.getBookSourceAddedTimes();
       this.bottomSourceUrls = await db.getBottomBookSourceUrls();
       this.sourceGroups = await BookSourceGroupStore.load(getContext(this), this.sourceGroupsFromSources());
+      this.refreshSourceGroupCounts();
       this.ensureActiveSourceGroup();
       this.applySourceFilters();
     } catch (e) {
@@ -3091,69 +3113,265 @@ struct BookSourcePage {
   @Builder
   sourceGroupManagerDialogContent() {
     Column() {
-      Row() {
-        Text('分组管理')
-          .fontSize(AppFontSize.SUBTITLE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.primaryTextColor())
-          .layoutWeight(1)
-        Text('新建')
-          .fontSize(AppFontSize.BODY)
-          .fontColor(this.accentColor())
-          .padding({ left: AppSpacing.MD, right: AppSpacing.XXS, top: AppSpacing.MD, bottom: AppSpacing.MD })
-          .onClick(() => {
-            this.newSourceGroupInput = '';
-            this.openAddSourceGroupDialog();
-          })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
+      Column() {
+        if (this.sourceGroupSelecting) {
+          this.sourceGroupSelectionHeader()
+        } else {
+          this.sourceGroupManagerHeader()
+        }
 
-      if (this.getSourceGroups().length === 0) {
-        Column({ space: AppSpacing.MD }) {
-          SymbolGlyph($r('sys.symbol.folder'))
-            .fontSize(30)
-            .fontColor([this.subTextColor()])
-          Text('暂无书源分组')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(this.subTextColor())
+        if (this.sourceGroups.length === 0) {
+          Column({ space: AppSpacing.MD }) {
+            SymbolGlyph($r('sys.symbol.folder'))
+              .fontSize(30)
+              .fontColor([this.subTextColor()])
+            Text('暂无书源分组')
+              .fontSize(AppFontSize.BODY)
+              .fontColor(this.subTextColor())
+          }
+          .width('100%')
+          .height(150)
+          .justifyContent(FlexAlign.Center)
+        } else {
+          SourceGroupSortList({
+            groups: this.sourceGroups,
+            counts: this.sourceGroupCounts,
+            selecting: this.sourceGroupSelecting,
+            selectedGroups: this.selectedSourceGroups,
+            maxListHeight: this.sourceGroupListMaxHeight(),
+            onToggle: (group: string): void => this.toggleSourceGroupSelected(group),
+            onRename: (group: string): void => this.openManagedSourceGroupRename(group),
+            onDelete: (group: string): void => this.openManagedSourceGroupDelete(group),
+            onReorder: (groups: string[]): Promise<boolean> => this.saveSourceGroupOrder(groups)
+          })
+          .enabled(!this.isBatchOperating)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding({ left: AppSpacing.XXL, right: AppSpacing.XXL, top: AppSpacing.XXL })
+
+      if (this.sourceGroupSelecting) {
+        // 底栏铺满弹窗宽度，底色透明，露出弹窗自己的材质。
+        MultiSelectActionBar({
+          actions: this.sourceGroupBatchActions(),
+          barColor: '#00000000',
+          onAction: (key: string) => this.onSourceGroupBatchAction(key)
+        })
+          .margin({ top: AppSpacing.LG, bottom: AppSpacing.XS })
+      } else {
+        Column() {
+          Button('关闭', { type: ButtonType.Normal })
+            .width('100%')
+            .height(42)
+            .borderRadius(ThemeRuntime.buttonRadius())
+            .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
+            .fontColor(this.primaryTextColor())
+            .onClick(() => {
+              this.showSourceGroupManagerDialog = false;
+            })
         }
         .width('100%')
-        .height(150)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        Text('拖动左侧手柄调整顺序，发现和搜索页同步生效')
+        .padding({ left: AppSpacing.XXL, right: AppSpacing.XXL, top: AppSpacing.XL, bottom: AppSpacing.XXL })
+      }
+    }
+    .constraintSize({ maxWidth: 520 })
+  }
+
+  @Builder
+  sourceGroupManagerHeader() {
+    Row() {
+      Text('分组管理')
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .layoutWeight(1)
+      if (this.sourceGroups.length > 0) {
+        Text('多选')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.accentColor())
+          .padding(AppSpacing.MD)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => this.enterSourceGroupSelection())
+      }
+      Text('新建')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.accentColor())
+        .padding({ left: AppSpacing.MD, right: AppSpacing.XXS, top: AppSpacing.MD, bottom: AppSpacing.MD })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick(() => {
+          this.newSourceGroupInput = '';
+          this.openAddSourceGroupDialog();
+        })
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+
+    if (this.sourceGroupUndoText) {
+      Row({ space: AppSpacing.MD }) {
+        Text(this.sourceGroupUndoText)
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.primaryTextColor())
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('撤销')
+          .fontSize(AppFontSize.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentColor())
+          .padding({ left: AppSpacing.MD, right: AppSpacing.XXS, top: AppSpacing.SM, bottom: AppSpacing.SM })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .onClick(() => this.undoSourceGroupChange())
+      }
+      .width('100%')
+      .margin({ bottom: AppSpacing.SM })
+    } else if (this.sourceGroups.length > 0) {
+      Text('拖动左侧手柄调整顺序，发现和搜索页同步生效')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .margin({ top: AppSpacing.XS, bottom: AppSpacing.MD })
+    }
+  }
+
+  @Builder
+  sourceGroupSelectionHeader() {
+    Row() {
+      Text('完成')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.accentColor())
+        .width(64)
+        .padding({ top: AppSpacing.MD, bottom: AppSpacing.MD })
+        .accessibilityText('退出多选')
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick(() => this.exitSourceGroupSelection())
+      Text(this.selectedSourceGroups.length > 0 ? `已选 ${this.selectedSourceGroups.length} 个分组` : '选择分组')
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor())
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+        .layoutWeight(1)
+      Text(this.isAllSourceGroupsSelected() ? '取消全选' : '全选')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.accentColor())
+        .textAlign(TextAlign.End)
+        .maxLines(1)
+        .width(64)
+        .padding({ top: AppSpacing.MD, bottom: AppSpacing.MD })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .onClick(() => this.toggleAllSourceGroups())
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+
+    if (this.similarSourceGroups.length > 0) {
+      Row({ space: AppSpacing.MD }) {
+        Text('名字相近')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
-          .margin({ top: AppSpacing.XS, bottom: AppSpacing.MD })
-        SourceGroupSortList({
-          groups: this.sourceGroups,
-          groupCount: (group: string): number => this.sourceGroupCount(group),
-          onRename: (group: string): void => this.openManagedSourceGroupRename(group),
-          onDelete: (group: string): void => this.openManagedSourceGroupDelete(group),
-          onReorder: (groups: string[]): Promise<boolean> => this.saveSourceGroupOrder(groups)
-        })
-        .enabled(!this.isBatchOperating)
+        Scroll() {
+          Row({ space: AppSpacing.MD }) {
+            ForEach(this.similarSourceGroups, (similar: SimilarSourceGroups) => {
+              this.sourceGroupChip(`${similar.label} ${similar.groups.length} 个`, this.isSimilarSelected(similar),
+                (): void => this.toggleSimilarSourceGroups(similar))
+            }, (similar: SimilarSourceGroups): string =>
+              `${similar.groups.join('\n')}_${this.isSimilarSelected(similar)}`)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .align(Alignment.Start)
+        .layoutWeight(1)
       }
+      .width('100%')
+      .margin({ top: AppSpacing.XS, bottom: AppSpacing.LG })
+    }
+  }
 
-      Row({ space: AppSpacing.MD }) {
-        Button('关闭', { type: ButtonType.Normal })
+  @Builder
+  sourceGroupChip(label: string, selected: boolean, onTap: () => void) {
+    Text(label)
+      .fontSize(AppFontSize.BODY)
+      .fontColor(selected ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .constraintSize({ maxWidth: 220 })
+      .height(34)
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+      .borderRadius(17)
+      .backgroundColor(selected ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
+        DialogStyle.rowFill(this.appDarkMode))
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilitySelected(selected)
+      .onClick(() => onTap())
+  }
+
+  @Builder
+  mergeSourceGroupDialogContent() {
+    Column() {
+      Text('合并分组')
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+      Text(`选中的 ${this.selectedSourceGroups.length} 个分组共 ${this.sourceCountOfGroups(this.selectedSourceGroups)} 个书源，合并后放进同一个分组，书源本身不变。`)
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.secondaryTextColor())
+        .margin({ top: AppSpacing.SM, bottom: AppSpacing.XL })
+      Text('合并后的名称')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.primaryTextColor())
+      TextInput({ placeholder: '输入分组名称', text: this.mergeSourceGroupInput })
+        .width('100%')
+        .height(42)
+        .backgroundColor(DialogStyle.rowFill(this.appDarkMode))
+        .fontColor(this.primaryTextColor())
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .margin({ top: AppSpacing.MD, bottom: AppSpacing.MD })
+        .onChange((value: string) => this.mergeSourceGroupInput = value)
+      Scroll() {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(AppSpacing.MD), cross: LengthMetrics.vp(AppSpacing.MD) } }) {
+          ForEach(this.selectedSourceGroups, (group: string) => {
+            this.sourceGroupChip(group, this.mergeSourceGroupInput.trim() === group,
+              (): void => { this.mergeSourceGroupInput = group; })
+          }, (group: string): string => `${group}_${this.mergeSourceGroupInput.trim() === group}`)
+        }
+      }
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.None)
+      .align(Alignment.TopStart)
+      .width('100%')
+      .constraintSize({ maxHeight: 118 })
+      Text(this.mergeSourceGroupHint())
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .margin({ top: AppSpacing.LG, bottom: AppSpacing.XL })
+
+      Row({ space: AppSpacing.LG }) {
+        Button('取消', { type: ButtonType.Normal })
           .layoutWeight(1)
           .height(42)
           .borderRadius(ThemeRuntime.buttonRadius())
           .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
           .fontColor(this.primaryTextColor())
           .onClick(() => {
-            this.showSourceGroupManagerDialog = false;
+            this.showMergeSourceGroupDialog = false;
           })
-
+        Button('合并', { type: ButtonType.Normal })
+          .layoutWeight(1)
+          .height(42)
+          .borderRadius(ThemeRuntime.buttonRadius())
+          .backgroundColor(DialogStyle.fill('primary', this.appDarkMode))
+          .fontColor(DialogStyle.text('primary', this.appDarkMode))
+          .enabled(!!SourceGroupName.clean(this.mergeSourceGroupInput) && !this.isBatchOperating)
+          .onClick(() => this.mergeSourceGroups())
       }
       .width('100%')
-      .margin({ top: AppSpacing.XL })
-    }    .constraintSize({ maxWidth: 520 })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .constraintSize({ maxWidth: 520 })
     .padding(AppSpacing.XXL)
   }
-
 
   @Builder
   sourceGroupMenuChoice(label: string, groupKey: string) {
@@ -3327,6 +3545,7 @@ struct BookSourcePage {
     if (!this.showDeleteSourceGroupDialog) this.deleteSourceGroupDialogSession.close(this.getUIContext());
     if (!this.showAddSourceGroupDialog) this.addSourceGroupDialogSession.close(this.getUIContext());
     if (!this.showSourceGroupManagerDialog) this.sourceGroupManagerDialogSession.close(this.getUIContext());
+    if (!this.showMergeSourceGroupDialog) this.mergeSourceGroupDialogSession.close(this.getUIContext());
   }
 
   openImportSourceSelectionDialog(): void {
@@ -3384,7 +3603,21 @@ struct BookSourcePage {
     });
   }
 
+  openMergeSourceGroupDialog(): void {
+    this.showMergeSourceGroupDialog = true;
+    this.mergeSourceGroupDialogSession.open(this.getUIContext(), (): void => {
+      this.mergeSourceGroupDialogContent();
+    }, {
+      autoCancel: true,
+      maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+      warnTag: '显示合并分组弹窗失败:'
+    });
+  }
+
   openSourceGroupManagerDialog(): void {
+    this.exitSourceGroupSelection();
+    this.clearSourceGroupUndo();
+    this.refreshSourceGroupCounts();
     this.showSourceGroupManagerDialog = true;
     this.sourceGroupManagerDialogSession.open(this.getUIContext(), (): void => {
       this.sourceGroupManagerDialogContent();
@@ -3637,13 +3870,231 @@ struct BookSourcePage {
     this.newSourceGroupInput = '';
   }
 
-  sourceGroupCount(group: string): number {
-    return this.allSources.filter((source: BookSource) =>
-      (source.bookSourceGroup || '').trim() === group).length;
+  /** 分组管理里显示的书源数；书源或分组列表变了就整份重算。 */
+  refreshSourceGroupCounts(): void {
+    const counts: Record<string, number> = {};
+    for (const group of this.sourceGroups) counts[group] = 0;
+    for (const source of this.allSources) {
+      const group = (source.bookSourceGroup || '').trim();
+      if (group) counts[group] = (counts[group] || 0) + 1;
+    }
+    this.sourceGroupCounts = counts;
   }
 
+  sourceCountOfGroups(groups: string[]): number {
+    let total = 0;
+    groups.forEach((group: string): void => { total += this.sourceGroupCounts[group] || 0; });
+    return total;
+  }
+
+  /** 分组管理的列表高度：标题、名字相近、底栏约 200vp，剩下的给列表，横屏和分屏时跟着变矮。 */
+  sourceGroupListMaxHeight(): number {
+    return Math.max(112, Math.min(360, Math.round(this.contextViewportHeight * 0.9) - 200));
+  }
+
+  enterSourceGroupSelection(): void {
+    if (this.isBatchOperating) return;
+    this.clearSourceGroupUndo();
+    this.selectedSourceGroups = [];
+    this.similarSourceGroups = SourceGroupMerge.similar(this.sourceGroups, this.sourceGroupCounts);
+    this.sourceGroupSelecting = true;
+    // 繁简字典要读文件，先按原字比，读完再补上“小說”和“小说”这类。
+    ReadStatsFold.load(getContext(this)).then((fold: ((text: string) => string) | null): void => {
+      if (fold && this.sourceGroupSelecting) {
+        this.similarSourceGroups = SourceGroupMerge.similar(this.sourceGroups, this.sourceGroupCounts, fold);
+      }
+    });
+  }
+
+  exitSourceGroupSelection(): void {
+    this.sourceGroupSelecting = false;
+    this.selectedSourceGroups = [];
+    this.similarSourceGroups = [];
+  }
+
+  toggleSourceGroupSelected(group: string): void {
+    this.selectedSourceGroups = this.selectedSourceGroups.includes(group) ?
+      this.selectedSourceGroups.filter((item: string): boolean => item !== group) :
+      this.selectedSourceGroups.concat([group]);
+  }
+
+  isSimilarSelected(similar: SimilarSourceGroups): boolean {
+    return similar.groups.every((group: string): boolean => this.selectedSourceGroups.includes(group));
+  }
+
+  toggleSimilarSourceGroups(similar: SimilarSourceGroups): void {
+    const rest = this.selectedSourceGroups.filter((group: string): boolean => !similar.groups.includes(group));
+    this.selectedSourceGroups = this.isSimilarSelected(similar) ? rest : rest.concat(similar.groups);
+  }
+
+  isAllSourceGroupsSelected(): boolean {
+    return this.sourceGroups.length > 0 && this.selectedSourceGroups.length === this.sourceGroups.length;
+  }
+
+  toggleAllSourceGroups(): void {
+    this.selectedSourceGroups = this.isAllSourceGroupsSelected() ? [] : this.sourceGroups.slice();
+  }
+
+  sourceGroupBatchActions(): MultiSelectBarAction[] {
+    const count = this.isBatchOperating ? 0 : this.selectedSourceGroups.length;
+    return [
+      MultiSelectBarAction.of('merge', '合并', $r('sys.symbol.rectangle_on_rectangle'), count >= 2),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), count > 0, true)
+    ];
+  }
+
+  onSourceGroupBatchAction(key: string): void {
+    if (this.isBatchOperating) return;
+    if (key === 'merge') {
+      // 候选名按列表顺序给，不按勾选先后。
+      this.selectedSourceGroups = this.sourceGroups.filter((group: string): boolean =>
+        this.selectedSourceGroups.includes(group));
+      this.mergeSourceGroupInput = SourceGroupMerge.defaultName(this.selectedSourceGroups, this.sourceGroupCounts);
+      this.openMergeSourceGroupDialog();
+    } else if (key === 'delete') {
+      this.deleteSelectedSourceGroups();
+    }
+  }
+
+  mergeSourceGroupHint(): string {
+    const target = SourceGroupName.clean(this.mergeSourceGroupInput);
+    if (target && !this.selectedSourceGroups.includes(target) && this.sourceGroups.includes(target)) {
+      return `已有分组“${target}”，会一起并进去。`;
+    }
+    return '合并后的分组排在原来最靠前的位置；换源范围里选过这些分组的，自动换成合并后的分组。';
+  }
+
+  clearSourceGroupUndo(): void {
+    this.sourceGroupUndo = null;
+    this.sourceGroupUndoText = '';
+  }
+
+  /** 记下这些分组现在各有哪些书源、分组顺序和换源范围，供撤销写回。 */
+  async captureSourceGroupUndo(groups: string[]): Promise<SourceGroupUndo> {
+    const undo = new SourceGroupUndo();
+    for (const source of this.allSources) {
+      const group = (source.bookSourceGroup || '').trim();
+      if (!groups.includes(group)) continue;
+      const urls = undo.urlsByGroup.get(group);
+      if (urls) urls.push(source.bookSourceUrl);
+      else undo.urlsByGroup.set(group, [source.bookSourceUrl]);
+    }
+    undo.activeGroup = this.activeSourceGroup;
+    undo.order = await BookSourceGroupStore.snapshot(getContext(this), this.sourceGroups);
+    undo.scope = await SearchExploreSettingsStore.loadChangeSourceScope(getContext(this));
+    return undo;
+  }
+
+  /** 把 undo 里除 target 以外各组的书源都改到 target（空串为未分组）。 */
+  async moveSourceGroupMembers(undo: SourceGroupUndo, target: string): Promise<void> {
+    const urls: string[] = [];
+    undo.urlsByGroup.forEach((groupUrls: string[], group: string): void => {
+      if (group !== target) groupUrls.forEach((url: string): void => { urls.push(url); });
+    });
+    if (urls.length === 0) return;
+    const change = new Map<string, string[]>();
+    change.set(target, urls);
+    await AppDatabase.getInstance().updateBookSourceGroupMemberships(change);
+  }
+
+  async mergeSourceGroups(): Promise<void> {
+    const target = SourceGroupName.clean(this.mergeSourceGroupInput);
+    if (!target || this.selectedSourceGroups.length < 2 || this.isBatchOperating) return;
+    // 名字写成另一个已有的分组时，那个分组也算参与合并，位置和撤销都要带上它。
+    const merged = this.sourceGroups.filter((group: string): boolean =>
+      group === target || this.selectedSourceGroups.includes(group));
+    const total = this.sourceCountOfGroups(merged);
+    this.batchOperationText = '正在合并书源分组...';
+    this.isBatchOperating = true;
+    try {
+      const undo = await this.captureSourceGroupUndo(merged);
+      await this.moveSourceGroupMembers(undo, target);
+      const groups = await BookSourceGroupStore.merge(getContext(this), merged, target, this.sourceGroups);
+      this.sourceGroupUndo = undo;
+      if (merged.includes(this.activeSourceGroup)) this.activeSourceGroup = target;
+      this.showMergeSourceGroupDialog = false;
+      this.exitSourceGroupSelection();
+      this.sourceGroupUndoText = `已合并为“${target}”，共 ${total} 个书源`;
+      await this.reloadSourcesWithGroups(groups);
+    } catch (e) {
+      console.error('合并书源分组失败:', e);
+      HdsFeedback.showToast('合并分组失败');
+      // 书源归属可能已经写进库、分组顺序还没存，重读一遍让页面和库一致。
+      await this.loadSources(true);
+    } finally {
+      this.isBatchOperating = false;
+    }
+  }
+
+  async deleteSelectedSourceGroups(): Promise<void> {
+    const removed = this.sourceGroups.filter((group: string): boolean => this.selectedSourceGroups.includes(group));
+    if (removed.length === 0 || this.isBatchOperating) return;
+    try {
+      const confirmation = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '删除书源分组',
+        message: `删除选中的 ${removed.length} 个分组后，其中 ${this.sourceCountOfGroups(removed)} 个书源移到未分组，书源本身不会删除。`,
+        buttons: [
+          { text: '取消', color: this.subTextColor() },
+          { text: '删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }
+        ]
+      });
+      if (confirmation.index !== 1) return;
+    } catch (e) {
+      return;
+    }
+    if (this.isBatchOperating) return;
+    this.batchOperationText = '正在删除书源分组...';
+    this.isBatchOperating = true;
+    try {
+      const undo = await this.captureSourceGroupUndo(removed);
+      await this.moveSourceGroupMembers(undo, '');
+      const groups = await BookSourceGroupStore.removeAll(getContext(this), removed, this.sourceGroups);
+      this.sourceGroupUndo = undo;
+      if (removed.includes(this.activeSourceGroup)) this.activeSourceGroup = '__ungrouped__';
+      this.exitSourceGroupSelection();
+      this.sourceGroupUndoText = `已删除 ${removed.length} 个分组，书源移到未分组`;
+      await this.reloadSourcesWithGroups(groups);
+    } catch (e) {
+      console.error('批量删除书源分组失败:', e);
+      HdsFeedback.showToast('删除分组失败');
+      await this.loadSources(true);
+    } finally {
+      this.isBatchOperating = false;
+    }
+  }
+
+  async undoSourceGroupChange(): Promise<void> {
+    const undo = this.sourceGroupUndo;
+    if (!undo || this.isBatchOperating) return;
+    this.batchOperationText = '正在撤销...';
+    this.isBatchOperating = true;
+    try {
+      await AppDatabase.getInstance().updateBookSourceGroupMemberships(undo.urlsByGroup);
+      const groups = await BookSourceGroupStore.restore(getContext(this), undo.order);
+      await SearchExploreSettingsStore.saveChangeSourceScope(getContext(this), undo.scope);
+      this.activeSourceGroup = undo.activeGroup;
+      this.clearSourceGroupUndo();
+      await this.reloadSourcesWithGroups(groups);
+    } catch (e) {
+      console.error('撤销书源分组改动失败:', e);
+      HdsFeedback.showToast('撤销失败，请重试');
+      await this.loadSources(true);
+    } finally {
+      this.isBatchOperating = false;
+    }
+  }
+
+  /** 重读书源和分组；重读失败时至少把分组列表换成已经存好的 groups。 */
+  async reloadSourcesWithGroups(groups: string[]): Promise<void> {
+    await this.loadSources(true);
+    if (this.sourceGroups.join('\n') !== groups.join('\n')) {
+      this.sourceGroups = groups;
+      this.refreshSourceGroupCounts();
+    }
+  }
 
   async saveSourceGroupOrder(groups: string[]): Promise<boolean> {
+    this.clearSourceGroupUndo();
     try {
       this.sourceGroups = await BookSourceGroupStore.reorder(getContext(this), groups);
       return true;
@@ -3655,12 +4106,14 @@ struct BookSourcePage {
   }
 
   openManagedSourceGroupRename(group: string): void {
+    this.clearSourceGroupUndo();
     this.pendingSourceGroup = group;
     this.renameSourceGroupInput = group;
     this.openRenameSourceGroupDialog();
   }
 
   openManagedSourceGroupDelete(group: string): void {
+    this.clearSourceGroupUndo();
     this.pendingSourceGroup = group;
     this.openDeleteSourceGroupDialog();
   }
@@ -3677,6 +4130,8 @@ struct BookSourcePage {
     this.isBatchOperating = true;
     try {
       this.sourceGroups = await BookSourceGroupStore.add(getContext(this), groupName, this.sourceGroups);
+      this.clearSourceGroupUndo();
+      this.refreshSourceGroupCounts();
       this.activeSourceGroup = groupName;
       this.applySourceFilters();
       this.closeAddSourceGroupDialog();

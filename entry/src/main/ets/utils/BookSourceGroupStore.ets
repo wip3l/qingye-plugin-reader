@@ -1,7 +1,15 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { SearchExploreSettingsStore } from './SearchExploreSettingsStore';
+import { SourceGroupMerge } from './SourceGroupMerge';
 import { SourceGroupName } from './SourceGroupName';
+
+/** 分组列表某一刻的样子，合并或批量删除后撤销时原样写回。 */
+export class BookSourceGroupSnapshot {
+  groups: string[] = [];
+  /** 用户手动建的分组：没有书源也保留。 */
+  userGroups: string[] = [];
+}
 
 export class BookSourceGroupStore {
   private static readonly STORE_NAME: string = 'book_source_groups';
@@ -51,11 +59,43 @@ export class BookSourceGroupStore {
     return next;
   }
 
+  /** 把 merged 里的分组并成 target：排在它们原来最靠前的位置，换源范围里选过的也换成 target。 */
+  static async merge(context: Context, merged: string[], target: string, groups: string[]): Promise<string[]> {
+    const next = BookSourceGroupStore.normalize(SourceGroupMerge.mergedOrder(groups, merged, target));
+    const userGroups = await BookSourceGroupStore.loadUserGroups(context);
+    // 参与合并的有手动建的，合并后的也算手动建的，书源都移走后仍然保留；全是书源自带的就不算。
+    const nextUserGroups = userGroups.some((group: string) => group === target || merged.includes(group)) ?
+      SourceGroupMerge.mergedOrder(userGroups, merged, target) : userGroups;
+    await BookSourceGroupStore.save(context, next, nextUserGroups);
+    try {
+      await SearchExploreSettingsStore.mergeChangeSourceGroups(context, merged, target);
+    } catch (e) {
+      console.warn('同步换源范围合并的分组失败:', e);
+    }
+    return next;
+  }
+
+  static async snapshot(context: Context, groups: string[]): Promise<BookSourceGroupSnapshot> {
+    const snapshot = new BookSourceGroupSnapshot();
+    snapshot.groups = groups.slice();
+    snapshot.userGroups = await BookSourceGroupStore.loadUserGroups(context);
+    return snapshot;
+  }
+
+  static async restore(context: Context, snapshot: BookSourceGroupSnapshot): Promise<string[]> {
+    await BookSourceGroupStore.save(context, snapshot.groups, snapshot.userGroups);
+    return BookSourceGroupStore.normalize(snapshot.groups);
+  }
+
   static async remove(context: Context, groupName: string, groups: string[]): Promise<string[]> {
-    const next = BookSourceGroupStore.normalize(groups.filter((group: string) => group !== groupName));
+    return BookSourceGroupStore.removeAll(context, [groupName], groups);
+  }
+
+  static async removeAll(context: Context, groupNames: string[], groups: string[]): Promise<string[]> {
+    const next = BookSourceGroupStore.normalize(groups.filter((group: string) => !groupNames.includes(group)));
     const userGroups = await BookSourceGroupStore.loadUserGroups(context);
     const nextUserGroups = BookSourceGroupStore.normalize(
-      userGroups.filter((group: string) => group !== groupName)
+      userGroups.filter((group: string) => !groupNames.includes(group))
     );
     await BookSourceGroupStore.save(context, next, nextUserGroups);
     return next;
