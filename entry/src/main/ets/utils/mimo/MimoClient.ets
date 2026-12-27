@@ -93,13 +93,19 @@ function runawayError(): Error {
   error.name = 'MimoRunawayError';
   return error;
 }
+/** 请求发出去太久没回来（MimoPolicy.synthGiveUp）：放弃这一次重新请求。 */
+function stalledError(): Error {
+  const error = new Error('MiMo 合成迟迟没有回来，重新请求');
+  error.name = 'MimoStalledError';
+  return error;
+}
 /**
  * 单独取消一次合成（不影响同一客户端上的其他请求）：正在念的那段等提前合成太久时另发一次，
  * 谁先回来用谁，另一路取消掉，免得空占着合成名额。
  */
 export class MimoCancel {
   cancelled: boolean = false;
-  /** 请求第一次真正发出去的时刻；0 表示还在排队等名额或等冷却。 */
+  /** 眼下这次请求真正发出去的时刻；0 表示还在排队等名额、等冷却或等着重发。 */
   startedAt: number = 0;
   private hooks: (() => void)[] = [];
   cancel(): void {
@@ -181,6 +187,10 @@ export class MimoClient {
   /** 提前合成同时跑几路：存了几个能用的密钥就几路（最多 3 路）。 */
   static prefetchLanes(): number {
     return MimoKeyPool.prefetchLanes();
+  }
+  /** 最近合成一个字实际要多少毫秒，没有近期样本时为 0（见 MimoKeyPool.pace）。 */
+  static pace(): number {
+    return MimoKeyPool.pace(MimoKeyPool.REF, Date.now());
   }
   /** 最近被限流过（连续次数还没消退完），提前合成要多备一些。 */
   static recentlyLimited(): boolean {
@@ -620,6 +630,7 @@ export class MimoClient {
   /**
    * 合成一段。被限流（429）时不马上报错：所有客户端一起冷却一会儿再发（MimoPolicy.rateLimitDelay），之后请求之间
    * 拉开间隔，持续被拒超过 RATE_LIMIT_PATIENCE 才把错误抛给调用方。没连上、超时或服务端 5xx 再试一次。
+   * 比正常慢得多的请求不等满两分钟，先放弃重发（MimoPolicy.synthGiveUp），免得占着通道。
    * background：提前合成，排队时让正在播的那段先发。onRetry：要冷却等待时告诉调用方还要等多久。
    * cancel：只取消这一次（MimoCancel），不动同一客户端上的其他请求。
    * speed：风格提示里要求的倍速，用来算这段音频最长该有多长。超了当场停掉重新请求，不等它发完（模型停不下来时
@@ -632,16 +643,19 @@ export class MimoClient {
     let delivered = false;
     let retried = false;
     let runaways = 0;
+    let stalls = 0;
     const cancelled = (): boolean => cancel !== undefined && cancel.cancelled;
     for (let attempt = 0; ; attempt++) {
+      if (cancel) cancel.startedAt = 0;
       const chosen = await this.acquireSynth(key, !background, generation, onRetry, cancelled);
       const startedAt = Date.now();
-      if (cancel && !cancel.startedAt) cancel.startedAt = startedAt;
+      if (cancel) cancel.startedAt = startedAt;
+      const patience = MimoPolicy.synthGiveUp(text.length, MimoKeyPool.pace(key, startedAt), stalls);
       let failure: Error | null = null;
       try {
         const pcm = await this.stream(chosen.secret, MimoClient.speechBody(text, voice, style),
           async (data: ArrayBuffer): Promise<void> => { delivered = true; await receive(data); }, cancel,
-          MimoPolicy.audioLimitBytes(text, speed) * (runaways > 0 ? 2 : 1));
+          MimoPolicy.audioLimitBytes(text, speed) * (runaways > 0 ? 2 : 1), patience);
         MimoClient.limitedSince = 0;
         MimoKeyPool.succeeded(chosen.id, Date.now() - startedAt, Date.now());
         MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
@@ -656,9 +670,16 @@ export class MimoClient {
       const error = failure as Error;
       // 因为太慢被放弃的（另发的那次先回来）也算这个密钥的一次慢样本，下一次先换别的密钥试。
       if (cancelled() && Date.now() - startedAt >= MimoPolicy.synthOverdue(text.length)) {
-        MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
+        MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now(), false);
       }
       if (delivered || generation !== this.generation || cancelled()) throw error;
+      if (error.name === 'MimoStalledError') {
+        MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now(), false);
+        stalls++;
+        console.warn(`[TTS] mimo synth stalled, requesting again: chars=${text.length},ms=${Date.now() - startedAt},` +
+          `background=${background},stalls=${stalls}`);
+        continue;
+      }
       if (error.name === 'MimoRunawayError') {
         console.warn(`[TTS] mimo synth ran away: chars=${text.length},ms=${Date.now() - startedAt},` +
           `background=${background},runaways=${runaways}`);
@@ -687,7 +708,7 @@ export class MimoClient {
       const transient = error.name === 'MimoTransientError' ||
         (error instanceof MimoHttpError && error.status >= 500);
       // 超时、没连上也算一次很慢的样本：下一次先换别的密钥试。
-      if (error.name === 'MimoTransientError') MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
+      if (error.name === 'MimoTransientError') MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now(), false);
       if (!transient || retried) throw error;
       retried = true;
       console.warn(`[TTS] mimo synth retry after: ${error.message}`);
@@ -734,7 +755,7 @@ export class MimoClient {
   }
   private async stream(key: string, body: MimoRequest,
     receive: (pcm: ArrayBuffer) => Promise<void>, cancel?: MimoCancel,
-    limitBytes: number = MimoPolicy.MAX_PCM_BYTES): Promise<ArrayBuffer> {
+    limitBytes: number = MimoPolicy.MAX_PCM_BYTES, patience: number = MimoPolicy.SYNTH_TIMEOUT): Promise<ArrayBuffer> {
     const generation = this.generation;
     const maxPcm = Math.min(MimoPolicy.MAX_PCM_BYTES, limitBytes);
     // 音频是 base64（多三分之一）包在 JSON 里，另留一点给其余字段。
@@ -768,8 +789,9 @@ export class MimoClient {
     });
     client.on('dataEnd', (): void => { resolveEnd(); });
     const timeout = setTimeout((): void => {
-      failure = transientError('MiMo 合成超时，请重试当前片段'); rejectEnd(failure); client.destroy();
-    }, 120000);
+      failure = patience < MimoPolicy.SYNTH_TIMEOUT ? stalledError() : transientError('MiMo 合成超时，请重试当前片段');
+      rejectEnd(failure); client.destroy();
+    }, patience);
     const joined = (): Uint8Array => {
       const all = new Uint8Array(receivedBytes);
       let offset = 0;

@@ -24,6 +24,9 @@ export class MimoKeyState {
   /** 最近合成耗时（每字毫秒，见 MimoKeyPool.latencySample）的滑动平均，0 表示还没有样本；最近一次样本的时刻。 */
   latency: number = 0;
   latencyAt: number = 0;
+  /** 同上，但只算真正合成完的：用来估一个请求正常要多久，卡住后放弃的不算。 */
+  pace: number = 0;
+  paceAt: number = 0;
   /** 被小米拒绝（密钥无效、余额不足等）而暂停的原因；空串表示没暂停。 */
   paused: string = '';
   day: string = '';
@@ -183,14 +186,27 @@ export class MimoKeyPool {
   static latencySample(ms: number, chars: number): number {
     return Math.max(0, ms) / (Math.max(0, chars) + 15);
   }
-  /** 记一次合成耗时（成功的，或超时、没连上的）。 */
-  static observe(id: string, ms: number, chars: number, now: number): void {
+  /** 记一次合成耗时。finished：真的合成完了；超时、没连上、太慢被放弃的传假，只影响挑密钥，不影响 pace。 */
+  static observe(id: string, ms: number, chars: number, now: number, finished: boolean = true): void {
     const state = MimoKeyPool.state(id);
     const sample = MimoKeyPool.latencySample(ms, chars);
     // 样本过期了就从这次重新算，不让一小时前的慢拖着现在。
     state.latency = state.latency && now - state.latencyAt <= MimoKeyPool.SLOW_MEMORY ?
       state.latency * 0.6 + sample * 0.4 : sample;
     state.latencyAt = now;
+    if (!finished) return;
+    state.pace = state.pace && now - state.paceAt <= MimoKeyPool.SLOW_MEMORY ? state.pace * 0.6 + sample * 0.4 : sample;
+    state.paceAt = now;
+  }
+  /** 能用的密钥里最快那个最近合成一个字要多少毫秒；有密钥没有近期样本时返回 0（按正常速度算）。 */
+  static pace(key: string, now: number): number {
+    let best = 0;
+    for (const item of MimoKeyPool.candidates(key, false)) {
+      const state = MimoKeyPool.state(item.id);
+      if (!state.pace || now - state.paceAt > MimoKeyPool.SLOW_MEMORY) return 0;
+      if (!best || state.pace < best) best = state.pace;
+    }
+    return best;
   }
   /** 提前合成同时跑几路：每个能用的密钥一路，至少 1、最多 MAX_PREFETCH。 */
   static prefetchLanes(): number {

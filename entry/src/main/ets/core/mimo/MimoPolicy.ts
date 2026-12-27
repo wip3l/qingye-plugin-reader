@@ -687,6 +687,7 @@ export class MimoPolicy {
    * 合成是非流式的，一段要整段合成完才出声（约 3.5 倍实时）。从开始朗读处起，第一段不超过 40 字（短的说话提示仍能并进去），
    * 之后按已读过的字数逐段放宽到旁白上限：后一段在前一段播放期间就能合成好，首段等待约 3 秒。
    * 只看这段在本次正文里的起点，播放与提前合成算出的分段一致，缓存命中不受影响。
+   * 读到一半断了声，卡住的那一段在它自己里面重新由短到长（见 MimoReadingSession 的 MimoPacing），start 从那段开头算起。
    */
   static segmentCap(start: number): number {
     return start <= 0 ? 40 : Math.min(MimoPolicy.NARRATION_MERGE, 60 + start);
@@ -716,16 +717,40 @@ export class MimoPolicy {
     return Math.max(MimoPolicy.PREFETCH_PATIENCE_MIN, Math.round(Math.max(0, chars) * 120));
   }
   static readonly PREFETCH_PATIENCE_MIN: number = 15000;
-  /** 合成这么多字正常要多少毫秒（实测 23 字 2.9 秒、156 字 12 秒）。 */
-  static synthExpected(chars: number): number {
-    return 1200 + Math.max(0, chars) * 75;
+  /**
+   * 合成这么多字要多少毫秒（实测 23 字 2.9 秒、156 字 12 秒）。pace 是最近实际测到的每字毫秒
+   * （MimoKeyPool.pace，0 表示没有样本）：服务器整体变慢时按实际速度估，不把正常的慢当成卡住。
+   */
+  static synthExpected(chars: number, pace: number = 0): number {
+    const count = Math.max(0, chars);
+    return Math.max(1200 + count * 75, Math.round(Math.max(0, pace) * (count + 15)));
   }
   /**
    * 一个提前合成请求发出去这么久还没回来，就算比正常慢得多。正在播的那段轮到它、前面的声音又快放完时，
    * 不再等满 prefetchPatience，马上另发一次。
    */
-  static synthOverdue(chars: number): number {
-    return Math.round(MimoPolicy.synthExpected(chars) * 1.6) + 1000;
+  static synthOverdue(chars: number, pace: number = 0): number {
+    return Math.round(MimoPolicy.synthExpected(chars, pace) * 1.6) + 1000;
+  }
+  /**
+   * 一个合成请求最多等多久就放弃重发：偶尔有请求在服务器那边卡住，重发一次多半几秒就回来，而卡住的占着通道，
+   * 后面的段都排不上。第一次按预计的两倍半（还没有实测速度时三倍，免得把整体慢的服务器当成卡住），第二次再放宽一倍，
+   * 之后等满 SYNTH_TIMEOUT（那多半是真的慢）。
+   */
+  static synthGiveUp(chars: number, pace: number, stalls: number): number {
+    if (stalls >= 2) return MimoPolicy.SYNTH_TIMEOUT;
+    return Math.min(MimoPolicy.SYNTH_TIMEOUT, (MimoPolicy.synthExpected(chars, pace) * (pace > 0 ? 2.5 : 3) + 2500) * (stalls + 1));
+  }
+  static readonly SYNTH_TIMEOUT: number = 120000;
+  /**
+   * 声音就要断了，这一段的提前合成还没回来：值不值得另发一次。elapsed 是它发出去多久（负数表示还排着队没发）；
+   * headChars 是另发时先要多少字（长段只先要开头一小段，见 segmentCap），不能拆时等于 chars。
+   * 没发出去的、比正常慢得多的值得；还在正常时间内、但剩下的时间比先合成开头那一小段明显要长的，也值得。
+   */
+  static worthOvertaking(elapsed: number, chars: number, headChars: number, pace: number): boolean {
+    if (elapsed < 0 || elapsed >= MimoPolicy.synthOverdue(chars, pace)) return true;
+    return headChars < chars &&
+      MimoPolicy.synthExpected(chars, pace) - elapsed > MimoPolicy.synthExpected(headChars, pace) + 1500;
   }
   /** 等这段语音超过这么久，状态行说明在等服务器，不让人以为卡住了。 */
   static readonly SLOW_NOTICE_MS: number = 8000;

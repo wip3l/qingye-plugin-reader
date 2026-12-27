@@ -108,6 +108,23 @@ class MimoSegment {
   ref: CastVoiceRef = new CastVoiceRef();
 }
 
+/**
+ * 读到一半断了声：卡住的那一段（正文 from 到 to）不再整段等，在它里面重新由短到长地切，先要开头一小段。
+ * 只切这一段，后面的段分法不变，已经提前合成好的照样用得上。
+ */
+class MimoPacing {
+  from: number;
+  to: number;
+  constructor(from: number, to: number) { this.from = from; this.to = to; }
+}
+
+/** 提前合成和另发的那次比赛的结果：先回来的是哪一段（整段，或它的开头）和它的音频。 */
+class MimoRaced {
+  segment: MimoSegment;
+  pcm: ArrayBuffer;
+  constructor(segment: MimoSegment, pcm: ArrayBuffer) { this.segment = segment; this.pcm = pcm; }
+}
+
 export class MimoReadingSession {
   private static lastFallbackNoticeAt: number = 0;
   /** 按分析接口（地址|模型）记：连续几批思考到上限，以及暂停请求到什么时候。进程内有效，换模型就是另一个键。 */
@@ -697,7 +714,7 @@ export class MimoReadingSession {
   /** Builds the request starting at `index`, merging following units up to `limit` (exclusive). */
   private segment(units: MimoUnit[], index: number, limit: number, options: MimoReadingOptions,
     cast: MimoBookCast, multi: boolean, library: MimoVoiceLibrary, namespace: string, audioDir: string,
-    castOn: boolean = false): MimoSegment {
+    castOn: boolean = false, pacings: MimoPacing[] = []): MimoSegment {
     const defaultPreset = multi || cast.roles[0].manual === true ?
       MimoVoicePolicy.rolePreset(cast.roles[0], library) : MimoVoicePolicy.latest(library, library.defaultPreset);
     const roleOf = (unit: MimoUnit, key: string): MimoRole => {
@@ -737,10 +754,16 @@ export class MimoReadingSession {
     segment.style = styleOf(head);
     const tag = tagOf(head);
     // MiMo 是非流式合成：开头几段由短到长，首段不超过 40 字（见 MimoPolicy.segmentCap）。
-    const cap = castOn ? Number.MAX_SAFE_INTEGER : MimoPolicy.segmentCap(head.start);
+    // 落在重新切过的范围里时按那段的开头算，并且不越过它的结尾；范围套着范围时以最近切的为准。
+    let pacing: MimoPacing | undefined = undefined;
+    for (const item of pacings) {
+      if (head.start >= item.from && head.start < item.to) pacing = item;
+    }
+    const cap = castOn ? Number.MAX_SAFE_INTEGER : MimoPolicy.segmentCap(head.start - (pacing ? pacing.from : 0));
     let text = head.text;
     for (let next = index + 1; next < limit; next++) {
       const unit = units[next];
+      if (pacing && unit.start >= pacing.to) break;
       const key = keyOf(unit);
       if (text.length + unit.text.length > cap || roleOf(unit, key).id !== segment.role.id || styleOf(unit) !== segment.style || tagOf(unit) !== tag ||
         !MimoPolicy.canMerge(text, unit.text, !castOn && segment.role.id === 'narrator')) break;
@@ -940,55 +963,68 @@ export class MimoReadingSession {
 
   /**
    * 正在播的那段等它的提前合成。等到了（或它失败了）返回真；该另发一次了返回假：
-   * - 前面的声音快放完（剩下的不够正常合成一次），而这个请求已经比正常慢得多（MimoPolicy.synthOverdue），
-   *   或者还排着队没发出去。多等只会多静音。
+   * - 前面的声音快放完（剩下的不够正常合成一次），而这个请求已经比正常慢得多，或者还排着队没发出去。
+   * - 声音只够再合成开头一小段（headChars 字）了，而这个请求还要好一会儿：先要开头更快出声。
    * - 不管声音还剩多少，等满 MimoPolicy.prefetchPatience。
-   * 最近被限流过就只按后一条，不多发请求。
+   * 前两条见 MimoPolicy.worthOvertaking。正在限流冷却时不另发（发了也得等）；最近被限流过就不用第二条，少发请求，
+   * 但明显卡住的照样重发——读者自己点一下重读也是一次请求，没必要让人先干等十几二十秒。
    */
-  private async prefetchArrives(pending: Promise<void>, cancel: MimoCancel | undefined, chars: number): Promise<boolean> {
+  private async prefetchArrives(pending: Promise<void>, cancel: MimoCancel | undefined, chars: number,
+    headChars: number): Promise<boolean> {
     const startedAt = Date.now();
     for (;;) {
       if (await MimoReadingSession.settlesWithin(pending,
         Math.min(MimoReadingSession.PREFETCH_CHECK_MS, MimoPolicy.prefetchPatience(chars)))) return true;
       const now = Date.now();
       if (now - startedAt >= MimoPolicy.prefetchPatience(chars)) return false;
-      if (!cancel || this.paused || MimoClient.recentlyLimited()) continue;
-      if (cancel.startedAt > 0 && now - cancel.startedAt < MimoPolicy.synthOverdue(chars)) continue;
-      if (this.player.remainingContentMs() <= MimoPolicy.synthExpected(chars)) return false;
+      if (!cancel || this.paused || MimoClient.coolingRemaining() > 0) continue;
+      const pace = MimoClient.pace();
+      const remaining = this.player.remainingContentMs();
+      const elapsed = cancel.startedAt > 0 ? now - cancel.startedAt : -1;
+      if (remaining > MimoPolicy.synthExpected(chars, pace)) continue;
+      const splittable = !MimoClient.recentlyLimited() && remaining <= MimoPolicy.synthExpected(headChars, pace);
+      if (MimoPolicy.worthOvertaking(elapsed, chars, splittable ? headChars : chars, pace)) return false;
     }
   }
 
   /**
    * 正在播的那段等它的提前合成太久：用正在播的那条道另发一次，和提前合成比谁先拿到音频，另一路取消，
    * 免得空占着名额让后面的段也排不上。还排着队没发出去的提前合成直接取消，不和这次重复。
+   * 另发的只要 head：长段先要开头一小段，几秒就能出声（整段重来又要十来秒）；拆不开时 head 就是整段。
    * 两路都没拿到返回 null，由调用方照常现合成并报错。
    */
-  private async outrunPrefetch(key: string, segment: MimoSegment, pending: Promise<void>, prefetchCancel: MimoCancel | undefined,
-    audioDir: string, generation: number, revision: number): Promise<ArrayBuffer | null> {
+  private async outrunPrefetch(key: string, segment: MimoSegment, head: MimoSegment, pending: Promise<void>,
+    prefetchCancel: MimoCancel | undefined, audioDir: string, generation: number,
+    revision: number): Promise<MimoRaced | null> {
     const startedAt = Date.now();
     const queued = prefetchCancel !== undefined && prefetchCancel.startedAt === 0;
-    console.warn(`[TTS] mimo prefetch slow, requesting directly: chars=${segment.speech.length},queued=${queued}`);
+    console.warn(`[TTS] mimo prefetch slow, requesting directly: chars=${segment.speech.length},` +
+      `head=${head.speech.length},queued=${queued}`);
     if (queued && prefetchCancel) prefetchCancel.cancel();
     const cancel = new MimoCancel();
-    const direct = this.client.synthesize(key, segment.speech, segment.voice, segment.style,
-      async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, false, cancel, segment.speed)
-      .then((pcm: ArrayBuffer): ArrayBuffer | null => pcm, (): ArrayBuffer | null => null);
+    const direct = this.client.synthesize(key, head.speech, head.voice, head.style,
+      async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, false, cancel, head.speed)
+      .then((pcm: ArrayBuffer): MimoRaced | null => new MimoRaced(head, pcm), (): MimoRaced | null => null);
     // 取消了的那个要等轮到它才结束，不等它。
-    const prefetched: Promise<ArrayBuffer | null> = queued ? Promise.resolve(null) :
-      pending.then((): ArrayBuffer | null => this.readAudio(segment.cachePath));
-    let pcm = await Promise.race([prefetched, direct]);
-    if (!pcm) {
+    const prefetched: Promise<MimoRaced | null> = queued ? Promise.resolve(null) :
+      pending.then((): MimoRaced | null => {
+        const pcm = this.readAudio(segment.cachePath);
+        return pcm ? new MimoRaced(segment, pcm) : null;
+      });
+    let raced = await Promise.race([prefetched, direct]);
+    if (!raced) {
       const both = await Promise.all([prefetched, direct]);
-      pcm = both[0] || both[1];
+      raced = both[0] || both[1];
     }
     cancel.cancel();
-    if (pcm && prefetchCancel) prefetchCancel.cancel();
-    console.info(`[TTS] mimo prefetch race: ms=${Date.now() - startedAt},ok=${!!pcm}`);
-    if (pcm && generation === this.generation && revision === MimoStore.voiceRevision &&
-      !this.hasAudio(segment.cachePath) && this.audioPlausible(segment, pcm)) {
-      await this.writeAudio(segment.cachePath, pcm, audioDir).catch((): void => {});
+    if (raced && prefetchCancel) prefetchCancel.cancel();
+    console.info(`[TTS] mimo prefetch race: ms=${Date.now() - startedAt},ok=${raced !== null},` +
+      `chars=${raced ? raced.segment.speech.length : 0}`);
+    if (raced && generation === this.generation && revision === MimoStore.voiceRevision &&
+      !this.hasAudio(raced.segment.cachePath) && this.audioPlausible(raced.segment, raced.pcm)) {
+      await this.writeAudio(raced.segment.cachePath, raced.pcm, audioDir).catch((): void => {});
     }
-    return pcm;
+    return raced;
   }
 
   /**
@@ -1147,7 +1183,8 @@ export class MimoReadingSession {
         else { prefetchRunning--; if (next) prefetchWaiters.unshift(next); }
       };
       let tailQueued = false;
-      const prefetch = (segment: MimoSegment): void => {
+      // urgent：断声后重新切过的那段剩下的部分，马上就要念到，不排在后面那些段的提前合成后面，走正在播的那条道。
+      const prefetch = (segment: MimoSegment, urgent: boolean = false): void => {
         if (!/[\p{L}\p{N}]/u.test(segment.speech)) return;
         if (prefetches.has(segment.cachePath) || this.hasAudio(segment.cachePath)) return;
         const revision = MimoStore.voiceRevision;
@@ -1155,11 +1192,11 @@ export class MimoReadingSession {
         prefetchCancels.set(segment.cachePath, cancel);
         const run = async (): Promise<void> => {
           backlog.count++;
-          await takePrefetchSlot();
+          if (!urgent) await takePrefetchSlot();
           try {
             if (generation !== this.generation || revision !== MimoStore.voiceRevision || cancel.cancelled) return;
             const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style,
-              async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true, cancel, segment.speed);
+              async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, !urgent, cancel, segment.speed);
             if (generation === this.generation && revision === MimoStore.voiceRevision && !cancel.cancelled) {
               await this.writeAudio(segment.cachePath, pcm, audioDir);
             }
@@ -1168,13 +1205,15 @@ export class MimoReadingSession {
             if (!cancel.cancelled) console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
           } finally {
             backlog.count--;
-            givePrefetchSlot();
+            if (!urgent) givePrefetchSlot();
           }
         };
         const task = run();
         prefetches.set(segment.cachePath, task);
       };
 
+      // 本次朗读里断过声、重新由短到长切过的段（见 MimoPacing）；播放和提前合成都按它切，分段才对得上。
+      const pacings: MimoPacing[] = [];
       let index = 0;
       while (index < units.length) {
         await this.ready(generation);
@@ -1220,7 +1259,8 @@ export class MimoReadingSession {
           if (assigned) MimoStore.saveCast(options.book, cast, options.bookName || '');
         }
         const revision = MimoStore.voiceRevision;
-        const segment = this.segment(units, index, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
+        let segment = this.segment(units, index, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir,
+          castOn, pacings);
         const spoken = castOn ? speak(segment.unit.text) : segment.speech;
         if (!/[\p{L}\p{N}]/u.test(spoken)) { index = segment.last + 1; continue; }
         let ahead = segment.last + 1;
@@ -1260,7 +1300,8 @@ export class MimoReadingSession {
           for (let count = 0; !MimoPolicy.aheadEnough(count, aheadSeconds, limited) && ahead < limit; count++) {
             while (ahead < limit && !/[\p{L}\p{N}]/u.test(units[ahead].text)) ahead++;
             if (ahead >= limit) break;
-            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
+            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir,
+              castOn, pacings);
             prefetch(upcoming);
             aheadSeconds += upcoming.speech.length * 0.22 / Math.max(0.5, options.speed || 1);
             ahead = upcoming.last + 1;
@@ -1367,9 +1408,31 @@ export class MimoReadingSession {
           if (pending) {
             // 提前合成迟迟没回来（服务器忙，或还排在下一章的准备后面）：另发一次，谁先回来用谁。
             const prefetchCancel = prefetchCancels.get(segment.cachePath);
-            const settled = await this.prefetchArrives(pending, prefetchCancel, segment.speech.length);
+            const pacing = new MimoPacing(segment.unit.start, segment.unit.end);
+            let head = this.segment(units, index, segment.last + 1, options, cast, multi, voiceLibrary, settings.namespace,
+              audioDir, castOn, pacings.concat([pacing]));
+            // 开头只剩标点、念不出声的不能单独要。
+            if (!/[\p{L}\p{N}]/u.test(head.speech)) head = segment;
+            const settled = await this.prefetchArrives(pending, prefetchCancel, segment.speech.length, head.speech.length);
             if (!settled) {
-              raced = await this.outrunPrefetch(key, segment, pending, prefetchCancel, audioDir, generation, revision);
+              const winner = await this.outrunPrefetch(key, segment, head, pending, prefetchCancel, audioDir, generation, revision);
+              if (winner) {
+                raced = winner.pcm;
+                if (winner.segment.last < segment.last) {
+                  // 开头先回来：这次只放开头，这一段剩下的马上接着由短到长地要，等开头放完再要就又断了。
+                  pacings.push(pacing);
+                  // 整段的那次已经取消，不留着占位：同样的文字后面再出现时照常提前合成。
+                  prefetches.delete(segment.cachePath);
+                  const end = segment.last + 1;
+                  segment = winner.segment;
+                  for (let rest = segment.last + 1; rest < end;) {
+                    const piece = this.segment(units, rest, end, options, cast, multi, voiceLibrary, settings.namespace,
+                      audioDir, castOn, pacings);
+                    prefetch(piece, true);
+                    rest = piece.last + 1;
+                  }
+                }
+              }
             }
             await this.ready(generation);
           }
