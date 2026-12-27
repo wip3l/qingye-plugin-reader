@@ -56,7 +56,7 @@ vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(r
   compile(readEtsModule('core/reader/ReaderReplaceBookState.ts').replace(/^import .*;\r?\n/gm, '')) +
   compile(readEtsModule('model/data/BookTimelineTable.ts').replace(/^import .*;\r?\n/gm, '')) + compile(`
   class ProgressDatabase {
-    ${['insertBook', 'getBook', 'getAllBooks', 'restoreMissingChapterCounts', 'resultSetToBook',
+    ${['insertBook', 'deleteReadResume', 'getBook', 'getAllBooks', 'restoreMissingChapterCounts', 'resultSetToBook',
       'getStringColumn', 'getLongColumn', 'columnIndex', 'columnIndexMap', 'readStringColumn', 'readLongColumn'].map(name => method(dbSource, name)
       .replaceAll('AppDatabase.resultSetColumns', 'ProgressDatabase.resultSetColumns')).join('\n')}
     static resultSetColumns = new WeakMap();

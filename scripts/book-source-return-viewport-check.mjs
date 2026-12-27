@@ -50,7 +50,7 @@ function harness({ initial = rows, updated = initial, lanes = 1, fail = false } 
     searchText: '', activeSourceGroup: '__all__', sourceSortMode: 'custom',
     sourceFormatFilter: 'all', sourceEnabledFilter: 'all', sourceExplorePageFilter: 'all',
     sourceExploreEnabledFilter: 'all', sourceLoginFilter: 'all', sourceValidationFilter: 'all',
-    sourceGroups: [], sourceGroupsFromSources: () => [], ensureActiveSourceGroup() {},
+    sourceGroups: [], sourceGroupsFromSources: () => [], refreshSourceGroupCounts() {}, ensureActiveSourceGroup() {},
     pruneSelectedSources() {}, isSourceAtBottom: () => false, sourceLoginStatusCache: new Map(),
     syncBars() {}, resumeLoginRuntimeBrowserAwait() {}, handlePendingBookSourceImport() {},
     stopSourceSelectionAutoScroll() {}, releaseBookSourceCheckCancelSubscriber() {},
