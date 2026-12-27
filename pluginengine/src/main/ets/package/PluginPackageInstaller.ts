@@ -80,6 +80,9 @@ function summarizeContributions(manifest: PluginManifest): string[] {
   if (c.videoRefresh) {
     labels.push('视频直链刷新');
   }
+  if (c.bookCards && c.bookCards.length > 0) {
+    labels.push(`书籍详情页信息卡（${c.bookCards.map((x) => x.title).join('、')}）`);
+  }
   return labels;
 }
 

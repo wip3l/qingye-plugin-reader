@@ -56,6 +56,7 @@
   - [6.13 `readerEvents`（低频阅读生命周期事件）](#613-readerevents低频阅读生命周期事件)
   - [6.14 `subtitle`（外挂字幕数据源）](#614-subtitle外挂字幕数据源)
   - [6.15 `videoRefresh`（视频直链过期刷新）](#615-videorefresh视频直链过期刷新)
+  - [6.16 `bookCards`（书籍详情页信息卡）](#616-bookcards书籍详情页信息卡)
 - [7. CLI 工具、真机联调与参考示例](#7-cli-工具真机联调与参考示例)
   - [7.1 `qyplugin` 命令行工具](#71-qyplugin-命令行工具)
   - [7.2 应用内插件调试台与热重载](#72-应用内插件调试台与热重载)
@@ -235,6 +236,7 @@ my-plugin.qyplugin (ZIP)
 | `domains` | `string[]` | 声明 `network` 时必填 | 允许请求的域名/主机白名单，支持精确域名、`*.example.org`、`localhost`、`IP[:port]` 或 `"*"` |
 | `settings` | `object[]` | 否 | 声明式设置表单项，自动在「插件管理 › 插件设置」渲染 |
 | `actions` | `object[]` | 否 | 设置页底部动作按钮，点击后调用后台导出函数（仅 `js`/`python`） |
+| `settingsStatusHandler` | `string` | 否 | 给设置页提供只读状态行与动作状态的导出函数（仅 `js`/`python`，见 3.3） |
 | `contributes` | `object` | 是 | 扩展点声明对象，至少包含一个有效扩展点 |
 | `assets` | `object[]` | 否 | 可选额外素材完整性清单：`[{ path, sha256?, size? }]`，安装时校验存在性、字节数与 SHA-256 |
 | `backup` | `object` | 否 | 数据备份策略：`{ includeKv?: boolean, kvKeys?: string[] }`（默认随应用备份保存 ≤ 512 KiB 的非敏感 KV，绝不备份 HUKS `secrets`） |
@@ -255,6 +257,15 @@ my-plugin.qyplugin (ZIP)
 | `unit` | `string` | 否 | `slider` 数值后缀单位（最多 12 字符，如 `"%"`、`"x"`、`"ms"`），用于设置页实时回显 |
 | `options` | `{ label, value }[]` | `select` / `multiselect` / `sortable` 必填 | 选项列表（自动按 `value` 去重） |
 | `toggleable` | `boolean` | 否 | 仅 `sortable` 使用，默认 `true`（允许在排序列表中隐藏/恢复项）；设为 `false` 时仅排序不可隐藏，升级新增选项自动追加至末尾 |
+| `group` | `string` | 否 | 小组名（最多 24 字符），显示在这一组第一项上方；同组的几项要连着写 |
+| `dependsOn` | `string \| { key, values }` | 否 | 条件满足才显示这一项，见下 |
+
+- 说明超过两行时先收起，读者点一下展开；重要的话写在前面。
+- `"dependsOn": "enabled"`：`enabled` 必须是 `boolean` 项，开着才显示。`"dependsOn": { "key": "mode", "values": ["custom"] }`：`mode` 是 `select` 时选中其中一个值才显示，是 `multiselect` / `sortable` 时含有其中一个就显示。
+- 读者一拨开关，跟着它的项立即收起或出现，不用先保存；上一级收起时，依赖它的也一起收起。收起的项保留原来的值，`config.get()` 照常能读到，是否生效由插件按总开关判断。
+- 指向不存在的项、`values` 不是那一项的选项、几项互相依赖绕成圈，安装时报错。
+- 页面底部有「全部恢复默认」，把除 `secret` 外的项填回 `default`，读者点保存后生效。
+- 能力标记 `capabilities.settingsLayout`；旧宿主忽略这两个字段，所有项都显示、没有小组标题。
 
 `slider`、`multiselect` 与 `sortable` 声明示例：
 
@@ -295,13 +306,46 @@ my-plugin.qyplugin (ZIP)
 
 ```json
 "actions": [
-  { "id": "test_conn", "label": "测试接口连通性", "handler": "testConnection" }
-]
+  { "id": "test_conn", "label": "测试接口连通性", "handler": "testConnection", "description": "用上面填的地址试一次" },
+  { "id": "logout", "label": "退出登录", "handler": "logout", "danger": true, "confirm": "本机保存的登录信息会删除，需要重新登录。" }
+],
+"settingsStatusHandler": "settingsStatus"
 ```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` / `label` / `handler` | `string` | 是 | 标识（最多 48 字符）、标题（最多 32 字符）、导出函数名 |
+| `description` | `string` | 否 | 标题下的一行说明（最多 160 字符） |
+| `danger` | `boolean` | 否 | 不好撤销的操作：标题用警示色，执行前先让读者确认 |
+| `confirm` | `string` | 否 | 确认框里的说明（最多 200 字符）；没写 `danger` 也会确认 |
 
 - 用户点击按钮时，宿主会**先自动保存当前设置表单与密钥**，再调用 `handler({ actionId })`。
 - 默认 CPU `3s` / 墙钟 `45s`；若插件声明了 `webview.verify` 权限，单次动作墙钟超时自动放宽至 `300s`（方便完成交互式登录/人机验证）。
 - 若 `handler` 返回非空字符串，宿主直接以 Toast 展示给用户；否则提示「已执行：<label>」。
+- 执行完宿主重新读一遍设置并刷新状态行；`handler` 里用 `config.set` 改的值会直接显示出来。
+
+**状态行（`settingsStatusHandler`）**：让读者不用打开面板就知道插件现在的状态，例如「已启用 4 个来源」「已登录，尾号 1234」。打开设置页、保存之后、动作执行之后各调用一次，入参 `{ reason: "open" | "save" | "action" }`：
+
+```js
+export async function settingsStatus({ reason }) {
+  const token = await qingye.secrets.get('token');
+  return {
+    lines: [
+      { label: '账号', value: token ? '已登录' : '未登录', tone: token ? 'ok' : 'warn' },
+      { label: '来源', value: '已启用 4 个' }
+    ],
+    actions: {
+      logout: { visible: !!token },
+      test_conn: { description: '上次测试：刚刚，通过' }
+    }
+  };
+}
+```
+
+- `lines` 最多 6 行，`label` 最多 16 个字符，`value` 最多 60 个字符；`tone` 省略为普通颜色，`ok` 强调色，`warn` 警示色。
+- `actions` 的键是动作的 `id`：`description` 替换清单里的说明，`enabled: false` 置灰，`visible: false` 不显示；没提到的照清单显示。
+- 按后台调用处理，不能弹登录、授权等窗口；CPU `1s` / 墙钟 `15s`。返回 `null`、抛错或超时都沿用上次的显示，抛错会记入插件日志。
+- 能力标记 `capabilities.settingsLayout`（`description` / `danger` / `confirm` 同）。旧宿主没有确认框，危险动作要兼容旧版本时在 `handler` 里先检查这个标记。
 
 ### 3.4 权限模型与扩展点权限约束
 
@@ -373,6 +417,7 @@ my-plugin.qyplugin (ZIP)
 | `aiSubtitleManager` | `ai.subtitle.manage` |
 | `eyeTurnManager` | `ai.eyeturn.manage` |
 | `videoRefresh` | `video.playback` |
+| `bookCards` | `bookshelf.read` |
 
 #### 阅读上下文按权限裁剪
 
@@ -656,7 +701,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | 1.1.8 | `kv.getMany` / `setMany` / `deleteMany`、`cache.*`、`http.clearCookies`、`reader.invalidateContent`、正文处理的 `deferred` |
 | 1.1.9 | `env.run` / `network`、`http.cancel` / `stream` / `batchStream` / `download` / `cookieNames`、`ws.open`、`fs.appendBytes`、`env.info().hostVersion`、`reader.getLastBookContext` / `getToc` / `getBookInfo` / `getChapterText` / `peekChapters` / `getContentTask` / `addAnnotations` / `deleteAnnotations` / `updateAnnotation` / `updateAnnotations`、正文处理的 `markerOffsets`、`bookshelf.*`、`ui.haptic`、`audio.player.setVolume` / `updateTrackSource`、`speech.*`、`tts.refreshVoices`、`source.restore`、`readerActions` 的 `stateHandler`、正文处理返回的 `titleInImage`、`invalidateContent` 的 `scope`、`reader.setStyleRules` / `getStyleRules`、`annotationClick` 返回的 `sheet`、阅读事件 `annotationClick`、`shelfAdd` / `shelfRemove`、`progressSave` 与 `ttsStart` 等朗读事件 |
 | 1.1.10 | `reader.pickFont` 与样式规则的 `fontId`、`align`，正文处理返回的 `styleRanges`、`bookshelf.openBook` 的 `quote`、`bookshelf.getReadingStats` / `getReadingSessions`（`bookshelf.stats`）、`reader.listAnnotations`（`annotations.list`）、划线的 `origin` / `updatedAt` 与 `listed: 'hidden'`、`getChapterText` / `peekChapters` 的 `bookUrl`、`bookshelf.list` 的 `coverUrl` / `wordCount` / `workId`、阅读事件 `bookSourceChange` 与 `annotationChange` |
-| 1.1.11 | 段落互动的 `nativeDetails`、`bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`、阅读事件 `bookFinished`、本地书的 `shelfAdd` / `shelfRemove`、`getChapterText` / `peekChapters` 的 `masked`、`ui.pickFile` 的 `folder` |
+| 1.1.11 | 段落互动的 `nativeDetails`、`bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`、阅读事件 `bookFinished`、本地书的 `shelfAdd` / `shelfRemove`、`getChapterText` / `peekChapters` 的 `masked`、`ui.pickFile` 的 `folder`、设置项的 `group` / `dependsOn`、设置页动作的 `description` / `danger` / `confirm`、`settingsStatusHandler`、`contributes.bookCards` |
 
 - 运行时判断用 `env.info().capabilities`：1.1.8 及以后新增的能力都有标记，键不存在就是不支持。更早的接口用 `typeof qingye.kv?.deletePrefix === 'function'` 这类写法判断。
 - 非要比较版本时用 `env.info().hostBuild`（每次发版递增的整数，1.1.10 是 `1001010`），不要把 `hostVersion` 当字符串比大小：按字符串比，`"1.1.10"` 小于 `"1.1.9"`。
@@ -669,7 +714,7 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | --- | --- | --- |
 | `qingye.env.network()` | 无 | 当前网络 `{ online, type, metered }`：`type` 为 `wifi` / `cellular` / `ethernet` / `other` / `none`，`metered` 表示按流量计费。大文件预取前先看一眼 |
 | `qingye.env.run()` | 无 | 仅后台脚本。这次调用的 `{ runId, deadlineAt, remainingMs, cancelled }`：长活开始下一段之前看一眼，时间不够或 `cancelled` 为 `true` 就存好进度返回。超时或被取消时，正在进行的网络请求会一并断开 |
-| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.10`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`、`interactionNativeDetails`（见 6.4）、`shelfEvents`、`progressEvents`、`bookFinishedEvent`（见 6.13）、`bookshelfTimeline`（书架的 `addedAt` 等时间）、`chapterTextMasked`（`getChapterText` / `peekChapters` 的 `masked`）、`pickFolder`（`ui.pickFile` 的 `folder`，看设备）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
+| `qingye.env.info()` | 无 | 返回 `{ pluginId, version, hostVersion, hostBuild, platform, darkMode, locale, capabilities }`。`version` 是**插件自己的**版本；`hostVersion`（如 `1.1.10`）与 `hostBuild`（每次发版递增）是宿主的，缓存能力探测结果时请把 `hostBuild` 放进键里（HarmonyOS 上 `platform: "harmonyos"`，`locale: "zh-CN"`）。`capabilities` 是宿主能力标记，旧宿主没有此字段或缺少某个键时按「不支持」处理；目前有 `pluginImageReorder`（漫画图片条目支持 `reorder`，见 6.8）、`readerInvalidateContent`、`contentProcessorDeferred`（见 6.3）、`kvBatch`、`fileCache`、`httpCookieMode`、`httpErrorCode`、`annotationOwnership`、`audioPlaybackEvents`、`contentIntent`（见 6.8）、`runContext`、`contentTaskRounds`（见 6.3）、`panelOpenOptions`（`openPanel` 外观参数、面板叠层与 `onResume`）、`pickFileMultiple`、`verifyWebDetail`、`httpCookieNames`、`pluginImageReorderLarge`（`reorder` 支持到 16 Mi 像素）、`sourceOpenOptions`（`source.openBook` 指定章节与直接传书）、`audioLazyQueue`（`lazySource` 与 `updateTrackSource`）、`audioPlayerVolume`（`setVolume` 与 `fadeOutSeconds`）、`networkState`（`env.network` 与面板 `lifecycle`）、`haptic`、`speech`、`ttsDynamicVoices`（见 6.5）、`ttsEvents`（见 6.13）、`httpCancel`、`httpTransportOptions`、`httpAccessSignal`、`httpStream`、`httpDownload`、`webSocket`、`fsAppend`（见 [网络请求](#网络请求qingyehttp)）、`annotationBatch`、`annotationClick`、`readerOutline`、`readerChapterText`、`bookshelfList`、`annotationUpdate`、`contentOffsetMap`（见 6.3）、`styleRuleFont`（`reader.pickFont` 与样式规则的 `fontId`，见 6.3）、`styleRuleAlign`（样式规则的 `align`，见 6.3）、`styleRanges`（见 6.3）、`openBookQuote`（`bookshelf.openBook` 的 `quote`）、`commentCardOnly`、`interactionNativeDetails`（见 6.4）、`settingsLayout`（见 3.2、3.3）、`bookCards`（见 6.16）、`shelfEvents`、`progressEvents`、`bookFinishedEvent`（见 6.13）、`bookshelfTimeline`（书架的 `addedAt` 等时间）、`chapterTextMasked`（`getChapterText` / `peekChapters` 的 `masked`）、`pickFolder`（`ui.pickFile` 的 `folder`，看设备）、`sourceRestore`、`titleInImage`、`invalidateLoaded`（见 6.3）、`readerActionState`（见 6.2）、`styleRules`（见 6.3）、`annotationSheet`（见 6.13）、`chapterTextByBook`（取别的书的章节正文）、`shelfCover`（书架的 `coverUrl`、`wordCount`）、`workId`（作品标识与 `bookSourceChange`）、`readingStats`、`annotationList`（`listAnnotations`、划线的 `origin` / `updatedAt`、`annotationChange`）、`annotationHidden`（`listed: 'hidden'`） |
 | `qingye.config.get(key?)` | 无 | 传入 `key` 返回对应设置值（合并默认值；不存在为 `null`）；省略或传空串返回完整非密钥设置对象 |
 | `qingye.config.set(key, value)` | 无 | 更新单个设置值并持久化（按 `manifest.settings` 规范化），返回 `true` |
 | `qingye.secrets.get(key)` | `secrets` | 从硬件级密钥库（HUKS）读取密钥字符串（未设置时返回 `""`） |
@@ -2223,6 +2268,75 @@ export function refreshVideoUrl({ trackId, index, positionMs }) {
 ```
 
 ---
+
+### 6.16 `bookCards`（书籍详情页信息卡）
+
+在书籍详情页放一个入口，读者点开后由宿主用原生界面显示这本书的资料、评分、书评速览等。插件只返回数据，不用写 HTML；加载、空内容、失败重试、深色和字号都由宿主处理（仅 `runtime: "js"` / `"python"`）。
+
+```json
+"permissions": ["bookshelf.read", "network"],
+"contributes": {
+  "bookCards": [{ "id": "reviews", "title": "书评速览", "handler": "bookCard" }]
+}
+```
+
+- `id`（最多 48 字符）、`title`（按钮上的字，最多 16 字符）、`handler` 都必填；每个插件最多 3 项。
+- 读者点开才调用，打开详情页本身不会触发。关掉再点开显示上次的内容，不再调用；要新的由读者点右上角刷新。离开详情页后不保留。
+- 卡片里的操作都调用同一个 `handler`，用 `reason` 区分。CPU `3s` / 墙钟 `30s`；声明了 `webview.verify` 时 `reason: "action"` 放宽到 `300s`。
+
+```js
+export async function bookCard(req) {
+  // req: { cardId, reason, actionId?, bookUrl, bookName, author, sourceUrl, sourceName, inShelf, state, loaded? }
+  if (req.reason === 'more') {
+    const page = await loadReviews(req.state.bookId, req.state.page + 1);
+    return { items: page.items, hasMore: page.hasMore, state: { ...req.state, page: req.state.page + 1 } };
+  }
+  if (req.reason === 'action' && req.actionId === 'all') {
+    await qingye.ui.openPanel({ panel: 'assets/reviews.html', title: '全部书评', data: { bookId: req.state.bookId } });
+    return null;
+  }
+  const book = await findBook(req.bookName, req.author);
+  if (!book) return '没有找到这本书';
+  return {
+    title: book.name,
+    subtitle: `${book.author} · 某某书城`,
+    badge: '连载中',
+    image: book.cover,
+    blocks: [
+      { type: 'metrics', items: [{ label: '评分', value: 8.7 }, { label: '书评', value: '3421' }] },
+      { type: 'fields', items: [{ label: '更新时间', value: '昨天' }, { label: 'ISBN', value: book.isbn, copyable: true }] },
+      { type: 'tags', items: ['玄幻', '升级'] },
+      { type: 'text', title: '简介', content: book.intro, collapsed: true },
+      { type: 'list', title: '热门书评', items: [{ title: '读者甲', badge: '9 分', content: '……', meta: '昨天 · 12 赞' }] }
+    ],
+    hasMore: true,
+    actions: [{ id: 'shuffle', label: '换一批' }, { id: 'all', label: '查看全部', style: 'primary' }],
+    state: { bookId: book.id, page: 1 }
+  };
+}
+```
+
+| `reason` | 什么时候 | 返回 |
+| --- | --- | --- |
+| `open` / `refresh` | 第一次打开（失败后重试也是）/ 点了刷新 | 整张卡。返回字符串或没有内容块的 `{ toast }` 时，把这句话显示在卡片中间，例如「请先登录」 |
+| `more` | 点了「查看更多」；`loaded` 是列表已有的条数 | `{ items, hasMore?, state? }`，接在最后一个 `list` 块后面 |
+| `action` | 点了底部按钮；`actionId` 是按钮的 `id` | 带 `blocks` 的对象换掉整张卡；字符串或 `{ toast }` 只提示一句；`null` 什么也不变 |
+
+- **内容块**按 `blocks` 的顺序从上往下画，最多 20 块。数据为空的块和不认识的 `type` 跳过。
+
+  | `type` | 内容 | 上限 |
+  | --- | --- | --- |
+  | `metrics` | `items: [{ label, value }]`，数字块 | 6 个，`value` 16 字符 |
+  | `fields` | `title?`、`items: [{ label, value, copyable? }]`，键值行；`copyable` 时点一下复制 | 20 行，`value` 200 字符 |
+  | `text` | `title?`、`content`、`collapsed?`；`collapsed` 时先显示 5 行，可展开 | 10000 字符 |
+  | `tags` | `items: string[]` | 20 个，每个 16 字符 |
+  | `list` | `title?`、`items: [{ title?, subtitle?, content?, meta?, badge?, image? }]`，`title` 与 `content` 至少一个 | 一次 50 条，合计 500 条 |
+
+- `label` 最多 16 个字符，`badge` 最多 12 个字符，底部按钮最多 4 个、文字最多 12 个字符。`metrics` 与 `fields` 的 `value` 可以直接给数字。
+- **都按纯文本显示**，HTML 标签会原样出现。图片只接受 `data:image/…;base64,` 与 `domains` 里网站的 https 地址，其他的不显示。
+- `state` 可以是任意 JSON，原样带给下一次调用，适合放书的编号和翻页游标。`open` / `refresh` 没返回时清空，`more` 没返回时不变。
+- 要做的事更复杂（输入、播放、海报墙）时，在按钮里用 `ui.openPanel` 打开网页面板：卡片先收起，读者返回后重新出现。
+- 能力标记 `capabilities.bookCards`；旧宿主忽略这个扩展点。
 
 ## 7. CLI 工具、真机联调与参考示例
 

@@ -1,13 +1,16 @@
 import { router } from '@kit.ArkUI';
 import {
   InstalledPluginRecord,
+  normalizePluginSettings,
   PluginEngineHost,
   PluginRegistry,
   PluginSettingAction,
   PluginSettingField,
   PluginSettingOption,
+  PluginSettingRow,
   PluginSettingValue,
-  requiresWebParseGate
+  requiresWebParseGate,
+  visiblePluginSettings
 } from '@legado/pluginengine';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
@@ -18,7 +21,9 @@ import { HdsFeedback } from '../utils/HdsFeedback';
 import { syncSystemBars } from '../utils/SystemBars';
 import { AppPluginHost } from '../core/plugin/AppPluginHost';
 import { PluginDomainGrants } from '../core/plugin/PluginDomainGrants';
+import { PluginSettingsStatus, PluginSettingsStatusLine } from '../core/plugin/PluginSettingsStatus';
 import { PluginStyleRules } from '../core/plugin/PluginStyleRules';
+import { ThemedDialog } from '../utils/ThemedDialog';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 
 @Entry
@@ -40,17 +45,41 @@ struct PluginSettingsPage {
   /** 被用户在书源管理里删掉的、本插件提供的书源名称。 */
   @State missingSources: string[] = [];
   @State restoringSources: boolean = false;
+  /** 插件的 settingsStatusHandler 给的只读状态；还没读到或没声明时为 null。 */
+  @State status: PluginSettingsStatus | null = null;
+  /** 说明超过两行时先收起，这里是读者展开了的那几项。 */
+  @State openDescriptions: string[] = [];
+  private statusRequest: number = 0;
 
   aboutToAppear(): void {
     this.syncBars();
     const params = router.getParams() as Record<string, Object> | undefined;
     this.pluginId = String(params?.['pluginId'] || '');
-    this.loadData();
+    this.loadData().then((): Promise<void> => this.loadStatus('open')).catch((error: Error): void => {
+      console.warn('读取插件设置失败:', error);
+    });
   }
 
   onPageShow(): void {
     this.syncBars();
-    if (this.record) this.loadMissingSources();
+    if (!this.record) return;
+    this.loadMissingSources();
+    // 从登录页、插件面板回来，状态可能变了。
+    this.loadStatus('open');
+  }
+
+  /** 读不到就沿用上次的，不打扰读者；只认最后一次请求的结果。 */
+  private async loadStatus(reason: 'open' | 'save' | 'action'): Promise<void> {
+    const rec = this.record;
+    if (!rec || !rec.enabled || !rec.manifest.settingsStatusHandler) return;
+    const request = ++this.statusRequest;
+    try {
+      const next = await PluginSettingsStatus.load(rec.manifest, reason);
+      if (request === this.statusRequest && next) this.status = next;
+    } catch (error) {
+      PluginRegistry.getInstance().appendLog(this.pluginId, 'warn',
+        `设置页状态读取失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private async loadMissingSources(): Promise<void> {
@@ -115,8 +144,9 @@ struct PluginSettingsPage {
     return this.pluginStyleRuleRevision >= 0 && PluginStyleRules.allowed(this.pluginId);
   }
 
-  private async saveAll(): Promise<void> {
-    if (!this.record) return;
+  /** quiet：动作执行前顺手保存，成功了不提示。返回是否保存成功。 */
+  private async saveAll(quiet: boolean = false): Promise<boolean> {
+    if (!this.record) return false;
     try {
       await PluginRegistry.getInstance().saveSettingsBatch(this.pluginId, this.formValues);
       for (const field of this.record.manifest.settings) {
@@ -127,10 +157,23 @@ struct PluginSettingsPage {
       }
       this.secretDrafts = {};
       await this.loadData();
-      HdsFeedback.showToast('插件配置已保存');
+      if (!quiet) {
+        HdsFeedback.showToast('插件配置已保存');
+        this.loadStatus('save');
+      }
+      return true;
     } catch (e) {
       HdsFeedback.showToast(e instanceof Error ? e.message : '保存失败');
+      return false;
     }
+  }
+
+  /** 只改表单，点保存才生效；密钥不动。 */
+  private resetAllDefaults(): void {
+    if (!this.record) return;
+    this.formValues = normalizePluginSettings(this.record.manifest, null);
+    this.formRevision++;
+    HdsFeedback.showToast('已填回默认值，点保存后生效');
   }
 
   private updateFormValue(key: string, value: PluginSettingValue): void {
@@ -301,11 +344,31 @@ struct PluginSettingsPage {
     this.secretDrafts = next;
   }
 
+  private async confirmPluginAction(action: PluginSettingAction): Promise<boolean> {
+    if (!action.danger && !action.confirm) return true;
+    try {
+      const res = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: `${action.label}？`,
+        message: action.confirm || action.description || '执行后可能无法恢复。',
+        buttons: [
+          { text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+          { text: '继续', color: action.danger ? ThemeRuntime.dangerColor(this.appDarkMode) :
+            ThemeRuntime.accentColor(this.appDarkMode) }
+        ]
+      }, this.appDarkMode);
+      return res.index === 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
   private async runPluginAction(action: PluginSettingAction): Promise<void> {
-    if (!this.record || this.runningActionId) return;
+    if (!this.record || this.runningActionId || !await this.confirmPluginAction(action)) return;
+    if (this.runningActionId) return;
     this.runningActionId = action.id;
     try {
-      await this.saveAll();
+      if (!await this.saveAll(true)) return;
+      const revision = this.formRevision;
       const wallTimeoutMs = this.record.manifest.permissions.includes('webview.verify') ? 300000 : undefined;
       const res = await PluginRegistry.getInstance().invokePlugin<Object | null>(
         this.pluginId,
@@ -318,11 +381,90 @@ struct PluginSettingsPage {
       } else {
         HdsFeedback.showToast(`已执行：${action.label}`);
       }
+      // 动作可能改了自己的设置（退出登录、清空来源）；读者在它执行时又动了表单就不覆盖。
+      if (revision === this.formRevision) await this.loadData();
     } catch (e) {
       HdsFeedback.showToast(e instanceof Error ? e.message : '操作执行失败');
     } finally {
       this.runningActionId = '';
+      this.loadStatus('action');
     }
+  }
+
+  private actionDescription(action: PluginSettingAction): string {
+    return this.status?.action(action.id).description || action.description || '';
+  }
+
+  private actionEnabled(action: PluginSettingAction): boolean {
+    return !this.runningActionId && (this.status?.action(action.id).enabled ?? true);
+  }
+
+  private visibleActions(): PluginSettingAction[] {
+    return (this.record?.manifest.actions || []).filter((action: PluginSettingAction): boolean =>
+      this.status?.action(action.id).visible ?? true);
+  }
+
+  private statusColor(line: PluginSettingsStatusLine): string {
+    if (line.tone === 'ok') return ThemeRuntime.accentColor(this.appDarkMode);
+    if (line.tone === 'warn') return ThemeRuntime.dangerColor(this.appDarkMode);
+    return ThemeRuntime.primaryTextColor(this.appDarkMode);
+  }
+
+  private toggleDescription(key: string): void {
+    this.openDescriptions = this.openDescriptions.includes(key) ?
+      this.openDescriptions.filter((item: string): boolean => item !== key) : this.openDescriptions.concat([key]);
+  }
+
+  @Builder
+  sectionTitle(title: string) {
+    Text(title)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      .width('100%')
+      .padding({ left: AppSpacing.SM, top: AppSpacing.SM })
+  }
+
+  @Builder
+  actionCard(action: PluginSettingAction) {
+    Row({ space: AppSpacing.MD }) {
+      Column({ space: 2 }) {
+        Text(action.label)
+          .fontSize(AppFontSize.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(action.danger ? ThemeRuntime.dangerColor(this.appDarkMode) :
+            ThemeRuntime.primaryTextColor(this.appDarkMode))
+        if (this.actionDescription(action)) {
+          Text(this.actionDescription(action))
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (this.runningActionId === action.id) {
+        LoadingProgress()
+          .width(20)
+          .height(20)
+          .color(ThemeRuntime.accentColor(this.appDarkMode))
+      } else {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(16)
+          .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+    .enabled(this.actionEnabled(action))
+    .opacity(this.actionEnabled(action) || this.runningActionId === action.id ? 1 : 0.5)
+    .accessibilityGroup(true)
+    .accessibilityText(this.runningActionId === action.id ? `${action.label}，执行中` : action.label)
+    .onClick(() => {
+      this.runPluginAction(action);
+    })
   }
 
   @Builder
@@ -351,6 +493,9 @@ struct PluginSettingsPage {
             Text(field.description)
               .fontSize(AppFontSize.CAPTION)
               .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+              .maxLines(this.openDescriptions.includes(field.key) ? 10 : 2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .onClick(() => this.toggleDescription(field.key))
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -778,6 +923,28 @@ struct PluginSettingsPage {
           .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
         }
 
+        if (this.status !== null && this.status.lines.length > 0) {
+          Column({ space: AppSpacing.SM }) {
+            ForEach(this.status.lines, (line: PluginSettingsStatusLine) => {
+              Row({ space: AppSpacing.MD }) {
+                Text(line.label)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                Text(line.value)
+                  .fontSize(AppFontSize.BODY)
+                  .fontColor(this.statusColor(line))
+                  .textAlign(TextAlign.End)
+                  .layoutWeight(1)
+              }
+              .width('100%')
+            }, (line: PluginSettingsStatusLine, index: number) => `${index}:${line.label}:${line.value}:${line.tone}`)
+          }
+          .width('100%')
+          .padding(AppSpacing.LG)
+          .borderRadius(ThemeRuntime.cardRadius())
+          .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+        }
+
         if (this.record.manifest.settings.length === 0) {
           Text('该插件没有需要填写的设置项')
             .fontSize(AppFontSize.BODY)
@@ -787,30 +954,36 @@ struct PluginSettingsPage {
             .borderRadius(ThemeRuntime.cardRadius())
             .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
         } else {
-          ForEach(this.record.manifest.settings, (field: PluginSettingField) => {
-            this.settingFieldRow(field)
-          }, (field: PluginSettingField) => field.key)
+          ForEach(visiblePluginSettings(this.record.manifest.settings, this.formValues), (row: PluginSettingRow) => {
+            Column({ space: AppSpacing.SM }) {
+              if (row.title) {
+                this.sectionTitle(row.title)
+              }
+              this.settingFieldRow(row.field)
+            }
+            .width('100%')
+          }, (row: PluginSettingRow) => `${row.field.key}:${row.title}`)
         }
 
-        if (this.record.manifest.actions.length > 0) {
+        if (this.visibleActions().length > 0) {
           Column({ space: AppSpacing.SM }) {
-            Text('插件操作')
-              .fontSize(AppFontSize.CAPTION)
-              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
-            ForEach(this.record.manifest.actions, (act: PluginSettingAction) => {
-              Button(this.runningActionId === act.id ? `${act.label}（执行中…）` : act.label)
-                .width('100%')
-                .height(40)
-                .enabled(!this.runningActionId)
-                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-                .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-                .onClick(() => {
-                  this.runPluginAction(act);
-                })
+            this.sectionTitle('插件操作')
+            ForEach(this.visibleActions(), (act: PluginSettingAction) => {
+              this.actionCard(act)
             }, (act: PluginSettingAction) => act.id)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
+        }
+
+        if (this.record.manifest.settings.some((field: PluginSettingField): boolean => field.type !== 'secret')) {
+          Text('全部恢复默认')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: AppSpacing.MD, bottom: AppSpacing.XL })
+            .onClick(() => this.resetAllDefaults())
         }
       }
     }

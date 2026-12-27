@@ -404,6 +404,54 @@ export function validatePluginDirectory(pluginDir) {
     });
   }
 
+  if (Array.isArray(manifest.settings)) {
+    const fields = manifest.settings.filter((field) => field && typeof field === 'object' && typeof field.key === 'string');
+    const byKey = new Map(fields.map((field) => [field.key.trim(), field]));
+    const needOf = (field) => {
+      const raw = field.dependsOn;
+      if (raw === undefined || raw === null) return null;
+      if (typeof raw === 'string' && raw.trim()) return { key: raw.trim(), values: null };
+      if (typeof raw !== 'object' || Array.isArray(raw) || typeof raw.key !== 'string' || !raw.key.trim()) return undefined;
+      return { key: raw.key.trim(), values: raw.values === undefined ? null : raw.values };
+    };
+    for (const field of fields) {
+      const key = field.key.trim();
+      const need = needOf(field);
+      if (need === null) continue;
+      if (need === undefined) {
+        errors.push(`设置项 ${key} 的 dependsOn 必须是另一个设置项的 key，或 { key, values }`);
+        continue;
+      }
+      const target = byKey.get(need.key);
+      if (!target) {
+        errors.push(`设置项 ${key} 的 dependsOn 指向不存在的设置项 ${need.key}`);
+        continue;
+      }
+      if (need.values === null) {
+        if (target.type !== 'boolean') errors.push(`设置项 ${key} 的 dependsOn 没写 values 时，${need.key} 必须是 boolean`);
+      } else if (!Array.isArray(need.values) || need.values.length === 0) {
+        errors.push(`设置项 ${key} 的 dependsOn.values 必须是非空的字符串数组`);
+      } else {
+        const options = (Array.isArray(target.options) ? target.options : []).map((option) => option && option.value);
+        for (const value of need.values) {
+          if (!options.includes(value)) errors.push(`设置项 ${key} 的 dependsOn.values 里的 "${value}" 不是 ${need.key} 的选项`);
+        }
+      }
+      const seen = new Set([key]);
+      for (let next = need.key; next; next = (byKey.has(next) && needOf(byKey.get(next)) || {}).key) {
+        if (seen.has(next)) {
+          errors.push(`设置项 ${key} 的 dependsOn 绕成了圈`);
+          break;
+        }
+        seen.add(next);
+      }
+    }
+  }
+
+  if (manifest.settingsStatusHandler && (manifest.runtime === 'html' || manifest.runtime === 'declarative')) {
+    errors.push(`runtime="${manifest.runtime}" 插件不支持 settingsStatusHandler`);
+  }
+
   if (Array.isArray(manifest.actions) && manifest.actions.length > 0 &&
     (manifest.runtime === 'html' || manifest.runtime === 'declarative')) {
     errors.push(`runtime="${manifest.runtime}" 插件不支持后台脚本设置按钮 actions`);
@@ -440,7 +488,8 @@ export function validatePluginDirectory(pluginDir) {
       'exporters',
       'readerEvents',
       'subtitle',
-      'videoRefresh'
+      'videoRefresh',
+      'bookCards'
     ]) {
       if (Array.isArray(contributes[key])) count += contributes[key].length;
       else if (contributes[key] && typeof contributes[key] === 'object') count += 1;
@@ -469,7 +518,8 @@ export function validatePluginDirectory(pluginDir) {
       ['aiTranslateManager', 'ai.translate.manage', !!contributes.aiTranslateManager],
       ['aiSubtitleManager', 'ai.subtitle.manage', !!contributes.aiSubtitleManager],
       ['eyeTurnManager', 'ai.eyeturn.manage', !!contributes.eyeTurnManager],
-      ['videoRefresh', 'video.playback', !!contributes.videoRefresh]
+      ['videoRefresh', 'video.playback', !!contributes.videoRefresh],
+      ['bookCards', 'bookshelf.read', Array.isArray(contributes.bookCards) && contributes.bookCards.length > 0]
     ];
     for (const [label, perm, applies] of contributionRules) {
       if (applies && !perms.has(perm)) {
@@ -489,7 +539,8 @@ export function validatePluginDirectory(pluginDir) {
         'exporters',
         'readerEvents',
         'subtitle',
-        'videoRefresh'
+        'videoRefresh',
+        'bookCards'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="html" 仅允许挂载面板界面（readerActions / tools / homeTabs / ticketStyles），禁止声明 ${disallowed}`);
@@ -521,7 +572,8 @@ export function validatePluginDirectory(pluginDir) {
         'exporters',
         'readerEvents',
         'subtitle',
-        'videoRefresh'
+        'videoRefresh',
+        'bookCards'
       ]) {
         if (contributes[disallowed] !== undefined) {
           errors.push(`runtime="declarative" 仅允许声明式扩展点（ticketStyles），禁止声明 ${disallowed}`);
@@ -777,6 +829,23 @@ export function validatePluginDirectory(pluginDir) {
     if (contributes.subtitle && typeof contributes.subtitle === 'object') {
       if (typeof contributes.subtitle.fetchHandler !== 'string' || !contributes.subtitle.fetchHandler.trim()) {
         errors.push('contributes.subtitle 必须提供 fetchHandler');
+      }
+    }
+    if (contributes.bookCards !== undefined) {
+      if (!Array.isArray(contributes.bookCards)) {
+        errors.push('contributes.bookCards 必须是数组');
+      } else {
+        if (contributes.bookCards.length > 3) errors.push('contributes.bookCards 最多 3 项');
+        const seenCards = new Set();
+        for (const card of contributes.bookCards) {
+          const filled = ['id', 'title', 'handler'].every((key) => card && typeof card[key] === 'string' && card[key].trim());
+          if (!filled) {
+            errors.push('contributes.bookCards 每项必须包含 id、title 与 handler');
+            continue;
+          }
+          if (seenCards.has(card.id.trim())) errors.push(`contributes.bookCards 中存在重复的标识 "${card.id.trim()}"`);
+          seenCards.add(card.id.trim());
+        }
       }
     }
     if (contributes.videoRefresh !== undefined) {

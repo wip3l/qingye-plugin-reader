@@ -113,12 +113,33 @@ export interface PluginSettingField {
   /** 仅 sortable 类型使用；默认 true（允许在排序列表中隐藏/启用项），false 时仅排序不可隐藏。 */
   toggleable?: boolean;
   placeholder?: string;
+  /** 小组名；连着的几项写同一个名字，标题只在组首显示一次。 */
+  group?: string;
+  dependsOn?: PluginSettingDependency;
+}
+
+/** 另一项满足条件时才显示这一项；藏起来的项保留原值。 */
+export interface PluginSettingDependency {
+  key: string;
+  /** 空数组：那一项是开关，开着才显示；否则：单选取到其中一个，或多选、排序里含有其中一个。 */
+  values: string[];
+}
+
+/** 设置页当前要画的一行；title 不为空时先画小组标题。 */
+export interface PluginSettingRow {
+  field: PluginSettingField;
+  title: string;
 }
 
 export interface PluginSettingAction {
   id: string;
   label: string;
   handler: string;
+  description?: string;
+  /** 不好撤销的操作：文字用警示色，执行前要读者确认。 */
+  danger?: boolean;
+  /** 执行前的确认说明；没写 danger 也会确认。 */
+  confirm?: string;
 }
 
 export interface PluginLanguagePair {
@@ -422,6 +443,13 @@ export interface PluginSubtitleContribution {
   fetchHandler: string;
 }
 
+/** 书籍详情页的信息卡：读者点开才调 handler，返回的数据由宿主用原生界面画。 */
+export interface PluginBookCardContribution {
+  id: string;
+  title: string;
+  handler: string;
+}
+
 export interface PluginVideoRefreshContribution {
   handler: string;
 }
@@ -468,6 +496,7 @@ export interface PluginContributes {
   readerEvents?: PluginReaderEventsContribution;
   subtitle?: PluginSubtitleContribution;
   videoRefresh?: PluginVideoRefreshContribution;
+  bookCards?: PluginBookCardContribution[];
 }
 
 export interface PluginAssetHash {
@@ -492,6 +521,8 @@ export interface PluginManifest {
   domains: string[];
   settings: PluginSettingField[];
   actions: PluginSettingAction[];
+  /** 设置页的状态行与动作状态由它给，见 docs/plugin-development.md 3.3。 */
+  settingsStatusHandler?: string;
   contributes: PluginContributes;
   assets: PluginAssetHash[];
   backup?: PluginBackupPolicy;
@@ -585,7 +616,8 @@ const CONTRIBUTION_PERMISSION_RULES: ContributionPermissionRule[] = [
   { label: 'aiTranslateManager', permission: 'ai.translate.manage', applies: (c) => c.aiTranslateManager !== undefined },
   { label: 'aiSubtitleManager', permission: 'ai.subtitle.manage', applies: (c) => c.aiSubtitleManager !== undefined },
   { label: 'eyeTurnManager', permission: 'ai.eyeturn.manage', applies: (c) => c.eyeTurnManager !== undefined },
-  { label: 'videoRefresh', permission: 'video.playback', applies: (c) => c.videoRefresh !== undefined }
+  { label: 'videoRefresh', permission: 'video.playback', applies: (c) => c.videoRefresh !== undefined },
+  { label: 'bookCards', permission: 'bookshelf.read', applies: (c) => (c.bookCards || []).length > 0 }
 ];
 
 export function missingContributionPermissions(
@@ -633,6 +665,8 @@ export function pluginReaderContextFields(
 export const QYPLUGIN_EXTENSION: string = '.qyplugin';
 export const QYPLUGIN_UTD: string = 'io.qingye.modular.qyplugin';
 
+/** 每个插件在书籍详情页最多几张信息卡。 */
+const MAX_BOOK_CARDS: number = 3;
 const ID_RE: RegExp = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 const VERSION_RE: RegExp = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/;
 const DOMAIN_RE: RegExp = /^(?:\*|\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?)$/i;
@@ -728,6 +762,10 @@ export function validatePluginManifest(input: unknown): PluginManifest {
 
   const settings = parseSettings(input['settings']);
   const actions = parseActions(input['actions'], runtime);
+  const settingsStatusHandler = asTrimmedString(input['settingsStatusHandler'], 64) || undefined;
+  if (settingsStatusHandler && (runtime === 'html' || runtime === 'declarative')) {
+    throw new Error(`runtime="${runtime}" 插件不支持 settingsStatusHandler`);
+  }
   const contributes = parseContributes(input['contributes'], runtime);
   const missing = missingContributionPermissions(contributes, permissions);
   if (missing.length > 0) {
@@ -752,6 +790,7 @@ export function validatePluginManifest(input: unknown): PluginManifest {
     domains,
     settings,
     actions,
+    settingsStatusHandler,
     contributes,
     assets,
     backup
@@ -798,6 +837,10 @@ function parseSettings(raw: unknown): PluginSettingField[] {
     };
     const unit = asTrimmedString(item['unit'], 12);
     if (unit) field.unit = unit;
+    const group = asTrimmedString(item['group'], 24);
+    if (group) field.group = group;
+    const dependsOn = parseSettingDependency(key, item['dependsOn']);
+    if (dependsOn) field.dependsOn = dependsOn;
     if (type === 'sortable' && typeof item['toggleable'] === 'boolean') {
       field.toggleable = item['toggleable'];
     }
@@ -849,7 +892,79 @@ function parseSettings(raw: unknown): PluginSettingField[] {
     }
     out.push(field);
   }
+  checkSettingDependencies(out);
   return out;
+}
+
+function parseSettingDependency(key: string, raw: unknown): PluginSettingDependency | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'string' && raw.trim()) return { key: asTrimmedString(raw, 64), values: [] };
+  const target = isRecord(raw) ? asTrimmedString(raw['key'], 64) : '';
+  if (!isRecord(raw) || !target) {
+    throw new Error(`设置项 ${key} 的 dependsOn 必须是另一个设置项的 key，或 { key, values }`);
+  }
+  if (raw['values'] === undefined) return { key: target, values: [] };
+  const values = Array.isArray(raw['values']) ?
+    raw['values'].map((v) => asTrimmedString(v, 128)).filter((v) => v.length > 0) : [];
+  if (values.length === 0) throw new Error(`设置项 ${key} 的 dependsOn.values 必须是非空的字符串数组`);
+  return { key: target, values };
+}
+
+/** 依赖的项得存在、类型对得上，而且不能绕成圈，否则那几项谁也显示不出来。 */
+function checkSettingDependencies(fields: PluginSettingField[]): void {
+  const byKey: Map<string, PluginSettingField> = new Map();
+  for (const field of fields) byKey.set(field.key, field);
+  for (const field of fields) {
+    const need = field.dependsOn;
+    if (!need) continue;
+    const target = byKey.get(need.key);
+    if (!target) throw new Error(`设置项 ${field.key} 的 dependsOn 指向不存在的设置项 ${need.key}`);
+    if (need.values.length === 0) {
+      if (target.type !== 'boolean') {
+        throw new Error(`设置项 ${field.key} 的 dependsOn 没写 values 时，${need.key} 必须是 boolean`);
+      }
+    } else {
+      const options = target.options || [];
+      const bad = need.values.find((v) => !options.some((o) => o.value === v));
+      if (bad !== undefined) {
+        throw new Error(`设置项 ${field.key} 的 dependsOn.values 里的 "${bad}" 不是 ${need.key} 的选项`);
+      }
+    }
+    const seen: Set<string> = new Set([field.key]);
+    for (let next: PluginSettingField | undefined = target; next; next = next.dependsOn ? byKey.get(next.dependsOn.key) : undefined) {
+      if (seen.has(next.key)) throw new Error(`设置项 ${field.key} 的 dependsOn 绕成了圈`);
+      seen.add(next.key);
+    }
+  }
+}
+
+function settingDependencyMet(need: PluginSettingDependency, value: PluginSettingValue | undefined): boolean {
+  if (need.values.length === 0) return value === true;
+  return Array.isArray(value) ? value.some((v) => need.values.includes(v)) : need.values.includes(String(value ?? ''));
+}
+
+/** 按当前填的值，设置页该画哪些项、哪一项前面有小组标题。上一级藏起来时，跟着它的也藏。 */
+export function visiblePluginSettings(
+  fields: PluginSettingField[],
+  values: Record<string, PluginSettingValue>
+): PluginSettingRow[] {
+  const byKey: Map<string, PluginSettingField> = new Map();
+  for (const field of fields) byKey.set(field.key, field);
+  const rows: PluginSettingRow[] = [];
+  let group = '';
+  for (const field of fields) {
+    let shown = true;
+    let current: PluginSettingField | undefined = field;
+    while (shown && current && current.dependsOn) {
+      shown = settingDependencyMet(current.dependsOn, values[current.dependsOn.key]);
+      current = byKey.get(current.dependsOn.key);
+    }
+    if (!shown) continue;
+    const own = field.group || '';
+    rows.push({ field, title: own !== group ? own : '' });
+    group = own;
+  }
+  return rows;
 }
 
 function parseActions(raw: unknown, runtime: PluginRuntimeKind): PluginSettingAction[] {
@@ -864,7 +979,13 @@ function parseActions(raw: unknown, runtime: PluginRuntimeKind): PluginSettingAc
     const label = asTrimmedString(item['label'], 32);
     const handler = asTrimmedString(item['handler'], 64);
     if (id && label && handler) {
-      out.push({ id, label, handler });
+      const action: PluginSettingAction = { id, label, handler };
+      const description = asTrimmedString(item['description'], 160);
+      if (description) action.description = description;
+      if (item['danger'] === true) action.danger = true;
+      const confirm = asTrimmedString(item['confirm'], 200);
+      if (confirm) action.confirm = confirm;
+      out.push(action);
     }
   }
   return out;
@@ -929,7 +1050,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
   if (runtime === 'html') {
     const forbidden = [
       'translation', 'contentProcessor', 'interaction',
-      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh'
+      'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh', 'bookCards'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -942,7 +1063,7 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       'tts', 'formatImporters', 'catalogConnectors', 'contentSource', 'contentSources',
       'sourceManager', 'syncManager', 'accountManager', 'mimoManager', 'castManager',
       'aiSuperResManager', 'aiColorManager', 'aiTranslateManager', 'aiSubtitleManager', 'eyeTurnManager',
-      'tools', 'homeTabs', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh'
+      'tools', 'homeTabs', 'exporters', 'readerEvents', 'subtitle', 'videoRefresh', 'bookCards'
     ];
     for (const key of forbidden) {
       if (raw[key] !== undefined) {
@@ -1554,6 +1675,23 @@ function parseContributes(raw: unknown, runtime: PluginRuntimeKind): PluginContr
       throw new Error('contributes.videoRefresh 必须提供 handler');
     }
     result.videoRefresh = { handler };
+  }
+
+  if (raw['bookCards'] !== undefined) {
+    if (!Array.isArray(raw['bookCards'])) throw new Error('contributes.bookCards 必须是数组');
+    if (raw['bookCards'].length > MAX_BOOK_CARDS) {
+      throw new Error(`contributes.bookCards 最多 ${MAX_BOOK_CARDS} 项`);
+    }
+    const cards: PluginBookCardContribution[] = [];
+    for (const item of raw['bookCards']) {
+      const id = isRecord(item) ? asTrimmedString(item['id'], 48) : '';
+      const title = isRecord(item) ? asTrimmedString(item['title'], 16) : '';
+      const handler = isRecord(item) ? asTrimmedString(item['handler'], 64) : '';
+      if (!id || !title || !handler) throw new Error('contributes.bookCards 每项必须包含 id、title 与 handler');
+      if (cards.some((c) => c.id === id)) throw new Error(`contributes.bookCards 中存在重复的标识 "${id}"`);
+      cards.push({ id, title, handler });
+    }
+    if (cards.length > 0) result.bookCards = cards;
   }
 
   if (raw['primaryAction'] !== undefined) {

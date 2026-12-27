@@ -58,6 +58,9 @@ import { NewBookGroup } from '../utils/NewBookGroup';
 import { NewBookGroupStore } from '../utils/NewBookGroupStore';
 import { DialogStyle } from '../theme/DialogStyle';
 import { PluginBookExtraEntry, PluginContentSourceBridge } from '../core/plugin/PluginContentSourceBridge';
+import { PluginBookCard } from '../core/plugin/PluginBookCard';
+import { PluginBookCardSheet } from '../components/plugin/PluginBookCardSheet';
+import { BoundPluginContribution, PluginBookCardContribution, PluginRegistry } from '@legado/pluginengine';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { pasteboard } from '@kit.BasicServicesKit';
 
@@ -122,6 +125,14 @@ struct SearchBookDetailPage {
   @State bookType: number = 0;
   private bookVariable: string = '';
   @State pluginExtraEntries: PluginBookExtraEntry[] = [];
+  @StorageProp('pluginRegistryRevision') pluginRegistryRevision: number = 0;
+  /** 插件的信息卡弹层；打开过的卡片留着内容，再点开不用重新取。 */
+  @State showPluginCard: boolean = false;
+  private pluginCard: PluginBookCard | null = null;
+  private pluginCards: Map<string, PluginBookCard> = new Map<string, PluginBookCard>();
+  /** 弹层打开时的页面栈长度，用来分辨是被新页面盖住还是切到了后台。 */
+  private pluginCardRouteDepth: number = 0;
+  private pluginCardCovered: boolean = false;
   private autoStartRead: boolean = false;
   private autoStartReadTriggered: boolean = false;
   /** 打开本页的一方指定的章节；-1 与空串表示没指定。 */
@@ -266,6 +277,10 @@ struct SearchBookDetailPage {
 
   onPageShow(): void {
     this.holdingHandPageVisible = true;
+    if (this.pluginCardCovered) {
+      this.pluginCardCovered = false;
+      this.showPluginCard = true;
+    }
     KnockShare.attachBook(this.knockShareOwner, getContext(this),
       (): Book | null => this.name ? this.buildCurrentBook() : null);
     this.startHoldingHandTracking();
@@ -303,6 +318,11 @@ struct SearchBookDetailPage {
 
   onPageHide(): void {
     KnockShare.detach(this.knockShareOwner);
+    // 弹层浮在所有页面之上：卡片里打开了插件面板或登录页时先收起，回来再打开。
+    if (this.showPluginCard && Number(router.getLength()) > this.pluginCardRouteDepth) {
+      this.pluginCardCovered = true;
+      this.showPluginCard = false;
+    }
     this.holdingHandPageVisible = false;
     this.stopHoldingHandTracking();
   }
@@ -425,6 +445,7 @@ struct SearchBookDetailPage {
             } else {
               Column() {
                 this.detailChapterRow()
+                this.detailPluginCards()
                 this.detailIntro()
               }
               .width('100%')
@@ -507,6 +528,13 @@ struct SearchBookDetailPage {
         .height(1)
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showSourceWebSheet, this.sourceWebSheet(), this.sourceWebSheetOptions())
+
+      // 插件信息卡的挂载点，同上。
+      Column()
+        .width(1)
+        .height(1)
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showPluginCard, this.pluginCardSheet(), this.pluginCardSheetOptions())
 
       if (this.groupNudgeVisible) {
         Row() {
@@ -1466,6 +1494,91 @@ struct SearchBookDetailPage {
     .onClick(() => {
       this.openChapterList();
     })
+  }
+
+  private pluginCardEntries(): BoundPluginContribution<PluginBookCardContribution>[] {
+    return this.name && this.pluginRegistryRevision >= 0 ? PluginRegistry.getInstance().getBookCards() : [];
+  }
+
+  private openPluginCard(bound: BoundPluginContribution<PluginBookCardContribution>): void {
+    const manifest = bound.plugin.manifest;
+    // 换源后是另一本书；插件升级后按新的代码重新取。
+    const key = `${manifest.id}|${manifest.version}|${bound.contribution.id}|${this.bookUrl}`;
+    let card = this.pluginCards.get(key);
+    if (!card) {
+      card = new PluginBookCard(bound, {
+        bookUrl: this.bookUrl,
+        bookName: this.name,
+        author: this.author,
+        sourceUrl: this.origin,
+        sourceName: this.originName,
+        inShelf: this.isInShelf
+      });
+      this.pluginCards.set(key, card);
+    }
+    this.pluginCard = card;
+    this.pluginCardRouteDepth = Number(router.getLength());
+    this.showPluginCard = true;
+  }
+
+  pluginCardSheetOptions(): SheetOptions {
+    const options: SheetOptions = {
+      detents: ['60%', SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+      backgroundColor: Color.Transparent,
+      blurStyle: BlurStyle.NONE,
+      borderWidth: 0,
+      radius: { topLeft: 28, topRight: 28, bottomLeft: 28, bottomRight: 28 },
+      shadow: { radius: 0, color: Color.Transparent },
+      onDisappear: (): void => {
+        this.showPluginCard = false;
+      }
+    };
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, options,
+      this.appDarkMode, this.accentColor());
+  }
+
+  @Builder
+  pluginCardSheet() {
+    PluginBookCardSheet({
+      card: this.pluginCard,
+      dark: this.appDarkMode,
+      onCopy: (text: string, label: string): void => {
+        this.copyToPasteboard(text, label);
+      }
+    })
+  }
+
+  /** 插件给这本书提供的信息卡入口；点开才向插件要数据。 */
+  @Builder
+  detailPluginCards() {
+    if (this.pluginCardEntries().length > 0) {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.pluginCardEntries(), (bound: BoundPluginContribution<PluginBookCardContribution>) => {
+          Row({ space: AppSpacing.XS }) {
+            SymbolGlyph($r('sys.symbol.puzzle'))
+              .fontSize(14)
+              .fontColor([this.accentColor()])
+            Text(bound.contribution.title)
+              .fontSize(AppFontSize.BODY)
+              .fontColor(this.primaryTextColor())
+              .maxLines(1)
+          }
+          .height(36)
+          .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+          .margin({ right: AppSpacing.MD, bottom: AppSpacing.MD })
+          .attributeModifier(this.neutralTagModifier())
+          .accessibilityGroup(true)
+          .accessibilityText(`${bound.contribution.title}，来自插件 ${bound.plugin.manifest.name}`)
+          .onClick((): void => this.openPluginCard(bound))
+        }, (bound: BoundPluginContribution<PluginBookCardContribution>): string =>
+          `${bound.plugin.manifest.id}|${bound.contribution.id}|${bound.contribution.title}`)
+      }
+      .width('100%')
+      .margin({ top: AppSpacing.SM })
+    }
   }
 
   @Builder

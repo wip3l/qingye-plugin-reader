@@ -26,6 +26,7 @@ import {
   PluginAiSubtitleManagerContribution,
   PluginAiSuperResManagerContribution,
   PluginAiTranslateManagerContribution,
+  PluginBookCardContribution,
   PluginCastManagerContribution,
   PluginCatalogConnectorContribution,
   PluginContentProcessorContribution,
@@ -875,6 +876,14 @@ export class PluginRegistry {
         }
         out.push({ plugin: rec, contribution: act });
       }
+    }
+    return out;
+  }
+
+  getBookCards(): BoundPluginContribution<PluginBookCardContribution>[] {
+    const out: BoundPluginContribution<PluginBookCardContribution>[] = [];
+    for (const rec of this.listEnabled()) {
+      for (const card of rec.manifest.contributes.bookCards || []) out.push({ plugin: rec, contribution: card });
     }
     return out;
   }

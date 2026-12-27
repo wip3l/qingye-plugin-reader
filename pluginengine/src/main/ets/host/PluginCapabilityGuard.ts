@@ -3471,7 +3471,11 @@ export class PluginHostDispatcher {
               // 互动标记的 cardOnly：只画热评卡，不画气泡
               commentCardOnly: true,
               // contributes.interaction 的 nativeDetails，panelHandler 返回 { sheet }
-              interactionNativeDetails: true
+              interactionNativeDetails: true,
+              // settings 的 group / dependsOn，actions 的 description / danger / confirm，settingsStatusHandler
+              settingsLayout: true,
+              // contributes.bookCards
+              bookCards: true
             }
           })
         };

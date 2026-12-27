@@ -96,6 +96,10 @@ export interface QingyeEnvInfo {
     commentCardOnly?: boolean;
     /** `contributes.interaction` 的 `nativeDetails`：`panelHandler` 返回 `{ sheet }` */
     interactionNativeDetails?: boolean;
+    /** 设置项的 `group` / `dependsOn`，设置页动作的 `description` / `danger` / `confirm`，`settingsStatusHandler`。 */
+    settingsLayout?: boolean;
+    /** `contributes.bookCards`：书籍详情页的信息卡。 */
+    bookCards?: boolean;
     /** `bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`，本地书的 `shelfAdd` / `shelfRemove`。 */
     bookshelfTimeline?: boolean;
     /** `readerEvents` 的 `bookFinished`。 */
@@ -2452,6 +2456,106 @@ export interface SettingActionHandlerRequest {
   actionId: string;
 }
 
+/** `settingsStatusHandler` 的入参 */
+export interface SettingsStatusHandlerRequest {
+  /** 打开设置页、保存之后、某个动作执行之后 */
+  reason: 'open' | 'save' | 'action';
+}
+
+export interface SettingsStatusHandlerResponse {
+  /** 只读状态，最多 6 行 */
+  lines?: Array<{
+    /** 最多 16 个字符 */
+    label: string;
+    /** 最多 60 个字符 */
+    value: string;
+    /** `ok` 强调色，`warn` 警示色 */
+    tone?: 'normal' | 'ok' | 'warn';
+  }>;
+  /** 键是 `actions` 里的 `id`；没提到的动作照清单显示 */
+  actions?: Record<string, {
+    /** 替换清单里的说明，最多 160 个字符 */
+    description?: string;
+    /** false 时置灰 */
+    enabled?: boolean;
+    /** false 时不显示 */
+    visible?: boolean;
+  }>;
+}
+
+/** `contributes.bookCards` 的入参 */
+export interface BookCardHandlerRequest {
+  cardId: string;
+  /** 打开、点刷新、列表要更多、点了卡片底部的按钮 */
+  reason: 'open' | 'refresh' | 'more' | 'action';
+  /** 只在 `reason: 'action'` 时有 */
+  actionId?: string;
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  sourceUrl: string;
+  sourceName: string;
+  inShelf: boolean;
+  /** 上次返回的 `state`，第一次为 null */
+  state: unknown;
+  /** 只在 `reason: 'more'` 时有：列表已经有多少条 */
+  loaded?: number;
+}
+
+/**
+ * `open` / `refresh` 返回整张卡；`more` 返回 `{ items, hasMore?, state? }`，接在最后一个列表后面；
+ * `action` 返回带 `blocks` 的对象时换掉整张卡，返回字符串或 `{ toast }` 时只提示一句。
+ */
+export type BookCardHandlerResponse = BookCard | BookCardMore | { toast: string } | string | null;
+
+export interface BookCard {
+  /** 省略时用清单里的 title，最多 40 个字符 */
+  title?: string;
+  /** 最多 80 个字符 */
+  subtitle?: string;
+  /** 右侧的小徽标，最多 12 个字符 */
+  badge?: string;
+  /** 封面或图标：`data:` 图片，或 `domains` 里网站的 https 图片 */
+  image?: string;
+  /** 按顺序从上往下画，最多 20 块；不认识的类型跳过 */
+  blocks: BookCardBlock[];
+  /** 最多 4 个 */
+  actions?: Array<{ id: string; label: string; style?: 'normal' | 'primary' }>;
+  /** 最后一个列表块还有没有更多 */
+  hasMore?: boolean;
+  /** 原样带给下一次调用，可放翻页游标 */
+  state?: unknown;
+  /** 顺便提示一句 */
+  toast?: string;
+}
+
+export type BookCardBlock =
+  /** 数字块，最多 6 个 */
+  | { type: 'metrics'; items: Array<{ label: string; value: string | number }> }
+  /** 键值行，最多 20 行；`copyable` 时点一下复制 */
+  | { type: 'fields'; title?: string; items: Array<{ label: string; value: string | number; copyable?: boolean }> }
+  /** 一段文字；`collapsed` 时先显示几行，可展开 */
+  | { type: 'text'; title?: string; content: string; collapsed?: boolean }
+  /** 标签，最多 20 个 */
+  | { type: 'tags'; items: string[] }
+  | { type: 'list'; title?: string; items: BookCardListItem[] };
+
+export interface BookCardListItem {
+  title?: string;
+  subtitle?: string;
+  /** 时间、点赞数之类，写在最后一行 */
+  meta?: string;
+  content?: string;
+  badge?: string;
+  image?: string;
+}
+
+export interface BookCardMore {
+  items: BookCardListItem[];
+  hasMore?: boolean;
+  state?: unknown;
+}
+
 export interface TranslationHandlerRequest {
   text: string;
   lines: string[];
@@ -3197,8 +3301,23 @@ export interface QingyePluginManifest {
     unit?: string;
     toggleable?: boolean;
     placeholder?: string;
+    /** 小组名，最多 24 个字符；连着的几项写同一个 */
+    group?: string;
+    /** 那一项开着才显示这一项；`{ key, values }` 用于单选、多选、排序：选中其中一个才显示 */
+    dependsOn?: string | { key: string; values?: string[] };
   }>;
-  actions?: Array<{ id: string; label: string; handler: string }>;
+  actions?: Array<{
+    id: string;
+    label: string;
+    handler: string;
+    description?: string;
+    /** 用警示色显示，执行前先确认 */
+    danger?: boolean;
+    /** 执行前的确认说明；没写 `danger` 也会确认 */
+    confirm?: string;
+  }>;
+  /** 设置页的状态行与动作状态，见 `SettingsStatusHandlerResponse` */
+  settingsStatusHandler?: string;
   contributes: Record<string, unknown>;
   assets?: Array<{ path: string; sha256?: string; size?: number }>;
   backup?: { includeKv?: boolean; kvKeys?: string[] };

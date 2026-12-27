@@ -121,9 +121,7 @@ export class PluginThoughtSheet {
 
   private static list(pluginId: string, raw: unknown): PluginThought[] {
     if (!Array.isArray(raw)) return [];
-    const manifest = PluginRegistry.getInstance().getPlugin(pluginId)?.manifest;
-    const domains = manifest ? PluginThoughtSheet.imageDomains(manifest) : [];
-    const lan = !!manifest && manifest.permissions.includes('network.lan');
+    const image = PluginThoughtSheet.imageFilter(pluginId);
     const result: PluginThought[] = [];
     for (const item of raw.slice(0, PluginThoughtSheet.MAX_BATCH) as unknown[]) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -131,19 +129,27 @@ export class PluginThoughtSheet {
       const thought = new PluginThought();
       thought.id = typeof record['id'] === 'number' ? `${record['id']}` : PluginThoughtSheet.text(record['id'], 200);
       thought.author = PluginThoughtSheet.text(record['author'], 60) || '匿名';
-      thought.avatar = PluginThoughtSheet.image(record['avatar'], domains, lan);
+      thought.avatar = image(record['avatar']);
       thought.time = PluginThoughtSheet.text(record['time'], 40);
       thought.content = PluginThoughtSheet.text(record['content'], 10000);
       const images = record['images'];
       if (Array.isArray(images)) {
         thought.images = (images as unknown[]).slice(0, 9)
-          .map((url: unknown): string => PluginThoughtSheet.image(url, domains, lan)).filter((url: string): boolean => !!url);
+          .map((url: unknown): string => image(url)).filter((url: string): boolean => !!url);
       }
       thought.likes = PluginThoughtSheet.count(record['likes'], -1);
       thought.replyCount = PluginThoughtSheet.count(record['replyCount'], 0);
       if (thought.content || thought.images.length > 0) result.push(thought);
     }
     return result;
+  }
+
+  /** 给这个插件的图片地址把关：能用的原样返回，不能用的变成空串。 */
+  static imageFilter(pluginId: string): (raw: unknown) => string {
+    const manifest = PluginRegistry.getInstance().getPlugin(pluginId)?.manifest;
+    const domains = manifest ? PluginThoughtSheet.imageDomains(manifest) : [];
+    const lan = !!manifest && manifest.permissions.includes('network.lan');
+    return (raw: unknown): string => PluginThoughtSheet.image(raw, domains, lan);
   }
 
   /** 图片由宿主去取，所以只认插件本来就能访问的网站；没有联网权限时只认内联图片。 */

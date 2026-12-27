@@ -5369,6 +5369,8 @@ struct ReadBookPage {
       },
       onConfigureTapZones: (): void => this.presentTapZoneSettings(),
       onConfigureMenuSlot: (): void => this.openMenuSlotPicker(),
+      onConfigureLayoutElements: (): void => this.openLayoutElementSettings(),
+      onConfigureReplaceRules: (): void => this.openCurrentReaderReplaceRules(),
       onVolumeTurnChange: (checked: boolean): void => this.setReaderVolumeTurnPage(checked),
       onSmartKeyTurnChange: (checked: boolean): void => this.setReaderSmartKeyTurnPage(checked),
       onOrientationChange: (index: number): void => this.setReaderScreenOrientationByIndex(index),
@@ -7435,12 +7437,8 @@ struct ReadBookPage {
             () => this.retryReaderContent()
           )
         }
-        if (!this.isReaderComicModeActive()) {
-          this.readerActionMenuItem(
-            $r('sys.symbol.gearshape'),
-            '阅读设置',
-            () => this.openSettingsPanel()
-          )
+        // 不在朗读时从“阅读设置 › 操作”进；阅读设置本身在底栏，这里不重复。
+        if (this.isTtsSpeaking && !this.isReaderComicModeActive()) {
           this.readerActionMenuItem(
             $r('sys.symbol.speaker_wave_3'),
             '朗读设置',
@@ -7461,11 +7459,13 @@ struct ReadBookPage {
             () => this.openTxtTocRuleDialog()
           )
         }
-        this.readerActionMenuItem(
-          this.isReaderComicModeActive() ? $r('sys.symbol.book') : $r('sys.symbol.rectangle_3_group'),
-          this.isReaderComicModeActive() ? '切换为普通阅读' : '切换为漫画阅读',
-          () => this.toggleReaderComicReadingMode()
-        )
+        if (this.readerComicSwitchUseful()) {
+          this.readerActionMenuItem(
+            this.isReaderComicModeActive() ? $r('sys.symbol.book') : $r('sys.symbol.rectangle_3_group'),
+            this.isReaderComicModeActive() ? '切换为普通阅读' : '切换为漫画阅读',
+            () => this.toggleReaderComicReadingMode()
+          )
+        }
         if (!this.isReaderComicModeActive() && LocalBookService.canUseEpubOriginalLayout(this.book)) {
           this.readerActionMenuItem(
             $r('sys.symbol.doc_text'),
@@ -7473,19 +7473,6 @@ struct ReadBookPage {
             () => this.switchToEpubOriginalLayout()
           )
         }
-        this.readerActionMenuItem(
-          $r('sys.symbol.square_grid_2x2'),
-          '布局元素设置',
-          () => this.openLayoutElementSettings()
-        )
-        this.readerActionMenuItem(
-          $r('sys.symbol.arrow_left_arrow_right'),
-          '替换净化配置',
-          () => this.openCurrentReaderReplaceRules(),
-          true,
-          PluginBookScope.hasItems() || this.visiblePluginMenuActions().length > 0 ||
-            PluginExporterBridge.listExporters().length > 0
-        )
         if (this.book !== null && this.pluginRegistryRevision >= 0 && PluginBookScope.hasItems()) {
           this.readerActionMenuItem(
             $r('sys.symbol.puzzle'),
@@ -12262,6 +12249,12 @@ struct ReadBookPage {
     this.readerComicColorEnabled = color;
     // 还没进过漫画模式时着色引擎没配置，等 initializeReaderComicMode 按同一结果配置。
     if (this.readerComicColorUnsubscribe) this.readerComicColor.setEnabled(this.aiColorManagerEnabled && color);
+  }
+
+  /** 菜单里要不要列“切换为漫画阅读”：纯文字的章节用不上，那时仍可在“阅读设置 › 内容”里切。 */
+  readerComicSwitchUseful(): boolean {
+    return this.isReaderComicModeActive() || this.content.includes(ReaderImageMarker.PREFIX) ||
+      this.readerSourceIndicatesComic();
   }
 
   readerSourceIndicatesComic(): boolean {
@@ -19069,6 +19062,29 @@ struct ReadBookPage {
         buttonTextColor: ThemeRuntime.onAccentColor(),
         onAction: (): void => this.openMenuSlotPicker()
       })
+      ReaderSettingActionRow({
+        title: '布局元素设置',
+        description: '呼出菜单时一起出现的快捷组件，如亮度条',
+        actionText: '设置',
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        buttonColor: this.buttonColor(),
+        buttonTextColor: ThemeRuntime.onAccentColor(),
+        onAction: (): void => this.openLayoutElementSettings()
+      })
+    }
+
+    ReaderSettingGroup({ title: '朗读', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+      ReaderSettingActionRow({
+        title: '朗读设置',
+        description: '倍速、音色和定时',
+        actionText: '打开',
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        buttonColor: this.buttonColor(),
+        buttonTextColor: ThemeRuntime.onAccentColor(),
+        onAction: (): void => this.openTtsSettingsPanel()
+      })
     }
 
     ReaderSettingGroup({ title: '按键翻页', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
@@ -19236,6 +19252,16 @@ struct ReadBookPage {
             }
           })
         }
+        ReaderSettingActionRow({
+          title: '漫画阅读',
+          description: '以图片为主的书没有自动用漫画方式打开时，在这里切换',
+          actionText: '切换',
+          textColor: this.readerPanelTextColor(),
+          subTextColor: this.readerPanelSubTextColor(),
+          buttonColor: this.buttonColor(),
+          buttonTextColor: ThemeRuntime.onAccentColor(),
+          onAction: (): void => this.toggleReaderComicReadingMode()
+        })
       }
     }
 
@@ -19293,8 +19319,10 @@ struct ReadBookPage {
     .constraintSize({ minHeight: 56 })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
+      // 带上本章，规则页顶部能预览效果、开关本书；面板留着，返回时还在这里。
+      this.prepareReaderReplaceRulesContext();
       this.returningFromReaderReplaceRules = true;
-      router.pushUrl({ url: 'pages/ReaderReplaceRules' });
+      router.pushUrl({ url: 'pages/ReaderReplaceRules', params: { previewCurrentChapter: 'true' } });
     })
   }
 

@@ -121,6 +121,8 @@ export struct ReaderComicModeSettingsPanel {
   onTapTurnChange: (checked: boolean) => void = () => {};
   onConfigureTapZones: () => void = () => {};
   onConfigureMenuSlot: () => void = () => {};
+  onConfigureLayoutElements: () => void = () => {};
+  onConfigureReplaceRules: () => void = () => {};
   onVolumeTurnChange: (checked: boolean) => void = () => {};
   onSmartKeyTurnChange: (checked: boolean) => void = () => {};
   onOrientationChange: (index: number) => void = () => {};
@@ -302,6 +304,28 @@ export struct ReaderComicModeSettingsPanel {
         buttonColor: this.colors.buttonColor,
         buttonTextColor: this.colors.buttonTextColor,
         onAction: (): void => this.onConfigureMenuSlot()
+      })
+
+      ReaderSettingActionRow({
+        title: '布局元素设置',
+        description: '呼出菜单时一起出现的快捷组件，如亮度条',
+        actionText: '设置',
+        textColor: this.colors.textColor,
+        subTextColor: this.colors.subTextColor,
+        buttonColor: this.colors.buttonColor,
+        buttonTextColor: this.colors.buttonTextColor,
+        onAction: (): void => this.onConfigureLayoutElements()
+      })
+
+      ReaderSettingActionRow({
+        title: '替换净化配置',
+        description: '章节标题与正文文字的替换规则',
+        actionText: '配置',
+        textColor: this.colors.textColor,
+        subTextColor: this.colors.subTextColor,
+        buttonColor: this.colors.buttonColor,
+        buttonTextColor: this.colors.buttonTextColor,
+        onAction: (): void => this.onConfigureReplaceRules()
       })
 
       ReaderSettingSwitchRow({
