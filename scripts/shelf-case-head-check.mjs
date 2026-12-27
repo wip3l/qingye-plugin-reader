@@ -36,7 +36,8 @@ class BookshelfPage {
     'getLatestReadTileBooks', 'shouldShowShelfCaseGreeting', 'shelfReadProgressKey', 'refreshShelfTypeTabs', 'activeShelfTypeTab',
     'shelfPageKey', 'shelfBaseGroupId', 'pageGroupId', 'pageTypeKey', 'isTileGroupPageKey', 'tileGroupPageKey', 'matchesShelfGroup',
     'shelfBookType', 'shelfCategoryPage', 'shelfBooksForPage', 'applyShelfScope', 'booksForShelfScope', 'isInShelfView', 'setShelfPage',
-    'switchShelfScopeBySelection', 'canSelectShelfPage', 'shelfPageOrder', 'showsShelfScopeTabs', 'isShelfCaseHeroScope',
+    'switchShelfScopeBySelection', 'canSelectShelfPage', 'shelfPageOrder', 'showsShelfScopeTabs', 'hasShelfTypeChoices',
+    'isShelfCaseHeroScope',
     'shelfCoverScope', 'shelfCaseManualRows', 'shelfTileScrollerForPage'])}
 }
 globalThis.api = { BookshelfPage };`), context);

@@ -166,12 +166,12 @@ try {
   assert.match(method('buildReaderPaginationCacheKey'), /this\.readerPlacedStyleIdentity\(chapterIndex, source\)/);
   // “升起”翻页把上一页的贴图留着往回翻时用：正文和分页都没变、只换了样式，也不能再用旧贴图
   const Keys = vm.runInNewContext(stripTypeScriptTypes(`class Keys {
-    ${['readerPlacedStyleIdentity', 'readerLiftPageKey', 'readerLiftUnderKey'].map(method).join('\n')} }; Keys`),
+    ${['readerPlacedStyleIdentity', 'readerWholePageKey', 'readerLiftUnderKey'].map(method).join('\n')} }; Keys`),
   { ReaderStyleRanges: Ranges });
   const reader = new Proxy(new Keys(), { get: (target, name) => name in target ? target[name] :
     name === 'bookUrl' ? 'b' : /^(?:get|is|current|should|readerV2Page$|readerPageCurlSnapshotScale|readerNightImageModeActive|readerInfoBar|readerPageImageSignature)/.test(name) ?
       () => name === 'shouldUseReaderLayoutV2' || (name === 'readerV2Page' && { identity: 'same', annotationStamp: 0 }) : 0 });
-  const keysOf = () => [reader.readerLiftPageKey(3, 0, content), reader.readerLiftUnderKey(3, 0, content)];
+  const keysOf = () => [reader.readerWholePageKey(3, 0, content), reader.readerLiftUnderKey(3, 0, content)];
   Ranges.clear();
   const plain = keysOf();
   const styled = ['k', 'm'].map((key) => {
