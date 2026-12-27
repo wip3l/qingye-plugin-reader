@@ -8,7 +8,7 @@ import { ReadStatsPosterSession, ReadStatsPosterSnapshot } from '../../core/stat
 import { ReadWorkMergeStore } from '../../utils/ReadWorkMergeStore';
 import { AccountSessionStore } from '../../account/AccountSessionStore';
 import { HdsFeedback } from '../../utils/HdsFeedback';
-import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
+import { ReadHistoryOpener } from '../../utils/ReadHistoryOpener';
 import { bookmarkPreviewText } from '../../utils/BookmarkPreviewText';
 import { BookAnnotation } from '../../model/reader/BookAnnotation';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -512,7 +512,9 @@ export struct CarFootprintPage {
     .width('100%')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .accessibilityText(`${item.name}，${this.durationText(item.durationMs)}，占本周 ${Math.round(item.percent)}%`)
-    .onClick(() => this.openRankItem(item))
+    .onClick((): void => {
+      ReadHistoryOpener.open(this.getUIContext(), item);
+    })
   }
 
   @Builder
@@ -585,26 +587,6 @@ export struct CarFootprintPage {
     router.pushUrl({ url: 'pages/ReadBook', params: { bookUrl: bookUrl } }).catch((error: Error) => {
       console.warn('[CarFootprint] 打开书籍失败:', error);
     });
-  }
-
-  /** 不在书架的书交给全局搜索，和手机版足迹页一致。 */
-  openRankItem(item: ReadStatsRank): void {
-    if (item.onShelf && item.bookUrl) {
-      this.openBook(item.bookUrl);
-      return;
-    }
-    const name = (item.name || '').trim();
-    if (!name || name === '书名未留存') {
-      HdsFeedback.showToast('这本书不在本机书架，书名也没有留存');
-      return;
-    }
-    if (!WebParseSettingsStore.enabled()) {
-      HdsFeedback.showToast('这本书不在本机书架');
-      return;
-    }
-    const nonce = AppStorage.get<number>('globalSearchPendingNonce') || 0;
-    AppStorage.setOrCreate('globalSearchPendingKeyword', name);
-    AppStorage.setOrCreate('globalSearchPendingNonce', nonce + 1);
   }
 
   /** 书还在书架上就回到原文；书已删了打开我的摘录。 */

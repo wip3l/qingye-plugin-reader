@@ -27,6 +27,8 @@ import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { ReadStatsPosterSnapshot, ReadStatsPosterSession } from '../core/stats/ReadStatsPosterModel';
 import { ReadStatsSettingsStore } from '../utils/ReadStatsSettingsStore';
+import { ReadHistoryKeeper } from '../utils/ReadHistoryKeeper';
+import { ReadHistoryOpener } from '../utils/ReadHistoryOpener';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
 const STATS_MODES: string[] = ['day', 'week', 'month', 'year', 'all'];
@@ -923,7 +925,7 @@ struct ReadingStatsPage {
       .hitTestBehavior(this.isStatsRowDissolving(item) ? HitTestMode.None : HitTestMode.Default)
       .id(this.statsRowElementId(item.bookKey))
       .onClick((): void => {
-        if (this.selecting) this.toggleSelected(item.bookKey); else this.openShelfBook(item);
+        if (this.selecting) this.toggleSelected(item.bookKey); else ReadHistoryOpener.open(this.getUIContext(), item);
       })
       .gesture(LongPressGesture({ repeat: false }).onAction((event: GestureEvent): void => {
         if (this.selecting) return;
@@ -948,14 +950,6 @@ struct ReadingStatsPage {
       .backgroundColor(this.isRowSelected(item) ? this.accentColor() : Color.Transparent)
       .border({ width: this.isRowSelected(item) ? 0 : 1.5, color: this.subTextColor(), radius: 11 })
       .accessibilityText(this.isRowSelected(item) ? '已选' : '未选')
-  }
-  /** 本机书架上的书按进度回到阅读页；未上架的行已标“本机未上架”，点按不做事。 */
-  openShelfBook(item: ReadStatsRank): void {
-    if (!item.onShelf || !item.bookUrl) return;
-    this.getUIContext().getRouter().pushUrl({ url: 'pages/ReadBook', params: { bookUrl: item.bookUrl } })
-      .catch((error: Error) => {
-        console.error('从阅读统计打开书籍失败:', error);
-      });
   }
   private itemSwipeActions(item: ReadStatsRank): HdsSwipeActionOptions {
     return { icons: [{ icon: new SymbolGlyphModifier($r('sys.symbol.trash')),
@@ -1007,7 +1001,7 @@ struct ReadingStatsPage {
   confirmDeleteItem(item: ReadStatsRank): Promise<void> {
     return this.deleteRows([item], '删除阅读记录',
       `删除“${item.name}”在 ${this.periodTitle()}、${this.deviceTitle()} 范围内已获取的阅读记录？` +
-        '开启同步后会同步删除，尚未上传的其他设备记录不受影响。不会删除书籍。', '记录已删除');
+        '开启同步后会同步删除，尚未上传的其他设备记录不受影响。' + this.deleteScopeNote([item]), '记录已删除');
   }
   confirmDeleteSelected(): Promise<void> {
     const items = this.selectedRows();
@@ -1018,7 +1012,11 @@ struct ReadingStatsPage {
     const books = items.length > 2 ? `${names}等 ${items.length} 本` : names;
     return this.deleteRows(items, `删除 ${items.length} 条阅读记录？`,
       `${books}，共 ${ReadStatsSummary.duration(total)}。只删 ${this.periodTitle()}、${this.deviceTitle()} 范围内已获取的记录，` +
-        '开启同步后会同步删除，尚未上传的其他设备记录不受影响。不会删除书籍。', `已删除 ${items.length} 条记录`);
+        '开启同步后会同步删除，尚未上传的其他设备记录不受影响。' + this.deleteScopeNote(items), `已删除 ${items.length} 条记录`);
+  }
+  private deleteScopeNote(items: ReadStatsRank[]): string {
+    return items.every((item: ReadStatsRank): boolean => item.onShelf) ? '不会删除书籍。' :
+      '不会删除书架上的书；没在书架上的书，记录全部删完后，留着的阅读进度也会清除。';
   }
   /** 单条和多选删除共用：确认后各行一起消散，删完补位、退出多选，再原位重读排名和图表。 */
   private async deleteRows(items: ReadStatsRank[], title: string, message: string, toast: string): Promise<void> {
@@ -1042,6 +1040,9 @@ struct ReadingStatsPage {
           for (const recordBookKey of item.recordBookKeys) {
             await appDb.deleteReadStatsSelection(recordBookKey, range.startKey, range.endKey, deviceId, ownerId);
           }
+          await ReadHistoryKeeper.forgetWithoutRecords(item.recordBookKeys).catch((error: Error): void => {
+            console.warn('清除未上架书籍的阅读进度失败:', error);
+          });
         }
       } finally {
         await fade;

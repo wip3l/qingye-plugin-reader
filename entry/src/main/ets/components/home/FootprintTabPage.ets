@@ -1,4 +1,4 @@
-import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
+import { ReadHistoryOpener } from '../../utils/ReadHistoryOpener';
 import { router } from '@kit.ArkUI';
 import { Bookmark } from '@legado/sourceengine';
 import { appDb, ReadStatsRow } from '../../model/data/AppDatabase';
@@ -970,30 +970,9 @@ export struct FootprintTabPage {
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
     .alignItems(VerticalAlign.Center)
     .accessibilityText(`${item.name}，${item.onShelf ? '' : '本机未上架，'}${ReadStatsSummary.duration(item.durationMs)}，占本周 ${Math.round(item.percent)}%`)
-    .onClick(() => this.openRankItem(item))
-  }
-
-  /**
-   * 书架上的书直接回到阅读页；统计里还有、本机书架没有的（已移出书架、别的设备读的、没加书架就读的）
-   * 按书名发起全局搜索，结果里能看到各规则的版本再决定是否加回书架；网页解析关闭时只提示不在书架。
-   */
-  openRankItem(item: ReadStatsRank): void {
-    if (item.onShelf && item.bookUrl) {
-      this.openBook(item.bookUrl);
-      return;
-    }
-    const name = (item.name || '').trim();
-    if (!name || name === '书名未留存') {
-      HdsFeedback.showToast('这本书不在本机书架，书名也没有留存');
-      return;
-    }
-    if (!WebParseSettingsStore.enabled()) {
-      HdsFeedback.showToast('这本书不在本机书架');
-      return;
-    }
-    const nonce = AppStorage.get<number>('globalSearchPendingNonce') || 0;
-    AppStorage.setOrCreate('globalSearchPendingKeyword', name);
-    AppStorage.setOrCreate('globalSearchPendingNonce', nonce + 1);
+    .onClick((): void => {
+      ReadHistoryOpener.open(this.getUIContext(), item);
+    })
   }
 
   /** 书签摘句卡：大引号 + 原文，下面是书名和章节。 */

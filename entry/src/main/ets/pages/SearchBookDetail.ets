@@ -26,6 +26,7 @@ import { BookCover } from '../components/book/BookCover';
 import { SearchExplorePendingBook } from '../utils/SearchExplorePendingBook';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { PendingTrialBookCleanup } from '../utils/PendingTrialBookCleanup';
+import { ReadHistoryKeeper } from '../utils/ReadHistoryKeeper';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { SearchBookShelfHelper } from '../utils/SearchBookShelfHelper';
 import { ShelfWorkDuplicatePrompt } from '../utils/ShelfWorkDuplicatePrompt';
@@ -2291,6 +2292,7 @@ struct SearchBookDetailPage {
       }
       SearchExplorePendingBook.markPendingAddToShelf(book);
       await db.insertBook(book, 'temporary_read_insert');
+      ReadHistoryKeeper.trimLater();
       this.syncStateFromBook(book);
       this.isInShelf = false;
       this.promptAddToShelfAfterRead = this.promptAddToShelfOnBackFromResult;

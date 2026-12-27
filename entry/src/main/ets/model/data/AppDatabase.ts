@@ -209,6 +209,15 @@ export class ReadStatsSpanRow {
   whole: boolean = false;
 }
 
+/** 没在书架上、但本机还能接着读的一本书：临时书（stored）或只留了续读信息的书。 */
+export class UnshelvedReadBook {
+  bookUrl: string = '';
+  readAt: number = 0;
+  stored: boolean = false;
+  /** 有书签或划线，清理时留着。 */
+  marked: boolean = false;
+}
+
 export class ReadStatsDeviceOption {
   deviceId: string = '';
   deviceName: string = '';
@@ -318,8 +327,19 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     await this.addColumnIfMissing({ table: 'audio_offline_files', column: 'voice', definition: "voice TEXT DEFAULT ''" });
     await this.addColumnIfMissing({ table: 'audio_offline_files', column: 'chapterTitle', definition: "chapterTitle TEXT DEFAULT ''" });
     await this.addColumnIfMissing({ table: 'audio_offline_files', column: 'auto', definition: 'auto INTEGER DEFAULT 0' });
+    await this.createReadResumeTable();
     await this.initDefaultData();
     this.initialized = true;
+  }
+
+  /**
+   * 续读信息：试读后没加书架、或移出书架的网络书，删掉书的记录后只留打开它要用的几项和读到的位置（ReadResume）。
+   * 不直接把书留成临时书：删书时后台还可能有刷新、播放任务拿着旧的书对象回写，书的记录还在就会被写回书架。
+   */
+  private async createReadResumeTable(): Promise<void> {
+    if (!this.store) return;
+    await this.store.executeSql('CREATE TABLE IF NOT EXISTS read_resume_books (bookUrl TEXT PRIMARY KEY, ' +
+      'payload TEXT NOT NULL, readAt INTEGER DEFAULT 0)');
   }
 
   async initWithContext(context: Context): Promise<void> {
@@ -1068,6 +1088,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
     await this.store.insert('books', bucket);
     await BookTimelineTable.inserted(this.store, book, reason);
+    await this.deleteReadResume(book.bookUrl);
     await this.recordBookMutation('insert', reason, book);
     if (book.origin && book.origin !== 'local') {
       CloudSyncChangeTracker.markDataChanged();
@@ -1403,6 +1424,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   async deleteBook(bookUrl: string, reason: string = 'delete_book'): Promise<void> {
     if (!this.store) return;
     const existing = await this.getBook(bookUrl);
+    // 上次移出书架时留的位置作废；这次要不要留由删书前回调决定。
+    await this.deleteReadResume(bookUrl);
     const beforeDelete = AppDatabase.beforeBookDelete;
     if (existing && beforeDelete) {
       try {
@@ -4926,6 +4949,86 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       WHERE bookUrl=? AND dayKey BETWEEN ? AND ? AND deletedAt=0`,
       [Date.now(), bookUrl, startDayKey, endDayKey]);
     CloudSyncChangeTracker.markDataChanged();
+  }
+
+  async saveReadResume(bookUrl: string, payload: string, readAt: number): Promise<void> {
+    if (!this.store || !bookUrl || !payload) return;
+    await this.store.executeSql('INSERT OR REPLACE INTO read_resume_books (bookUrl, payload, readAt) VALUES (?, ?, ?)',
+      [bookUrl, payload, readAt]);
+  }
+
+  async getReadResume(bookUrl: string): Promise<string> {
+    if (!this.store || !bookUrl) return '';
+    const result = await this.store.querySql('SELECT payload FROM read_resume_books WHERE bookUrl = ?', [bookUrl]);
+    try { return result.goToFirstRow() ? result.getString(0) : ''; } finally { result.close(); }
+  }
+
+  /** 清不掉只是多留一条，不能让加书、删书跟着失败。 */
+  async deleteReadResume(bookUrl: string): Promise<void> {
+    if (!this.store || !bookUrl) return;
+    try {
+      await this.store.executeSql('DELETE FROM read_resume_books WHERE bookUrl = ?', [bookUrl]);
+    } catch (error) {
+      console.warn('清除续读信息失败:', error);
+    }
+  }
+
+  /** 这些阅读记录对应的书里，本机还有记录或留了续读信息的，最近读的在前。隐私书不算。 */
+  async getResumableBookUrls(bookKeys: string[]): Promise<string[]> {
+    const urls: string[] = [];
+    if (!this.store || bookKeys.length === 0) return urls;
+    await this.readStatsWriteTask.catch(() => {});
+    const marks = bookKeys.map((): string => '?').join(', ');
+    const result = await this.store.querySql(`SELECT r.bookUrl FROM
+      (SELECT DISTINCT bookUrl FROM read_stats_records WHERE deletedAt = 0 AND bookKey IN (${marks})) r
+      LEFT JOIN books b ON b.bookUrl = r.bookUrl
+      LEFT JOIN read_resume_books s ON s.bookUrl = r.bookUrl
+      WHERE (b.bookUrl IS NOT NULL AND COALESCE(b.isPrivate, 0) = 0) OR (b.bookUrl IS NULL AND s.bookUrl IS NOT NULL)
+      ORDER BY COALESCE(b.durChapterTime, s.readAt, 0) DESC`, bookKeys);
+    try {
+      while (result.goToNextRow()) urls.push(result.getString(0));
+    } finally { result.close(); }
+    return urls;
+  }
+
+  /** 没在书架上、本机还能接着读的网络书，最近读的在前；给了 bookUrls 时只看这些。 */
+  async getUnshelvedReadBooks(bookUrls: string[] = []): Promise<UnshelvedReadBook[]> {
+    const items: UnshelvedReadBook[] = [];
+    if (!this.store) return items;
+    const scope = bookUrls.length > 0 ? `WHERE bookUrl IN (${bookUrls.map((): string => '?').join(', ')})` : '';
+    const result = await this.store.querySql(`SELECT bookUrl, readAt, stored,
+      CASE WHEN stored = 1 AND (EXISTS(SELECT 1 FROM bookmarks k WHERE k.bookUrl = u.bookUrl)
+        OR EXISTS(SELECT 1 FROM book_annotations a WHERE a.bookUrl = u.bookUrl)) THEN 1 ELSE 0 END AS marked
+      FROM (SELECT bookUrl, durChapterTime AS readAt, 1 AS stored FROM books
+          WHERE pendingAddToShelf = 1 AND COALESCE(isPrivate, 0) = 0 AND origin <> 'local'
+        UNION ALL SELECT bookUrl, readAt, 0 AS stored FROM read_resume_books) u
+      ${scope} ORDER BY readAt DESC`, bookUrls);
+    try {
+      while (result.goToNextRow()) {
+        const item = new UnshelvedReadBook();
+        item.bookUrl = result.getString(0);
+        item.readAt = result.getLong(1);
+        item.stored = result.getLong(2) === 1;
+        item.marked = result.getLong(3) === 1;
+        items.push(item);
+      }
+    } finally { result.close(); }
+    return items;
+  }
+
+  /** 这些记录键下，阅读记录已经全部删掉的书。 */
+  async getBookUrlsWithoutReadStats(bookKeys: string[]): Promise<string[]> {
+    const urls: string[] = [];
+    if (!this.store || bookKeys.length === 0) return urls;
+    await this.readStatsWriteTask.catch(() => {});
+    const marks = bookKeys.map((): string => '?').join(', ');
+    const result = await this.store.querySql(`SELECT DISTINCT bookUrl FROM read_stats_records r
+      WHERE bookKey IN (${marks}) AND bookUrl <> '' AND NOT EXISTS (SELECT 1 FROM read_stats_records l
+        WHERE l.bookUrl = r.bookUrl AND l.deletedAt = 0)`, bookKeys);
+    try {
+      while (result.goToNextRow()) urls.push(result.getString(0));
+    } finally { result.close(); }
+    return urls;
   }
 
   async getReadStatsSyncCursor(ownerId: string): Promise<number> {

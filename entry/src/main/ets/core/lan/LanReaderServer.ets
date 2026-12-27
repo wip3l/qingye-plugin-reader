@@ -580,7 +580,7 @@ export class LanReaderServer {
 
   private async booksResponse(): Promise<LanHttpResponse> {
     const books = PrivateShelfStore.publicBooks(await appDb.getAllBooks())
-      .filter((book: Book): boolean => WebParseSettingsStore.visibleBook(book.origin));
+      .filter((book: Book): boolean => !book.pendingAddToShelf && WebParseSettingsStore.visibleBook(book.origin));
     const groups = await appDb.getCustomBookGroups();
     const groupNames = new Map<number, string>();
     const groupOrders = new Map<number, number>();

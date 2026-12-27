@@ -8,6 +8,7 @@ import { CoverUrlNormalizer } from '../utils/CoverUrlNormalizer';
 import { BookIdentity } from '../utils/BookIdentity';
 import { SearchBookShelfHelper } from '../utils/SearchBookShelfHelper';
 import { SearchExplorePendingBook } from '../utils/SearchExplorePendingBook';
+import { ReadHistoryKeeper } from '../utils/ReadHistoryKeeper';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { BookSourceStageRuntimeHost } from '../components/BookSourceStageRuntimeHost';
 import { WebBookFetchRuntimeHost } from '../components/WebBookFetchRuntimeHost';
@@ -475,6 +476,7 @@ struct BookChapterListPage {
         book = this.buildBook();
         SearchExplorePendingBook.markPendingAddToShelf(book);
         await db.insertBook(book, 'chapter_list_insert');
+        ReadHistoryKeeper.trimLater();
       }
       // The reader derives its opening chapter from durChapterIndex alone (see
       // ReadBookEngine.openBookFresh / applyLatestBookState). durChapterPos must be reset
