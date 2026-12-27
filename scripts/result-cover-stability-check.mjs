@@ -19,6 +19,7 @@ function methods(source, names) {
   return vm.runInContext(stripTypeScriptTypes(`({${bodies.join(',')}})`), context);
 }
 const source = read('components/book/SearchBookResultList.ets');
+vm.runInContext(stripTypeScriptTypes(source.match(/export function searchResultKeyOf[\s\S]*?\n}/)[0].replace('export ', '')), context);
 const dataSourceCode = source.slice(source.indexOf('class SearchBookResultDataSource'), source.indexOf('@Component'));
 const dataSource = vm.runInContext(stripTypeScriptTypes(`${dataSourceCode}\nnew SearchBookResultDataSource()`), context);
 let reloads = 0;

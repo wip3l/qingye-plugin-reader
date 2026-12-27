@@ -93,6 +93,7 @@ assert.equal(files.length, filesBeforeDisabled, 'hidden covers need no preparati
 
 // Exercise the actual component queue with slow, out-of-order and stale completions.
 const listSource = read('components/book/SearchBookResultList.ets');
+vm.runInContext(stripTypeScriptTypes(listSource.match(/export function searchResultKeyOf[\s\S]*?\n}/)[0].replace('export ', '')), context);
 function methods(names) {
   return vm.runInContext(stripTypeScriptTypes(`({${names.map(name => {
     const start = listSource.indexOf(`  ${name}(`); assert.ok(start >= 0, name);

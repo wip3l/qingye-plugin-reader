@@ -5,7 +5,10 @@ import { BookSource, SearchBook, SearchKeyword, BookTypeSupport } from '@legado/
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { SearchCoordinator, SearchCallback, SearchProgress } from '../../core/book/SearchCoordinator';
 import { CategorySwipePager } from './CategorySwipePager';
-import { SearchBookResultList } from '../../components/book/SearchBookResultList';
+import { SearchBookResultList, searchResultElementId, searchResultKeyOf } from '../../components/book/SearchBookResultList';
+import { SearchSourceActionController, SearchSourceActionLayer } from './SearchSourceActionLayer';
+import { SearchResultSources } from '../../core/book/SearchResultSources';
+import { SearchSourceRemoval, SearchSourceRemovalEntry } from '../../utils/SearchSourceRemoval';
 import { SearchResultLoading } from '../book/SearchResultLoading';
 import { ResultArrivalTracker } from '../../utils/ResultArrivalTracker';
 import { SearchSourceSheet, SearchSourceSheetSession, confirmDiscardSearchSourceChanges } from './SearchSourceSheet';
@@ -83,6 +86,11 @@ export struct SearchPage {
   /** 正在消散的搜索记录，见 ListDissolve。 */
   @State dissolvingHistory: string[] = [];
   @State deleteParticleBursts: DeleteParticleBurst[] = [];
+  /** 正在消散的结果（刚禁用或删除了它们的书源）。 */
+  @State dissolvingResults: string[] = [];
+  /** 因为书源刚被禁用或删除而不显示的结果条数。 */
+  @State removedResultCount: number = 0;
+  @StorageProp('searchResultSourcesRevision') @Watch('onResultSourcesChanged') resultSourcesRevision: number = 0;
   @State searchHistoryExpanded: boolean = false;
   @State searchHistoryEditing: boolean = false;
   @State showSearchHistoryDropdown: boolean = false;
@@ -149,6 +157,11 @@ export struct SearchPage {
   @StorageLink('appLightButtonColor') appLightButtonColor: string = '#007DFF';
   @StorageLink('appDarkButtonColor') appDarkButtonColor: string = '#3F8CFF';
   private coordinator: SearchCoordinator | null = null;
+  /** 搜到的全部结果；searchResults 是去掉已禁用、已删除书源后显示的那些。 */
+  private allSearchResults: SearchBook[] = [];
+  private sourceActions: SearchSourceActionController = new SearchSourceActionController();
+  /** 搜索正常结束且有结果时，状态行末尾的补充说明；其他时候为空，去掉书源后据此决定要不要改写条数。 */
+  private foundStatusNote: string | null = null;
   private hasInitialized: boolean = false;
   private shelfStatusVersion: number = 0;
   private shelfSyncRunning: boolean = false;
@@ -276,10 +289,71 @@ export struct SearchPage {
   }
 
   onSearchAggregationChanged(): void {
-    this.applySearchResultsSnapshot(this.searchResults);
+    this.applySearchResultsSnapshot(this.allSearchResults);
   }
 
-  applySearchResultsSnapshot(books: SearchBook[]): void {
+  /** 在这一页或同名结果页禁用、删除了书源，或者撤销了：重新筛一遍结果，条数跟着改。 */
+  onResultSourcesChanged(): void {
+    if (this.allSearchResults.length === 0) return;
+    this.applySearchResultsSnapshot(this.allSearchResults);
+    if (this.foundStatusNote !== null && !this.isSearching) {
+      this.statusMessage = `${this.searchFoundText()}${this.foundStatusNote}`;
+    }
+  }
+
+  searchFoundText(): string {
+    const total = this.searchResults.length;
+    if (total === 0) return '搜索完成，去掉书源后没有剩下的结果';
+    const groups = this.searchExploreAggregateResults ?
+      SearchResultAggregationStore.aggregate(this.searchResults).length : total;
+    return groups < total ? `搜索完成，共找到 ${total} 个结果，聚合为 ${groups} 组` : `搜索完成，共找到 ${total} 本书`;
+  }
+
+  openResultSourceActions(book: SearchBook, x: number, y: number): void {
+    const members = book.aggregationCount > 1 && book.aggregationKey ?
+      SearchResultAggregationStore.members(this.searchResults, book.aggregationKey) : [book];
+    this.hideKeyboard();
+    this.sourceActions.open(book.name, members, x, y);
+  }
+
+  /** 只出自这个书源的结果播完消散再拿掉；聚合里还有其他书源的只是少几条。 */
+  async removeSourceResults(url: string): Promise<void> {
+    const kept: Set<string> = new Set<string>();
+    for (const book of this.searchResults) {
+      if (book.origin !== url) kept.add(SearchResultAggregationStore.keyOf(book));
+    }
+    const keys = this.displayedSearchResults.filter((book: SearchBook): boolean =>
+      book.aggregationKey ? !kept.has(book.aggregationKey) : book.origin === url)
+      .map((book: SearchBook): string => searchResultKeyOf(book));
+    const scope = this.usesSearchCategoryPager() ? this.effectiveSearchCategory() : '';
+    await ListDissolve.fadeOutBatch(this.getUIContext(), keys, (batch: string[]): void => {
+      this.dissolvingResults = [...this.dissolvingResults, ...batch];
+    }, ListDissolve.particles('search_page_root', [this.accentColor(), this.primaryTextColor(), this.subTextColor()],
+      (key: string): string => searchResultElementId(scope, key),
+      (): DeleteParticleBurst[] => this.deleteParticleBursts,
+      (bursts: DeleteParticleBurst[]): void => { this.deleteParticleBursts = bursts; }));
+    ListDissolve.commit(this.getUIContext(), (): void => SearchResultSources.hide(url), (): void => {
+      this.dissolvingResults = ListDissolve.without(this.dissolvingResults, keys);
+    });
+  }
+
+  /** 换了搜索范围或开始新一轮搜索：旧结果和刚去掉的书源都不再记着，撤销胶囊也收起。 */
+  forgetSearchResults(): void {
+    this.allSearchResults = [];
+    this.searchResults = [];
+    this.displayedSearchResults = [];
+    this.searchCategoryCounts = [0, 0, 0, 0];
+    this.removedResultCount = 0;
+    this.foundStatusNote = null;
+    SearchResultSources.reset();
+    SearchSourceRemoval.dismiss();
+  }
+
+  applySearchResultsSnapshot(allBooks: SearchBook[]): void {
+    this.allSearchResults = allBooks;
+    SearchResultSources.track(allBooks);
+    const books = SearchResultSources.visible(allBooks);
+    this.removedResultCount = allBooks.length - books.length;
     // Record both identities so toggling aggregation never turns old books into new arrivals.
     const arrivalKeys: string[] = [];
     for (const book of books) {
@@ -352,7 +426,7 @@ export struct SearchPage {
   selectSearchCategory(category: string): void {
     if (category === this.effectiveSearchCategory()) return;
     this.searchResultCategory = category;
-    this.applySearchResultsSnapshot(this.searchResults);
+    this.applySearchResultsSnapshot(this.allSearchResults);
     // 平铺分类保留各自的位置，进入时由结果列表对齐共享顶栏；列表模式仍从头展示。
     if (this.searchResultLayout !== 'grid') this.searchResultScroller.scrollToIndex(0);
   }
@@ -613,7 +687,10 @@ export struct SearchPage {
 
   pruneSearchSourceSelection(): void {
     if (this.isAllSearchSourcesSelected() || this.isNoSearchSourcesSelected()) return;
-    const selected = this.selectedSourceUrls().filter((url: string): boolean => this.searchSourceUrlSet.has(url));
+    // 刚去掉、还能撤销的书源先留在自选里，撤销后仍在范围内。
+    const undoable = SearchSourceRemoval.pending().map((entry: SearchSourceRemovalEntry): string => entry.url);
+    const selected = this.selectedSourceUrls().filter((url: string): boolean =>
+      this.searchSourceUrlSet.has(url) || undoable.includes(url));
     const normalized = selected.length > 0 ? selected.join('\n') : this.NO_SOURCES_SELECTED;
     if (normalized !== this.selectedSourceUrlsRaw) {
       this.selectedSourceUrlsRaw = normalized;
@@ -642,9 +719,7 @@ export struct SearchPage {
     this.coordinator?.cancel();
     this.coordinator = null;
     this.isSearching = false;
-    this.searchResults = [];
-    this.displayedSearchResults = [];
-    this.searchCategoryCounts = [0, 0, 0, 0];
+    this.forgetSearchResults();
     this.searchResultKeySet.clear();
     this.showResult = false;
     this.statusMessage = '';
@@ -778,6 +853,14 @@ export struct SearchPage {
       if (this.deleteParticleBursts.length > 0) {
         DeleteParticleLayer({ bursts: this.deleteParticleBursts })
       }
+
+      SearchSourceActionLayer({
+        layerId: 'search_page_source_actions',
+        controller: this.sourceActions,
+        bottomInset: this.navBarHeight,
+        active: this.isActive,
+        removeResults: (url: string): Promise<void> => this.removeSourceResults(url)
+      })
     }
     .id('search_page_root')
     .width('100%')
@@ -852,6 +935,11 @@ export struct SearchPage {
         onToggleShelf: (book: SearchBook) => {
           this.toggleSearchBookShelf(book);
         },
+        onLongPressBook: (book: SearchBook, x: number, y: number) => {
+          this.openResultSourceActions(book, x, y);
+        },
+        dissolvingKeys: this.dissolvingResults,
+        elementScope: category,
         onListScroll: (delta: number, offset: number) => {
           if (!category || category === this.effectiveSearchCategory()) this.onSearchListScroll(delta, offset);
         },
@@ -866,13 +954,13 @@ export struct SearchPage {
       .layoutWeight(1)
     } else if (this.showResult && this.searchBooksForCategory(category).length === 0) {
       Column({ space: AppSpacing.LG }) {
-        Text(this.searchResults.length > 0 ? '该类型下没有结果' :
+        Text(this.searchResults.length > 0 ? '该类型下没有结果' : this.removedResultCount > 0 ? '去掉书源后没有剩下的结果' :
           (this.searchSite ? `没有书源按“${this.searchSite}”找到这本书` : '未找到相关书籍'))
           .fontSize(AppFontSize.BODY_LARGE)
           .fontColor(this.subTextColor())
           .textAlign(TextAlign.Center)
           .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
-        if (this.searchResults.length === 0 && this.searchSite) {
+        if (this.searchResults.length === 0 && this.removedResultCount === 0 && this.searchSite) {
           // “@源站”要靠书源配合：说清楚对哪些书源有效，再给一条去掉源站重搜的路。
           Text(`“@${this.searchSite}”只对认得源站的聚合书源，和名字里带“${this.searchSite}”的书源有效`)
             .fontSize(AppFontSize.BODY)
@@ -923,7 +1011,7 @@ export struct SearchPage {
       this.coordinator?.cancel();
       this.coordinator = null;
       this.isSearching = false;
-      this.applySearchResultsSnapshot(this.searchResults);
+      this.applySearchResultsSnapshot(this.allSearchResults);
       this.statusMessage = '搜索已停止';
     } else {
       this.showSearchHistoryDropdown = false;
@@ -1598,9 +1686,7 @@ export struct SearchPage {
     this.isSearching = false;
     this.singleSourceSearchUrl = '';
     this.singleSourceSearchName = '';
-    this.searchResults = [];
-    this.displayedSearchResults = [];
-    this.searchCategoryCounts = [0, 0, 0, 0];
+    this.forgetSearchResults();
     this.searchResultKeySet.clear();
     this.showResult = false;
     this.statusMessage = '';
@@ -1643,10 +1729,8 @@ export struct SearchPage {
     this.resultArrivalTracker.reset();
     this.isSearching = true;
     this.showResult = true;
-    this.searchResults = [];
+    this.forgetSearchResults();
     this.relevanceFilteredCount = 0;
-    this.displayedSearchResults = [];
-    this.searchCategoryCounts = [0, 0, 0, 0];
     // 新一轮搜索从完整顶栏开始，不沿用上一轮结果滚动留下的收起量。
     this.searchHeaderCollapse = 0;
     this.searchHeaderBackdropReveal = 0;
@@ -1714,7 +1798,7 @@ export struct SearchPage {
           this.applySearchResultsSnapshot(p.results);
           this.rebuildSearchResultKeys(p.results);
         } else if (p.deltaResults && p.deltaResults.length > 0) {
-          this.applySearchResultsSnapshot(this.appendSearchResults(this.searchResults, p.deltaResults));
+          this.applySearchResultsSnapshot(this.appendSearchResults(this.allSearchResults, p.deltaResults));
         }
         if (this.showSearchProgress) {
           this.statusMessage = p.status;
@@ -1728,7 +1812,7 @@ export struct SearchPage {
         if (p.finished) {
           this.isSearching = false;
           // 结束后分段的回退规则生效，按最终状态重排一次。
-          this.applySearchResultsSnapshot(this.searchResults);
+          this.applySearchResultsSnapshot(this.allSearchResults);
         }
       };
 
@@ -1748,18 +1832,16 @@ export struct SearchPage {
       if (!this.showSearchProgress || !this.isSearching) {
         const failureReason = coordinator.getLastFailureReason();
         this.relevanceFilteredCount = allBooks.length === 0 ? coordinator.getRelevanceFilteredCount() : 0;
-        const groupCount = this.searchExploreAggregateResults ?
-          SearchResultAggregationStore.aggregate(allBooks).length : allBooks.length;
-        const resultText = allBooks.length > 0 ?
-          (groupCount < allBooks.length ?
-            `搜索完成，共找到 ${allBooks.length} 个结果，聚合为 ${groupCount} 组` :
-            `搜索完成，共找到 ${allBooks.length} 本书`) :
+        const note = verifyUrl ? '；有书源需要网页验证' : '';
+        // 之后再去掉书源或撤销时，按剩下的结果重写这一行。
+        this.foundStatusNote = allBooks.length > 0 ? note : null;
+        const resultText = allBooks.length > 0 ? this.searchFoundText() :
           (failureReason ? `搜索完成：${failureReason}` :
             (this.relevanceFilteredCount > 0 ?
               `搜索完成：书源返回了 ${this.relevanceFilteredCount} 条结果，但书名和作者都不匹配「${keyword}」` :
               (this.searchSite ? `搜索完成，没有书源按“${this.searchSite}”找到「${keyword}」` :
                 '搜索完成，未找到相关书籍')));
-        this.statusMessage = verifyUrl ? `${resultText}；有书源需要网页验证` : resultText;
+        this.statusMessage = `${resultText}${note}`;
       }
     } catch (e) {
       if (sessionId !== this.searchSessionId || this.coordinator !== activeCoordinator) {

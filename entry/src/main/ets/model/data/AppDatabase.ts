@@ -2649,6 +2649,66 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     this.markBookSourcesChanged(!bookSourceUrl.startsWith('plugin://'));
   }
 
+  /** 删掉书源并交回整行原始数据，撤销时用 putBackBookSource 原样写回；锁定或不存在时返回空。 */
+  async takeBookSource(bookSourceUrl: string): Promise<relationalStore.ValuesBucket | null> {
+    if (!this.store || !bookSourceUrl || await this.isBookSourceLocked(bookSourceUrl)) return null;
+    const predicates = new relationalStore.RdbPredicates('book_sources');
+    predicates.equalTo('bookSourceUrl', bookSourceUrl);
+    const resultSet = await this.store.query(predicates, []);
+    let row: relationalStore.ValuesBucket | null = null;
+    try {
+      if (resultSet.goToFirstRow()) row = resultSet.getRow();
+    } finally {
+      resultSet.close();
+    }
+    if (row) await this.deleteBookSource(bookSourceUrl);
+    return row;
+  }
+
+  /** 写回 takeBookSource 取走的那一行，排序、置顶、登录信息和加入时间都不变；期间又导入了同一地址的就留新的。 */
+  async putBackBookSource(row: relationalStore.ValuesBucket): Promise<void> {
+    if (!this.store) return;
+    await this.store.insert('book_sources', row, relationalStore.ConflictResolution.ON_CONFLICT_IGNORE);
+    this.markBookSourcesChanged();
+  }
+
+  async getLockedBookSourceUrls(): Promise<string[]> {
+    if (!this.store) return [];
+    const predicates = new relationalStore.RdbPredicates('book_sources');
+    predicates.equalTo('isLocked', 1);
+    const resultSet = await this.store.query(predicates, ['bookSourceUrl']);
+    const urls: string[] = [];
+    try {
+      while (resultSet.goToNextRow()) {
+        urls.push(resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl')));
+      }
+    } finally {
+      resultSet.close();
+    }
+    return urls;
+  }
+
+  /** 书架上用着这个书源的书，最近读的在前；只取书名和是否隐私。 */
+  async getShelfBooksUsingSource(bookSourceUrl: string): Promise<Book[]> {
+    if (!this.store || !bookSourceUrl) return [];
+    const predicates = new relationalStore.RdbPredicates('books');
+    predicates.equalTo('origin', bookSourceUrl);
+    predicates.orderByDesc('durChapterTime');
+    const resultSet = await this.store.query(predicates, ['name', 'isPrivate']);
+    const books: Book[] = [];
+    try {
+      while (resultSet.goToNextRow()) {
+        const book = new Book();
+        book.name = this.getStringColumn(resultSet, 'name');
+        book.isPrivate = this.getLongColumn(resultSet, 'isPrivate') === 1;
+        books.push(book);
+      }
+    } finally {
+      resultSet.close();
+    }
+    return books;
+  }
+
   async deleteBookSourceForSync(bookSourceUrl: string): Promise<void> {
     if (!this.store || !bookSourceUrl) return;
     const predicates = new relationalStore.RdbPredicates('book_sources');

@@ -1392,6 +1392,8 @@ export struct BookshelfPage {
     }).catch((error: Error): void => {
       console.warn('书架载入替换净化规则失败:', error);
     });
+    // 车机布局切到书架才建这一页，请求换源时还没有人监听。
+    this.onBatchSwitchRequest();
   }
 
   onShelfTitleRulesChanged(): void {
@@ -19053,12 +19055,22 @@ export struct BookshelfPage {
         (this.shelfScope === 'private' || !book.isPrivate));
   }
 
-  /** 数据备份页导入完成后请求自动换源：书源不在本机的书，加上已标失败的书。 */
+  /**
+   * 其他页面请求自动换源。数据备份页导入完成后：书源不在本机的书，加上已标失败的书；
+   * 搜索结果里删书源前选了“先换源”：用着那个书源的书，隐私书只在隐私书架里换（进度清单会列出书名）。
+   */
   onBatchSwitchRequest(): void {
     if (this.shelfBatchSwitchRequest <= 0) return;
     this.shelfBatchSwitchRequest = 0;
+    const origin = AppStorage.get<string>('shelfBatchSwitchOrigin') || '';
+    AppStorage.setOrCreate('shelfBatchSwitchOrigin', '');
     const collect = async (): Promise<void> => {
       await this.loadBooks();
+      if (origin) {
+        this.startBatchSourceSwitch(this.allBooks.filter((book: Book): boolean =>
+          book.origin === origin && (this.shelfScope === 'private' || !book.isPrivate)), origin);
+        return;
+      }
       const db = AppDatabase.getInstance();
       await db.initWithContext(getContext(this));
       const known = await db.getBookSourceAddedTimes();
@@ -19069,8 +19081,8 @@ export struct BookshelfPage {
     collect().catch((e: Error) => console.error('准备批量换源失败:', e));
   }
 
-  /** 给一批书自动找新书源并换过去；进度在胶囊里，点开是清单。 */
-  async startBatchSourceSwitch(books: Book[]): Promise<void> {
+  /** 给一批书自动找新书源并换过去；进度在胶囊里，点开是清单。avoidOrigin 是不要再换到的书源。 */
+  async startBatchSourceSwitch(books: Book[], avoidOrigin: string = ''): Promise<void> {
     if (this.batchSwitchRunning) {
       HdsFeedback.showToast('正在自动换源');
       return;
@@ -19090,6 +19102,7 @@ export struct BookshelfPage {
         this.shelfRefreshFailures = this.shelfRefreshFailures.filter((item: ShelfRefreshFailure): boolean =>
           item.book.bookUrl !== previousUrl);
       });
+    runner.avoidOrigin = avoidOrigin;
     this.batchSwitch = runner;
     this.batchSwitchActive = true;
     this.batchSwitchRunning = true;

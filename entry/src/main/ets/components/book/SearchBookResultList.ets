@@ -16,8 +16,11 @@ import { PreparedResultCover, ResultCoverOptions, ResultCoverPreparation } from 
 import { ExploreRankStyle } from '../../utils/ExploreRankStyle';
 import { SearchChineseScriptRuntime } from '../../core/book/SearchChineseScriptRuntime';
 import { SearchResultAggregationStore } from '../../utils/SearchResultAggregationStore';
+import { ListDissolve } from '../../utils/ListDissolve';
 
 export type SearchBookAction = (book: SearchBook) => void;
+/** 长按结果；坐标是手指相对窗口的位置。 */
+export type SearchBookPressAction = (book: SearchBook, x: number, y: number) => void;
 
 /** 按序显示时，前一项封面最多等这么久，超时就先用 BookCover 自己加载的封面显示出来。 */
 const ORDERED_REVEAL_WAIT_MS: number = 800;
@@ -25,6 +28,20 @@ const ORDERED_REVEAL_WAIT_MS: number = 800;
 const PREFETCH_LIST_ITEMS: number = 8;
 /** 平铺模式按行预取，离末尾还剩这么多行就请求。 */
 const PREFETCH_GRID_ROWS: number = 3;
+const LONG_PRESS_MS: number = 500;
+/** 页面不用长按时把时长设得按不到，按久了松手仍算点开。 */
+const LONG_PRESS_OFF_MS: number = 3600000;
+
+/** 结果在列表里的稳定身份：聚合后按组，单条按书源与地址。 */
+export function searchResultKeyOf(book: SearchBook): string {
+  if (book.aggregationKey) return `aggregation:${book.aggregationKey}`;
+  return SearchBookShelfHelper.keyOf(book) || JSON.stringify([book.origin, book.bookUrl, book.name]);
+}
+
+/** 结果卡片的元素 id，消散时按它找位置。分类翻页时相邻页有同一本书，用 scope 区分。 */
+export function searchResultElementId(scope: string, key: string): string {
+  return `search_result_${scope}_${key}`;
+}
 
 /** 页面会话保留已准备好的封面 URI，不持有解码位图。 */
 export class ResultCoverCache {
@@ -62,9 +79,34 @@ class SearchBookResultDataSource implements IDataSource {
       for (const listener of this.listeners) listener.onDatasetChange([operation]);
       return;
     }
+    const removals = force ? [] : this.removalsFrom(previous, keys);
+    if (removals.length > 0) {
+      // 只是少了几项（去掉一个书源的结果）：按删除通知，留下的项不重建，随补位动画滑上来。
+      for (const listener of this.listeners) listener.onDatasetChange(removals);
+      return;
+    }
     // 同一个数据源只能用 onDatasetChange 一套接口：上面追加已经用了它，整表重载也必须走 RELOAD，
     // 再调 onDataReloaded 会在下一次通知时抛 401（书架状态变化等强制重载时崩溃）。
     for (const listener of this.listeners) listener.onDatasetChange([{ type: DataOperationType.RELOAD }]);
+  }
+
+  /** keys 正好是 previous 去掉几项时，给出这些删除（序号按删除前算）；全部去掉或顺序有变时返回空。 */
+  private removalsFrom(previous: string[], keys: string[]): DataDeleteOperation[] {
+    if (keys.length === 0 || keys.length >= previous.length) return [];
+    const operations: DataDeleteOperation[] = [];
+    let kept = 0;
+    let start = -1;
+    for (let index = 0; index <= previous.length; index++) {
+      const stays = index < previous.length && kept < keys.length && previous[index] === keys[kept];
+      if (stays) kept++;
+      if (!stays && index < previous.length) {
+        if (start < 0) start = index;
+      } else if (start >= 0) {
+        operations.push({ type: DataOperationType.DELETE, index: start, count: index - start });
+        start = -1;
+      }
+    }
+    return kept === keys.length ? operations : [];
   }
 }
 
@@ -199,6 +241,11 @@ export struct SearchBookResultList {
   onReadBook: SearchBookAction = (_book: SearchBook) => {};
   onToggleShelf: SearchBookAction = (_book: SearchBook) => {};
   onNeedMetadata: SearchBookAction = (_book: SearchBook) => {};
+  /** 传了才响应长按。 */
+  onLongPressBook: SearchBookPressAction | undefined = undefined;
+  /** 正在消散的结果（searchResultKeyOf），见 ListDissolve。 */
+  @Prop dissolvingKeys: string[] = [];
+  elementScope: string = '';
   claimArrival: (book: SearchBook) => number = (_book: SearchBook): number => -1;
   onResultReady: SearchBookAction = (_book: SearchBook): void => {};
   onReachEnd: () => void = () => {};
@@ -689,9 +736,16 @@ export struct SearchBookResultList {
     // 单帧 12ms 左右，悬浮底栏取模糊底图前还得先把这些全部提交一遍。整格缓存成一张图后真机降到 7ms 左右，
     // 投影也在缓存里；封面解码完淡入、角标变化时渲染服务会自己重建。
     .renderGroup(true)
+    .id(searchResultElementId(this.elementScope, key))
+    .opacity(ListDissolve.opacity(this.isDissolving(key)))
+    .scale(ListDissolve.scale(this.isDissolving(key)))
+    .blur(ListDissolve.blur(this.isDissolving(key)))
+    .hitTestBehavior(this.isDissolving(key) ? HitTestMode.None : HitTestMode.Default)
     .onClick(() => {
       this.onOpenBook(this.resultBook(key));
     })
+    .gesture(LongPressGesture({ repeat: false, duration: this.longPressDuration() })
+      .onAction((event: GestureEvent) => this.pressBook(key, event)))
     .onAppear(() => {
       if (this.resultBook(key).aggregationCount <= 1 &&
         !this.safeText(this.resultBook(key).author, '')) {
@@ -1116,15 +1170,35 @@ export struct SearchBookResultList {
     .clip(true)
     .border({ width: this.itemBorderWidth, color: this.itemBorderColor })
     .shadow({ radius: 10, color: this.shadowColor, offsetX: 0, offsetY: 4 })
+    .id(searchResultElementId(this.elementScope, key))
+    .opacity(ListDissolve.opacity(this.isDissolving(key)))
+    .scale(ListDissolve.scale(this.isDissolving(key)))
+    .blur(ListDissolve.blur(this.isDissolving(key)))
+    .hitTestBehavior(this.isDissolving(key) ? HitTestMode.None : HitTestMode.Default)
     .onClick(() => {
       this.onOpenBook(this.resultBook(key));
     })
+    .gesture(LongPressGesture({ repeat: false, duration: this.longPressDuration() })
+      .onAction((event: GestureEvent) => this.pressBook(key, event)))
     .onAppear(() => {
       if (this.resultBook(key).aggregationCount <= 1 &&
         !this.safeText(this.resultBook(key).author, '')) {
         this.onNeedMetadata(this.resultBook(key));
       }
     })
+  }
+
+  isDissolving(key: string): boolean {
+    return this.dissolvingKeys.length > 0 && this.dissolvingKeys.includes(key);
+  }
+
+  longPressDuration(): number {
+    return this.onLongPressBook ? LONG_PRESS_MS : LONG_PRESS_OFF_MS;
+  }
+
+  pressBook(key: string, event: GestureEvent): void {
+    const finger = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    if (this.onLongPressBook && finger) this.onLongPressBook(this.resultBook(key), finger.globalX, finger.globalY);
   }
 
   private toggleShelfFromSwipe(book: SearchBook): void {
@@ -1346,11 +1420,7 @@ export struct SearchBookResultList {
   }
 
   itemKey(book: SearchBook): string {
-    if (book.aggregationKey) {
-      return `aggregation:${book.aggregationKey}`;
-    }
-    const key = SearchBookShelfHelper.keyOf(book);
-    return key || JSON.stringify([book.origin, book.bookUrl, book.name]);
+    return searchResultKeyOf(book);
   }
 
   listItemKey(book: SearchBook): string {

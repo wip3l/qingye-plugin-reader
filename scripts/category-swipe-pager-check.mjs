@@ -93,6 +93,9 @@ vm.runInContext(stripTypeScriptTypes(read('core/book/ChangeSourceAuthorMatch.ts'
 const storeSource = read('utils/SearchResultAggregationStore.ets')
   .replace(/^import .*;\r?\n/gm, '').replace(/export class /g, 'class ');
 vm.runInContext(stripTypeScriptTypes(storeSource), context);
+context.AppStorage = { get: () => 0, setOrCreate() {} };
+vm.runInContext(`${stripTypeScriptTypes(read('core/book/SearchResultSources.ts')
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''))}\nglobalThis.SearchResultSources = SearchResultSources;`, context);
 const search = methods('SearchPage', [
   'applySearchResultsSnapshot', 'searchCategoryCount', 'effectiveSearchCategory',
   'searchCategoryChips', 'searchBooksForCategory', 'searchCategoryScroller'

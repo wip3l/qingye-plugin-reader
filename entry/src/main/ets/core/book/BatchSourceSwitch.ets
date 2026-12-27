@@ -58,6 +58,8 @@ export class BatchSourceSwitch {
   private scopeSourceCount: number = 0;
   /** 范围内的启用书源，按形态挑书源时用。 */
   private scopeSources: BookSource[] = [];
+  /** 正要删掉的书源：不换到它名下的其他结果（聚合书源的其他站）上。 */
+  avoidOrigin: string = '';
 
   constructor(context: Context, books: Book[], onChanged: () => void,
     onSwitched: (previousUrl: string, book: Book) => void) {
@@ -123,8 +125,11 @@ export class BatchSourceSwitch {
 
   /** 只搜可能出这本书形态的书源；一个都挑不出来时照旧搜全部。 */
   private sourcesFor(book: Book): BookSource[] | undefined {
-    const kept = SourceFormProfile.split(this.scopeSources, [BookTypeSupport.mediaCategoryOf(book)]).kept;
-    return kept.length > 0 && kept.length < this.scopeSources.length ? kept : undefined;
+    const usable = this.avoidOrigin ? this.scopeSources.filter((source: BookSource): boolean =>
+      source.bookSourceUrl !== this.avoidOrigin) : this.scopeSources;
+    const kept = SourceFormProfile.split(usable, [BookTypeSupport.mediaCategoryOf(book)]).kept;
+    if (kept.length > 0 && kept.length < this.scopeSources.length) return kept;
+    return usable.length > 0 && usable.length < this.scopeSources.length ? usable : undefined;
   }
 
   private update(item: BatchSwitchItem, state: number, detail: string): void {
@@ -195,7 +200,9 @@ export class BatchSourceSwitch {
     }
   }
 
-  private eligibleOf(book: Book, candidates: SearchBook[]): SearchBook[] {
+  private eligibleOf(book: Book, found: SearchBook[]): SearchBook[] {
+    const candidates = this.avoidOrigin ? found.filter((candidate: SearchBook): boolean =>
+      candidate.origin !== this.avoidOrigin) : found;
     return BatchSourceSwitchPolicy.eligible(book.author,
       candidates.map((candidate: SearchBook): string => candidate.author || ''), this.fold)
       .map((index: number): SearchBook => candidates[index]);

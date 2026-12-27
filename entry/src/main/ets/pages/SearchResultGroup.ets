@@ -1,6 +1,10 @@
 import { router } from '@kit.ArkUI';
 import { SearchBook } from '@legado/sourceengine';
-import { SearchBookResultList } from '../components/book/SearchBookResultList';
+import { SearchBookResultList, searchResultElementId, searchResultKeyOf } from '../components/book/SearchBookResultList';
+import { SearchSourceActionController, SearchSourceActionLayer } from '../components/home/SearchSourceActionLayer';
+import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/DeleteParticles';
+import { SearchResultSources } from '../core/book/SearchResultSources';
+import { ListDissolve } from '../utils/ListDissolve';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { SearchResultAggregationStore, SearchResultGroupSnapshot } from '../utils/SearchResultAggregationStore';
 import { SearchBookShelfChange, SearchBookShelfHelper } from '../utils/SearchBookShelfHelper';
@@ -26,6 +30,13 @@ struct SearchResultGroupPage {
   @State groupTitle: string = '同名书籍';
   @State shelfBookKeys: string[] = [];
   @State busyBookKeys: string[] = [];
+  /** 正在消散的结果（刚禁用或删除了它们的书源）。 */
+  @State dissolvingResults: string[] = [];
+  @State deleteParticleBursts: DeleteParticleBurst[] = [];
+  @StorageProp('searchResultSourcesRevision') @Watch('onResultSourcesChanged') resultSourcesRevision: number = 0;
+  /** 这一组的全部结果；books 是去掉已禁用、已删除书源后显示的那些。 */
+  private allBooks: SearchBook[] = [];
+  private sourceActions: SearchSourceActionController = new SearchSourceActionController();
   private token: string = '';
   private scroller: ListScroller = new ListScroller();
 
@@ -69,9 +80,13 @@ struct SearchResultGroupPage {
           bottomPadding: 20 + this.navBarHeight,
           onOpenBook: (book: SearchBook) => this.openBook(book),
           onReadBook: (book: SearchBook) => this.readBook(book),
-          onToggleShelf: (book: SearchBook) => this.toggleShelf(book)
+          onToggleShelf: (book: SearchBook) => this.toggleShelf(book),
+          onLongPressBook: (book: SearchBook, x: number, y: number) =>
+            this.sourceActions.open(book.name, [book], x, y),
+          dissolvingKeys: this.dissolvingResults,
+          elementScope: 'group'
         })
-      } else {
+      } else if (this.allBooks.length === 0) {
         Column({ space: AppSpacing.MD }) {
           Text('聚合结果已失效，请返回重新搜索')
             .fontSize(AppFontSize.BODY_LARGE)
@@ -116,7 +131,22 @@ struct SearchResultGroupPage {
       .padding({ left: AppSpacing.XS, right: AppSpacing.XL, top: this.statusBarHeight })
       .alignItems(VerticalAlign.Center)
       .zIndex(2)
+
+      if (this.deleteParticleBursts.length > 0) {
+        DeleteParticleLayer({ bursts: this.deleteParticleBursts })
+          .zIndex(3)
+      }
+
+      SearchSourceActionLayer({
+        layerId: 'search_group_source_actions',
+        controller: this.sourceActions,
+        bottomInset: this.navBarHeight,
+        insideHome: false,
+        removeResults: (url: string): Promise<void> => this.removeSourceResults(url)
+      })
+        .zIndex(4)
     }
+    .id('search_result_group_root')
     .width('100%')
     .height('100%')
     .backgroundColor(this.pageColor())
@@ -125,7 +155,29 @@ struct SearchResultGroupPage {
 
   applySnapshot(snapshot: SearchResultGroupSnapshot): void {
     this.groupTitle = snapshot.title || '同名书籍';
-    this.books = snapshot.books.slice();
+    this.allBooks = snapshot.books.slice();
+    this.books = SearchResultSources.visible(this.allBooks);
+  }
+
+  onResultSourcesChanged(): void {
+    this.books = SearchResultSources.visible(this.allBooks);
+  }
+
+  /** 这组结果播完消散再拿掉；一条都不剩时退回搜索页，撤销胶囊在那里接着显示。 */
+  async removeSourceResults(url: string): Promise<void> {
+    const keys = this.books.filter((book: SearchBook): boolean => book.origin === url)
+      .map((book: SearchBook): string => searchResultKeyOf(book));
+    await ListDissolve.fadeOutBatch(this.getUIContext(), keys, (batch: string[]): void => {
+      this.dissolvingResults = [...this.dissolvingResults, ...batch];
+    }, ListDissolve.particles('search_result_group_root',
+      [ThemeRuntime.accentColor(this.appDarkMode), this.primaryTextColor(), this.subTextColor()],
+      (key: string): string => searchResultElementId('group', key),
+      (): DeleteParticleBurst[] => this.deleteParticleBursts,
+      (bursts: DeleteParticleBurst[]): void => { this.deleteParticleBursts = bursts; }));
+    ListDissolve.commit(this.getUIContext(), (): void => SearchResultSources.hide(url), (): void => {
+      this.dissolvingResults = ListDissolve.without(this.dissolvingResults, keys);
+    });
+    if (SearchResultSources.visible(this.allBooks).length === 0) router.back();
   }
 
   async refreshShelfKeys(): Promise<void> {
