@@ -11,6 +11,7 @@ import {
 } from '../../utils/ShelfBookcaseLayout';
 import { ShelfCaseArrangeStore } from '../../utils/ShelfCaseArrangeStore';
 import { ShelfRefreshCheckStore } from '../../utils/ShelfRefreshCheckStore';
+import { ShelfRefreshPlan, ShelfRefreshQueue, ShelfRefreshSkipGroup } from '../../utils/ShelfRefreshPlan';
 import { ShelfHintBubble, ShelfOrnamentDrag, ShelfOrnaments } from '../../utils/ShelfOrnaments';
 import { ShelfOrnamentView } from './ShelfOrnamentView';
 import { ShelfRecordDisc } from './ShelfRecordDisc';
@@ -166,7 +167,7 @@ const SHELF_REFRESH_STUCK_MS: number = 15000;
 const SHELF_REFRESH_ERROR_VARIABLE: string = 'shelfRefreshError';
 const SHELF_REFRESH_STUCK_COLOR: string = '#E6E08A00';
 const SHELF_REFRESH_ERROR_COLOR: string = '#E5484D';
-/** 胶囊清单的三段：正在检查、有更新、失败。 */
+/** 胶囊清单的四段：正在检查、有更新、失败、跳过。 */
 const SHELF_REFRESH_SECTION_ACTIVE: number = 0;
 const SHELF_REFRESH_SECTION_UPDATED: number = 1;
 const SHELF_REFRESH_SECTION_FAILED: number = 2;
@@ -174,6 +175,7 @@ const SHELF_REFRESH_SECTION_FAILED: number = 2;
 const SHELF_SWITCH_SECTION_ACTIVE: number = 3;
 const SHELF_SWITCH_SECTION_DONE: number = 4;
 const SHELF_SWITCH_SECTION_MISSING: number = 5;
+const SHELF_REFRESH_SECTION_SKIPPED: number = 6;
 const SHELF_COVER_INITIAL_PREFETCH_COUNT: number = 16;
 const SHELF_COVER_UPDATE_BATCH_MS: number = 48;
 const LATEST_READ_TILE_CACHE_SIZE: number = 6;
@@ -768,9 +770,19 @@ export struct BookshelfPage {
    */
   @State shelfRefreshCapsuleVisible: boolean = false;
   @State shelfRefreshCapsuleDone: boolean = false;
-  /** 本轮要检查的书数与已检查数；总数为 0 表示只刷本地书，胶囊显示转圈。 */
+  /** 胶囊上的要检查数与已检查数，只算下拉时眼前那页书架的书；总数为 0 表示只刷本地书，胶囊显示转圈。 */
   @State shelfRefreshTotal: number = 0;
   @State shelfRefreshChecked: number = 0;
+  /** 眼前那页书架里不检查的书，按原因分组；加上 shelfRefreshTotal 等于标题旁的本数。 */
+  @State shelfRefreshSkipped: ShelfRefreshSkipGroup[] = [];
+  /** 这一轮的派书队列，查完后留着给清单判断哪些书该列出；只刷本地书时为 null。 */
+  private shelfRefreshQueue: ShelfRefreshQueue | null = null;
+  /** 检查进行中补派几路去查新排进来的书；没在查或已在收尾时为 null。 */
+  private shelfRefreshTopUp: (() => void) | null = null;
+  /** 静默检查的节奏：书架静止时才派新书。下拉接手后变 false。 */
+  private shelfRefreshSilent: boolean = false;
+  /** 收尾时又下拉、还有没查的书：这一轮结束后马上再查一轮。 */
+  private shelfRefreshRestart: boolean = false;
   /** 完成或本地刷新时的胶囊文字；检查中由 total/checked 拼出。 */
   @State shelfRefreshCapsuleText: string = '';
   @State shelfRefreshCapsuleSubText: string = '';
@@ -1971,9 +1983,12 @@ export struct BookshelfPage {
     }, SHELF_SILENT_REFRESH_START_DELAY_MS);
   }
 
-  /** 书架静止（没在触摸、滚动停下满 SHELF_SILENT_REFRESH_IDLE_MS）时返回；书架页卸载时也立即返回。 */
-  async waitForShelfIdle(): Promise<void> {
-    while (this.shelfComponentActive) {
+  /**
+   * 书架静止（没在触摸、滚动停下满 SHELF_SILENT_REFRESH_IDLE_MS）时返回；书架页卸载时也立即返回。
+   * refreshing 为 true 时，静默检查一被下拉接手就不再等。
+   */
+  async waitForShelfIdle(refreshing: boolean = false): Promise<void> {
+    while (this.shelfComponentActive && (!refreshing || this.shelfRefreshSilent)) {
       const quietFor = Date.now() - this.shelfLastInteractionAt;
       if (!this.shelfContentTouching && quietFor >= SHELF_SILENT_REFRESH_IDLE_MS) return;
       const wait = this.shelfContentTouching ? 300 : Math.max(100, SHELF_SILENT_REFRESH_IDLE_MS - quietFor);
@@ -17205,7 +17220,10 @@ export struct BookshelfPage {
     this.shelfScope = nextScope;
     this.shelfTypeTab = nextType;
     if (scopeChanged) {
-      if (!toPrivate) this.privateShelfRevealed = false;
+      if (!toPrivate) {
+        this.privateShelfRevealed = false;
+        this.dismissPrivateRefreshCapsule();
+      }
       this.animatePrivateShelfLayer(toPrivate);
     }
     // 只记类型；隐私书架不记，下次打开回到普通书架。
@@ -18611,18 +18629,110 @@ export struct BookshelfPage {
     }
   }
 
-  /** 下拉松手：书架立刻弹回，检查放到后台；已在检查（含冷启动静默刷新）时只亮出胶囊并弹一下。 */
+  /** 下拉松手：书架立刻弹回，检查放到后台；已在检查（含冷启动静默刷新）时接手那一轮，见 joinShelfRefresh。 */
   onShelfPullRefresh(): void {
     // 等 Refresh 把 refreshing 双向写成 true 之后再收回，否则可能被它覆盖、列表停在下拉位置。
     setTimeout(() => {
       this.isShelfRefreshing = false;
     }, 0);
-    if (this.shelfRefreshRunning) {
-      this.showShelfRefreshCapsule();
-      this.bumpShelfRefreshCapsule();
+    this.refreshBookshelfToc();
+  }
+
+  /**
+   * 检查进行中又下拉：胶囊改按眼前这页书架计数，没排进这一轮的书（静默检查跳过的、别的分组的）补上。
+   * 只亮出静默检查的进度会让人以为整架都查了，还会把隐私书架的书名列进清单。
+   */
+  joinShelfRefresh(): void {
+    const queue = this.shelfRefreshQueue;
+    if (queue) {
+      if (this.shelfShowsLocalOnly()) {
+        this.loadBooks().catch((e: Error) => console.error('刷新本地书籍失败:', e));
+        return;
+      }
+      const plan = this.shelfRefreshPlanOf(this.books);
+      if (plan.targets.length === 0) {
+        this.toastNothingToRefresh(plan);
+        return;
+      }
+      if (!this.shelfRefreshTopUp && !queue.hasAll(plan.targets)) {
+        this.shelfRefreshRestart = true;
+        return;
+      }
+      this.shelfRefreshSilent = false;
+      queue.show(plan.targets);
+      this.shelfRefreshSkipped = plan.skipped;
+      this.syncShelfRefreshCount();
+      if (this.shelfRefreshTopUp) this.shelfRefreshTopUp();
+    }
+    this.showShelfRefreshCapsule();
+    this.bumpShelfRefreshCapsule();
+    this.finishShownShelfRefresh();
+  }
+
+  shelfRefreshPlanOf(books: Book[]): ShelfRefreshPlan {
+    return ShelfRefreshPlan.of(books, (book: Book): boolean => LocalBookService.isLocalBook(book));
+  }
+
+  toastNothingToRefresh(plan: ShelfRefreshPlan): void {
+    if (plan.skipped.length === 0) return;
+    const finished = ShelfRefreshPlan.countOf(plan.skipped, ShelfRefreshSkipGroup.FINISHED);
+    HdsFeedback.showToast(finished > 0 ? `没有可刷新的连载书籍，已跳过${finished}本完结` : '没有可刷新的网络书籍');
+  }
+
+  syncShelfRefreshCount(): void {
+    const queue = this.shelfRefreshQueue;
+    this.shelfRefreshTotal = queue ? queue.shownTotal() : 0;
+    this.shelfRefreshChecked = queue ? queue.shownChecked() : 0;
+  }
+
+  isShelfRefreshShown(book: Book): boolean {
+    const queue = this.shelfRefreshQueue;
+    return !!queue && queue.isShown(book.bookUrl);
+  }
+
+  shownShelfRefreshActive(): ShelfRefreshActiveBook[] {
+    return this.shelfRefreshActive.filter((item: ShelfRefreshActiveBook): boolean => this.isShelfRefreshShown(item.book));
+  }
+
+  shownShelfRefreshUpdates(): ShelfRefreshUpdate[] {
+    return this.shelfRefreshUpdates.filter((item: ShelfRefreshUpdate): boolean => this.isShelfRefreshShown(item.book));
+  }
+
+  shownShelfRefreshFailures(): ShelfRefreshFailure[] {
+    return this.shelfRefreshFailures.filter((item: ShelfRefreshFailure): boolean => this.isShelfRefreshShown(item.book));
+  }
+
+  /** 眼前的书都查完、别处的还在查时先给结果，剩下的回到静默检查的节奏。 */
+  async finishShownShelfRefresh(): Promise<void> {
+    const queue = this.shelfRefreshQueue;
+    if (!queue || !this.shelfRefreshTopUp || this.shelfRefreshSilent || !this.shelfRefreshCapsuleVisible ||
+      !queue.onlyHiddenLeft()) {
       return;
     }
-    this.refreshBookshelfToc();
+    this.shelfRefreshSilent = true;
+    try {
+      await this.loadBooks();
+    } catch (e) {
+      console.error('检查更新后重载书架失败:', e);
+    }
+    // 重载期间又下拉（silent 变回 false）或整轮已经结束的，由那边给结果。
+    if (this.shelfRefreshQueue === queue && this.shelfRefreshSilent && !this.shelfRefreshCapsuleDone) {
+      this.summarizeShelfRefresh();
+    }
+  }
+
+  summarizeShelfRefresh(): void {
+    const updated = this.shownShelfRefreshUpdates().length;
+    const failed = this.shownShelfRefreshFailures().length;
+    this.finishShelfRefreshCapsule(updated > 0 ? `${updated} 本有更新` : '没有新章节',
+      failed > 0 ? ` · ${failed} 本失败` : '');
+  }
+
+  /** 从隐私书架回到普通书架时收起检查胶囊，清单里的隐私书名不跟出来；检查照常进行。 */
+  dismissPrivateRefreshCapsule(): void {
+    if (this.batchSwitchActive || !this.shelfRefreshCapsuleVisible) return;
+    this.shelfRefreshSheetVisible = false;
+    this.hideShelfRefreshCapsule();
   }
 
   async refreshBookshelfToc(silent: boolean = false): Promise<void> {
@@ -18635,45 +18745,41 @@ export struct BookshelfPage {
       return;
     }
     if (this.shelfRefreshRunning) {
-      if (!silent) {
-        this.showShelfRefreshCapsule();
-        this.bumpShelfRefreshCapsule();
-      }
+      if (!silent) this.joinShelfRefresh();
       return;
     }
     if (!silent && this.shelfShowsLocalOnly()) {
       await this.refreshLocalBooks();
       return;
     }
-    const shelfBooks = silent ? [...this.allBooks] : [...this.books];
-    let skippedFinished = 0;
-    const checkedSince = Date.now() - SHELF_SILENT_REFRESH_RECHECK_MS;
-    // 只认书架检查成功的时间（见 ShelfRefreshCheckStore）：开书、加书架、云同步恢复不算查过。
-    const checkedTimes = silent ? await ShelfRefreshCheckStore.load(getContext(this)) : new Map<string, number>();
-    if (this.shelfRefreshRunning || this.batchSwitchRunning) return;
-    const targets = shelfBooks.filter((book: Book) => {
-      if (!book.bookUrl || LocalBookService.isLocalBook(book) || !book.canUpdate) return false;
+    const plan = this.shelfRefreshPlanOf(silent ? this.allBooks : this.books);
+    let targets = plan.targets;
+    if (silent) {
       // 静默检查不重查不久前查过的书：书多时频繁开关软件，每次都整架重查会让启动后一直卡。
-      if (silent && ShelfRefreshCheckStore.checkedAt(checkedTimes, book.bookUrl) > checkedSince) return false;
-      if (this.isFinishedBook(book)) {
-        skippedFinished++;
-        return false;
-      }
-      return true;
-    });
+      // 只认书架检查成功的时间（见 ShelfRefreshCheckStore）：开书、加书架、云同步恢复不算查过。
+      const checkedSince = Date.now() - SHELF_SILENT_REFRESH_RECHECK_MS;
+      const checkedTimes = await ShelfRefreshCheckStore.load(getContext(this));
+      if (this.shelfRefreshRunning || this.batchSwitchRunning) return;
+      targets = targets.filter((book: Book): boolean =>
+        ShelfRefreshCheckStore.checkedAt(checkedTimes, book.bookUrl) <= checkedSince);
+    }
     if (targets.length === 0) {
       this.shelfLastRefreshAt = Date.now();
-      if (!silent && shelfBooks.length > 0) {
-        HdsFeedback.showToast(skippedFinished > 0 ? `没有可刷新的连载书籍，已跳过${skippedFinished}本完结` :
-          '没有可刷新的网络书籍');
-      }
+      if (!silent) this.toastNothingToRefresh(plan);
       return;
     }
     this.shelfRefreshRunning = true;
     this.batchSwitchActive = false;
     this.batchSwitchItems = [];
-    this.shelfRefreshTotal = targets.length;
-    this.shelfRefreshChecked = 0;
+    const queue = new ShelfRefreshQueue(targets, SHELF_REFRESH_PER_SOURCE);
+    if (!silent) queue.show(targets);
+    this.shelfRefreshQueue = queue;
+    // 开库期间就下拉的，书先排进队列，开工时一起派。
+    this.shelfRefreshTopUp = (): void => {};
+    this.shelfRefreshSilent = silent;
+    this.shelfRefreshRestart = false;
+    this.shelfRefreshSkipped = silent ? [] : plan.skipped;
+    this.syncShelfRefreshCount();
     this.shelfRefreshActive = [];
     this.shelfRefreshFailures = [];
     this.shelfRefreshUpdates = [];
@@ -18683,24 +18789,11 @@ export struct BookshelfPage {
       this.showShelfRefreshCapsule();
     }
     const refreshStartedAt = Date.now();
-    let updated = 0;
-    let failed = 0;
     try {
       const db = AppDatabase.getInstance();
       await db.initWithContext(getContext(this));
-      const pending: Book[] = [...targets];
-      const sourceActive: Map<string, number> = new Map();
       let waiters: (() => void)[] = [];
-      const takeNext = (): Book | null => {
-        const index = pending.findIndex((book: Book): boolean =>
-          (sourceActive.get(book.origin) || 0) < SHELF_REFRESH_PER_SOURCE);
-        if (index < 0) return null;
-        const book = pending.splice(index, 1)[0];
-        sourceActive.set(book.origin, (sourceActive.get(book.origin) || 0) + 1);
-        return book;
-      };
-      const release = (origin: string): void => {
-        sourceActive.set(origin, Math.max(0, (sourceActive.get(origin) || 0) - 1));
+      const wakeWaiters = (): void => {
         const woken = waiters;
         waiters = [];
         woken.forEach((wake: () => void) => wake());
@@ -18709,13 +18802,13 @@ export struct BookshelfPage {
         // 每路一个引擎：引擎持有当前书的目录与会话，不能在两本书之间共用。
         let engine = ReadBookEngine.createShelfRefreshWorker();
         engine.chapterUpdateBatchTime = refreshStartedAt;
-        while (pending.length > 0) {
+        while (queue.pendingCount() > 0) {
           // 静默检查时手指在书架上就先不派新书，已在查的照常跑完。
-          if (silent) await this.waitForShelfIdle();
-          if (pending.length === 0) break;
-          const shelfBook = takeNext();
+          if (this.shelfRefreshSilent) await this.waitForShelfIdle(true);
+          if (queue.pendingCount() === 0) break;
+          const shelfBook = queue.take();
           if (!shelfBook) {
-            // 剩下的书所属书源都已满额，等任意一本刷完再挑。
+            // 剩下的书所属书源都已满额，等任意一本刷完或有新书排进来再挑。
             await new Promise<void>((resolve: () => void) => {
               waiters.push(resolve);
             });
@@ -18730,33 +18823,46 @@ export struct BookshelfPage {
               engine.chapterUpdateBatchTime = refreshStartedAt;
             }
             if (result.error) {
-              failed++;
               console.error('刷新书架目录失败:', shelfBook.name, result.error);
               await this.recordShelfRefreshFailure(db, shelfBook, result.error);
             } else {
               if (!result.abandoned) ShelfRefreshCheckStore.mark(shelfBook.bookUrl, Date.now());
-              if (result.update) {
-                updated++;
-                this.shelfRefreshUpdates = [...this.shelfRefreshUpdates, result.update];
-              }
+              if (result.update) this.shelfRefreshUpdates = [...this.shelfRefreshUpdates, result.update];
             }
           } finally {
-            this.shelfRefreshChecked++;
+            queue.finish(shelfBook);
+            this.syncShelfRefreshCount();
             this.endShelfRefreshBook(shelfBook.bookUrl);
-            release(shelfBook.origin);
+            wakeWaiters();
+            this.finishShownShelfRefresh();
           }
         }
       };
       const workers: Promise<void>[] = [];
-      const workerCount = Math.min(SHELF_REFRESH_CONCURRENCY, targets.length);
-      for (let i = 0; i < workerCount; i++) {
-        workers.push(runWorker());
-      }
-      await Promise.all(workers);
+      const workerErrors: Error[] = [];
+      let working = 0;
+      const topUp = (): void => {
+        wakeWaiters();
+        const wanted = Math.min(SHELF_REFRESH_CONCURRENCY, working + queue.pendingCount());
+        while (working < wanted) {
+          working++;
+          workers.push(runWorker().catch((e: Error): void => {
+            workerErrors.push(e);
+          }).finally((): void => {
+            working--;
+          }));
+        }
+      };
+      this.shelfRefreshTopUp = topUp;
+      topUp();
+      // 下拉接手时会加开几路，按下标等到最后加进来的一路。
+      for (let i = 0; i < workers.length; i++) await workers[i];
+      this.shelfRefreshTopUp = null;
+      if (workerErrors.length > 0) throw workerErrors[0];
       await this.loadBooks();
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
-      this.finishShelfRefreshCapsule(updated > 0 ? `${updated} 本有更新` : '没有新章节',
-        failed > 0 ? ` · ${failed} 本失败` : '');
+      // 眼前的书先查完、已经给过结果的不再报一次。
+      if (!this.shelfRefreshCapsuleDone) this.summarizeShelfRefresh();
     } catch (e) {
       console.error('刷新书架失败:', e);
       if (this.shelfRefreshCapsuleVisible) {
@@ -18770,7 +18876,12 @@ export struct BookshelfPage {
       this.shelfRefreshStatus = RefreshStatus.Inactive;
       this.shelfRefreshActive = [];
       this.shelfRefreshCancels.clear();
+      this.shelfRefreshTopUp = null;
       this.stopShelfRefreshTicker();
+    }
+    if (this.shelfRefreshRestart) {
+      this.shelfRefreshRestart = false;
+      await this.refreshBookshelfToc();
     }
   }
 
@@ -18928,10 +19039,11 @@ export struct BookshelfPage {
       ReaderReplaceRuleStore.displayTitle((refreshedBook.latestChapterTitle || '').trim(), refreshedBook));
   }
 
-  /** 带刷新失败标记的网络书：清单里“全部自动换源”的对象。 */
+  /** 带刷新失败标记的网络书：清单里“全部自动换源”的对象。换源清单会列出书名，普通书架里不带隐私书。 */
   shelfRepairTargets(): Book[] {
     return this.allBooks.filter((book: Book): boolean =>
-      !!book.bookUrl && !LocalBookService.isLocalBook(book) && this.hasShelfRefreshError(book));
+      !!book.bookUrl && !LocalBookService.isLocalBook(book) && this.hasShelfRefreshError(book) &&
+        (this.shelfScope === 'private' || !book.isPrivate));
   }
 
   /** 数据备份页导入完成后请求自动换源：书源不在本机的书，加上已标失败的书。 */
@@ -19043,8 +19155,8 @@ export struct BookshelfPage {
     if (this.batchSwitchRunning) return;
     this.batchSwitchActive = false;
     this.shelfRefreshRunning = true;
-    this.shelfRefreshTotal = 0;
-    this.shelfRefreshChecked = 0;
+    this.shelfRefreshQueue = null;
+    this.syncShelfRefreshCount();
     this.shelfRefreshCapsuleText = '正在刷新本地书籍';
     this.showShelfRefreshCapsule();
     try {
@@ -19098,7 +19210,7 @@ export struct BookshelfPage {
     this.shelfRefreshCapsuleTimer = setTimeout(() => {
       this.shelfRefreshCapsuleTimer = -1;
       this.hideShelfRefreshCapsule();
-    }, this.shelfRefreshFailures.length > 0 || this.shelfRefreshUpdates.length > 0 || this.batchSwitchActive ?
+    }, this.batchSwitchActive || this.shownShelfRefreshFailures().length > 0 || this.shownShelfRefreshUpdates().length > 0 ?
       4000 : 2400);
   }
 
@@ -19137,27 +19249,9 @@ export struct BookshelfPage {
     }
   }
 
-  isFinishedBook(book: Book): boolean {
-    return this.shelfBookStatusMarker(book) === 'finished';
-  }
-
   /** 从分类、书源状态和自定义标签里读出的完结标记：'finished'、'ongoing'，读不出时为空串。 */
   shelfBookStatusMarker(book: Book): string {
-    const kind = `${book.kind || ''}`;
-    const text = `${kind},${book.status || ''},${book.customTag || ''}`.replace(/\s+/g, '');
-    if (!text.replace(/,/g, '')) {
-      return '';
-    }
-    if (/(连载中|連載中|连载|連載|未完结|未完結|未完|更新中|ongoing|serializing)/i.test(text)) {
-      return 'ongoing';
-    }
-    // 状态和自定义标签按含字判断；分类里常塞着一串标签（聚合书源尤其多），只认整个标签就是“完结”一类的，
-    // 免得“全本推荐”“完本神作”之类的分类名把连载书当成完结、检查更新时跳过。
-    const marks = `${book.status || ''},${book.customTag || ''}`.replace(/\s+/g, '');
-    if (/(已完结|已完結|完结|完結|完本|全本|完$|completed|complete|finished)/i.test(marks)) return 'finished';
-    const finishedTag = /^(状态[:：]?)?(已完结|已完結|完结|完結|已完本|完本|全本|已完|completed|complete|finished)$/i;
-    return kind.split(/[,，、|/;；\s]+/).some((tag: string): boolean => finishedTag.test(tag.trim())) ?
-      'finished' : '';
+    return ShelfRefreshPlan.statusMarker(book.kind || '', book.status || '', book.customTag || '');
   }
 
   /** 书源标了完结算已完结；本地书是完整文件，除非标了连载也算已完结；其余都算连载中。 */
@@ -19337,6 +19431,19 @@ export struct BookshelfPage {
     return `检查更新 ${this.shelfRefreshChecked}/${this.shelfRefreshTotal}`;
   }
 
+  /** 胶囊后半段的次要文字：检查中是跳过的本数（加上总数等于标题旁的本数），完成后是失败数。 */
+  shelfRefreshCapsuleSecondary(): string {
+    if (this.shelfRefreshCapsuleDone) return this.shelfRefreshCapsuleSubText;
+    if (this.batchSwitchActive || this.shelfRefreshTotal <= 0) return '';
+    const skipped = ShelfRefreshPlan.countOf(this.shelfRefreshSkipped);
+    return skipped > 0 ? `· 跳过 ${skipped}` : '';
+  }
+
+  /** 清单还在“进行中”的样子：眼前的书先查完时，别处的还在查也按结束显示。 */
+  shelfRefreshListRunning(): boolean {
+    return this.shelfRefreshRunning && !this.shelfRefreshCapsuleDone;
+  }
+
   @Builder
   shelfRefreshCapsule() {
     Row() {
@@ -19373,8 +19480,8 @@ export struct BookshelfPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.primaryTextColor())
             .maxLines(1)
-          if (this.shelfRefreshCapsuleDone && this.shelfRefreshCapsuleSubText) {
-            Text(this.shelfRefreshCapsuleSubText)
+          if (this.shelfRefreshCapsuleSecondary()) {
+            Text(this.shelfRefreshCapsuleSecondary())
               .fontSize(AppFontSize.CAPTION)
               .fontColor(this.secondaryTextColor())
               .maxLines(1)
@@ -19408,10 +19515,9 @@ export struct BookshelfPage {
         }, Placement.Bottom, this.appDarkMode, this.accentColor(), () => {
           if (this.shelfRefreshSheetVisible) this.closeShelfRefreshSheet();
         }))
-      .accessibilityText(this.shelfRefreshCapsuleLabel() +
-        (this.shelfRefreshCapsuleDone ? this.shelfRefreshCapsuleSubText : ''))
+      .accessibilityText(this.shelfRefreshCapsuleLabel() + this.shelfRefreshCapsuleSecondary())
       .accessibilityDescription(this.shelfRefreshTotal <= 0 ? '' :
-        (this.batchSwitchActive ? '点按查看正在找、已换和未找到的书' : '点按查看正在检查、有更新和失败的书'))
+        (this.batchSwitchActive ? '点按查看正在找、已换和未找到的书' : '点按查看正在检查、有更新、失败和跳过的书'))
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
@@ -19440,7 +19546,7 @@ export struct BookshelfPage {
 
   closeShelfRefreshSheet(): void {
     this.shelfRefreshSheetVisible = false;
-    if (this.shelfRefreshCapsuleDone && !this.shelfRefreshRunning && this.shelfRefreshCapsuleVisible &&
+    if (this.shelfRefreshCapsuleDone && this.shelfRefreshCapsuleVisible &&
       !this.shelfRefreshSummaryPending && this.shelfRefreshCapsuleTimer < 0) {
       this.shelfRefreshCapsuleTimer = setTimeout(() => {
         this.shelfRefreshCapsuleTimer = -1;
@@ -19451,12 +19557,12 @@ export struct BookshelfPage {
 
   /** 正在查的书按开始时间排，最久的在上面。 */
   shelfRefreshActiveSorted(): ShelfRefreshActiveBook[] {
-    return [...this.shelfRefreshActive].sort((a: ShelfRefreshActiveBook, b: ShelfRefreshActiveBook): number =>
+    return this.shownShelfRefreshActive().sort((a: ShelfRefreshActiveBook, b: ShelfRefreshActiveBook): number =>
       a.startedAt - b.startedAt);
   }
 
   shelfRefreshQueuedCount(): number {
-    return Math.max(0, this.shelfRefreshTotal - this.shelfRefreshChecked - this.shelfRefreshActive.length);
+    return Math.max(0, this.shelfRefreshTotal - this.shelfRefreshChecked - this.shownShelfRefreshActive().length);
   }
 
   shelfRefreshStuckColor(): string {
@@ -19540,9 +19646,10 @@ export struct BookshelfPage {
     }
     if (section === SHELF_SWITCH_SECTION_DONE) return `已换 ${this.batchSwitchItemsOf(BatchSwitchItem.SWITCHED).length}`;
     if (section === SHELF_SWITCH_SECTION_MISSING) return `未找到 ${this.batchSwitchItemsOf(BatchSwitchItem.MISSING).length}`;
-    if (section === SHELF_REFRESH_SECTION_FAILED) return `失败 ${this.shelfRefreshFailures.length}`;
-    if (section === SHELF_REFRESH_SECTION_UPDATED) return `有更新 ${this.shelfRefreshUpdates.length}`;
-    return `正在检查 ${this.shelfRefreshActive.length}`;
+    if (section === SHELF_REFRESH_SECTION_FAILED) return `失败 ${this.shownShelfRefreshFailures().length}`;
+    if (section === SHELF_REFRESH_SECTION_UPDATED) return `有更新 ${this.shownShelfRefreshUpdates().length}`;
+    if (section === SHELF_REFRESH_SECTION_SKIPPED) return `跳过 ${ShelfRefreshPlan.countOf(this.shelfRefreshSkipped)}`;
+    return `正在检查 ${this.shownShelfRefreshActive().length}`;
   }
 
   shelfRefreshSheetHeaderRight(section: number): string {
@@ -19551,7 +19658,8 @@ export struct BookshelfPage {
     if (section === SHELF_SWITCH_SECTION_MISSING) return '点一行手动换源';
     if (section === SHELF_REFRESH_SECTION_FAILED) return '点一行去换源';
     if (section === SHELF_REFRESH_SECTION_UPDATED) return '点一行去读';
-    return this.shelfRefreshRunning ? `排队 ${this.shelfRefreshQueuedCount()}` : '';
+    if (section === SHELF_REFRESH_SECTION_SKIPPED) return '这些书不检查新章节';
+    return this.shelfRefreshListRunning() ? `排队 ${this.shelfRefreshQueuedCount()}` : '';
   }
 
   /** 段标题右侧换成按钮时的文字：失败段是“全部自动换源”，换源进行中是“停止”；空串表示这一段没有按钮。 */
@@ -19569,7 +19677,7 @@ export struct BookshelfPage {
     this.startBatchSourceSwitch(this.shelfRepairTargets());
   }
 
-  /** 上面还有别的段时画一条分隔线：进行中“有更新”排在“正在检查”下面，“失败”排在前两段下面。 */
+  /** 上面还有别的段时画一条分隔线：进行中“有更新”排在“正在检查”下面，“失败”排在前两段下面，“跳过”总在最后。 */
   shelfRefreshSheetHeaderDivided(section: number): boolean {
     if (section === SHELF_SWITCH_SECTION_DONE) {
       return this.batchSwitchRunning || this.batchSwitchItemsOf(BatchSwitchItem.QUEUED).length > 0;
@@ -19578,8 +19686,11 @@ export struct BookshelfPage {
       return this.batchSwitchRunning || this.batchSwitchItemsOf(BatchSwitchItem.QUEUED).length > 0 ||
         this.batchSwitchItemsOf(BatchSwitchItem.SWITCHED).length > 0;
     }
-    if (section === SHELF_REFRESH_SECTION_UPDATED) return this.shelfRefreshRunning;
-    if (section === SHELF_REFRESH_SECTION_FAILED) return this.shelfRefreshRunning || this.shelfRefreshUpdates.length > 0;
+    if (section === SHELF_REFRESH_SECTION_UPDATED) return this.shelfRefreshListRunning();
+    if (section === SHELF_REFRESH_SECTION_FAILED) {
+      return this.shelfRefreshListRunning() || this.shownShelfRefreshUpdates().length > 0;
+    }
+    if (section === SHELF_REFRESH_SECTION_SKIPPED) return true;
     return false;
   }
 
@@ -19687,6 +19798,7 @@ export struct BookshelfPage {
   /**
    * 点胶囊展开的清单。进行中：正在查的书（查久了可跳过）、已查到新章节的书、失败的书；
    * 结束后“正在检查”整段收掉，有更新的书排最前（点一行去读），失败的书在后（点一行去换源）。
+   * 最后一段说明跳过了哪些书、为什么，免得检查的本数和标题旁的本数对不上。
    */
   @Builder
   shelfRefreshSheet() {
@@ -19695,16 +19807,16 @@ export struct BookshelfPage {
         if (this.batchSwitchActive) {
           this.batchSwitchSheetBody()
         } else {
-        if (this.shelfRefreshRunning) {
+        if (this.shelfRefreshListRunning()) {
           this.shelfRefreshSheetHeader(SHELF_REFRESH_SECTION_ACTIVE)
-          if (this.shelfRefreshActive.length === 0) {
+          if (this.shownShelfRefreshActive().length === 0) {
             Text('正在准备…')
               .width('100%')
               .fontSize(AppFontSize.CAPTION)
               .fontColor(this.secondaryTextColor())
               .padding({ top: 4, bottom: 6 })
           }
-        } else if (this.shelfRefreshUpdates.length === 0 && this.shelfRefreshFailures.length === 0) {
+        } else if (this.shownShelfRefreshUpdates().length === 0 && this.shownShelfRefreshFailures().length === 0) {
           Text('全部查完，没有新章节')
             .width('100%')
             .fontSize(AppFontSize.CAPTION)
@@ -19749,9 +19861,9 @@ export struct BookshelfPage {
           .width('100%')
           .height(44)
         }, (item: ShelfRefreshActiveBook) => `active_${item.book.bookUrl}`)
-        if (this.shelfRefreshUpdates.length > 0) {
+        if (this.shownShelfRefreshUpdates().length > 0) {
           this.shelfRefreshSheetHeader(SHELF_REFRESH_SECTION_UPDATED)
-          ForEach(this.shelfRefreshUpdates, (item: ShelfRefreshUpdate) => {
+          ForEach(this.shownShelfRefreshUpdates(), (item: ShelfRefreshUpdate) => {
             Row({ space: AppSpacing.SM }) {
               this.shelfRefreshThumb(item.book)
               Column() {
@@ -19785,9 +19897,9 @@ export struct BookshelfPage {
               `${item.book.name}，有更新，${item.latestTitle}`)
           }, (item: ShelfRefreshUpdate) => `updated_${item.book.bookUrl}_${item.newChapters}`)
         }
-        if (this.shelfRefreshFailures.length > 0) {
+        if (this.shownShelfRefreshFailures().length > 0) {
           this.shelfRefreshSheetHeader(SHELF_REFRESH_SECTION_FAILED)
-          ForEach(this.shelfRefreshFailures, (item: ShelfRefreshFailure) => {
+          ForEach(this.shownShelfRefreshFailures(), (item: ShelfRefreshFailure) => {
             Row({ space: AppSpacing.SM }) {
               this.shelfRefreshThumb(item.book)
               Column() {
@@ -19816,6 +19928,30 @@ export struct BookshelfPage {
               setTimeout(() => this.openShelfChangeSource(book), 0);
             })
           }, (item: ShelfRefreshFailure) => `failed_${item.book.bookUrl}`)
+        }
+        if (this.shelfRefreshSkipped.length > 0) {
+          this.shelfRefreshSheetHeader(SHELF_REFRESH_SECTION_SKIPPED)
+          ForEach(this.shelfRefreshSkipped, (group: ShelfRefreshSkipGroup) => {
+            Row({ space: 10 }) {
+              Text(group.label)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.primaryTextColor())
+                .maxLines(1)
+                .constraintSize({ minWidth: 64 })
+              Text(group.names())
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.secondaryTextColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Text(`${group.books.length} 本`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.primaryTextColor())
+                .fontFeature('"tnum" on')
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+          }, (group: ShelfRefreshSkipGroup) => `skipped_${group.label}_${group.books.length}_${group.names()}`)
         }
         }
       }

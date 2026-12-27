@@ -71,7 +71,7 @@ function shelfWith(extra = {}) {
     packShelfCase: books => ({ rows: books.length ? [books.map(b => b.bookUrl)] : [], planner: null }),
     shelfCaseSource: page => ({ replace: rows => { page.rows = rows; } }), checkShelfCaseSeat() {},
     putBackShelfCaseBook() {}, restoreShelfCasePrePull() {}, refreshShelfCoverCache() {}, ensureShelfBookCoverCache() {},
-    animatePrivateShelfLayer() {}, reloadShelfDataSources() { this.shelfCategoryRevision++; },
+    animatePrivateShelfLayer() {}, dismissPrivateRefreshCapsule() {}, reloadShelfDataSources() { this.shelfCategoryRevision++; },
     ...extra
   });
   shelf.jumps = jumps;

@@ -66,6 +66,7 @@ function makeShelf(layout, folders = false) {
     isTileGroupPage: () => false, isBookMultiSelect: false, unlockRequests: 0, privateLayerMoves: [],
     privateShelfBiometric: false, privateShelfBiometricPending: false, privateShelfBiometricQueued: false,
     animatePrivateShelfLayer(enter) { this.privateLayerMoves.push(enter); },
+    dismissPrivateRefreshCapsule() {},
     openPrivateShelfUnlockDialog() { this.unlockRequests++; },
     getUIContext: () => ({ animateTo: (options, update) => {
       update();
