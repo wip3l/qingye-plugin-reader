@@ -8072,6 +8072,7 @@ export struct BookshelfPage {
               secondaryColor: this.subTextColor(),
               itemWidthRatio: 1,
               slotRadius: 0,
+              tight: true,
               renderKey: (book: Book): string => this.shelfBookRenderKey(book, `case_hero_${pageKey}`),
               cardContent: (book: Book) => {
                 this.shelfCaseHeroCard(book, pageKey)
@@ -8084,6 +8085,8 @@ export struct BookshelfPage {
           // 超出列表项的内容从左边排起，往左挪回一个留白才居中。
           .width(`calc(100% + ${ShelfBookcaseLayout.SIDE * 2}vp)`)
           .offset({ x: -ShelfBookcaseLayout.SIDE })
+          // 列表的行距是给搁板留的，大书和问候语、分类栏之间用不着那么宽，上下各收回一些。
+          .margin({ top: this.shouldShowShelfCaseGreeting(pageKey) ? -AppSpacing.SM : 0, bottom: -10 })
         }
       }
 
@@ -13191,14 +13194,14 @@ export struct BookshelfPage {
     })
   }
 
-  /** 陪伴布局的继续阅读卡片，和书柜顶上的大书（书更大一点，下面紧跟着分类栏，少留些空）。 */
+  /** 陪伴布局的继续阅读卡片，和书柜顶上的大书（书小一些，好让搁板在首屏多露出来；书下面只留投影的位置）。 */
   shelfCompanionHeroHeight(): number {
-    return this.isBookcaseLayout() ? 226 : 228;
+    return this.isBookcaseLayout() ? 152 : 228;
   }
 
   /** 卡片底部多留出底板与投影的位置，轮播槽位按圆角裁切，投影不能贴边。 */
   shelfCompanionCoverHeight(): number {
-    if (this.isBookcaseLayout()) return 200;
+    if (this.isBookcaseLayout()) return 132;
     return this.shelfCompanionHeroHeight() - AppSpacing.XS - AppSpacing.XXL * 2 + AppSpacing.XS;
   }
 
@@ -13812,8 +13815,9 @@ export struct BookshelfPage {
     return Math.max(36, Math.floor(column / (1 + 0.92 * BookshelfPage.SHELF_RECORD_OUT)));
   }
 
-  /** 继续阅读大卡里的封套：比大书窄一点，给右边的文字留出位置。 */
+  /** 继续阅读大卡里的封套：比大书窄一点，给右边的文字留出位置。书柜的大书本来就小，封套只在窄屏上再收一档。 */
   shelfCompanionRecordSize(): number {
+    if (this.isBookcaseLayout()) return this.shelfTileViewportWidth < 400 ? 88 : 100;
     return Math.round(this.shelfCompanionCoverWidth() * 0.8);
   }
 
@@ -13953,14 +13957,14 @@ export struct BookshelfPage {
   }
 
   /**
-   * 书柜顶上的大书：左边立体书（有声书是唱片封套），右边书名、作者、读到哪、进度和继续按钮，整张卡都能点。
+   * 书柜顶上的大书：左边立体书（有声书是唱片封套），右边书名、作者、读到哪，进度和继续按钮排在一行，整张卡都能点。
    * 主题首页图或书架背景从后面透出来，文字后面垫一团页面色，免得画面压住字。
    */
   @Builder
   shelfCaseHeroCard(book: Book, pageKey: string) {
-    Row({ space: AppSpacing.XXL }) {
+    Row({ space: 18 }) {
       if (this.isShelfRecord(book)) {
-        Stack({ alignContent: Alignment.BottomStart }) {
+        Stack({ alignContent: Alignment.Start }) {
           this.shelfRecordSleeve(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionRecordSize(), 0)
         }
         .width(this.shelfRecordShape(this.shelfCompanionRecordSize(), 0).stageWidth)
@@ -13980,15 +13984,15 @@ export struct BookshelfPage {
         Stack() {
           if (this.shelfHasThemeBackdrop()) {
             Column()
-              .width(200)
-              .height(200)
+              .width(this.shelfCompanionCoverHeight())
+              .height(this.shelfCompanionCoverHeight())
               .radialGradient({
                 center: ['50%', '50%'],
-                radius: 100,
+                radius: this.shelfCompanionCoverHeight() / 2,
                 colors: [[HexColor.withOpacity(this.pageColor(), 0.9), 0], [HexColor.withOpacity(this.pageColor(), 0.84), 0.5],
                   [HexColor.withOpacity(this.pageColor(), 0), 1]]
               })
-              .scale({ x: 1.45, y: 1.02 })
+              .scale({ x: 2.9, y: 1.3 })
               .hitTestBehavior(HitTestMode.None)
           }
         }
@@ -13997,11 +14001,12 @@ export struct BookshelfPage {
         .constraintSize({ maxWidth: 360 })
         .hitTestBehavior(HitTestMode.None)
 
-        Column({ space: AppSpacing.SM }) {
+        // 书名两行时正好排满一本书的高度（48+4+17+2+17+10+30），再加内容要先算过，超出会被轮播裁掉。
+        Column() {
           Text(this.shelfTileBookDisplayName(book))
             .width('100%')
-            .fontSize(22)
-            .lineHeight(29)
+            .fontSize(AppFontSize.SUBTITLE)
+            .lineHeight(24)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.primaryTextColor())
             .maxLines(2)
@@ -14010,22 +14015,25 @@ export struct BookshelfPage {
 
           Text((book.author || '').trim() || '作者未知')
             .width('100%')
-            .fontSize(AppFontSize.BODY)
+            .fontSize(AppFontSize.CAPTION)
+            .lineHeight(17)
             .fontColor(this.secondaryTextColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ top: AppSpacing.XS })
 
           Text(this.shelfLatestCardChapterText(book))
             .width('100%')
             .fontSize(AppFontSize.CAPTION)
             .lineHeight(17)
             .fontColor(this.secondaryTextColor())
-            .maxLines(2)
+            .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .wordBreak(WordBreak.BREAK_WORD)
+            .margin({ top: AppSpacing.XXS })
 
-          if (this.hasKnownReadProgressTotal(book)) {
-            Row({ space: AppSpacing.MD }) {
+          Row({ space: AppSpacing.MD }) {
+            // 总章数未知时没有进度，按钮单独靠左。
+            if (this.hasKnownReadProgressTotal(book)) {
               Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
                 .layoutWeight(1)
                 .height(4)
@@ -14036,24 +14044,23 @@ export struct BookshelfPage {
                 .fontColor(this.secondaryTextColor())
                 .maxLines(1)
             }
-            .width('100%')
+            Row({ space: 3 }) {
+              Text(this.shelfContinueActionText(book))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ThemeRuntime.onFillColor(this.buttonColor()))
+                .maxLines(1)
+              SymbolGlyph($r('sys.symbol.arrow_right'))
+                .fontSize(12)
+                .fontColor([ThemeRuntime.onFillColor(this.buttonColor())])
+            }
+            .height(30)
+            .padding({ left: 13, right: 11 })
+            .borderRadius(15)
+            .backgroundColor(this.buttonColor())
           }
-
-          Row({ space: AppSpacing.XS }) {
-            Text(this.shelfContinueActionText(book))
-              .fontSize(AppFontSize.BODY_LARGE)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(ThemeRuntime.onFillColor(this.buttonColor()))
-              .maxLines(1)
-            SymbolGlyph($r('sys.symbol.arrow_right'))
-              .fontSize(15)
-              .fontColor([ThemeRuntime.onFillColor(this.buttonColor())])
-          }
-          .height(40)
-          .padding({ left: 18, right: 18 })
-          .borderRadius(20)
-          .backgroundColor(this.buttonColor())
-          .margin({ top: AppSpacing.SM })
+          .width('100%')
+          .margin({ top: 10 })
         }
         .width('100%')
         // 宽屏上进度条不跟着拉满一整行。

@@ -18,6 +18,8 @@ export struct RecentReadCarousel {
    * 按主题圆角裁会切掉封面一角，所以传 0。
    */
   @Prop slotRadius: number = -1;
+  /** 卡片上下不再留空、指示点那行压窄；书柜顶上的大书下面紧跟着分类栏，用它省出高度。 */
+  @Prop tight: boolean = false;
   /** 主题卡片圆角是现查的；不读 themeRevision 的话应用主题后槽位还按旧圆角裁，卡片改小圆角也不生效。 */
   @StorageProp('themeRevision') themeRevision: number = 0;
   @BuilderParam cardContent: (book: Book) => void;
@@ -137,7 +139,7 @@ export struct RecentReadCarousel {
       }, (slot: number) => `${this.renderKey(this.slotBook(slot))}_slot_${slot}`)
     }
     .width('100%')
-    .height(this.cardHeight + 20)
+    .height(this.cardHeight + (this.tight ? 0 : 20))
     .clip(true)
     .id('recentReadCarouselDeck')
     .accessibilityText(this.books.length > 0 ?
@@ -167,7 +169,7 @@ export struct RecentReadCarousel {
               .opacity(itemIndex === this.currentIndex ? 1 : 0.4)
           }, (book: Book, itemIndex: number) => `${book.bookUrl}_dot_${itemIndex}`)
         }
-        .height(18)
+        .height(this.tight ? 10 : 18)
         .justifyContent(FlexAlign.Center)
         .accessibilityLevel('no-hide-descendants')
       } else if (this.books.length === 1) {
