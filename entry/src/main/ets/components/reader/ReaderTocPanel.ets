@@ -2062,10 +2062,10 @@ export struct ReaderTocPanel {
     Column({ space: AppSpacing.XS }) {
       SymbolGlyph(icon)
         .fontSize(22)
-        .fontColor(['#FFFFFF'])
+        .fontColor([ThemeRuntime.onFillColor(color)])
       Text(label)
         .fontSize(AppFontSize.CAPTION)
-        .fontColor('#FFFFFF')
+        .fontColor(ThemeRuntime.onFillColor(color))
     }
     .width(64)
     .height('100%')

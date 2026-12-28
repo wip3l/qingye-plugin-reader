@@ -1223,8 +1223,9 @@ export struct SearchBookResultList {
           }
         },
         {
-          icon: new SymbolGlyphModifier($r('sys.symbol.book')),
-          backgroundColor: ThemeRuntime.accentColor(this.isDarkMode()),
+          // 系统默认的浅色图标在近白的强调色（简约深色）上看不见，按底色深浅选黑白。
+          icon: new SymbolGlyphModifier($r('sys.symbol.book')).fontColor([ThemeRuntime.onFillColor(this.accentColor())]),
+          backgroundColor: this.accentColor(),
           iconOptions: {
             accessibilityText: '阅读'
           },

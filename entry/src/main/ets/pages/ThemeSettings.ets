@@ -1250,7 +1250,8 @@ struct ThemeSettingsPage {
         } });
     }
     if (this.themeRowCanApply(entry)) {
-      options.icons?.push({ icon: new SymbolGlyphModifier($r('sys.symbol.checkmark')),
+      options.icons?.push({
+        icon: new SymbolGlyphModifier($r('sys.symbol.checkmark')).fontColor([ThemeRuntime.onFillColor(this.accentColor())]),
         backgroundColor: this.accentColor(), iconOptions: { accessibilityText: `应用「${entry.theme.name}」` },
         onAction: () => {
           this.selectTheme(entry.theme.id, entry.customSchemeId);
