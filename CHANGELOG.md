@@ -67,6 +67,7 @@
 - `ui.pickFile` 加 `folder`，存到 `data/` 的文件合计上限从 256 MiB 提到 1 GiB。
 - 设置页：设置项可以分组（`group`）、跟着开关显示（`dependsOn`）；动作可以带说明、标成危险动作、先确认（`description` / `danger` / `confirm`）；`settingsStatusHandler` 给状态行和动作状态。改过的项可以单独「恢复默认」（开关和密钥除外），也能全部恢复默认。
 - `contributes.bookCards`：书籍详情页的信息卡，插件给数据、宿主画，刷新、续取和底部按钮走同一个 handler。
+- 修复插件用满内存时整个应用跟着闪退，例如段评插件处理几万字的超长章：现在只有这一次调用报错，正文照常显示。
 - 声明了 `bookFinished` 事件的插件在 1.1.10 及更早的版本上装不上，见[插件开发文档](docs/plugin-development.md#接口从哪个版本起可用)。
 
 ### 应用商店更新说明
