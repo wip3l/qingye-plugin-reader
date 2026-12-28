@@ -55,6 +55,7 @@ jobs:
       - run: node --experimental-strip-types scripts/read-history-resume-check.mjs
       - run: node --experimental-strip-types scripts/book-source-group-merge-check.mjs
       - run: node --experimental-strip-types scripts/search-source-removal-check.mjs
+      - run: node --experimental-strip-types scripts/plugin-shadow-source-check.mjs
       - run: node --experimental-strip-types scripts/book-read-stats-check.mjs
       - run: node --experimental-strip-types scripts/category-swipe-pager-check.mjs
       - run: node --experimental-strip-types scripts/trial-read-shelf-check.mjs

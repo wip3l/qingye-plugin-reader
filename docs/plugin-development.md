@@ -1801,6 +1801,8 @@ function listVoices({ scope, bookUrl, bookName, chapterIndex }) {   // CPU 4s / 
 >
 > 未登录时 handler 可返回 `{ error: { code: 'auth_required', message: '请先在插件里登录' } }`。书架上已有书的详情与目录不会因 `invalidate` 自动重新拉取。
 
+> `group` 是第一次装上时放进的书源分组。之后以用户在书源管理里改的为准（改名、合并、移到未分组），重启或更新插件都不会改回来；用户单独禁用的内容源也一样保持禁用。
+
 > `hasExplore` 只决定这个内容源**是否出现在宿主发现页**，不影响发现能力本身：只要声明了 `explore` handler，`hasExplore: false` 的源虽然不进发现页，插件面板仍可通过 `qingye.source.exploreMenus` / `explore`（`source.read`）取到菜单和列表——适合「发现页保持干净、由自己的首页页签 / 轻应用展示榜单」的插件。`source.list()` 里它的 `canExplore` 为 `true`、`inDiscover` 为 `false`。
 
 | Handler | 必填 | 入参（已含 `sourceId`, `mediaType`） | 返回值约定 | 超时（CPU / 墙钟） |

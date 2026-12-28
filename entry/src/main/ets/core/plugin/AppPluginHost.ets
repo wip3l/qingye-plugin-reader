@@ -187,6 +187,8 @@ interface ImageTranscodeTarget {
 export class AppPluginHost implements PluginEngineHostPort {
   private static installedInstance: AppPluginHost | null = null;
   private static lastAnnotationTime: number = 0;
+  /** 写在影子书源备注里：这一行是跟着插件停用的，插件再启用时一起打开。 */
+  private static readonly SHADOW_OFF_MARK: string = ' · 已停用';
   private static uiAbilityContext: common.UIAbilityContext | null = null;
   private static panelOpenListeners: Set<PanelOpenListener> = new Set();
   /** 正在处理 ui.openPanel 的插件：同一插件一次只处理一个，防 handler 里再打开自己无限推页。 */
@@ -1594,7 +1596,11 @@ ${spec.host}${reasonLine}
     return match ? match[1].toLowerCase() : '';
   }
 
-  /** 返回书源库是否有改动；没变的影子书源不再重写，避免冷启动时每次都写库。 */
+  /**
+   * 返回书源库是否有改动；没变的影子书源不再重写，避免冷启动时每次都写库。
+   * 用户在书源管理、搜索结果里改过的分组和单独禁用的书源保持原样：插件停用时在备注里写“已停用”，
+   * 行是关着的、备注却没写，就是用户自己关的。
+   */
   async syncShadowBookSource(manifest: PluginManifest, enabled: boolean): Promise<boolean> {
     const entries = getManifestShadowSourceEntries(manifest);
     const db = AppDatabase.getInstance();
@@ -1608,8 +1614,12 @@ ${spec.host}${reasonLine}
       activeUrls.add(url);
       const existing = await db.getBookSource(url);
       const nextName = cs.name || manifest.name;
-      const nextGroup = cs.group || '插件';
-      const nextComment = `[${manifest.runtime.toUpperCase()} 插件 v${manifest.version}] ${manifest.description}`;
+      const nextGroup = existing ? (existing.bookSourceGroup || '') : (cs.group || '插件');
+      const nextComment = `[${manifest.runtime.toUpperCase()} 插件 v${manifest.version}${enabled ? '' : AppPluginHost.SHADOW_OFF_MARK}] ` +
+        manifest.description;
+      const switchedOffByUser = enabled && !!existing && !existing.enabled &&
+        !(existing.bookSourceComment || '').split(']')[0].endsWith(AppPluginHost.SHADOW_OFF_MARK);
+      const nextEnabled = enabled && !switchedOffByUser;
       // 与 NativeSourceSpec.bookSourceType 一致：1=有声、2=漫画、0=文本/视频（3 在 Legado 中是 WEB_FILE，非视频；视频通过书籍变量 tab="video" 识别）。
       const nextType = cs.mediaType === 'audio' ? 1 : (cs.mediaType === 'comic' ? 2 : 0);
       // hasExplore 只决定发现页展示（enabledExplore）；只要声明了 explore handler 就保留发现地址，
@@ -1621,7 +1631,7 @@ ${spec.host}${reasonLine}
         existing.bookSourceGroup !== nextGroup ||
         existing.bookSourceComment !== nextComment ||
         existing.bookSourceType !== nextType ||
-        existing.enabled !== enabled ||
+        existing.enabled !== nextEnabled ||
         existing.enabledExplore !== nextEnabledExplore ||
         existing.exploreUrl !== nextExploreUrl;
       if (!changed) continue;
@@ -1631,7 +1641,7 @@ ${spec.host}${reasonLine}
       source.bookSourceGroup = nextGroup;
       source.bookSourceComment = nextComment;
       source.bookSourceType = nextType;
-      source.enabled = enabled;
+      source.enabled = nextEnabled;
       source.enabledExplore = nextEnabledExplore;
       source.exploreUrl = nextExploreUrl;
       source.lastUpdateTime = now;
