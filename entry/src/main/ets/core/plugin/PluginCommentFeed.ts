@@ -43,7 +43,8 @@ export class PluginCommentFeed implements ReaderCommentCardsFeed {
     card.replies = replies.map((item: PluginThought): ReaderCommentReply => {
       const reply = new ReaderCommentReply();
       reply.name = item.author;
-      reply.text = item.content || '[图片]';
+      reply.text = item.content;
+      reply.images = item.images.slice(0, PluginCommentFeed.MAX_IMAGES);
       reply.time = item.time;
       reply.likes = PluginCommentFeed.likes(item);
       return reply;

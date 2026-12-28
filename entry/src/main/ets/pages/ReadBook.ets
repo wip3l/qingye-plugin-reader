@@ -25340,6 +25340,8 @@ ${leading}` : leading;
       memo.chapterIndex === chapterIndex && memo.content === processed);
     const restyled = !!laidOut && laidOut.styleRanges !== ReaderStyleRanges.identity(this.bookUrl, chapterIndex, processed);
     if ((processed === this.content && !restyled) || !processed.trim()) return true;
+    // 原来取到空正文、显示成失败页的章，改了插件设置后排出来了：不再算失败，往下滚接得上下一章。
+    if (this.readerFailedChapterIndex === chapterIndex) this.readerFailedChapterIndex = -1;
     this.readerPaginationCache.clear();
     this.adjacentPaginationPreloadSerial++;
     this.pageTurnPreviewKey = '';

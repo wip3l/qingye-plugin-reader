@@ -110,8 +110,8 @@ const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(
   assert.equal(await reader.expand(1), true);
   assert.deepEqual(calls.at(-1).payload, { target: 't', thoughtId: 'a', state: { c: 1 } });
   assert.notEqual(reader.cards[0], first);
-  assert.deepEqual([reader.cards[0].canExpand, reader.cards[0].replies.length, reader.cards[0].replies[0].likes, reader.cards[0].replies[1].text],
-    [false, 2, '3', '[图片]']);
+  assert.deepEqual([reader.cards[0].canExpand, reader.cards[0].replies.length, reader.cards[0].replies[0].likes, reader.cards[0].replies[1].text,
+    reader.cards[0].replies[1].images.length], [false, 2, '3', '', 1]);
   assert.equal(await reader.expand(2), false, '没有回复的展不开');
   await reader.loadMore();
   assert.equal(calls.length, 2, '没有更多时不再问');
