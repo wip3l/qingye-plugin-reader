@@ -19399,7 +19399,7 @@ struct ReadBookPage {
     .constraintSize({ minHeight: 56 })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
-      // 带上本章，规则页顶部能预览效果、开关本书；面板留着，返回时还在这里。
+      // 带上本章和本书开关：规则页能预览效果，返回时按开关存进书里，不带就会拿到上一本书留下的值。面板留着，返回时还在这里。
       this.prepareReaderReplaceRulesContext();
       this.returningFromReaderReplaceRules = true;
       router.pushUrl({ url: 'pages/ReaderReplaceRules', params: { previewCurrentChapter: 'true' } });

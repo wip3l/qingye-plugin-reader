@@ -68,6 +68,15 @@ assert.match(store, /!ReaderReplaceRuleStore\.userRulesAllowed\(book\)\) \{\s*re
 // 合并断行也是内置规则：本书关着时阅读页按文件原样断行。
 assert.match(read('entry/src/main/ets/pages/ReadBook.ets'),
   /normalizeChapterBody\(contentBody,\s*this\.readerRemovesDuplicateTitle\(\) \? title : '', this\.readerMergesSoftWrappedLines\(\)\)/);
+// 从阅读页去规则页的每个入口都要先带上本书：返回时按 readerReplacePreviewBookOn 改本书开关，不带就是上一本书留下的值。
+const reader = read('entry/src/main/ets/pages/ReadBook.ets');
+const rulePageOpens = reader.split("url: 'pages/ReaderReplaceRules'");
+assert.equal(rulePageOpens.length - 1, 3);
+rulePageOpens.slice(0, -1).forEach((before, index) => {
+  assert.match(before.slice(-420), /this\.prepareReaderReplaceRulesContext\(\);[\s\S]*this\.returningFromReaderReplaceRules = true;/);
+  assert.match(rulePageOpens[index + 1].slice(0, 80), /^,\s*params: \{ previewCurrentChapter: 'true'/);
+});
+assert.match(reader, /setOrCreate\('readerReplacePreviewBookOn', this\.readerReplaceBookOn\);/);
 const db = read('entry/src/main/ets/model/data/AppDatabase.ts');
 assert.equal((db.match(/ReaderReplaceBookState\.ensureStored\(book\);/g) || []).length, 3);
 assert.match(db, /schemaVersion < 30\) \{\s*await this\.migrateBookReplaceState\(\);/);
