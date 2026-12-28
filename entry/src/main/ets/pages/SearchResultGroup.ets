@@ -5,7 +5,8 @@ import { SearchSourceActionController, SearchSourceActionLayer } from '../compon
 import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/DeleteParticles';
 import { SearchResultSources } from '../core/book/SearchResultSources';
 import { ListDissolve } from '../utils/ListDissolve';
-import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
+import { PageScaffold } from '../components/common/PageScaffold';
+import { CollapsingHeader } from '../utils/CollapsingHeader';
 import { SearchResultAggregationStore, SearchResultGroupSnapshot } from '../utils/SearchResultAggregationStore';
 import { SearchBookShelfChange, SearchBookShelfHelper } from '../utils/SearchBookShelfHelper';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
@@ -26,6 +27,8 @@ struct SearchResultGroupPage {
   @StorageLink('searchExplorePromptAddToShelfOnBack') promptAddToShelfOnBack: boolean = true;
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('headerFrosted') headerFrosted: boolean = true;
+  @State headerCollapse: number = 0;
   @State books: SearchBook[] = [];
   @State groupTitle: string = '同名书籍';
   @State shelfBookKeys: string[] = [];
@@ -39,6 +42,7 @@ struct SearchResultGroupPage {
   private sourceActions: SearchSourceActionController = new SearchSourceActionController();
   private token: string = '';
   private scroller: ListScroller = new ListScroller();
+  private headerTimer: number = -1;
 
   aboutToAppear(): void {
     const params = router.getParams() as Record<string, string>;
@@ -50,6 +54,10 @@ struct SearchResultGroupPage {
     this.refreshShelfKeys();
   }
 
+  aboutToDisappear(): void {
+    if (this.headerTimer >= 0) clearTimeout(this.headerTimer);
+  }
+
   onPageShow(): void {
     this.syncBars();
     this.refreshShelfKeys();
@@ -57,79 +65,16 @@ struct SearchResultGroupPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.books.length > 0) {
-        SearchBookResultList({
-          books: this.books,
-          markTraditional: true,
-          scroller: this.scroller,
-          shelfBookKeys: this.shelfBookKeys,
-          busyBookKeys: this.busyBookKeys,
-          showResultCover: this.showResultCover,
-          showResultCoverBackground: this.showResultCoverBackground,
-          useBookshelfCoverGallery: this.useBookshelfCoverGallery,
-          showResultTags: this.showResultTags,
-          pageColor: this.pageColor(),
-          cardColor: this.cardColor(),
-          itemBorderColor: this.groupBorderColor(),
-          itemBorderWidth: 1,
-          shadowColor: '#00000000',
-          primaryTextColor: this.primaryTextColor(),
-          secondaryTextColor: this.subTextColor(),
-          subTextColor: this.subTextColor(),
-          topPadding: 56 + this.statusBarHeight,
-          bottomPadding: 20 + this.navBarHeight,
-          onOpenBook: (book: SearchBook) => this.openBook(book),
-          onReadBook: (book: SearchBook) => this.readBook(book),
-          onToggleShelf: (book: SearchBook) => this.toggleShelf(book),
-          onLongPressBook: (book: SearchBook, x: number, y: number) =>
-            this.sourceActions.open(book.name, [book], x, y),
-          dissolvingKeys: this.dissolvingResults,
-          elementScope: 'group'
-        })
-      } else if (this.allBooks.length === 0) {
-        Column({ space: AppSpacing.MD }) {
-          Text('聚合结果已失效，请返回重新搜索')
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontColor(this.subTextColor())
+      PageScaffold({
+        title: this.groupTitle,
+        titleNote: this.allBooks.length > 0 ? `${this.books.length} 个同名结果` : '',
+        scrollable: false,
+        edgeToEdge: true,
+        externalCollapse: this.headerCollapse,
+        content: () => {
+          this.resultContent()
         }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-      }
-
-      Row() {
-        ImmersiveBackButton({
-          icon: $r('sys.symbol.chevron_left'),
-          iconOffsetX: 0,
-          iconColor: this.primaryTextColor(),
-          darkMode: this.appDarkMode,
-          buttonSize: 40,
-          containerWidth: 48,
-          containerHeight: 48,
-          startInset: 0,
-          materialScale: 0.83,
-          accessibilityLabel: '返回',
-          onBack: () => router.back()
-        })
-
-        Column({ space: AppSpacing.XXS }) {
-          Text(this.groupTitle)
-            .fontSize(AppFontSize.SUBTITLE)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.primaryTextColor())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(`${this.books.length} 个同名结果`)
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.subTextColor())
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-      }
-      .width('100%')
-      .height(56 + this.statusBarHeight)
-      .padding({ left: AppSpacing.XS, right: AppSpacing.XL, top: this.statusBarHeight })
-      .alignItems(VerticalAlign.Center)
+      })
 
       // 下面两个浮层靠声明顺序盖在上面，不要给它们加 zIndex 等属性：自定义组件外面挂属性会多包一层铺满整页、
       // 默认接触摸的节点，浮层自己的 HitTestMode.None 管不到它，整页会点不动、滑不动。
@@ -152,6 +97,83 @@ struct SearchResultGroupPage {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
+  @Builder
+  resultContent() {
+    if (this.books.length > 0) {
+      SearchBookResultList({
+        books: this.books,
+        markTraditional: true,
+        scroller: this.scroller,
+        shelfBookKeys: this.shelfBookKeys,
+        busyBookKeys: this.busyBookKeys,
+        showResultCover: this.showResultCover,
+        showResultCoverBackground: this.showResultCoverBackground,
+        useBookshelfCoverGallery: this.useBookshelfCoverGallery,
+        showResultTags: this.showResultTags,
+        pageColor: this.pageColor(),
+        cardColor: this.cardColor(),
+        itemBorderColor: this.groupBorderColor(),
+        itemBorderWidth: 1,
+        shadowColor: '#00000000',
+        primaryTextColor: this.primaryTextColor(),
+        secondaryTextColor: this.subTextColor(),
+        subTextColor: this.subTextColor(),
+        topPadding: PageScaffold.BAR_HEIGHT + this.statusBarHeight,
+        bottomPadding: 20 + this.navBarHeight,
+        onOpenBook: (book: SearchBook) => this.openBook(book),
+        onReadBook: (book: SearchBook) => this.readBook(book),
+        onToggleShelf: (book: SearchBook) => this.toggleShelf(book),
+        onLongPressBook: (book: SearchBook, x: number, y: number) =>
+          this.sourceActions.open(book.name, [book], x, y),
+        dissolvingKeys: this.dissolvingResults,
+        elementScope: 'group',
+        onListScroll: (delta: number, offset: number) => this.followHeader(delta, offset),
+        onListScrollStop: (offset: number) => this.settleHeader(offset)
+      })
+    } else if (this.allBooks.length === 0) {
+      Column({ space: AppSpacing.MD }) {
+        Text('聚合结果已失效，请返回重新搜索')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+    }
+  }
+
+  /** 标题跟手收起、展开。关掉“顶部磨砂”时标题没有底，往回滑提前出来会和卡片叠字，改成回到顶部才出来。 */
+  private followHeader(delta: number, offset: number): void {
+    // 结果不够一屏时往上拽只是回弹，标题不动。
+    if (delta > 0 && this.scroller.isAtEnd()) return;
+    this.headerCollapse = this.headerFrosted ? CollapsingHeader.next(this.headerCollapse, delta, offset) :
+      this.topCollapse(offset);
+  }
+
+  /** 列表不上报越过末尾后的回弹，停下后按实际位置校正，免得列表已在顶部、标题和返回键却还收着。 */
+  private settleHeader(offset: number): void {
+    const target = this.headerFrosted ?
+      Math.min(CollapsingHeader.settle(this.headerCollapse, offset), this.topCollapse(offset)) : this.topCollapse(offset);
+    if (target === this.headerCollapse) return;
+    this.getUIContext().animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
+      this.headerCollapse = target;
+    });
+  }
+
+  /** 列表顶部留白滑走了多少，收起量不能超过它。 */
+  private topCollapse(offset: number): number {
+    return Math.round(Math.max(0, Math.min(CollapsingHeader.DISTANCE, offset)));
+  }
+
+  /** 去掉或放回一批结果后列表可能缩到不足一屏，等补位动画放完再校正标题。 */
+  private settleHeaderLater(): void {
+    if (this.headerTimer >= 0) clearTimeout(this.headerTimer);
+    this.headerTimer = setTimeout(() => {
+      this.headerTimer = -1;
+      if (this.books.length > 0) this.settleHeader(this.scroller.currentOffset().yOffset);
+    }, 500);
+  }
+
   applySnapshot(snapshot: SearchResultGroupSnapshot): void {
     this.groupTitle = snapshot.title || '同名书籍';
     this.allBooks = snapshot.books.slice();
@@ -160,6 +182,7 @@ struct SearchResultGroupPage {
 
   onResultSourcesChanged(): void {
     this.books = SearchResultSources.visible(this.allBooks);
+    this.settleHeaderLater();
   }
 
   /** 这组结果播完消散再拿掉；一条都不剩时退回搜索页，撤销胶囊在那里接着显示。 */

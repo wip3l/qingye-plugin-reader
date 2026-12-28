@@ -66,6 +66,39 @@ for (const [file, scrollerName, isList, handlerIndex = 0] of pages) {
   }
 }
 
+// 同名结果页：列表组件不上报越过末尾后的回弹，页面要自己守住“标题收起量不超过顶部留白滑走的量”。
+{
+  const source = read('pages/SearchResultGroup');
+  const body = source.slice(source.indexOf('  private followHeader('), source.indexOf('  /** 去掉或放回一批结果后'));
+  context.Curve = { FastOutSlowIn: 0 };
+  const Group = vm.runInContext(compile(`(class { ${body} })`), context);
+  const group = (headerFrosted, atEnd = () => false) => Object.assign(new Group(), { headerFrosted, headerCollapse: 0,
+    scroller: { isAtEnd: atEnd }, getUIContext: () => ({ animateTo: (_options, change) => change() }) });
+  const frosted = group(true);
+  frosted.followHeader(200, 200);
+  assert.equal(frosted.headerCollapse, 56, 'group page: upward scroll hides header');
+  frosted.followHeader(-40, 160);
+  assert.equal(frosted.headerCollapse, 16, 'group page: reverse drag reveals header over the frosted base');
+  frosted.settleHeader(160);
+  assert.equal(frosted.headerCollapse, 0, 'group page: header settles open');
+  const plain = group(false);
+  plain.followHeader(200, 200);
+  plain.followHeader(-100, 100);
+  assert.equal(plain.headerCollapse, 56, 'group page: without frosting the header stays hidden away from the top');
+  plain.followHeader(-70, 30);
+  assert.equal(plain.headerCollapse, 30, 'group page: without frosting the header returns with the top padding');
+  plain.settleHeader(30);
+  assert.equal(plain.headerCollapse, 30, 'group page: without frosting the header never snaps over the cards');
+  for (const frostedOn of [true, false]) {
+    const short = group(frostedOn, () => true);
+    short.followHeader(40, 40);
+    assert.equal(short.headerCollapse, 0, 'group page: overscroll on a short list keeps the header');
+    short.headerCollapse = 56;
+    short.settleHeader(0);
+    assert.equal(short.headerCollapse, 0, 'group page: header comes back when the list is at the top');
+  }
+}
+
 // 状态栏遮罩：标题行内容快淡完才显现，完全收起前到位，滚到顶部时消失。
 const CollapsingHeader = vm.runInContext('CollapsingHeader', context);
 const D = CollapsingHeader.DISTANCE;

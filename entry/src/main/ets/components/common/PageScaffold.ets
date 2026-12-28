@@ -1,6 +1,7 @@
 import { router } from '@kit.ArkUI';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { AppFontSize } from '../../theme/AppFontSize';
+import { AppSpacing } from '../../theme/AppSpacing';
 import { ImmersiveBackButton } from '../ImmersiveBackButton';
 import { CollapsingHeader } from '../../utils/CollapsingHeader';
 import { HeaderBackdrop } from './HeaderBackdrop';
@@ -24,6 +25,8 @@ export struct PageScaffold {
   static readonly BAR_HEIGHT: number = 56;
 
   @Prop title: string = '';
+  /** 标题后面的小字（例如条数）。跟标题同一行：顶栏磨砂的下边缘是渐隐的，另起一行会和滚上来的内容叠字。 */
+  @Prop titleNote: string = '';
   @Prop scrollable: boolean = true;
   /** 仅在 scrollable 为 false 时有效：内容铺满整页，不留顶栏的位置。 */
   @Prop edgeToEdge: boolean = false;
@@ -132,13 +135,24 @@ export struct PageScaffold {
       ImmersiveBackButton({ iconColor: ThemeRuntime.primaryTextColor(this.appDarkMode), darkMode: this.appDarkMode,
         buttonSize: 40, containerWidth: 56, materialScale: 0.83, compactLayout: true,
         onBack: () => this.onBack() })
-      Text(this.title)
-        .fontSize(AppFontSize.TITLE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
+      Row({ space: AppSpacing.MD }) {
+        Text(this.title)
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+        if (this.titleNote) {
+          Text(this.titleNote)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            .maxLines(1)
+            .flexShrink(0)
+            .margin({ right: AppSpacing.XL })
+        }
+      }
+      .layoutWeight(1)
       this.actions()
     }
     .width('100%')
