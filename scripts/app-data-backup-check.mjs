@@ -260,6 +260,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   h.from.addedTimes.set('https://source.example', 1700000000000);
   h.from.groups = [{ groupId: 1, groupName: '收藏' }];
   h.addBook('https://books.example/1', '网络书');
+  h.addBook('https://books.example/trial', '试读书').pendingAddToShelf = true;
   const localPath = h.write(h.source, 'local_books/1.txt', '本地书正文');
   h.addBook('local://1', '本地书', localPath);
   h.addBook('local://2', '缺失的书', `${h.source.filesDir}/local_books/missing.txt`);
@@ -283,7 +284,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   assert.deepEqual(plain(backup.manifest.skippedLocalBooks), ['缺失的书', '没有路径的书']);
   assert.deepEqual(Object.keys(backup.manifest.localFiles), ['local://1']);
   assert.match(backup.summary(), /本地图书 1/);
-  assert.match(backup.summary(), /网络书籍 1/);
+  assert.match(backup.summary(), /网络书籍 2/);
   assert.equal(backup.manifest.preferenceStores.opds_secrets, undefined);
   assert.equal(backup.manifest.sources[0].loginHeader, '');
   const session = await h.service.prepareImport(h.target, backup.archivePath, 'password123');
@@ -291,15 +292,17 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   const result = await h.service.importBackup(h.target, session, selected);
   assert.equal(result.localBooks, 1);
   assert.equal(h.to.addedTimes.get('https://source.example'), 1700000000000);
-  assert.equal(result.books, 1);
+  assert.equal(result.books, 2);
+  assert.deepEqual(['1', 'trial'].map(id => h.to.books.get(`https://books.example/${id}`).pendingAddToShelf), [false, true],
+    '没加书架的临时书导入后仍不在书架上');
   assert.equal(result.bookmarks, 1);
   assert.equal(result.annotations, 1, 'annotations restore only for books present on the target');
   assert.equal(result.bookMarks, 1, 'book marks restore without the book, newer local marks win');
   assert.match(backup.summary(), /书籍标记 2/);
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '三体').review, '本机更新');
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '活着').finishTime, 100);
-  assert.equal(result.progress, 2);
-  assert.deepEqual(h.to.restoredTimelines, { saved: h.from.timelines, withProgress: true, books: 2 }, '书都写好之后才并时间');
+  assert.equal(result.progress, 3);
+  assert.deepEqual(h.to.restoredTimelines, { saved: h.from.timelines, withProgress: true, books: 3 }, '书都写好之后才并时间');
   assert.equal(result.settings, h.service.SETTINGS_STORES.length);
   assert.equal(h.to.prefs.get('immersive_light_settings').immersiveLightLevel, 'balanced');
   assert.equal(h.to.books.get('local://1').durChapterPos, 120);

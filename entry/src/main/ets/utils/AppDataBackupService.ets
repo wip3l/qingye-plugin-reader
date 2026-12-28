@@ -1122,7 +1122,7 @@ export class AppDataBackupService {
     const known = await db.getBookSourceAddedTimes();
     const books = await db.getAllBooks();
     return books.filter((book: Book): boolean =>
-      !!book.bookUrl && !LocalBookService.isLocalBook(book) && !known.has(book.origin)).length;
+      !!book.bookUrl && !book.pendingAddToShelf && !LocalBookService.isLocalBook(book) && !known.has(book.origin)).length;
   }
 
   private static async importAndroidReadRecords(context: Context, db: AppDatabase, root: string): Promise<number> {
@@ -1703,6 +1703,8 @@ export class AppDataBackupService {
     book.group = raw.group || 0;
     book.isPinned = raw.isPinned === true;
     book.isPrivate = raw.isPrivate === true;
+    // 没加书架的临时书恢复后仍是临时书，不能因为导入一次备份就上了书架。
+    book.pendingAddToShelf = raw.pendingAddToShelf === true;
     book.latestChapterTitle = raw.latestChapterTitle || '';
     book.updateTime = raw.updateTime || '';
     book.latestChapterTime = raw.latestChapterTime || 0;
