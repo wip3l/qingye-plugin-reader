@@ -60,8 +60,41 @@ assert.match(method(original, 'onBackPress'), /this\.imageViewer = null/);
 assert.doesNotMatch(original, /this\.imageViewer === spec/);
 assert.match(readEtsModule('components/reader/ReaderImageViewer.ets'),
   /hitTestBehavior\(this\.closingState \? HitTestMode\.None/, '关闭动画期间不挡触摸');
+assert.match(method(readBook, 'readerImageViewerLayer'), /tapOpensMenu: !this\.showReaderCommentPanel,/, '段评配图单击不出菜单');
+assert.match(method(readBook, 'readerImageViewerLayer'), /onMenu: \(\) => \{[^}]*this\.showMenu = true;/);
+assert.match(method(original, 'imageViewerLayer'), /tapOpensMenu: true,\s+onMenu: [^}]*this\.toggleMenu\(\);/);
 const script = readEtsModule('core/book/EpubOriginalScript.ts');
 assert.match(script, /'annotation', 'image'\]/, '网页能调到 image');
 assert.match(script, /box\.height >= window\.innerHeight \* 0\.6/, '文件排版整页插图同样只认中间一列');
 assert(script.indexOf("closest('a[href]')") < script.indexOf("closest('img, image')"), '图片链接仍按链接处理');
 console.log('PASS: wiring');
+
+// 单击：未放大的正文插图收起大图并出菜单；放大后与段评配图只切换按钮；点图外空白只关闭。
+const viewer = readEtsModule('components/reader/ReaderImageViewer.ets');
+vm.runInContext(stripTypeScriptTypes(`class Viewer {
+${['onSingleTap', 'restoreChrome'].map((name) => method(viewer, name)).join('\n')}
+}`, { mode: 'transform' }) + '\nglobalThis.Viewer = Viewer;', sandbox);
+function tap(state, x, y) {
+  const calls = [];
+  const view = Object.assign(new sandbox.Viewer(), {
+    tapOpensMenu: true, zoom: 1, viewScale: 1, offsetX: 0, offsetY: 0, chromeVisible: true, chromeOpacity: 1,
+    fitRect: () => [20, 100, 320, 400],
+    close: () => calls.push('close'),
+    onMenu: () => calls.push('menu'),
+    getUIContext: () => ({ animateTo: (_options, update) => update() })
+  }, state);
+  view.onSingleTap(x, y);
+  return { calls, view };
+}
+assert.deepEqual(tap({}, 180, 300).calls, ['close', 'menu'], '再点一下图片出菜单');
+assert.deepEqual(tap({}, 180, 40).calls, ['close'], '点空白只关闭');
+const zoomed = tap({ zoom: 2.5, viewScale: 2.5 }, 180, 300);
+assert.deepEqual(zoomed.calls, [], '放大看细节时单击不退出');
+assert.equal(zoomed.view.chromeOpacity, 0, '放大时单击隐藏按钮');
+zoomed.view.restoreChrome();
+assert.deepEqual([zoomed.view.chromeVisible, zoomed.view.chromeOpacity], [true, 1], '还原后按钮跟着回来');
+const comment = tap({ tapOpensMenu: false }, 180, 300);
+assert.deepEqual(comment.calls, [], '段评配图不出菜单');
+assert.equal(comment.view.chromeVisible, false);
+assert.equal((viewer.match(/this\.restoreChrome\(\)/g) || []).length, 2, '双击与双指还原都要把按钮带回来');
+console.log('PASS: single tap');

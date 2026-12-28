@@ -6,7 +6,10 @@ import { ReaderMaterialPanel } from './ReaderFloatingMaterialBar';
 /**
  * 正文插图的全屏查看（纸面浮层）：背后是模糊、压暗的正文，插图从它在页面上的位置放大浮起，四周留白。
  * 双指缩放（最大 4 倍）、双击在点按处放大 2.5 倍再双击还原、放大后拖动看细节；未放大时往下拖松手关闭、
- * 点图外空白处关闭，关闭时图缩回原位。单击图片隐藏或显示底部按钮。只看点开的这一张。
+ * 点图外空白处关闭，关闭时图缩回原位。只看点开的这一张。
+ *
+ * 单击图片：正文插图（tapOpensMenu）未放大时缩回原位并呼出阅读菜单——插图占满一页时，正中的“菜单”格被它盖住，
+ * 再点一下是呼出菜单的唯一途径；放大后，以及没有菜单可呼出的段评配图，单击是隐藏或显示底部按钮。
  *
  * 由阅读页挂在最上层（铺满窗口，坐标与窗口一致），关闭动画播完后调 onClose 由阅读页卸载。
  * 保存、分享由阅读页处理（需要 UIAbilityContext 与原图路径）。
@@ -39,6 +42,9 @@ export struct ReaderImageViewer {
   @Prop panelColor: ResourceColor = '#FFFFFF';
   @Prop textColor: ResourceColor = '#E6000000';
   @Prop dividerColor: ResourceColor = '#14000000';
+  /** 未放大时单击图片收起大图并调 onMenu。 */
+  @Prop tapOpensMenu: boolean = false;
+  onMenu: () => void = (): void => {};
   onSave: () => void = (): void => {};
   onShare: () => void = (): void => {};
   onClose: () => void = (): void => {};
@@ -155,6 +161,13 @@ export struct ReaderImageViewer {
     return [startX + (px - centerX) * (1 - ratio), startY + (py - centerY) * (1 - ratio)];
   }
 
+  /** 单击出菜单时，未放大就没有别的办法把按钮叫回来：放大时藏起的按钮随还原一起显示。 */
+  private restoreChrome(): void {
+    if (!this.tapOpensMenu) return;
+    this.chromeVisible = true;
+    this.chromeOpacity = 1;
+  }
+
   private onDoubleTap(px: number, py: number): void {
     const target = this.zoom > 1.01 ? 1 : ReaderImageViewer.DOUBLE_TAP_SCALE;
     const moved = target === 1 ? [0, 0] : this.zoomAround(px, py, this.zoom, this.offsetX, this.offsetY, target);
@@ -164,6 +177,7 @@ export struct ReaderImageViewer {
       this.viewScale = target;
       this.offsetX = clamped[0];
       this.offsetY = clamped[1];
+      if (target === 1) this.restoreChrome();
     });
   }
 
@@ -176,6 +190,11 @@ export struct ReaderImageViewer {
     const onImage = px >= left && px <= left + width && py >= top && py <= top + height;
     if (!onImage && this.zoom <= 1.01) {
       this.close();
+      return;
+    }
+    if (this.tapOpensMenu && this.zoom <= 1.01) {
+      this.close();
+      this.onMenu();
       return;
     }
     this.chromeVisible = !this.chromeVisible;
@@ -323,6 +342,7 @@ export struct ReaderImageViewer {
             this.viewScale = zoom;
             this.offsetX = clamped[0];
             this.offsetY = clamped[1];
+            if (zoom <= 1.01) this.restoreChrome();
           });
         }),
       PanGesture({ fingers: 1, distance: 6 })

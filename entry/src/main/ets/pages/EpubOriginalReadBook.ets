@@ -3777,6 +3777,10 @@ struct EpubOriginalReadBookPage {
       panelColor: this.solidPanelColor(),
       textColor: ThemeRuntime.primaryTextColor(this.darkMode),
       dividerColor: this.darkMode ? '#26FFFFFF' : '#14000000',
+      tapOpensMenu: true,
+      onMenu: (): void => {
+        if (!this.menuVisible) this.toggleMenu();
+      },
       onSave: (): void => {
         ReaderComicImageExport.saveToAlbum(this.getUIContext().getHostContext() as common.UIAbilityContext,
           spec.source).then((saved: boolean): void => {

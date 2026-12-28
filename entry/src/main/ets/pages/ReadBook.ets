@@ -29232,6 +29232,11 @@ ${leading}` : leading;
       panelColor: this.readerPanelColor(),
       textColor: this.readerPanelTextColor(),
       dividerColor: this.readerPanelBorderColor(),
+      // 段评卡片里的配图也用这个查看器，那里没有阅读菜单可呼出。
+      tapOpensMenu: !this.showReaderCommentPanel,
+      onMenu: () => {
+        if (!this.showToc && !this.showSettings) this.showMenu = true;
+      },
       onSave: () => { this.saveReaderViewerImage(); },
       onShare: () => { this.shareReaderViewerImage(); },
       // 不能按对象比较：@State 里存的是代理，与传进来的 spec 不相等，比较失败会留下一层透明的查看器挡住翻页。
