@@ -704,8 +704,8 @@ const draftIds = await window.qingye.fs.list('data/drafts');
 | 1.1.11 | 段落互动的 `nativeDetails`、`bookshelf.list` 的 `addedAt` / `startedAt` / `finishedAt` / `latestChapterUpdatedAt`、阅读事件 `bookFinished`、本地书的 `shelfAdd` / `shelfRemove`、`getChapterText` / `peekChapters` 的 `masked`、`ui.pickFile` 的 `folder`、设置项的 `group` / `dependsOn`、设置页动作的 `description` / `danger` / `confirm`、`settingsStatusHandler`、`contributes.bookCards` |
 
 - 运行时判断用 `env.info().capabilities`：1.1.8 及以后新增的能力都有标记，键不存在就是不支持。更早的接口用 `typeof qingye.kv?.deletePrefix === 'function'` 这类写法判断。
-- 非要比较版本时用 `env.info().hostBuild`（每次发版递增的整数，1.1.10 是 `1001010`），不要把 `hostVersion` 当字符串比大小：按字符串比，`"1.1.10"` 小于 `"1.1.9"`。
-- **清单里写了宿主不认识的权限或阅读事件名，旧版本会拒绝安装**，在插件里判断能力也来不及。1.1.10 新增的权限 `bookshelf.stats`、`annotations.list` 和阅读事件 `bookSourceChange`、`annotationChange`，1.1.9 及更早的版本都不认识；1.1.11 新增的阅读事件 `bookFinished`，1.1.10 及更早的版本不认识。要兼顾旧版本，请另出一个不声明它们的包，或在插件简介里写明需要 `1.1.10`。
+- 非要比较版本时用 `env.info().hostBuild`（每次发版递增的整数，1.1.10 是 `1001010`，1.1.11 是 `1001011`），不要把 `hostVersion` 当字符串比大小：按字符串比，`"1.1.10"` 小于 `"1.1.9"`。
+- **清单里写了宿主不认识的权限或阅读事件名，旧版本会拒绝安装**，在插件里判断能力也来不及。1.1.10 新增的权限 `bookshelf.stats`、`annotations.list` 和阅读事件 `bookSourceChange`、`annotationChange`，1.1.9 及更早的版本都不认识；1.1.11 新增的阅读事件 `bookFinished`，1.1.10 及更早的版本不认识。要兼顾旧版本，请另出一个不声明它们的包，或在插件简介里写明需要的版本（`1.1.10` 或 `1.1.11`）。
 - `manifest.minAppVersion` 目前只是声明，**宿主安装时不检查**，不能靠它挡住旧版本；必须用新接口的插件，请在插件里判断能力并给出提示。
 
 ### 环境、配置、密钥与存储
