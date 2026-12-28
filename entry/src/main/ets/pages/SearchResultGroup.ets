@@ -130,11 +130,11 @@ struct SearchResultGroupPage {
       .height(56 + this.statusBarHeight)
       .padding({ left: AppSpacing.XS, right: AppSpacing.XL, top: this.statusBarHeight })
       .alignItems(VerticalAlign.Center)
-      .zIndex(2)
 
+      // 下面两个浮层靠声明顺序盖在上面，不要给它们加 zIndex 等属性：自定义组件外面挂属性会多包一层铺满整页、
+      // 默认接触摸的节点，浮层自己的 HitTestMode.None 管不到它，整页会点不动、滑不动。
       if (this.deleteParticleBursts.length > 0) {
         DeleteParticleLayer({ bursts: this.deleteParticleBursts })
-          .zIndex(3)
       }
 
       SearchSourceActionLayer({
@@ -144,7 +144,6 @@ struct SearchResultGroupPage {
         insideHome: false,
         removeResults: (url: string): Promise<void> => this.removeSourceResults(url)
       })
-        .zIndex(4)
     }
     .id('search_result_group_root')
     .width('100%')

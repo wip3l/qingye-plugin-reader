@@ -376,4 +376,14 @@ pressList.pressBook('甲', { fingerList: [{ globalX: 3, globalY: 4 }] });
 assert.deepEqual(pressed, ['甲', 3, 4]);
 assert.doesNotMatch(read('components/home/ExplorePage.ets'), /onLongPressBook/);
 
+// 铺满页面的浮层外面不能挂属性：会多包一层默认接触摸的节点，把整页的点按和滑动都挡掉。
+for (const path of ['components/home/SearchPage.ets', 'pages/SearchResultGroup.ets']) {
+  const page = read(path);
+  for (const name of ['SearchSourceActionLayer', 'DeleteParticleLayer']) {
+    const call = page.match(new RegExp(`^( *)${name}\\(\\{(?:.*\\}\\)|[\\s\\S]*?\\n\\1\\}\\))(.*\\n.*)`, 'm'));
+    assert.ok(call, `${path} 里有 ${name}`);
+    assert.doesNotMatch(call[2], /^\s*\./, `${path} 的 ${name} 外面挂了属性`);
+  }
+}
+
 console.log('search-source-removal-check passed');
