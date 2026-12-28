@@ -8,7 +8,7 @@ import { CategorySwipePager } from './CategorySwipePager';
 import { SearchBookResultList, searchResultElementId, searchResultKeyOf } from '../../components/book/SearchBookResultList';
 import { SearchSourceActionController, SearchSourceActionLayer } from './SearchSourceActionLayer';
 import { SearchResultSources } from '../../core/book/SearchResultSources';
-import { SearchSourceRemoval, SearchSourceRemovalEntry } from '../../utils/SearchSourceRemoval';
+import { SearchSourceRemoval } from '../../utils/SearchSourceRemoval';
 import { SearchResultLoading } from '../book/SearchResultLoading';
 import { ResultArrivalTracker } from '../../utils/ResultArrivalTracker';
 import { SearchSourceSheet, SearchSourceSheetSession, confirmDiscardSearchSourceChanges } from './SearchSourceSheet';
@@ -688,9 +688,8 @@ export struct SearchPage {
   pruneSearchSourceSelection(): void {
     if (this.isAllSearchSourcesSelected() || this.isNoSearchSourcesSelected()) return;
     // 刚去掉、还能撤销的书源先留在自选里，撤销后仍在范围内。
-    const undoable = SearchSourceRemoval.pending().map((entry: SearchSourceRemovalEntry): string => entry.url);
     const selected = this.selectedSourceUrls().filter((url: string): boolean =>
-      this.searchSourceUrlSet.has(url) || undoable.includes(url));
+      this.searchSourceUrlSet.has(url) || SearchSourceRemoval.undoable(url));
     const normalized = selected.length > 0 ? selected.join('\n') : this.NO_SOURCES_SELECTED;
     if (normalized !== this.selectedSourceUrlsRaw) {
       this.selectedSourceUrlsRaw = normalized;

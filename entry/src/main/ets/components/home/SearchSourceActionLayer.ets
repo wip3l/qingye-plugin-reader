@@ -224,11 +224,16 @@ export struct SearchSourceActionLayer {
         PopupMenuAction($r('sys.symbol.lock'), '已锁定', this.subTextColor(), (): void => {}, false)
       } else {
         PopupMenuAction($r('sys.symbol.minus_circle'), '禁用书源', this.primaryTextColor(), () => this.removeFromMenu(false))
-        PopupMenuAction($r('sys.symbol.square_and_pencil'), '编辑书源', this.primaryTextColor(), () => {
+        PopupMenuAction(SearchResultSources.fromPlugin(this.menuUrl) ? $r('sys.symbol.gearshape') :
+          $r('sys.symbol.square_and_pencil'), SearchResultSources.fromPlugin(this.menuUrl) ? '插件设置' : '编辑书源',
+          this.primaryTextColor(), () => {
           this.menuShown = false;
           SourceActionRunner.navigate(SourceActionKind.EDIT, this.menuUrl, this.menuNative);
         })
-        PopupMenuAction($r('sys.symbol.trash'), '删除书源', this.dangerColor(), () => this.removeFromMenu(true))
+        // 插件的书源删了会在下次启动时补回来，不想用时禁用它。
+        if (!SearchResultSources.fromPlugin(this.menuUrl)) {
+          PopupMenuAction($r('sys.symbol.trash'), '删除书源', this.dangerColor(), () => this.removeFromMenu(true))
+        }
       }
     }
     .width(SearchSourceActionLayer.MENU_WIDTH)
@@ -305,8 +310,10 @@ export struct SearchSourceActionLayer {
       } else {
         this.sheetRowAction($r('sys.symbol.minus_circle'), `禁用书源${row.name}`, this.primaryTextColor(),
           () => this.requestRemoval(row.url, row.name, false))
-        this.sheetRowAction($r('sys.symbol.trash'), `删除书源${row.name}`, this.dangerColor(),
-          () => this.requestRemoval(row.url, row.name, true))
+        if (!SearchResultSources.fromPlugin(row.url)) {
+          this.sheetRowAction($r('sys.symbol.trash'), `删除书源${row.name}`, this.dangerColor(),
+            () => this.requestRemoval(row.url, row.name, true))
+        }
       }
     }
     .width('100%')

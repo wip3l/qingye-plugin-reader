@@ -1,5 +1,6 @@
 import { router } from '@kit.ArkUI';
 import { BookSource } from '@legado/sourceengine';
+import { parsePluginShadowSourceUrl } from '@legado/pluginengine';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { BookSourceGroupStore } from '../../utils/BookSourceGroupStore';
 import { ExploreResultCache } from '../../utils/ExploreResultCache';
@@ -494,6 +495,13 @@ export class SourceActionRunner {
 
   static navigate(kind: string, sourceUrl: string, isNative: boolean): void {
     if (!sourceUrl) return;
+    if (sourceUrl.startsWith('plugin://') && (kind === SourceActionKind.SETTINGS || kind === SourceActionKind.EDIT)) {
+      router.pushUrl({
+        url: 'pages/PluginSettings',
+        params: { pluginId: parsePluginShadowSourceUrl(sourceUrl).pluginId }
+      });
+      return;
+    }
     if (kind === SourceActionKind.LOGIN) {
       router.pushUrl({ url: 'pages/BookSource', params: { openLoginSourceUrl: sourceUrl } });
     } else if (kind === SourceActionKind.SETTINGS) {

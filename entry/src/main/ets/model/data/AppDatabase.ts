@@ -2693,6 +2693,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     if (!this.store || !bookSourceUrl) return [];
     const predicates = new relationalStore.RdbPredicates('books');
     predicates.equalTo('origin', bookSourceUrl);
+    predicates.equalTo('pendingAddToShelf', 0);
     predicates.orderByDesc('durChapterTime');
     const resultSet = await this.store.query(predicates, ['name', 'isPrivate']);
     const books: Book[] = [];

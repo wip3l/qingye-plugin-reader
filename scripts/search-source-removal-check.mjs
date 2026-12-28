@@ -175,6 +175,33 @@ for (const deleting of [true, false]) {
   assert.equal(await removal.remove({}, 'gone', '无', deleting), null);
 }
 assert.equal(table.book_sources.find(item => item.bookSourceUrl === 'locked').enabled, 1);
+// 自选的搜索范围：从改库那一刻到撤销完成都留着它，胶囊收起后才去掉；没改成的不留。
+{
+  const range = methods('components/home/SearchPage.ets', ['pruneSearchSourceSelection'], {
+    selectedSourceUrlsRaw: 'b\ngone', searchSourceUrlSet: new Set(), NO_SOURCES_SELECTED: 'none', isAllSearchSourcesSelected: () => false,
+    isNoSearchSourcesSelected: () => false, selectedSourceUrls() { return this.selectedSourceUrlsRaw.split('\n'); }, saveSearchExploreSettings() {}
+  });
+  const realInvalidate = context.ExploreResultCache.invalidateSources;
+  // 发现页缓存一清，搜索页马上重读书源并收拾自选范围，这时撤销胶囊还没出来。
+  context.ExploreResultCache.invalidateSources = async () => {
+    range.searchSourceUrlSet = new Set(table.book_sources.filter(item => item.enabled === 1).map(item => item.bookSourceUrl));
+    range.pruneSearchSourceSelection();
+  };
+  const removed = await removal.remove({}, 'b', '乙源', false);
+  assert.equal(range.selectedSourceUrlsRaw, 'b', '结果还在消散时也留着');
+  removal.offerUndo([removed]);
+  await removal.undo({});
+  assert.equal(range.selectedSourceUrlsRaw, 'b', '撤销后仍在范围内');
+  assert.equal(removal.undoable('b'), false);
+  removal.offerUndo([await removal.remove({}, 'b', '乙源', false)]);
+  runTimers();
+  range.pruneSearchSourceSelection();
+  assert.equal(range.selectedSourceUrlsRaw, 'none', '过了撤销时间才去掉');
+  table.book_sources.find(item => item.bookSourceUrl === 'b').enabled = 1;
+  await removal.remove({}, 'locked', '锁', false);
+  assert.equal(removal.undoable('locked'), false);
+  context.ExploreResultCache.invalidateSources = realInvalidate;
+}
 // 到时间自己收起；后一次顶掉前一次，计时重来。
 removal.offerUndo([entry]);
 removal.offerUndo([entry, entry]);
@@ -182,6 +209,25 @@ assert.equal(timers.size, 1);
 assert.equal(removal.pending().length, 2);
 runTimers();
 assert.equal(removal.pending().length, 0);
+
+// 插件的书源：“编辑”去插件设置，不进规则编辑页；菜单和面板都不给“删除”。
+{
+  const pushed = [];
+  context.router = { pushUrl: target => pushed.push(plain(target)) };
+  context.parsePluginShadowSourceUrl = url => ({ pluginId: url.slice('plugin://'.length).split('/')[0] });
+  context.SourceActionKind = { EDIT: 'edit', SETTINGS: 'settings', LOGIN: 'login' };
+  const kit = read('components/home/SourcePickerKit.ets');
+  const at = kit.indexOf('static navigate(');
+  const navigate = vm.runInContext(`(${compile(`({${kit.slice(at, kit.indexOf('\n  }', at) + 4).replace('static ', '')}})`)})`, context).navigate;
+  for (const kind of ['edit', 'settings']) navigate(kind, 'plugin://com.demo/main', false);
+  navigate('edit', 'https://a.test', false);
+  assert.deepEqual(pushed.map(target => [target.url, Object.values(target.params)[0]]), [['pages/PluginSettings', 'com.demo'],
+    ['pages/PluginSettings', 'com.demo'], ['pages/BookSourceEdit', 'https://a.test']]);
+  assert.deepEqual([sources.fromPlugin('plugin://com.demo/main'), sources.fromPlugin('https://a.test')], [true, false]);
+  const actions = read('components/home/SearchSourceActionLayer.ets');
+  assert.match(actions, /if \(!SearchResultSources\.fromPlugin\(this\.menuUrl\)\) \{\s*PopupMenuAction\([^\n]*'删除书源'/);
+  assert.match(actions, /if \(!SearchResultSources\.fromPlugin\(row\.url\)\) \{\s*this\.sheetRowAction\([^\n]*删除书源/);
+}
 
 // 浮层：单条弹菜单，多个书源弹面板；面板里去掉几个，关上后一起给撤销。
 context.SearchSourceActionLayer = { SHEET_HEAD_HEIGHT: 104, SHEET_ROW_HEIGHT: 62 };
@@ -237,7 +283,9 @@ assert.equal(search.searchResults.length, 6);
 
 // 书架上有书在用：先提醒，隐私书不写书名；取消不动，仍要删除才删，先换源去书架。
 table.books = [{ origin: 'a', name: '旧书', isPrivate: 0, durChapterTime: 1 }, { origin: 'a', name: '新书', isPrivate: 0, durChapterTime: 9 },
-  { origin: 'a', name: '秘密', isPrivate: 1, durChapterTime: 5 }, { origin: 'b', name: '别的', isPrivate: 0, durChapterTime: 5 }];
+  { origin: 'a', name: '秘密', isPrivate: 1, durChapterTime: 5 }, { origin: 'b', name: '别的', isPrivate: 0, durChapterTime: 5 },
+  { origin: 'a', name: '只是试读', isPrivate: 0, durChapterTime: 99, pendingAddToShelf: 1 }]
+  .map(book => ({ pendingAddToShelf: 0, ...book }));
 await layer.requestRemoval('a', '名-a', true);
 assert.match(asked.message, /有 3 本书在用它：新书、旧书 等。/);
 assert.equal(asked.canSwitch, true);
@@ -253,7 +301,7 @@ asked.onDelete();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(table.book_sources.some(item => item.bookSourceUrl === 'a'), false);
 assert.equal(layer.undoTitle, '已删除“名-a”');
-table.books = [{ origin: 'c', name: '秘密', isPrivate: 1, durChapterTime: 5 }];
+table.books = [{ origin: 'c', name: '秘密', isPrivate: 1, durChapterTime: 5, pendingAddToShelf: 0 }];
 await layer.requestRemoval('c', '名-c', true);
 assert.equal(asked.canSwitch, false, '只有隐私书在用时不给先换源');
 await layer.requestRemoval('gone', '无', false);
@@ -274,6 +322,20 @@ shelf.onBatchSwitchRequest();
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(plain(switched), [[['甲'], 'a']]);
 assert.equal(appValues.get('shelfBatchSwitchOrigin'), '');
+// 换源进度：隐私书只在隐私书架里列出来，回到普通书架时清单和本数都不带；只剩隐私书时连胶囊一起收。
+context.BatchSwitchItem = { SWITCHED: 2, MISSING: 3 };
+const progress = methods('components/home/BookshelfPage.ets', ['dismissPrivateRefreshCapsule', 'syncBatchSwitchCount',
+  'shownBatchSwitchItems', 'batchSwitchItemsOf'], { batchSwitchActive: true, shelfScope: 'private', shelfRefreshCapsuleVisible: true,
+  shelfRefreshSheetVisible: true, hideShelfRefreshCapsule() { this.shelfRefreshCapsuleVisible = false; },
+  batchSwitchItems: [{ state: 2, book: { name: '甲' } }, { state: 2, book: { name: '秘密', isPrivate: true } }] });
+assert.equal(progress.batchSwitchItemsOf(2).length, 2);
+progress.shelfScope = 'all';
+progress.dismissPrivateRefreshCapsule();
+assert.deepEqual([progress.batchSwitchItemsOf(2).map(item => item.book.name).join(), progress.shelfRefreshTotal, progress.shelfRefreshChecked,
+  progress.shelfRefreshCapsuleVisible], ['甲', 1, 1, true]);
+progress.batchSwitchItems = progress.batchSwitchItems.slice(1);
+progress.dismissPrivateRefreshCapsule();
+assert.deepEqual([progress.shelfRefreshCapsuleVisible, progress.shelfRefreshSheetVisible], [false, false]);
 context.SourceFormProfile = { split: list => ({ kept: list }) };
 context.BatchSourceSwitchPolicy = { eligible: (_author, authors) => authors.map((_name, index) => index) };
 const batch = methods('core/book/BatchSourceSwitch.ets', ['sourcesFor', 'eligibleOf'], {

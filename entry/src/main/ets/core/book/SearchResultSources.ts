@@ -23,6 +23,11 @@ export class SearchResultSources {
     SearchResultSources.results = results;
   }
 
+  /** 插件提供的书源：规则在插件里，不能当普通书源编辑；删了下次启动插件又会补回来。 */
+  static fromPlugin(url: string): boolean {
+    return url.startsWith('plugin://');
+  }
+
   /** 这个书源这次一共搜出几条。 */
   static countOf(url: string): number {
     return SearchResultSources.results.filter((book: SearchBook): boolean => book.origin === url).length;

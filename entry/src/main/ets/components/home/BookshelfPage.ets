@@ -18739,7 +18739,11 @@ export struct BookshelfPage {
 
   /** 从隐私书架回到普通书架时收起检查胶囊，清单里的隐私书名不跟出来；检查照常进行。 */
   dismissPrivateRefreshCapsule(): void {
-    if (this.batchSwitchActive || !this.shelfRefreshCapsuleVisible) return;
+    if (this.batchSwitchActive) {
+      this.syncBatchSwitchCount();
+      if (this.shelfRefreshTotal > 0) return;
+    }
+    if (!this.shelfRefreshCapsuleVisible) return;
     this.shelfRefreshSheetVisible = false;
     this.hideShelfRefreshCapsule();
   }
@@ -19106,11 +19110,10 @@ export struct BookshelfPage {
     this.batchSwitch = runner;
     this.batchSwitchActive = true;
     this.batchSwitchRunning = true;
-    this.shelfRefreshTotal = targets.length;
-    this.shelfRefreshChecked = 0;
+    this.shelfRefreshCapsuleText = '正在换源';
     this.syncBatchSwitchItems();
     this.startShelfRefreshTicker();
-    this.showShelfRefreshCapsule();
+    if (this.shelfRefreshTotal > 0) this.showShelfRefreshCapsule();
     try {
       await runner.run();
     } catch (e) {
@@ -19125,9 +19128,9 @@ export struct BookshelfPage {
     } catch (e) {
       console.error('批量换源后重载书架失败:', e);
     }
-    const switched = runner.count(BatchSwitchItem.SWITCHED);
-    const missing = runner.count(BatchSwitchItem.MISSING);
-    const left = runner.count(BatchSwitchItem.QUEUED);
+    const switched = this.batchSwitchItemsOf(BatchSwitchItem.SWITCHED).length;
+    const missing = this.batchSwitchItemsOf(BatchSwitchItem.MISSING).length;
+    const left = this.batchSwitchItemsOf(BatchSwitchItem.QUEUED).length;
     this.finishShelfRefreshCapsule(switched > 0 ? `已换 ${switched} 本` : '没有换成',
       `${missing > 0 ? ` · 未找到 ${missing}` : ''}${left > 0 ? ` · 未处理 ${left}` : ''}`);
   }
@@ -19156,11 +19159,23 @@ export struct BookshelfPage {
       copy.switched = item.switched;
       return copy;
     });
-    this.shelfRefreshChecked = runner.count(BatchSwitchItem.SWITCHED) + runner.count(BatchSwitchItem.MISSING);
+    this.syncBatchSwitchCount();
+  }
+
+  syncBatchSwitchCount(): void {
+    this.shelfRefreshTotal = this.shownBatchSwitchItems().length;
+    this.shelfRefreshChecked = this.batchSwitchItemsOf(BatchSwitchItem.SWITCHED).length +
+      this.batchSwitchItemsOf(BatchSwitchItem.MISSING).length;
+  }
+
+  /** 隐私书照常换源，但只在隐私书架里列出来；回到普通书架，清单和本数都不带它们。 */
+  shownBatchSwitchItems(): BatchSwitchItem[] {
+    return this.shelfScope === 'private' ? this.batchSwitchItems :
+      this.batchSwitchItems.filter((item: BatchSwitchItem): boolean => !item.book.isPrivate);
   }
 
   batchSwitchItemsOf(state: number): BatchSwitchItem[] {
-    return this.batchSwitchItems.filter((item: BatchSwitchItem): boolean => item.state === state);
+    return this.shownBatchSwitchItems().filter((item: BatchSwitchItem): boolean => item.state === state);
   }
 
   /** 清单里点已换或未找到的书：打开换源面板，自己挑书源。 */
